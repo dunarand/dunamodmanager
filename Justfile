@@ -59,8 +59,8 @@ test *args:
 alias t := test
 
 # Run test suite and report slowest test durations (default: top 10)
-test-time count="10" *args:
-    count="$1"; shift; pytest --durations="$count" "$@"
+test-time *args:
+    count="${1:-10}"; if [ "$#" -gt 0 ]; then shift; fi; pytest --durations="$count" "$@"
 
 # Run unit and core service tests only
 test-unit *args:
@@ -144,12 +144,12 @@ dev-integration *args:
     @python scripts/docker_integration.py "$@"
 
 # Run container engine benchmarks for SUITE (suites and flags: just bench all --help)
-bench suite="all" *args:
-    suite="$1"; shift; ./docker/run.sh benchmark --suite "$suite" "$@"
+bench *args:
+    suite="${1:-all}"; if [ "$#" -gt 0 ]; then shift; fi; ./docker/run.sh benchmark --suite "$suite" "$@"
 
 # Run container GTK 4 UI responsiveness benchmarks for SUITE (suites and flags: just bench-ui all --help)
-bench-ui suite="all" *args:
-    suite="$1"; shift; ./docker/run.sh benchmark-ui --suite "$suite" "$@"
+bench-ui *args:
+    suite="${1:-all}"; if [ "$#" -gt 0 ]; then shift; fi; ./docker/run.sh benchmark-ui --suite "$suite" "$@"
 
 # Run an arbitrary command inside the container (e.g. just dev-exec pytest tests/docker)
 dev-exec +args:
@@ -159,8 +159,8 @@ dev-exec +args:
 scenario-list: (dev "scenario" "list")
 
 # Seed scenario NAME into the container (names: just scenario-list; flags: just scenario-seed NAME --help)
-scenario-seed name="update_chains" *args:
-    name="$1"; shift; ./docker/run.sh seed --scenario "$name" "$@"
+scenario-seed *args:
+    name="${1:-update_chains}"; if [ "$#" -gt 0 ]; then shift; fi; ./docker/run.sh seed --scenario "$name" "$@"
 
 # Show the remote Nexus update phase, or switch it (installed | published)
 scenario-phase phase="":
@@ -171,8 +171,8 @@ scenario-reset *args:
     ./docker/run.sh scenario reset "$@"
 
 # Run a bisection simulation for CASE (cases and flags: just scenario-bisect culprit --help)
-scenario-bisect case="culprit" *args:
-    case="$1"; shift; ./docker/run.sh bisect --case "$case" "$@"
+scenario-bisect *args:
+    case="${1:-culprit}"; if [ "$#" -gt 0 ]; then shift; fi; ./docker/run.sh bisect --case "$case" "$@"
 
 # Inspect recipe decisions and stress profile (flags: just recipe-inspect --help)
 recipe-inspect *args:

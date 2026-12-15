@@ -1204,7 +1204,8 @@ class DependencyAnalyzerPane(Gtk.Box):
         self._queue_viewport()
 
     def _unbind_list_item(self, _factory: Gtk.SignalListItemFactory, item: Gtk.ListItem) -> None:
-        record = self._bound_records.pop(item, None)
+        bound_records = getattr(self, "_bound_records", None)
+        record = bound_records.pop(item, None) if bound_records is not None else None
         if record is not None and record.spec is not None and record.widget is not None:
             record.height = record.widget.get_height() or record.height
             parent = record.widget.get_parent()
@@ -1231,7 +1232,8 @@ class DependencyAnalyzerPane(Gtk.Box):
         return False
 
     def _teardown_list_item(self, _factory, item: Gtk.ListItem) -> None:
-        record = self._bound_records.pop(item, None)
+        bound_records = getattr(self, "_bound_records", None)
+        record = bound_records.pop(item, None) if bound_records is not None else None
         if record is not None and record.spec is not None:
             record.widget = None
             record.cell = None

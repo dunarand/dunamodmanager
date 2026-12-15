@@ -74,9 +74,12 @@ def test_override_toggle_inline_refresh():
         req_row = win._upstream_rows["c1eadddb-e1c2-5adf-9f58-198d45560e11"]
         assert isinstance(req_row, Adw.ActionRow)
 
+        from tests.async_helpers import widget_markup_label
+
         # Initial subtitle contains notes and safe markup escaping
-        assert "Version" in (req_row.get_subtitle() or "")
-        assert "&gt;=" in (req_row.get_subtitle() or "")
+        subtitle_markup = widget_markup_label(req_row, "subtitle")
+        assert "Version" in subtitle_markup
+        assert "&gt;=" in subtitle_markup
 
         # Find segmented ToggleButtons inside the flattened ActionRow:
         # [Required, Optional, Ignored]

@@ -536,13 +536,20 @@ def test_removing_variant_requires_confirmation_and_keeps_selection_on_cancel(
         orig_present(dialog, parent)
 
     monkeypatch.setattr(Adw.AlertDialog, "present", capture_dialog)
+    from tests.async_helpers import find_widgets
+
     section._variant_row.set_selected(0)
     assert len(dialogs) == 1
     assert section._variant_row.get_selected() == 1
     mock_window.mod_actions.reset_mod_configuration.assert_not_called()
     mock_window.mod_actions.apply_variant_selection.assert_not_called()
     assert dialogs[0].get_default_response() == "cancel"
-    dialogs[0].close()
+    assert dialogs[0].get_close_response() == "cancel"
+    cancel_label = dialogs[0].get_response_label("cancel")
+    cancel_btn = next(
+        btn for btn in find_widgets(dialogs[0], Gtk.Button) if btn.get_label() == cancel_label
+    )
+    cancel_btn.emit("clicked")
     assert responses == ["cancel"]
     mock_window.mod_actions.reset_mod_configuration.assert_not_called()
     assert section._variant_row.get_selected() == 1

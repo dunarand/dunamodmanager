@@ -1221,7 +1221,7 @@ class DmmUpdateService:
             extract_dir.mkdir()
             total = 0
             with tarfile.open(package, "r:gz", errorlevel=2) as archive:
-                for count, member in enumerate(archive, start=1):
+                for member_count, member in enumerate(archive, start=1):
                     if "\x00" in member.name:
                         raise _ReleasePackageError(translate("app_update.unsafe_archive"))
                     path = Path(member.name)
@@ -1232,7 +1232,7 @@ class DmmUpdateService:
                             and member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
                         )
                         or member.size < 0
-                        or count > MAX_ARCHIVE_FILES
+                        or member_count > MAX_ARCHIVE_FILES
                         or total > MAX_UNCOMPRESSED_SIZE_BYTES
                         or path.is_absolute()
                         or PureWindowsPath(member.name).drive

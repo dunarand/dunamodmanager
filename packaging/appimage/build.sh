@@ -35,6 +35,9 @@ python=/opt/venv/bin/python
 "$python" -c 'import sys; assert sys.version_info[:2] == (3, 14)'
 prefix=$("$python" -c 'import sys; print(sys.base_prefix)')
 cp -a "$prefix/lib/." "$lib/"
+# Drop any base-interpreter site-packages (such as bundled pip) before copying the runtime venv.
+rm -rf "$site"
+mkdir -p "$site"
 if [[ -d "$prefix/share" ]]; then
     cp -a "$prefix/share/." "$share/"
 fi

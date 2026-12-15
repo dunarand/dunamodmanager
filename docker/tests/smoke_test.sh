@@ -134,7 +134,7 @@ assert get_api_key() is None, 'Dev keyring delete_api_key failed to clear key'
 "
 
 # 6. Preexisting Dev Keyring Preservation Check
-# shellcheck disable=SC2329
+# shellcheck disable=SC2317,SC2329
 verify_keyring_isolation() {
     if [ -n "${ORIG_KEYRING_HASH}" ]; then
         local curr_hash

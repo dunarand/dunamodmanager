@@ -25,13 +25,13 @@ jobs:
         python-version: ["3.14", "3.15"]
     steps:
       - name: Checkout exact event revision with comparison history
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -48,11 +48,11 @@ jobs:
           sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
             libgirepository-2.0-dev libgtk-4-dev libadwaita-1-dev \
             libwebkitgtk-6.0-dev gobject-introspection gir1.2-gtk-4.0 \
-            gir1.2-adw-1 gir1.2-webkit-6.0 libgtk-4-bin p7zip-full \
-            shellcheck appstream desktop-file-utils
+            gir1.2-adw-1 gir1.2-webkit-6.0 libgtk-4-bin xvfb bubblewrap \
+            p7zip-full shellcheck appstream desktop-file-utils
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.15"
           enable-cache: true
@@ -63,18 +63,19 @@ jobs:
           uv sync --frozen --extra dev --python "${{ matrix.python-version }}"
 
       - name: Run shared read-only CI profile
+        env:
+          # WebKitGTK's bwrap dbus-proxy aborts with SIGTRAP on headless Ubuntu 24.04 runners.
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
         run: |
-          uv run --frozen --python "${{ matrix.python-version }}" python scripts/qa.py --compact --keep-going \
-            --profile ci --timeout 900 --log-dir .pytest_cache/qa/ci -- \
-            --cov=dunamodmanager --cov-report=xml --cov-report=term
+          uv run --frozen --python "${{ matrix.python-version }}" python scripts/qa.py --keep-going \
+            --profile ci --xvfb --timeout 900 --log-dir .pytest_cache/qa/ci -- \
+            --cov=dunamodmanager --cov-report=xml:.pytest_cache/qa/ci/coverage.xml --cov-report=term
 
       - name: Retain coverage and complete QA logs on success or failure
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qa-python-${{ matrix.python-version }}
-          path: |
-            coverage.xml
-            .pytest_cache/qa/ci/
+          path: .pytest_cache/qa/ci/
           include-hidden-files: true
           if-no-files-found: ignore

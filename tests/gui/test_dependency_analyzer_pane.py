@@ -728,15 +728,17 @@ def test_analyzer_global_dependency_replacements_crud(override_editor, monkeypat
         notes="",
     )
 
+    from tests.async_helpers import widget_markup_label
+
     row = action_row(pane, "overrides")
-    assert hostile_name in Pango.parse_markup(row.get_title(), -1, "\x00")[2]
+    assert hostile_name in Pango.parse_markup(widget_markup_label(row, "title"), -1, "\x00")[2]
     click_tooltip(row, "ui.dependency_analyzer.row.edit_alias_tooltip")
     _, editor = dialogs
     _set_dialog_entries(editor, fields, {"notes_title": edited_notes})
     _button_with_label(editor, translate("ui.common.save")).emit("clicked")
     assert aliases[0]["notes"] == edited_notes
     row = action_row(pane, "overrides")
-    assert Pango.parse_markup(row.get_subtitle(), -1, "\x00")[2] == edited_notes
+    assert Pango.parse_markup(widget_markup_label(row, "subtitle"), -1, "\x00")[2] == edited_notes
 
     click_tooltip(row, "ui.dependency_analyzer.row.remove_override_tooltip")
     manager.remove_dependency_alias.assert_called_once_with(
@@ -803,9 +805,14 @@ def test_analyzer_ignored_dependencies_crud(override_editor, monkeypatch):
         pane.current_game, "required_mod", ["parent_mod"], list(parents)
     )
 
+    from tests.async_helpers import widget_markup_label
+
     row = action_row(pane, "overrides")
-    assert hostile_name in Pango.parse_markup(row.get_title(), -1, "\x00")[2]
-    assert parents["parent_mod"] in Pango.parse_markup(row.get_subtitle(), -1, "\x00")[2]
+    assert hostile_name in Pango.parse_markup(widget_markup_label(row, "title"), -1, "\x00")[2]
+    assert (
+        parents["parent_mod"]
+        in Pango.parse_markup(widget_markup_label(row, "subtitle"), -1, "\x00")[2]
+    )
     click_tooltip(row, "ui.dependency_analyzer.row.edit_ignored_tooltip")
     _, editor = selectors
     first, second = find_widgets(editor, Gtk.CheckButton)
@@ -815,7 +822,10 @@ def test_analyzer_ignored_dependencies_crud(override_editor, monkeypatch):
     _button_with_label(editor, translate("ui.common.save")).emit("clicked")
     assert ignored[0]["ignored_parents"] == [{"title": parents["other_mod"]}]
     row = action_row(pane, "overrides")
-    assert parents["other_mod"] in Pango.parse_markup(row.get_subtitle(), -1, "\x00")[2]
+    assert (
+        parents["other_mod"]
+        in Pango.parse_markup(widget_markup_label(row, "subtitle"), -1, "\x00")[2]
+    )
 
     click_tooltip(row, "ui.dependency_analyzer.row.remove_override_tooltip")
     manager.set_ignored_dependency_for_all.assert_called_once_with(
@@ -1152,12 +1162,17 @@ def test_native_viewport_offscreen_navigation_focus_actions_and_release(analyzer
         wait_for_viewport(pane)
         pane._toggle_show_all_optional(True)
         pane.group_overrides.set_expanded(True)
+        wait_for_viewport(pane)
         records = tuple(pane.row_model)
         last = records[-1]
         position = tuple(pane.visible_model).index(last)
         assert pane.row_list.grab_focus()
         pane.row_list.scroll_to(position, Gtk.ListScrollFlags.FOCUS, None)
         wait_for_viewport(pane)
+        if last.widget is None:
+            # GTK 4.14 can stop one row short when newly expanded rows refine heights mid-scroll.
+            pane.row_list.scroll_to(position, Gtk.ListScrollFlags.FOCUS, None)
+            wait_for_viewport(pane)
         wait_until(
             lambda: (
                 last.widget is not None
@@ -1215,10 +1230,16 @@ def test_dynamic_titles_and_parent_text_survive_native_binding(analyzer):
             }
         )
         wait_for_viewport(pane)
+        from tests.async_helpers import widget_markup_label
+
         record = pane.row_model.get_item(0)
-        assert record.widget.get_title() == "&lt;Requirement &amp; name&gt; (#test_requirement)"
-        assert "&lt;Parent &amp; name&gt;" in record.widget.get_subtitle()
-        assert "&lt;Notes &amp; text&gt;" in record.widget.get_subtitle()
+        assert (
+            widget_markup_label(record.widget, "title")
+            == "&lt;Requirement &amp; name&gt; (#test_requirement)"
+        )
+        subtitle_markup = widget_markup_label(record.widget, "subtitle")
+        assert "&lt;Parent &amp; name&gt;" in subtitle_markup
+        assert "&lt;Notes &amp; text&gt;" in subtitle_markup
         assert record.widget.get_width() <= pane.scrolled.get_width()
         assert record.widget.get_width() > 1
     finally:

@@ -119,12 +119,16 @@ def test_make_plain_preferences_group() -> None:
     """Verify make_plain_preferences_group escapes markup-unsafe characters cleanly."""
     from gi.repository import Pango
 
+    from tests.async_helpers import widget_markup_label
+
     group = make_plain_preferences_group(
         title="Source & Executable <v1>",
         description="Configure A & B <paths> safely",
     )
-    ok_title, _, parsed_title, _ = Pango.parse_markup(group.get_title(), -1, "\0")
-    ok_desc, _, parsed_desc, _ = Pango.parse_markup(group.get_description(), -1, "\0")
+    ok_title, _, parsed_title, _ = Pango.parse_markup(widget_markup_label(group, "title"), -1, "\0")
+    ok_desc, _, parsed_desc, _ = Pango.parse_markup(
+        widget_markup_label(group, "description"), -1, "\0"
+    )
     assert ok_title is True
     assert parsed_title == "Source & Executable <v1>"
     assert ok_desc is True

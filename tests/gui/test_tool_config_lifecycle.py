@@ -627,8 +627,10 @@ def test_tool_config_dialog_group_markup_and_empty_executable_save_feedback():
     on_save: list = []
     dialog = ToolConfigDialog(game_id="test_game", on_save_cb=on_save.append)
     try:
+        from tests.async_helpers import widget_markup_label
+
         groups = _collect_preferences_groups(dialog.get_content())
-        titles = [g.get_title() for g in groups if g.get_title()]
+        titles = [widget_markup_label(g, "title") for g in groups if g.get_title()]
         assert len(titles) >= 4
         parsed_titles = []
         for title in titles:

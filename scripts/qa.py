@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ast
 import codecs
+import faulthandler
 import json
 import math
 import os
@@ -26,7 +27,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from importlib.machinery import PathFinder
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import IO, TYPE_CHECKING
 
 if TYPE_CHECKING:
     import pytest
@@ -43,6 +44,229 @@ NATIVE_PACKAGES = {
 PROJECT_TOOLS = {"ruff", "pyright"}
 IMAGE_TEST_MODULE = Path("tests/docker/test_docker_image_integration.py")
 XVFB_TEST_MODULE = "scripts.pytest_xvfb"
+_STEP_SUMMARY_EXCERPT_CHAR_LIMIT = 24_000
+_FAULTHANDLER_CHAR_LIMIT = 16_000
+
+_NON_NARROWING_PYTEST_FLAGS = frozenset(
+    {
+        "-v",
+        "--verbose",
+        "-q",
+        "--quiet",
+        "-s",
+        "-l",
+        "--showlocals",
+        "--no-header",
+        "--no-summary",
+        "--full-trace",
+        "--disable-warnings",
+        "--disable-pytest-warnings",
+        "--strict-markers",
+        "--strict-config",
+        "--strict",
+        "--cov",
+        "--no-cov",
+        "--cov-append",
+        "--cov-branch",
+        "--cov-reset",
+        "--no-cov-on-fail",
+    }
+)
+_NON_NARROWING_PYTEST_VALUE_OPTIONS = frozenset(
+    {
+        "--tb",
+        "--show-capture",
+        "--capture",
+        "--color",
+        "--code-highlight",
+        "--durations",
+        "--durations-min",
+        "--verbosity",
+        "-r",
+        "-W",
+        "--pythonwarnings",
+        "--cov-report",
+        "--cov-config",
+        "--cov-fail-under",
+        "--cov-context",
+        "--log-level",
+        "--log-cli-level",
+        "--log-format",
+        "--log-date-format",
+        "--log-file",
+        "--log-file-level",
+        "--basetemp",
+    }
+)
+_NON_NARROWING_PYTEST_INLINE_ONLY_OPTIONS = frozenset({"--cov"})
+
+
+class _CrashTracker:
+    """Persist the active pytest test and native crash tracebacks outside capture buffers."""
+
+    def __init__(self, report_dir: Path) -> None:
+        self.current_test_path = report_dir / "current-test.txt"
+        self.faulthandler_path = report_dir / "faulthandler.log"
+        self.stderr_path = report_dir / "captured-stderr.log"
+        self._current_fd: int | None = None
+        self._fault_stream: IO[str] | None = None
+        self._sigtrap_registered = False
+
+    def start(self, config: pytest.Config) -> None:
+        self._current_fd = os.open(
+            self.current_test_path,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o600,
+        )
+        self.record("stage: configure")
+        self._fault_stream = self.faulthandler_path.open("w", encoding="utf-8")
+        faulthandler.enable(file=self._fault_stream, all_threads=True)
+        if hasattr(signal, "SIGTRAP"):
+            try:
+                faulthandler.register(
+                    signal.SIGTRAP,
+                    file=self._fault_stream,
+                    all_threads=True,
+                    chain=True,
+                )
+                self._sigtrap_registered = True
+            except OSError, RuntimeError, ValueError:
+                pass
+        self._attach_named_stderr_capture(config)
+
+    def _attach_named_stderr_capture(self, config: pytest.Config) -> None:
+        """Back pytest's FD-level stderr capture with a named file so native crashes retain it."""
+        capture_manager = config.pluginmanager.get_plugin("capturemanager")
+        global_capturing = getattr(capture_manager, "_global_capturing", None)
+        err_capture = getattr(global_capturing, "err", None)
+        tmpfile = getattr(err_capture, "tmpfile", None)
+        if getattr(err_capture, "targetfd", None) != 2 or tmpfile is None:
+            return
+        try:
+            old_fd = tmpfile.fileno()
+        except OSError, AttributeError, ValueError:
+            return
+        try:
+            with self.stderr_path.open("w+b", buffering=0) as named:
+                try:
+                    tmpfile.seek(0)
+                    existing = tmpfile.buffer.read()
+                    if existing:
+                        named.write(existing)
+                except OSError, AttributeError:
+                    pass
+                os.dup2(named.fileno(), old_fd)
+                if getattr(err_capture, "_state", None) == "started":
+                    os.dup2(old_fd, 2)
+        except OSError:
+            self.stderr_path.unlink(missing_ok=True)
+
+    def record(self, status: str) -> None:
+        if self._current_fd is None:
+            return
+        payload = (status + "\n").encode("utf-8", errors="replace")
+        os.pwrite(self._current_fd, payload, 0)
+        os.ftruncate(self._current_fd, len(payload))
+
+    def finish(self) -> None:
+        if self._sigtrap_registered and hasattr(signal, "SIGTRAP"):
+            try:
+                faulthandler.unregister(signal.SIGTRAP)
+            except OSError, RuntimeError, ValueError:
+                pass
+            self._sigtrap_registered = False
+        if self._fault_stream is not None:
+            faulthandler.disable()
+            self._fault_stream.close()
+            self._fault_stream = None
+            try:
+                if self.faulthandler_path.exists() and self.faulthandler_path.stat().st_size == 0:
+                    self.faulthandler_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if os.environ.get("PYTHONFAULTHANDLER"):
+                try:
+                    faulthandler.enable(all_threads=True)
+                except OSError, RuntimeError, ValueError:
+                    pass
+        if self._current_fd is not None:
+            try:
+                os.close(self._current_fd)
+            finally:
+                self._current_fd = None
+            self.current_test_path.unlink(missing_ok=True)
+        self.stderr_path.unlink(missing_ok=True)
+
+
+_CRASH_TRACKER: _CrashTracker | None = None
+
+
+def _record_crash_stage(status: str) -> None:
+    if _CRASH_TRACKER is not None:
+        try:
+            _CRASH_TRACKER.record(status)
+        except OSError:
+            pass
+
+
+def signal_name_for_exit_code(code: int) -> str | None:
+    """Return the POSIX signal name for negative (-sig) or shell (128 + sig) exit codes."""
+    if code < 0:
+        signo = -code
+    elif 128 < code < 192:
+        signo = code - 128
+    else:
+        return None
+    try:
+        return signal.Signals(signo).name
+    except ValueError:
+        return None
+
+
+def format_exit_code(code: int) -> str:
+    """Format an exit code with its signal name when terminated by a signal."""
+    if sig_name := signal_name_for_exit_code(code):
+        return f"{code} / {sig_name}"
+    return str(code)
+
+
+def normalize_process_exit_code(code: int) -> int:
+    """Map negative wait statuses to POSIX 128 + signal exit codes."""
+    if -64 < code < 0:
+        return 128 - code
+    return code if code > 0 else 1
+
+
+def forwarded_args_narrow_selection(test_args: list[str]) -> bool:
+    """Return True unless every forwarded pytest argument is a known non-narrowing option."""
+    index = 0
+    while index < len(test_args):
+        arg = test_args[index]
+        if arg in _NON_NARROWING_PYTEST_FLAGS:
+            index += 1
+            continue
+        if re.fullmatch(r"-(?:v+|q+)", arg):
+            index += 1
+            continue
+        if arg.startswith(("-r", "-W")) and len(arg) > 2:
+            index += 1
+            continue
+        if "=" in arg:
+            option = arg.partition("=")[0]
+            if (
+                option in _NON_NARROWING_PYTEST_VALUE_OPTIONS
+                or option in _NON_NARROWING_PYTEST_INLINE_ONLY_OPTIONS
+            ):
+                index += 1
+                continue
+            return True
+        if arg in _NON_NARROWING_PYTEST_VALUE_OPTIONS:
+            if index + 1 >= len(test_args) or test_args[index + 1].startswith("-"):
+                return True
+            index += 2
+            continue
+        return True
+    return False
 
 
 def _in_test_lane(path: Path, root: Path, profile: str) -> bool:
@@ -90,6 +314,34 @@ def pytest_configure(config: pytest.Config) -> None:
             if not _in_test_lane(path, root, profile):
                 raise UsageError(f"Selector {selector!r} is outside the {profile} QA test lane.")
 
+    global _CRASH_TRACKER
+    if not hasattr(config, "workerinput") and (report_env := os.environ.get("DMM_QA_JUNIT")):
+        report_dir = Path(report_env).parent
+        if report_dir.is_dir():
+            tracker = _CrashTracker(report_dir)
+            try:
+                tracker.start(config)
+            except OSError:
+                tracker.finish()
+            else:
+                _CRASH_TRACKER = tracker
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    _record_crash_stage("stage: sessionstart")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    _record_crash_stage(f"stage: collected ({len(items)} items)")
+
+
+def pytest_runtest_logstart(nodeid: str, location: tuple[str, int | None, str]) -> None:
+    _record_crash_stage(f"running: {nodeid}")
+
+
+def pytest_runtest_logfinish(nodeid: str, location: tuple[str, int | None, str]) -> None:
+    _record_crash_stage(f"finished: {nodeid}")
+
 
 def pytest_itemcollected(item: pytest.Item) -> None:
     """Check collected paths, including package selectors and symlink targets."""
@@ -103,8 +355,16 @@ def pytest_itemcollected(item: pytest.Item) -> None:
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Record that pytest completed with the lane checks active."""
+    _record_crash_stage("stage: sessionfinish")
     if exitstatus == 0 and not hasattr(session.config, "workerinput"):
         Path(os.environ["DMM_QA_JUNIT"]).with_name("session-complete").touch(exist_ok=False)
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    global _CRASH_TRACKER
+    if _CRASH_TRACKER is not None:
+        _CRASH_TRACKER.finish()
+        _CRASH_TRACKER = None
 
 
 def find_tool(name: str, repo_root: Path) -> str:
@@ -520,7 +780,7 @@ def strip_pytest_progress(output: str) -> str:
     return "\n".join(cleaned_lines).strip()
 
 
-def failure_excerpt(output: str, *, compact: bool, pytest_log: bool) -> str:
+def failure_excerpt(output: str, *, compact: bool, pytest_log: bool, full: bool = False) -> str:
     """Keep the first traceback for each repeated pytest setup error."""
     lines = strip_pytest_progress(output).splitlines() if pytest_log else output.splitlines()
     shown = []
@@ -556,12 +816,15 @@ def failure_excerpt(output: str, *, compact: bool, pytest_log: bool) -> str:
             seen_summaries.add(cause_summary)
         shown.append(line)
         index += 1
-    # Bound both line count and line length even when a command emits a huge traceback.
-    limit = 12 if compact else 24
-    if len(shown) > limit:
-        shown = [*shown[: limit - 4], "[More output in full log]", *shown[-3:]]
+    if not full:
+        # Bound both line count and line length even when a command emits a huge traceback.
+        limit = 12 if compact else 24
+        if len(shown) > limit:
+            shown = [*shown[: limit - 4], "[More output in full log]", *shown[-3:]]
     if repeated:
         shown.append(f"[Consolidated {repeated} repeated setup tracebacks from this excerpt]")
+    if full:
+        return "\n".join(shown)
     return "\n".join(line if len(line) <= 320 else line[:317] + "..." for line in shown)
 
 
@@ -647,9 +910,187 @@ def write_summary(path: Path, summary: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _read_bounded_text(path: Path, limit: int) -> str:
+    try:
+        with path.open("rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(0)
+            if size <= limit:
+                return stream.read().decode("utf-8", errors="replace").strip()
+            head_bytes = limit // 3
+            tail_bytes = limit - head_bytes
+            head = stream.read(head_bytes).decode("utf-8", errors="replace").rsplit("\n", 1)[0]
+            stream.seek(size - tail_bytes)
+            tail = stream.read().decode("utf-8", errors="replace").partition("\n")[2]
+            return f"{head}\n[Middle output omitted; see full log]\n{tail}".strip()
+    except OSError:
+        return ""
+
+
+def _check_label(check: dict) -> str:
+    name = check["group"]
+    command = check["command"]
+    return f"{name} ({command[1]})" if command[1:2] in (["format"], ["check"]) else name
+
+
+def _relative_artifact_path(path: Path, log_dir: Path) -> str:
+    try:
+        return str(path.relative_to(log_dir))
+    except ValueError:
+        return path.name
+
+
+def _escape_markdown_cell(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def print_check_summary(checks: list[dict], log_dir: Path) -> None:
+    """Print a compact per-check overview at the end of a non-compact failed run."""
+    print("[QA] Check summary:", flush=True)
+    for check in checks:
+        label = _check_label(check)
+        status = check["status"]
+        if status == "passed":
+            duration = f"{check.get('duration_s', 0.0):.1f}s"
+            print(f"  PASS  {label} ({duration})", flush=True)
+        elif status == "failed":
+            code = check.get("exit_code")
+            code_text = format_exit_code(code) if isinstance(code, int) else "?"
+            duration = f"{check.get('duration_s', 0.0):.1f}s"
+            artifact = _relative_artifact_path(Path(check["log"]), log_dir)
+            print(f"  FAIL  {label} ({code_text}, {duration}) -> {artifact}", flush=True)
+        else:
+            reason = check.get("reason") or "not run"
+            print(f"  SKIP  {label} ({reason})", flush=True)
+
+
+def _markdown_code_fence(text: str) -> str:
+    longest = max((len(match.group(0)) for match in re.finditer(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def format_github_step_summary(summary: dict, *, log_dir: Path, elapsed: float) -> str:
+    """Render a concise Markdown summary suitable for $GITHUB_STEP_SUMMARY."""
+    scope = summary["scope"]
+    exit_code = summary["exit_code"]
+    status_word = "PASSED" if exit_code == 0 else f"FAILED ({format_exit_code(exit_code)})"
+    lines = [
+        f"### QA Summary — `{scope['profile']}` ({status_word}, {elapsed:.1f}s)",
+        "",
+    ]
+    meta_parts = [f"narrowed=`{scope['narrowed']}`"]
+    for check in summary["checks"]:
+        if coverage := check.get("coverage"):
+            meta_parts.append(f"coverage=`{coverage}`")
+    lines.append(" | ".join(meta_parts))
+    lines.append("")
+    lines.append("| Check | Status | Exit | Duration | Details | Log |")
+    lines.append("| --- | --- | --- | --- | --- | --- |")
+    failed_checks: list[dict] = []
+    for check in summary["checks"]:
+        label = _escape_markdown_cell(_check_label(check))
+        status = check["status"]
+        code = check.get("exit_code")
+        code_text = format_exit_code(code) if isinstance(code, int) else "-"
+        duration = f"{check['duration_s']:.1f}s" if "duration_s" in check else "-"
+        detail_parts: list[str] = []
+        if totals := check.get("test_totals"):
+            detail_parts.append(totals)
+        if last_test := check.get("last_test"):
+            detail_parts.append(f"last: `{last_test}`")
+        if reason := check.get("reason"):
+            detail_parts.append(reason)
+        details = _escape_markdown_cell("; ".join(detail_parts)) or "-"
+        artifact = _escape_markdown_cell(_relative_artifact_path(Path(check["log"]), log_dir))
+        lines.append(
+            f"| {label} | `{status}` | `{code_text}` | {duration} | {details} | `{artifact}` |"
+        )
+        if status == "failed":
+            failed_checks.append(check)
+
+    for check in failed_checks:
+        label = _check_label(check)
+        code = check.get("exit_code")
+        code_text = format_exit_code(code) if isinstance(code, int) else "?"
+        artifact = _relative_artifact_path(Path(check["log"]), log_dir)
+        lines.extend(
+            [
+                "",
+                f"<details open><summary>Failure: {label} ({code_text}) — <code>{artifact}</code></summary>",
+                "",
+            ]
+        )
+        if last_test := check.get("last_test"):
+            lines.append(f"- **Last active test**: `{last_test}`")
+        if fault_path_str := check.get("faulthandler_log"):
+            fault_path = Path(fault_path_str)
+            fault_text = _read_bounded_text(fault_path, _FAULTHANDLER_CHAR_LIMIT)
+            if fault_text:
+                fault_rel = _relative_artifact_path(fault_path, log_dir)
+                fence = _markdown_code_fence(fault_text)
+                lines.extend(
+                    [
+                        f"- **Faulthandler traceback** (`{fault_rel}`):",
+                        "",
+                        f"{fence}text",
+                        fault_text,
+                        fence,
+                    ]
+                )
+        if stderr_path_str := check.get("captured_stderr_log"):
+            stderr_path = Path(stderr_path_str)
+            stderr_text = _read_bounded_text(stderr_path, _FAULTHANDLER_CHAR_LIMIT)
+            if stderr_text:
+                stderr_rel = _relative_artifact_path(stderr_path, log_dir)
+                fence = _markdown_code_fence(stderr_text)
+                lines.extend(
+                    [
+                        f"- **Captured stderr before crash** (`{stderr_rel}`):",
+                        "",
+                        f"{fence}text",
+                        stderr_text,
+                        fence,
+                    ]
+                )
+        raw_log = _read_bounded_text(Path(check["log"]), _STEP_SUMMARY_EXCERPT_CHAR_LIMIT)
+        excerpt = failure_excerpt(
+            raw_log,
+            compact=False,
+            pytest_log="junit" in check,
+            full=True,
+        )
+        if excerpt:
+            if len(excerpt) > _STEP_SUMMARY_EXCERPT_CHAR_LIMIT:
+                excerpt = (
+                    excerpt[: _STEP_SUMMARY_EXCERPT_CHAR_LIMIT - 40]
+                    + "\n[Output truncated in step summary]"
+                )
+            fence = _markdown_code_fence(excerpt)
+            lines.extend(["", f"{fence}text", excerpt, fence])
+        elif sig_name := check.get("signal"):
+            lines.append(
+                f"Process terminated by `{sig_name}` with no captured log output in `{artifact}`."
+            )
+        lines.extend(["", "</details>"])
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_github_step_summary(path: Path, content: str) -> None:
+    """Append a Markdown QA summary to $GITHUB_STEP_SUMMARY."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(content)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compact", "-c", action="store_true")
+    parser.add_argument(
+        "--full-failures",
+        action="store_true",
+        help="Print complete failure output without line-count truncation",
+    )
     parser.add_argument(
         "--xvfb",
         action="store_true",
@@ -726,10 +1167,11 @@ def main() -> int:
                         pass
                 except OSError:
                     log_dir = fallback
+    narrowed_tests = forwarded_args_narrow_selection(test_args)
     scope = {
         "profile": args.profile,
         "pytest_args": test_args,
-        "narrowed": bool(test_args) or args.profile in {"static", "tests", "packaging"},
+        "narrowed": narrowed_tests or args.profile in {"static", "tests", "packaging"},
         "lane": "docker" if args.profile in {"docker", "docker-images"} else "application",
         "tests_run": args.profile in TEST_PROFILES,
     }
@@ -828,7 +1270,10 @@ def main() -> int:
     env.setdefault("GSK_RENDERER", "cairo")
     env.setdefault("GTK_A11Y", "test")
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONFAULTHANDLER"] = "1"
     env["PYTHONPATH"] = str(root / "src")
+    github_actions = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
+    full_failures = args.full_failures or (not args.compact and github_actions)
     if args.compact:
         env["DMM_QA_COMPACT"] = "1"
     else:
@@ -983,7 +1428,7 @@ def main() -> int:
             if code == 0 and is_pytest:
                 try:
                     verify_test_results(
-                        root, Path(check["junit"]), args.profile, narrowed=bool(test_args)
+                        root, Path(check["junit"]), args.profile, narrowed=narrowed_tests
                     )
                 except (OSError, ValueError, ET.ParseError) as error:
                     runner_error = True
@@ -993,6 +1438,9 @@ def main() -> int:
                     )
             check["duration_s"] = time.monotonic() - started
             check.update(status="failed" if code else "passed", exit_code=code)
+            sig_name = signal_name_for_exit_code(code) if code else None
+            if sig_name:
+                check["signal"] = sig_name
             try:
                 with log_path.open(errors="replace") as stream:
                     check["diagnostics"] = extract_diagnostics(stream, root)
@@ -1000,23 +1448,82 @@ def main() -> int:
                 check["diagnostics"] = extract_diagnostics(output, root)
             details = f"{check['duration_s']:.1f}s"
             if is_pytest and (totals := test_totals(Path(check["junit"]))):
+                check["test_totals"] = totals
                 details += f", {totals}"
+            coverage = coverage_total(log_path) if is_pytest else ""
+            if coverage:
+                check["coverage"] = coverage
+            last_test = ""
+            faulthandler_output = ""
+            faulthandler_path: Path | None = None
+            captured_stderr = ""
+            captured_stderr_path: Path | None = None
+            if is_pytest and code:
+                report_dir = Path(check["junit"]).parent
+                current_test_file = report_dir / "current-test.txt"
+                if current_test_file.is_file():
+                    last_test = _read_bounded_text(current_test_file, 1024)
+                    if last_test:
+                        check["last_test"] = last_test
+                candidate_fault = report_dir / "faulthandler.log"
+                if candidate_fault.is_file():
+                    faulthandler_output = _read_bounded_text(
+                        candidate_fault, _FAULTHANDLER_CHAR_LIMIT
+                    )
+                    if faulthandler_output:
+                        faulthandler_path = candidate_fault
+                        check["faulthandler_log"] = str(candidate_fault)
+                candidate_stderr = report_dir / "captured-stderr.log"
+                if candidate_stderr.is_file():
+                    captured_stderr = _read_bounded_text(candidate_stderr, _FAULTHANDLER_CHAR_LIMIT)
+                    if captured_stderr:
+                        captured_stderr_path = candidate_stderr
+                        check["captured_stderr_log"] = str(candidate_stderr)
             if code:
-                exit_code = exit_code or (code if code > 0 else 1)
-                print(f"[QA] {name} FAILED ({code}): {details}", flush=True)
+                exit_code = exit_code or normalize_process_exit_code(code)
+                print(f"[QA] {name} FAILED ({format_exit_code(code)}): {details}", flush=True)
+                if last_test:
+                    print(f"[QA] Last active test: {last_test}", flush=True)
+                if captured_stderr and captured_stderr_path is not None:
+                    print(
+                        f"[QA] Captured stderr before crash ({captured_stderr_path.name}):\n"
+                        f"{captured_stderr}",
+                        flush=True,
+                    )
+                if faulthandler_output and faulthandler_path is not None:
+                    print(
+                        f"[QA] Faulthandler traceback ({faulthandler_path.name}):\n{faulthandler_output}",
+                        flush=True,
+                    )
+                raw_output = output.partition(f"\nFull log: {log_path}")[0]
                 if not live_output or runner_error:
                     excerpt = failure_excerpt(
-                        output.partition(f"\nFull log: {log_path}")[0],
+                        raw_output,
                         compact=args.compact,
                         pytest_log=is_pytest,
+                        full=full_failures,
                     )
                     if excerpt:
                         print(excerpt, flush=True)
-                print(f"[QA] Full log: {log_path}", flush=True)
+                if (
+                    sig_name
+                    and not raw_output.strip()
+                    and not faulthandler_output
+                    and not captured_stderr
+                ):
+                    print(
+                        f"[QA] Process terminated by {sig_name} with no captured output.",
+                        flush=True,
+                    )
+                if github_actions:
+                    artifact = _relative_artifact_path(log_path, log_dir)
+                    print(f"[QA] Full log: {log_path} (artifact: {artifact})", flush=True)
+                else:
+                    print(f"[QA] Full log: {log_path}", flush=True)
                 stopped = not args.keep_going
             elif not live_output and (not args.compact or is_pytest):
                 print(f"[QA] {label} passed ({details})", flush=True)
-            if is_pytest and not live_output and (coverage := coverage_total(log_path)):
+            if is_pytest and not live_output and coverage:
                 print(f"[QA] Coverage: {coverage}", flush=True)
         for reason, groups in blocked_groups.items():
             print(f"[QA] Skipped {', '.join(sorted(groups))}: {reason}", file=sys.stderr)
@@ -1045,13 +1552,23 @@ def main() -> int:
         if not published and not exit_code:
             exit_code = 2
     elapsed = time.monotonic() - run_started
+    if step_summary_env := os.environ.get("GITHUB_STEP_SUMMARY"):
+        try:
+            write_github_step_summary(
+                Path(step_summary_env),
+                format_github_step_summary(summary, log_dir=log_dir, elapsed=elapsed),
+            )
+        except OSError as error:
+            print(f"[QA] Cannot write GitHub step summary: {error}", file=sys.stderr)
     if exit_code:
+        if not args.compact:
+            print_check_summary(checks, log_dir)
         print(
             f"[QA] Failed in {elapsed:.1f}s; profile={args.profile}; "
             f"narrowed={scope['narrowed']}; logs: {log_dir}"
         )
     else:
-        label = "pytest selection forwarded" if test_args else "default test collection"
+        label = "pytest selection forwarded" if narrowed_tests else "default test collection"
         if not scope["tests_run"]:
             label = "tests skipped"
         groups = "check group" if len(steps) == 1 else "check groups"

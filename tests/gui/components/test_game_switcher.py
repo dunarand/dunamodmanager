@@ -410,8 +410,10 @@ def test_add_game_dialog_lifecycle(tmp_path: Path) -> None:
     assert len(dlg._all_candidates) == 2
     row0 = dlg.results_list.get_first_child()
     assert row0 is not None
+    from tests.async_helpers import widget_markup_label
+
     assert "Synthetic Game A" in row0.get_title()
-    assert "foreground='#26a269'" in row0.get_subtitle()
+    assert "foreground='#26a269'" in widget_markup_label(row0, "subtitle")
 
     # Search filter matching Game B
     dlg.search_entry.set_text("Game B")

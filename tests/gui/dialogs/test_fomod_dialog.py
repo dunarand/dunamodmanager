@@ -419,18 +419,20 @@ def test_fomod_markup_safety_focus_preview_and_shrinkable_panes(mock_parent_wind
         assert dialog.paned.get_shrink_start_child() is True
         assert dialog.paned.get_shrink_end_child() is True
 
+        from tests.async_helpers import widget_markup_label
+
         # Group titles/descriptions and row titles/subtitles must parse cleanly as Pango markup
         for pref_group in dialog.group_pref_widgets.values():
-            Pango.parse_markup(pref_group.get_title(), -1, "\0")
-            desc = pref_group.get_description()
+            Pango.parse_markup(widget_markup_label(pref_group, "title"), -1, "\0")
+            desc = widget_markup_label(pref_group, "description")
             if desc:
                 Pango.parse_markup(desc, -1, "\0")
 
         rows = _collect_widgets_of_type(dialog.groups_container, Adw.ActionRow)
         assert len(rows) == 2
         for row in rows:
-            Pango.parse_markup(row.get_title(), -1, "\0")
-            sub = row.get_subtitle()
+            Pango.parse_markup(widget_markup_label(row, "title"), -1, "\0")
+            sub = widget_markup_label(row, "subtitle")
             if sub:
                 Pango.parse_markup(sub, -1, "\0")
 
@@ -439,7 +441,7 @@ def test_fomod_markup_safety_focus_preview_and_shrinkable_panes(mock_parent_wind
         checks[1].emit("activate")
         opt_group = dialog.group_pref_widgets["Extras & <More>"]
         if opt_group.get_description():
-            Pango.parse_markup(opt_group.get_description(), -1, "\0")
+            Pango.parse_markup(widget_markup_label(opt_group, "description"), -1, "\0")
 
         # Focus controller on the required/locked option row updates preview
         req_row, opt_row = rows

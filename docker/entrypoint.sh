@@ -118,7 +118,7 @@ case "${CMD}" in
         BROADWAY_PID=""
         # Run the GUI and its private D-Bus session in an owned process group.
         # dbus-run-session does not forward SIGTERM to the application.
-        # shellcheck disable=SC2329
+        # shellcheck disable=SC2317,SC2329
         cleanup_gui() {
             if [ -n "${GUI_PID}" ]; then
                 kill -TERM -- "-${GUI_PID}" 2>/dev/null || true

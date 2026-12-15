@@ -3,7 +3,7 @@
 import errno
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -81,10 +81,14 @@ def test_log_parser_engine_pid_and_timezone_error_log(tmp_path: Path) -> None:
     assert entry.severity == LogLevel.ERROR
     assert entry.tag == "552"
     assert "setting 'lighting.interior.brightnessMode' does not exist" in entry.message
+    expected_local = (
+        datetime(2026, 9, 15, 5, 0, 31, tzinfo=timezone(timedelta(hours=3)))
+        .astimezone()
+        .replace(tzinfo=None)
+    )
     assert entry.timestamp is not None
     assert entry.timestamp.tzinfo is None
-    assert entry.timestamp.hour == 5
-    assert entry.timestamp.minute == 0
+    assert entry.timestamp == expected_local
 
 
 def test_log_parser_engine_compiler_tool_timestamps_and_severity(tmp_path: Path) -> None:
@@ -105,15 +109,15 @@ def test_log_parser_engine_compiler_tool_timestamps_and_severity(tmp_path: Path)
 
     assert len(entries) == 4
 
+    expected_entry0 = (
+        datetime(2026, 9, 15, 2, 8, 49, tzinfo=timezone(timedelta(hours=3)))
+        .astimezone()
+        .replace(tzinfo=None)
+    )
     # Entry 0: Info
     assert entries[0].severity == LogLevel.INFO
     assert entries[0].timestamp is not None
-    assert entries[0].timestamp.year == 2026
-    assert entries[0].timestamp.month == 9
-    assert entries[0].timestamp.day == 15
-    assert entries[0].timestamp.hour == 2
-    assert entries[0].timestamp.minute == 8
-    assert entries[0].timestamp.second == 49
+    assert entries[0].timestamp == expected_entry0
     assert "CompilerTool compiler initialized" in entries[0].message
     assert entries[0].tag is None
 

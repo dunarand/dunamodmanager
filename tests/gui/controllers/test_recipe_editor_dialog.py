@@ -970,12 +970,16 @@ def test_recipe_editor_dialog_markup_safety_and_shrinkable_panes(tmp_path: Path)
             mod_item=item,
         )
         try:
+            from tests.async_helpers import widget_markup_label
+
             assert dlg._categories_group is not None
-            _, _, parsed_title, _ = Pango.parse_markup(dlg._categories_group.get_title(), -1, "\0")
+            _, _, parsed_title, _ = Pango.parse_markup(
+                widget_markup_label(dlg._categories_group, "title"), -1, "\0"
+            )
             assert parsed_title == "Variant Options & Categories"
 
-            Pango.parse_markup(dlg._overview_group.get_title(), -1, "\0")
-            Pango.parse_markup(dlg._mappings_group.get_title(), -1, "\0")
+            Pango.parse_markup(widget_markup_label(dlg._overview_group, "title"), -1, "\0")
+            Pango.parse_markup(widget_markup_label(dlg._mappings_group, "title"), -1, "\0")
 
             # Add a mapping containing XML-special characters and verify rows parse safely
             dlg._selected_source_item = "Pack & <Colors>/Red & <Gold>/mods/pack & <1>.archive"
@@ -984,9 +988,9 @@ def test_recipe_editor_dialog_markup_safety_and_shrinkable_panes(tmp_path: Path)
 
             assert dlg._mapping_rows
             for row in dlg._mapping_rows:
-                Pango.parse_markup(row.get_title(), -1, "\0")
+                Pango.parse_markup(widget_markup_label(row, "title"), -1, "\0")
                 if row.get_subtitle():
-                    Pango.parse_markup(row.get_subtitle(), -1, "\0")
+                    Pango.parse_markup(widget_markup_label(row, "subtitle"), -1, "\0")
                 assert row.get_tooltip_text()
 
             # Panes inside editor stack page allow shrinking

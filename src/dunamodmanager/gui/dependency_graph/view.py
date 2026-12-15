@@ -77,6 +77,8 @@ class DependencyGraphView(Gtk.Box):
             ucm.unregister_script_message_handler("dmm", None)
 
     def _on_load_changed(self, _view: WebKit.WebView, event: WebKit.LoadEvent) -> None:
+        if getattr(self, "webview", None) is None:
+            return
         if event == WebKit.LoadEvent.FINISHED:
             self._is_loaded = True
             self._send_i18n_strings()
@@ -145,8 +147,11 @@ class DependencyGraphView(Gtk.Box):
             "legend_disabled": translate("ui.dependency_graph.legend_disabled"),
             "status_downloaded": translate("ui.common.mod_status.downloaded"),
         }
+        webview = getattr(self, "webview", None)
+        if webview is None:
+            return
         script = f"if (window.setTranslations) window.setTranslations({json.dumps(translations)});"
-        self.webview.evaluate_javascript(script, -1, None, None, None, None, None)
+        webview.evaluate_javascript(script, -1, None, None, None, None, None)
 
     def _on_script_message(self, _manager: Any, js_value: Any) -> None:
         try:

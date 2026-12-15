@@ -240,7 +240,7 @@ def test_preferences_mod_cache_confirmations(responses, expected_resets, monkeyp
     from gi.repository import Adw
 
     from dunamodmanager.core.manager import ModManager
-    from tests.async_helpers import wait_until
+    from tests.async_helpers import find_widgets, wait_until
 
     manager = ModManager()
     manager.db.save_categories("test_game", [{"category_id": 1, "name": "Sample"}])
@@ -261,7 +261,8 @@ def test_preferences_mod_cache_confirmations(responses, expected_resets, monkeyp
         lambda task, success, error: success(task()),
     )
     try:
-        win.present()
+        Gtk.Widget.set_visible(win, True)
+        wait_until(win.get_mapped)
         select_preferences_tab(win, "reset")
         win.reset_mods_btn.emit("clicked")
         for index, response in enumerate(responses):
@@ -270,8 +271,12 @@ def test_preferences_mod_cache_confirmations(responses, expected_resets, monkeyp
             dialog = dialogs[index]
             received = []
             dialog.connect("response", lambda _dialog, value: received.append(value))
-            dialog.set_close_response(response)
-            dialog.force_close()
+            wait_until(dialog.get_mapped)
+            expected_label = dialog.get_response_label(response)
+            button = next(
+                btn for btn in find_widgets(dialog, Gtk.Button) if btn.get_label() == expected_label
+            )
+            button.emit("clicked")
             wait_until(lambda: received == [response])
         assert len(dialogs) == len(responses)
         assert reset.call_count == expected_resets

@@ -15,6 +15,12 @@ import pytest
 import qa
 
 
+@pytest.fixture(autouse=True)
+def _isolate_github_actions_env(monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+
 def test_default_gate_does_not_reformat_source(tmp_path, monkeypatch, capsys):
     for folder in ("src", "tests", "scripts", ".venv/bin"):
         (tmp_path / folder).mkdir(parents=True, exist_ok=True)
@@ -1355,3 +1361,296 @@ def test_compact_qa_consolidates_repeat_setup_tracebacks_and_keeps_full_log(
     assert "RuntimeError: different fixture" in console
     assert "99 repeated setup tracebacks" in console
     assert (tmp_path / "1-1.log").read_text() == output
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_signal", "expected_label"),
+    [
+        (-5, "SIGTRAP", "-5 / SIGTRAP"),
+        (133, "SIGTRAP", "133 / SIGTRAP"),
+        (-11, "SIGSEGV", "-11 / SIGSEGV"),
+        (139, "SIGSEGV", "139 / SIGSEGV"),
+        (-6, "SIGABRT", "-6 / SIGABRT"),
+        (134, "SIGABRT", "134 / SIGABRT"),
+        (124, None, "124"),
+        (127, None, "127"),
+        (1, None, "1"),
+        (0, None, "0"),
+    ],
+)
+def test_signal_exit_code_formatting_handles_negative_and_shell_codes(
+    code, expected_signal, expected_label
+):
+    assert qa.signal_name_for_exit_code(code) == expected_signal
+    assert qa.format_exit_code(code) == expected_label
+
+
+@pytest.mark.parametrize("raw_code", [-5, 133])
+def test_signal_crash_with_empty_log_reports_signal_name_and_hint(
+    tmp_path, monkeypatch, capsys, raw_code
+):
+    def execute(command, **kwargs):
+        kwargs["log_path"].parent.mkdir(parents=True, exist_ok=True)
+        kwargs["log_path"].write_text("")
+        return raw_code, ""
+
+    monkeypatch.setattr(qa, "run_command", execute)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["qa.py", "--compact", "--profile", "tests", "--log-dir", str(tmp_path)],
+    )
+    assert qa.main() == 133
+    console = capsys.readouterr().out
+    assert f"Application tests FAILED ({raw_code} / SIGTRAP):" in console
+    assert "Process terminated by SIGTRAP with no captured output." in console
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["exit_code"] == 133
+    assert summary["checks"][0]["exit_code"] == raw_code
+    assert summary["checks"][0]["signal"] == "SIGTRAP"
+
+
+def test_real_sigtrap_crash_captures_native_stderr_active_test_and_faulthandler(
+    qa_checkout, tmp_path, monkeypatch, capsys
+):
+    (qa_checkout / "tests/test_native_crash.py").write_text(
+        "import os, signal\n"
+        "def test_previous_passing_stderr():\n"
+        "    os.write(2, b'benign earlier stderr\\n')\n"
+        "def test_native_sigtrap():\n"
+        "    os.write(2, b'ERROR **: native dbus-proxy failure\\n')\n"
+        "    os.kill(os.getpid(), signal.SIGTRAP)\n"
+    )
+    log_dir = tmp_path / "logs"
+    step_summary = tmp_path / "step_summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "qa.py",
+            "--profile",
+            "tests",
+            "--log-dir",
+            str(log_dir),
+            "--",
+            "tests/test_native_crash.py",
+        ],
+    )
+    assert qa.main() == 133
+    console = capsys.readouterr().out
+    assert "Application tests FAILED (-5 / SIGTRAP):" in console
+    assert "Last active test: running: tests/test_native_crash.py::test_native_sigtrap" in console
+    assert "Captured stderr before crash (captured-stderr.log):" in console
+    assert "ERROR **: native dbus-proxy failure" in console
+    assert "benign earlier stderr" not in console
+    assert "Faulthandler traceback (faulthandler.log):" in console
+    assert "test_native_sigtrap" in console
+
+    summary = json.loads((log_dir / "summary.json").read_text())
+    [check] = summary["checks"]
+    assert check["signal"] == "SIGTRAP"
+    assert check["last_test"] == "running: tests/test_native_crash.py::test_native_sigtrap"
+    fault_log = Path(check["faulthandler_log"])
+    assert fault_log.is_file()
+    assert "test_native_sigtrap" in fault_log.read_text()
+    stderr_log = Path(check["captured_stderr_log"])
+    assert stderr_log.is_file()
+    assert "ERROR **: native dbus-proxy failure" in stderr_log.read_text()
+    assert "benign earlier stderr" not in stderr_log.read_text()
+
+    markdown = step_summary.read_text(encoding="utf-8")
+    assert "ERROR **: native dbus-proxy failure" in markdown
+    assert "test_native_sigtrap" in markdown
+
+
+def test_clean_pytest_run_removes_crash_tracking_files(qa_checkout, tmp_path, monkeypatch):
+    log_dir = tmp_path / "logs"
+    code, check = invoke_qa(monkeypatch, "tests", log_dir)
+    assert code == 0
+    report_dir = Path(check["junit"]).parent
+    assert not (report_dir / "current-test.txt").exists()
+    assert not (report_dir / "faulthandler.log").exists()
+    assert not (report_dir / "captured-stderr.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("pytest_args", "expected_narrowed"),
+    [
+        ([], False),
+        (
+            [
+                "--cov=dunamodmanager",
+                "--cov-report=xml:.pytest_cache/qa/ci/coverage.xml",
+                "--cov-report=term",
+            ],
+            False,
+        ),
+        (["--cov"], False),
+        (["-vv", "--tb=long", "--durations=10", "-ra", "--color=yes"], False),
+        (["--tb", "short", "-r", "fE", "-W", "default", "--capture", "sys"], False),
+        (["-k", "example"], True),
+        (["-m", "gui"], True),
+        (["--lf"], True),
+        (["--last-failed"], True),
+        (["tests/unit/test_example.py"], True),
+        (["--cov=dunamodmanager", "-k", "example"], True),
+        (["--cov=dunamodmanager", "tests/unit/test_example.py"], True),
+        (["-x"], True),
+        (["--maxfail=1"], True),
+        (["--ignore=tests/gui"], True),
+        (["-o", "testpaths=tests/unit"], True),
+        (["--cov", "tests/unit/test_example.py"], True),
+        (["--tb"], True),
+        (["--tb", "-k"], True),
+        (["--unknown-flag"], True),
+    ],
+)
+def test_forwarded_args_narrow_selection_is_fail_closed(pytest_args, expected_narrowed):
+    assert qa.forwarded_args_narrow_selection(pytest_args) is expected_narrowed
+
+
+def test_ci_profile_with_coverage_flags_is_not_marked_narrowed(tmp_path, monkeypatch, capsys):
+    def execute(command, **kwargs):
+        if command[1:3] == ["-m", "pytest"]:
+            record_test_results(kwargs["env"])
+        return 0, ""
+
+    monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
+    monkeypatch.setattr(qa, "run_command", execute)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "qa.py",
+            "--profile",
+            "ci",
+            "--log-dir",
+            str(tmp_path),
+            "--",
+            "--cov=dunamodmanager",
+            "--cov-report=xml:.pytest_cache/qa/ci/coverage.xml",
+            "--cov-report=term",
+        ],
+    )
+    assert qa.main() == 0
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["scope"]["narrowed"] is False
+    assert "default test collection" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("extra_flags", "github_actions", "expect_truncated"),
+    [
+        (["--compact"], False, True),
+        ([], False, True),
+        (["--full-failures"], False, False),
+        ([], True, False),
+    ],
+)
+def test_failure_excerpt_truncation_expands_for_full_failures_and_ci(
+    tmp_path, monkeypatch, capsys, extra_flags, github_actions, expect_truncated
+):
+    if github_actions:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    long_output = "\n".join(
+        [
+            "In docker/entrypoint.sh line 10:",
+            *[f"warning line {i}" for i in range(1, 30)],
+            "In docker/tests/smoke_test.sh line 99:",
+            "SC2086: Double quote to prevent globbing.",
+        ]
+    )
+
+    def execute(command, **kwargs):
+        if "shellcheck" in command[0]:
+            kwargs["log_path"].parent.mkdir(parents=True, exist_ok=True)
+            kwargs["log_path"].write_text(long_output)
+            return 1, long_output
+        if command[1:3] == ["-m", "pytest"]:
+            record_test_results(kwargs["env"])
+        return 0, ""
+
+    monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
+    monkeypatch.setattr(qa, "run_command", execute)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "qa.py",
+            *extra_flags,
+            "--keep-going",
+            "--profile",
+            "docker",
+            "--log-dir",
+            str(tmp_path),
+        ],
+    )
+    assert qa.main() == 1
+    console = capsys.readouterr().out
+    assert ("[More output in full log]" in console) is expect_truncated
+    assert "In docker/entrypoint.sh line 10:" in console
+    assert "In docker/tests/smoke_test.sh line 99:" in console
+    if not expect_truncated:
+        assert "warning line 20" in console
+    if github_actions:
+        assert "(artifact: 3-1.log)" in console
+    if "--compact" not in extra_flags:
+        assert "[QA] Check summary:" in console
+        assert "FAIL  Docker shell checks (1," in console
+        assert "PASS  Docker formatting and lint (format)" in console
+
+
+def test_github_step_summary_renders_table_and_failure_details(tmp_path, monkeypatch):
+    step_summary = tmp_path / "step_summary.md"
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary))
+    shellcheck_output = (
+        "In docker/entrypoint.sh line 10:\n"
+        "```sh\n"
+        "echo $UNQUOTED\n"
+        "```\n"
+        "In docker/tests/smoke_test.sh line 42:\n"
+        "SC2086: Double quote.\n"
+    )
+
+    def execute(command, **kwargs):
+        kwargs["log_path"].parent.mkdir(parents=True, exist_ok=True)
+        if "shellcheck" in command[0]:
+            kwargs["log_path"].write_text(shellcheck_output)
+            return 1, shellcheck_output
+        if command[1:3] == ["-m", "pytest"]:
+            record_test_results(kwargs["env"])
+            kwargs["log_path"].write_text("TOTAL 10 2 80%\n")
+        return 0, ""
+
+    monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
+    monkeypatch.setattr(qa, "run_command", execute)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["qa.py", "--keep-going", "--profile", "docker", "--log-dir", str(tmp_path / "logs")],
+    )
+    assert qa.main() == 1
+    markdown = step_summary.read_text(encoding="utf-8")
+    assert "### QA Summary — `docker` (FAILED (1)," in markdown
+    assert "| Docker shell checks | `failed` | `1` |" in markdown
+    assert "| Docker environment tests (daemon-free) | `passed` | `0` |" in markdown
+    assert "coverage=`80% (10 statements, 2 missed)`" in markdown
+    assert "In docker/tests/smoke_test.sh line 42:" in markdown
+    assert "````text" in markdown
+
+
+def test_unwritable_github_step_summary_warns_without_failing_passing_run(
+    tmp_path, monkeypatch, capsys
+):
+    bad_summary = tmp_path / "as_directory"
+    bad_summary.mkdir()
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(bad_summary))
+    monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
+    monkeypatch.setattr(qa, "run_command", lambda *a, **k: (0, ""))
+    monkeypatch.setattr(
+        sys, "argv", ["qa.py", "--compact", "--profile", "static", "--log-dir", str(tmp_path / "q")]
+    )
+    assert qa.main() == 0
+    assert "Cannot write GitHub step summary" in capsys.readouterr().err

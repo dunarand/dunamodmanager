@@ -389,12 +389,20 @@ def test_deployment_health_repairs_and_ignores_only_the_target_mod(mod_issue_typ
             mock_mgr.repair_mod.assert_not_called()
             mock_mgr.ignore_mod_repair.assert_not_called()
 
+            from tests.async_helpers import widget_markup_label
+
             first_row, second_row, _, fourth_row = pane._repair_rows
-            _, _, parsed_path, _ = Pango.parse_markup(first_row.get_title(), -1, "\0")
-            _, _, parsed_byline, _ = Pango.parse_markup(first_row.get_subtitle(), -1, "\0")
+            _, _, parsed_path, _ = Pango.parse_markup(
+                widget_markup_label(first_row, "title"), -1, "\0"
+            )
+            _, _, parsed_byline, _ = Pango.parse_markup(
+                widget_markup_label(first_row, "subtitle"), -1, "\0"
+            )
             assert parsed_path == "mods/<loose & file>/bad\ufffdname.txt"
             assert parsed_byline.startswith(first.title)
-            _, _, parsed_title, _ = Pango.parse_markup(second_row.get_title(), -1, "\0")
+            _, _, parsed_title, _ = Pango.parse_markup(
+                widget_markup_label(second_row, "title"), -1, "\0"
+            )
             assert parsed_title == second.title
             assert second_row.get_subtitle() == translate(
                 f"ui.deployment_health.issue_{mod_issue_type}"
@@ -667,8 +675,10 @@ def test_deployment_health_repairs_section_header_and_description() -> None:
     mock_win = MagicMock()
     mock_mgr = MagicMock()
     pane = DeploymentHealthPane(mock_win, mock_mgr)
+    from tests.async_helpers import widget_markup_label
+
     pane._repairs_group.set_title(safe_markup_escape("Deployment Integrity & Repairs (5)"))
-    assert "Deployment Integrity &amp; Repairs" in (pane._repairs_group.get_title() or "")
+    assert "Deployment Integrity &amp; Repairs" in widget_markup_label(pane._repairs_group, "title")
     assert pane._repairs_group.get_description() is not None
 
 
@@ -1216,9 +1226,11 @@ def test_modding_tools_tooltip_unescaped_in_sidebar_and_escaped_in_health_row() 
     section = ToolsSection(mock_win)
     assert section.modding_tools_row.get_tooltip_text() == raw_tip
 
+    from tests.async_helpers import widget_markup_label
+
     pane = DeploymentHealthPane(mock_win, MagicMock())
     try:
-        assert pane._tools_row.get_subtitle() == safe_markup_escape(raw_tip)
+        assert widget_markup_label(pane._tools_row, "subtitle") == safe_markup_escape(raw_tip)
     finally:
         pane._on_destroy()
 

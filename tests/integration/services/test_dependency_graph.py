@@ -566,12 +566,14 @@ def test_ignored_dependency_selector_dialog_markup_and_bulk_buttons(tmp_path: Pa
                     child = child.get_next_sibling()
                 return nodes
 
+            from tests.async_helpers import widget_markup_label
+
             all_widgets = _walk(dlg.get_content())
             groups = [w for w in all_widgets if isinstance(w, Adw.PreferencesGroup)]
             assert any(g.get_title() for g in groups)
             for grp in groups:
                 if grp.get_title():
-                    _, _, plain, _ = Pango.parse_markup(grp.get_title(), -1, "\0")
+                    _, _, plain, _ = Pango.parse_markup(widget_markup_label(grp, "title"), -1, "\0")
                     assert "Core & <Lib>" in plain
 
             buttons = {w.get_label(): w for w in all_widgets if isinstance(w, Gtk.Button)}

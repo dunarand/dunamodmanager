@@ -790,7 +790,7 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         assert 0 < cover_bounds.get_height() < texture.get_height()
         ok, read_more_bounds = read_more.compute_bounds(card)
         assert ok
-        if width == 900:
+        if width == 900 and hasattr(Adw, "WrapBox"):
             assert read_more_bounds.get_x() >= preview_bounds.get_x() + preview_bounds.get_width()
             assert read_more_bounds.get_y() < preview_bounds.get_y() + preview_bounds.get_height()
         else:

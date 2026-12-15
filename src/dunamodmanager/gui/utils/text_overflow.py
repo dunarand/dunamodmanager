@@ -95,9 +95,22 @@ def configure_label_overflow(
     return label
 
 
+class _WrappingMenuLabel(Gtk.Label):
+    """Wrapping label that keeps horizontal sizing independent of vertical height."""
+
+    def do_get_request_mode(self) -> Gtk.SizeRequestMode:
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            minimum, natural, _, _ = Gtk.Label.do_measure(self, orientation, -1)
+            return minimum, natural, -1, -1
+        return Gtk.Label.do_measure(self, orientation, for_size)
+
+
 def create_wrapping_menu_label(text: str) -> Gtk.Label:
     """Let the menu allocate the width and give the label enough height for the full text."""
-    return Gtk.Label(
+    return _WrappingMenuLabel(
         label=sanitize_display_text(text),
         xalign=0.0,
         wrap=True,

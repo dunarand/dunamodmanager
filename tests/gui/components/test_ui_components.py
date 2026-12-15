@@ -231,8 +231,10 @@ def test_search_picker_markup_safety_and_escape_clears_first():
         description="Search & <Select>",
         items=items,
     )
-    _, _, parsed_title, _ = Pango.parse_markup(picker.get_title() or "", -1, "\0")
-    _, _, parsed_desc, _ = Pango.parse_markup(picker.get_description() or "", -1, "\0")
+    from tests.async_helpers import widget_markup_label
+
+    _, _, parsed_title, _ = Pango.parse_markup(widget_markup_label(picker, "title"), -1, "\0")
+    _, _, parsed_desc, _ = Pango.parse_markup(widget_markup_label(picker, "description"), -1, "\0")
     assert parsed_title == "Tools & <Utilities>"
     assert parsed_desc == "Search & <Select>"
 

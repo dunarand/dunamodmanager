@@ -174,8 +174,9 @@ def test_fs_mount_and_device_helpers(tmp_path: Path) -> None:
     assert is_same_device(sub_a, sub_b) is True
 
     # Secondary staging path format (when mount is writable)
-    sec_staging = get_default_secondary_staging_dir(tmp_path / "game", "Test Game")
-    assert sec_staging == mount / "dmm_staging" / "test_game"
+    with patch("os.access", return_value=True):
+        sec_staging = get_default_secondary_staging_dir(tmp_path / "game", "Test Game")
+        assert sec_staging == mount / "dmm_staging" / "test_game"
 
 
 def test_get_default_secondary_staging_dir_non_writable_mount(tmp_path: Path) -> None:

@@ -583,3 +583,22 @@ def test_docker_workflow_covers_all_merges_and_required_tag_images():
             for step in job.get("steps", []):
                 if step.get("uses", "").startswith("actions/checkout@"):
                     assert step["with"]["ref"] == "${{ github.sha }}"
+
+
+def test_ci_workflows_use_full_qa_output_and_consistent_flat_artifact_layout():
+    for filename in ("ci.yml", "docker.yml"):
+        workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                run = step.get("run", "")
+                if "scripts/qa.py" in run:
+                    assert "--compact" not in shlex.split(run.replace("\\\n", " "))
+
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = ci["jobs"]["quality"]["steps"]
+    qa_step = next(step for step in steps if "scripts/qa.py" in step.get("run", ""))
+    assert "--cov-report=xml:.pytest_cache/qa/ci/coverage.xml" in qa_step["run"]
+    upload = next(
+        step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert upload["with"]["path"].strip() == ".pytest_cache/qa/ci/"

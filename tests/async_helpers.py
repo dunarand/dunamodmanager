@@ -76,3 +76,49 @@ def find_widgets(widget, widget_type):
         found.extend(find_widgets(child, widget_type))
         child = child.get_next_sibling()
     return found
+
+
+def widget_markup_label(widget: Any, role: str) -> str:
+    """Return the raw Pango markup string stored on an Adw widget's title/subtitle/description.
+
+    Libadwaita 1.5 returns decoded plain text from PreferencesGroup/ActionRow getters,
+    whereas newer Libadwaita returns the assigned markup string. Inspecting the underlying
+    Gtk.Label's `get_label()` returns the assigned markup consistently across versions.
+    """
+    from gi.repository import Adw, Gtk
+
+    if isinstance(widget, Adw.ActionRow):
+        for label in find_widgets(widget, Gtk.Label):
+            if label.has_css_class(role):
+                return label.get_label() or ""
+        return (widget.get_title() if role == "title" else widget.get_subtitle()) or ""
+    if isinstance(widget, Adw.PreferencesGroup):
+        header_labels: list[Gtk.Label] = []
+
+        def _collect_header(node: Any) -> None:
+            if isinstance(node, Gtk.ListBox):
+                return
+            if isinstance(node, Gtk.Label):
+                header_labels.append(node)
+                return
+            child = node.get_first_child()
+            while child is not None:
+                _collect_header(child)
+                child = child.get_next_sibling()
+
+        _collect_header(widget)
+        if role == "title":
+            for label in header_labels:
+                if label.has_css_class("heading"):
+                    return label.get_label() or ""
+        elif role == "description":
+            for label in header_labels:
+                if not label.has_css_class("heading") and (
+                    label.has_css_class("description")
+                    or label.has_css_class("dim-label")
+                    or label.has_css_class("dimmed")
+                    or label.has_css_class("body")
+                ):
+                    return label.get_label() or ""
+        return (widget.get_title() if role == "title" else widget.get_description()) or ""
+    raise TypeError(f"Unsupported widget type for markup inspection: {type(widget).__name__}")

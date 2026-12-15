@@ -2031,34 +2031,69 @@ def test_recycled_controls_resolve_current_item(mounted_order_panes, ordered_tes
     assert len(reused_tail) >= 4, "Scrolling must exercise at least 4 reused tail rows"
     assert reused_unordered, "Scrolling must exercise a reused unordered row"
 
-    selected = reused_tail[-4:]
-    pin_row = reused_unordered[-1]
-    tested = [*selected, pin_row]
-    targets = [(row, old[id(row)][1], old[id(row)][2], row._item) for row in tested]
-    for row, _former, _former_state, current in targets:
-        assert row.get_title() == current["title"]
+    def _next_reused_tail_row(exclude: set[int]) -> tuple[Any, Any, dict[str, Any], Any]:
+        _drain_glib()
+        for row in pane._row_widgets:
+            if (
+                id(row) in old
+                and id(row) not in exclude
+                and row._item is not None
+                and row._item is not old[id(row)][1]
+                and row._item["tier"] == "TAIL"
+            ):
+                return (row, old[id(row)][1], old[id(row)][2], row._item)
+        _scroll_to(pane, pane._items[-1]["mod_uid"], True)
+        for row in pane._row_widgets:
+            if (
+                id(row) in old
+                and id(row) not in exclude
+                and row._item is not None
+                and row._item is not old[id(row)][1]
+                and row._item["tier"] == "TAIL"
+            ):
+                return (row, old[id(row)][1], old[id(row)][2], row._item)
+        raise AssertionError("Expected a bound reused TAIL row")
 
-    jump_row, remove_row, activate_row, focus_row = selected
-    jump_current = targets[0][3]
+    checked_formers: list[tuple[Any, dict[str, Any]]] = []
+    used_rows: set[int] = set()
+
+    jump_row, jump_former, jump_former_state, jump_current = _next_reused_tail_row(used_rows)
+    used_rows.add(id(jump_row))
+    checked_formers.append((jump_former, jump_former_state))
+    assert jump_row.get_title() == jump_current["title"]
     jump_row._jump_button.emit("clicked")
     window.select_mod_by_id.assert_called_once_with(jump_current["mod_uid"])
     assert pane._is_dirty is False
 
-    pin_current = targets[4][3]
+    pin_row = reused_unordered[-1]
+    pin_former, pin_former_state = old[id(pin_row)][1], old[id(pin_row)][2]
+    pin_current = pin_row._item
+    checked_formers.append((pin_former, pin_former_state))
+    assert pin_row.get_title() == pin_current["title"]
     assert pin_row._item is pin_current
     pin_row._pin_tail_button.emit("clicked")
     assert pin_current["tier"] == "TAIL"
     assert pin_current["order_index"] == 9000
     assert pane._is_dirty is True
 
-    remove_current = targets[1][3]
+    remove_row, remove_former, remove_former_state, remove_current = _next_reused_tail_row(
+        used_rows
+    )
+    used_rows.add(id(remove_row))
+    checked_formers.append((remove_former, remove_former_state))
+    assert remove_row.get_title() == remove_current["title"]
     assert remove_row._item is remove_current
     remove_row._remove_button.emit("clicked")
     assert remove_current["tier"] == "UNORDERED"
     assert remove_current["order_index"] is None
     assert pane._is_dirty is True
 
-    activate_current = targets[2][3]
+    activate_row, activate_former, activate_former_state, activate_current = _next_reused_tail_row(
+        used_rows
+    )
+    used_rows.add(id(activate_row))
+    checked_formers.append((activate_former, activate_former_state))
+    assert activate_row.get_title() == activate_current["title"]
     assert activate_row._item is activate_current
     activate_row._order_entry.set_text("0")
     activate_row._order_entry.emit("activate")
@@ -2066,7 +2101,10 @@ def test_recycled_controls_resolve_current_item(mounted_order_panes, ordered_tes
     assert activate_current["order_index"] == 9000
     assert pane._is_dirty is True
 
-    focus_current = targets[3][3]
+    focus_row, focus_former, focus_former_state, focus_current = _next_reused_tail_row(used_rows)
+    used_rows.add(id(focus_row))
+    checked_formers.append((focus_former, focus_former_state))
+    assert focus_row.get_title() == focus_current["title"]
     assert focus_row._item is focus_current
     focus_row._order_entry.set_text("0")
     focus_row._focus_controller.emit("enter")
@@ -2075,7 +2113,7 @@ def test_recycled_controls_resolve_current_item(mounted_order_panes, ordered_tes
     assert focus_current["order_index"] == 9000
     assert pane._is_dirty is True
 
-    for _row, former, former_state, _current in targets:
+    for former, former_state in checked_formers:
         assert former == former_state
 
 
