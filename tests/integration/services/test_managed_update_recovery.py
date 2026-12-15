@@ -530,7 +530,13 @@ def _create_managed_fixture(
         'echo "$3=$2" >> "$XDG_CONFIG_HOME/mimeapps.list"\n'
     )
     mime_tool.chmod(0o755)
-    for name in ("update-desktop-database", "gtk-update-icon-cache"):
+    for name in (
+        "update-desktop-database",
+        "gtk-update-icon-cache",
+        "busctl",
+        "gdbus",
+        "dbus-send",
+    ):
         cache_tool = tools_dir / name
         cache_tool.write_text('#!/bin/sh\necho "$0 $*" >> "$XDG_CACHE_HOME/desktop-tools"\n')
         cache_tool.chmod(0o755)
@@ -1113,7 +1119,11 @@ def test_managed_release_refreshes_integrations_and_preserves_unowned_launcher(
             fixture.app_root.parent / f".prev_{scheme}_handler"
         ).read_text() == "previous.desktop"
     commands = (fixture.cache_home / "desktop-tools").read_text()
-    assert "gtk-update-icon-cache -f -t" in commands and "update-desktop-database " in commands
+    assert (
+        "gtk-update-icon-cache -f -t" in commands
+        and "update-desktop-database " in commands
+        and "ReloadConfig" in commands
+    )
     launched = fixture.launch(fixture.venv_console_script)
     assert launched.returncode == 0, launched.stderr
     assert launched.stdout.strip() == "RELEASE=2.0.0 HELPER=2 EXTRA=v2"
@@ -1244,3 +1254,36 @@ def test_desktop_refresh_handles_missing_default_query_and_unwritable_mimeapps_s
     calls = (fixture.cache_home / "xdg-mime-calls").read_text().splitlines()
     assert "default com.github.dunarand.dunamodmanager.desktop x-scheme-handler/nxm" in calls
     assert "default com.github.dunarand.dunamodmanager.desktop x-scheme-handler/ror2mm" in calls
+
+
+def test_desktop_refresh_reloads_dbus_with_fallback_and_handles_missing_bus(
+    tmp_path, monkeypatch, managed_template
+):
+    from dunamodmanager.core.utils.desktop_integration import refresh_desktop_integration
+
+    fixture = _create_managed_fixture(tmp_path, monkeypatch, managed_template)
+    (fixture.tools_dir / "busctl").write_text(
+        '#!/bin/sh\necho "busctl $*" >> "$XDG_CACHE_HOME/dbus-calls"\nexit 1\n'
+    )
+    (fixture.tools_dir / "gdbus").write_text(
+        '#!/bin/sh\necho "gdbus $*" >> "$XDG_CACHE_HOME/dbus-calls"\nexit 0\n'
+    )
+    with refresh_desktop_integration(fixture.app_root, fixture.data_home):
+        pass
+
+    dbus_log = fixture.cache_home / "dbus-calls"
+    assert dbus_log.read_text().splitlines() == [
+        "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus "
+        "org.freedesktop.DBus ReloadConfig",
+        "gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus "
+        "--method org.freedesktop.DBus.ReloadConfig",
+    ]
+
+    dbus_log.unlink()
+    for name in ("busctl", "gdbus", "dbus-send"):
+        (fixture.tools_dir / name).write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "$XDG_CACHE_HOME/dbus-calls"\nexit 1\n'
+        )
+    with refresh_desktop_integration(fixture.app_root, fixture.data_home):
+        pass
+    assert len(dbus_log.read_text().splitlines()) == 3

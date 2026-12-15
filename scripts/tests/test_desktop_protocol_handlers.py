@@ -27,6 +27,14 @@ def desktop_environment(tmp_path):
         stub = tmp_path / "bin" / name
         stub.write_text("#!/bin/bash\nexit 0\n")
         stub.chmod(0o755)
+    for name in ("busctl", "gdbus", "dbus-send"):
+        stub = tmp_path / "bin" / name
+        env_name = f"{name.upper().replace('-', '_')}_EXIT"
+        stub.write_text(
+            '#!/bin/bash\nprintf "%s %s\\n" "$(basename "$0")" "$*" >> "${DBUS_TOOL_LOG:-/dev/null}"\n'
+            f'exit "${{{env_name}:-${{DBUS_TOOL_EXIT:-0}}}}"\n'
+        )
+        stub.chmod(0o755)
     return {
         **os.environ,
         "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
@@ -364,3 +372,77 @@ def test_install_requires_exact_launcher_ownership_signature(desktop_environment
     launcher.write_text(original)
     install(env)
     assert launcher.read_text() == original
+
+
+def test_install_reloads_dbus_activation_when_service_dir_created_in_live_session(
+    desktop_environment, tmp_path
+):
+    import shutil
+
+    if not shutil.which("dbus-run-session"):
+        pytest.skip("dbus-run-session is unavailable")
+
+    # Strip stubbed D-Bus tools from PATH so real dbus-daemon + busctl/gdbus/dbus-send run.
+    real_path = ":".join(
+        entry for entry in desktop_environment["PATH"].split(":") if entry != str(tmp_path / "bin")
+    )
+    stub_dir = tmp_path / "desktop-only-bin"
+    stub_dir.mkdir()
+    for name in ("xdg-mime", "update-desktop-database", "gtk-update-icon-cache"):
+        shutil.copy2(tmp_path / "bin" / name, stub_dir / name)
+
+    env = {
+        **desktop_environment,
+        "PATH": f"{stub_dir}:{real_path}",
+    }
+    assert not (Path(env["XDG_DATA_HOME"]) / "dbus-1/services").exists()
+
+    source = (ROOT / "install.sh").read_text()
+    section = source[
+        source.index("install_desktop_integration() {") : source.index("# Execution Flow")
+    ]
+    probe = (
+        "info() { :; }; success() { :; }; warn() { :; }; error() { return 1; };\n"
+        + section
+        + "\ninstall_desktop_integration\n"
+        + "\"$VENV_PYTHON\" - <<'PY'\n"
+        + "from gi.repository import Gio, GLib\n"
+        + "bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)\n"
+        + "names = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', "
+        + "'org.freedesktop.DBus', 'ListActivatableNames', None, GLib.VariantType('(as)'), "
+        + "Gio.DBusCallFlags.NONE, -1, None).unpack()[0]\n"
+        + "assert 'com.github.dunarand.dunamodmanager' in names, names\n"
+        + "PY\n"
+    )
+    result = subprocess.run(
+        ["dbus-run-session", "--", "bash", "-eu", "-c", probe],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_install_dbus_reload_falls_back_and_tolerates_missing_session_bus(
+    desktop_environment, tmp_path
+):
+    log = tmp_path / "dbus-calls.log"
+    install({**desktop_environment, "DBUS_TOOL_LOG": str(log), "BUSCTL_EXIT": "1"})
+    assert log.read_text().splitlines() == [
+        "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus "
+        "org.freedesktop.DBus ReloadConfig",
+        "gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus "
+        "--method org.freedesktop.DBus.ReloadConfig",
+    ]
+
+    log.unlink()
+    install({**desktop_environment, "DBUS_TOOL_LOG": str(log), "DBUS_TOOL_EXIT": "1"})
+    assert log.read_text().splitlines() == [
+        "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus "
+        "org.freedesktop.DBus ReloadConfig",
+        "gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus "
+        "--method org.freedesktop.DBus.ReloadConfig",
+        "dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "
+        "org.freedesktop.DBus.ReloadConfig",
+    ]

@@ -68,6 +68,50 @@ def _snapshot(path: Path) -> Iterator[Path]:
                 logger.warning("Could not clean up desktop snapshot %s: %s", directory, err)
 
 
+_DBUS_RELOAD_COMMANDS: tuple[list[str], ...] = (
+    [
+        "busctl",
+        "--user",
+        "call",
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "ReloadConfig",
+    ],
+    [
+        "gdbus",
+        "call",
+        "--session",
+        "--dest",
+        "org.freedesktop.DBus",
+        "--object-path",
+        "/org/freedesktop/DBus",
+        "--method",
+        "org.freedesktop.DBus.ReloadConfig",
+    ],
+    [
+        "dbus-send",
+        "--session",
+        "--print-reply",
+        "--dest=org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus.ReloadConfig",
+    ],
+)
+
+
+def _reload_dbus_session_config() -> None:
+    """Ask the active session D-Bus daemon to rescan user service definitions."""
+    for command in _DBUS_RELOAD_COMMANDS:
+        if not shutil.which(command[0]):
+            continue
+        try:
+            subprocess.run(command, capture_output=True, check=True, timeout=15)
+            return
+        except (OSError, subprocess.SubprocessError) as err:
+            logger.debug("Session D-Bus config reload failed via %s: %s", command[0], err)
+
+
 def _refresh_caches(applications: Path, theme: Path) -> None:
     for command in (
         ["update-desktop-database", str(applications)],
@@ -78,6 +122,7 @@ def _refresh_caches(applications: Path, theme: Path) -> None:
                 subprocess.run(command, capture_output=True, check=True, timeout=15)
             except (OSError, subprocess.SubprocessError) as err:
                 logger.warning("Desktop cache refresh failed for %s: %s", command[0], err)
+    _reload_dbus_session_config()
 
 
 @contextmanager

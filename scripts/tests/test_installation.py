@@ -844,6 +844,9 @@ def installer_tools(tmp_path):
         "xdg-mime": "exit 0",
         "update-desktop-database": "exit 0",
         "gtk-update-icon-cache": "exit 0",
+        "busctl": 'if [[ -n "${DBUS_RELOAD_LOG:-}" ]]; then printf "%s %s\\n" "$(basename "$0")" "$*" >> "$DBUS_RELOAD_LOG"; fi',
+        "gdbus": 'if [[ -n "${DBUS_RELOAD_LOG:-}" ]]; then printf "%s %s\\n" "$(basename "$0")" "$*" >> "$DBUS_RELOAD_LOG"; fi',
+        "dbus-send": 'if [[ -n "${DBUS_RELOAD_LOG:-}" ]]; then printf "%s %s\\n" "$(basename "$0")" "$*" >> "$DBUS_RELOAD_LOG"; fi',
     }
     for name, body in commands.items():
         command = tools / name
@@ -1003,6 +1006,8 @@ def test_uninstaller_terminal_colors_and_keep_data_removal(
         env["NO_COLOR"] = "1"
     else:
         env.pop("NO_COLOR", None)
+    reload_log = tmp_path / "dbus-reload.log"
+    env["DBUS_RELOAD_LOG"] = str(reload_log)
     result, output = run_terminal(["bash", str(script), "--keep-data"], env)
     assert result.returncode == 0, result.stderr
     assert b"\\033" not in output
@@ -1010,6 +1015,10 @@ def test_uninstaller_terminal_colors_and_keep_data_removal(
     assert not app.exists()
     assert not (Path(env["HOME"]) / ".local/bin/dmm").exists()
     assert config.read_text() == "user settings"
+    assert (
+        "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus "
+        "org.freedesktop.DBus ReloadConfig" in reload_log.read_text().splitlines()
+    )
 
 
 RELEASE_API = "https://api.github.com/repos/dunarand/dunamodmanager/releases"

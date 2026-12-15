@@ -522,6 +522,18 @@ if command -v gtk-update-icon-cache &>/dev/null; then
     gtk-update-icon-cache -f -t "${XDG_DATA_HOME}/icons/hicolor" &>/dev/null || true
 fi
 
+# Refresh session D-Bus activation cache so removed services stop resolving immediately.
+if command -v busctl &>/dev/null &&
+    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig &>/dev/null; then
+    :
+elif command -v gdbus &>/dev/null &&
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ReloadConfig &>/dev/null; then
+    :
+elif command -v dbus-send &>/dev/null &&
+    dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ReloadConfig &>/dev/null; then
+    :
+fi
+
 success "Desktop entries, icons, and 'dmm' launcher cleaned up."
 
 # ------------------------------------------------------------------------------

@@ -707,6 +707,7 @@ finish_installation() {
                     cp -a -- "$INTEGRATION_BACKUP/$index" "$path" || recovery_failed=true
                 fi
             done
+            reload_dbus_session_config
         fi
         if [ "$LOCAL_VENV_SAVED" = true ]; then
             if rm -rf -- "$SRC_DIR/.venv"; then
@@ -846,6 +847,8 @@ PYTHON
         update-desktop-database "${DESKTOP_DIR}" &>/dev/null || true
     fi
 
+    reload_dbus_session_config
+
     # Install CLI launcher with explicit ownership signature (Fix #16)
     local target_bin="${BIN_DIR}/dmm"
     if { [ -e "$target_bin" ] || [ -L "$target_bin" ]; } && { [ -L "$target_bin" ] || ! grep -qx '# DMM_MANAGED_LAUNCHER v1' "$target_bin" 2>/dev/null; }; then
@@ -890,6 +893,23 @@ EOF
     fi
 
     success "Desktop integration installed."
+}
+
+reload_dbus_session_config() {
+    # dbus-broker does not watch newly created user service directories until reloaded.
+    if command -v busctl &>/dev/null &&
+        busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig &>/dev/null; then
+        return 0
+    fi
+    if command -v gdbus &>/dev/null &&
+        gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ReloadConfig &>/dev/null; then
+        return 0
+    fi
+    if command -v dbus-send &>/dev/null &&
+        dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ReloadConfig &>/dev/null; then
+        return 0
+    fi
+    return 0
 }
 
 install_icon_aliases() {
