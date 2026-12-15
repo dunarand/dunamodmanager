@@ -167,7 +167,7 @@ curl -fsSL https://raw.githubusercontent.com/dunarand/dunamodmanager/main/instal
 
 The default channel is stable. Use `--channel stable` or omit the option to
 install GitHub’s latest stable release. For a specific release, replace the
-channel option with its exact published tag, for example `--tag v0.1.0`.
+channel option with its exact published tag, for example `--tag vX.Y.Z`.
 
 The script verifies the tarball’s published SHA-256 and extracts it in a
 temporary directory before running the included installer. That installer

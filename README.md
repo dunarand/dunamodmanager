@@ -177,11 +177,11 @@ curl -fsSL https://raw.githubusercontent.com/dunarand/dunamodmanager/main/instal
 **Option B — Release tarball (`./install.sh`)**
 
 Download `dunamodmanager-vX.Y.Z.tar.gz` and its matching `.sha256` file from
-[Releases](https://github.com/dunarand/dunamodmanager/releases), replace `v0.1.0` with your chosen
+[Releases](https://github.com/dunarand/dunamodmanager/releases), replace `vX.Y.Z` with your chosen
 tag, and run the included installer:
 
 ```bash
-tag=v0.1.0
+tag=vX.Y.Z
 archive="dunamodmanager-${tag}.tar.gz"
 sha256sum -c "${archive}.sha256" &&
   tar -xzf "$archive" &&
@@ -206,9 +206,9 @@ Download the `x86_64` AppImage and its SHA-256 file from the
 the download directory:
 
 ```bash
-sha256sum -c dunamodmanager-v0.1.0-x86_64.AppImage.sha256
-chmod +x dunamodmanager-v0.1.0-x86_64.AppImage
-./dunamodmanager-v0.1.0-x86_64.AppImage
+sha256sum -c dunamodmanager-vX.Y.Z-x86_64.AppImage.sha256
+chmod +x dunamodmanager-vX.Y.Z-x86_64.AppImage
+./dunamodmanager-vX.Y.Z-x86_64.AppImage
 ```
 
 Replace the version with the downloaded release. The AppImage supplies Python 3.14 and the GTK
