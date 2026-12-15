@@ -23,7 +23,29 @@ todo*
 .vscode/
 .idea/
 MagicMock/
+
+# AI Agents & Local Tooling
+.agent/
 .agents/
+.claude/
+.codex/
+.gemini/
+.cursor/
+.windsurf/
+.cline/
+.roo/
+.kiro/
+GEMINI.md
+CLAUDE.md
+CLAUDE.local.md
+CODEX.md
+.cursorrules
+.windsurfrules
+.clinerules
+.mcp.json
+mcp_config.json
+implementation_plan.md
+walkthrough.md
 
 # Docker Dev Environment Artifacts
 benchmarks/

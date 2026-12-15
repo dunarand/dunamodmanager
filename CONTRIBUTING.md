@@ -85,7 +85,7 @@ To request or contribute game plugins:
 - Validate your plugin before opening a pull request:
 
   ```bash
-  python scripts/validate_plugin.py src/dunamodmanager/configs/plugins/<game_domain>/
+  just validate-plugin <game_domain>
   ```
 
 ### Localization & Translations
@@ -98,9 +98,8 @@ until translation pull requests open in beta.
 English copy fixes and improvements to the localization system are welcome. Define new or changed
 user-facing text in `src/dunamodmanager/translations/en-US.json` for application UI or
 `src/dunamodmanager/translations/game_plugins/en-US.json` for game-specific text. Preserve
-formatting placeholders, give each key one owner, and validate catalog changes with
-`python scripts/i18n.py audit --strict`. Locale catalogs can be partial because missing entries fall
-back to English.
+formatting placeholders, give each key one owner, and validate catalog changes with `just tr`.
+Locale catalogs can be partial because missing entries fall back to English.
 
 ### Code Contributions
 
@@ -139,23 +138,24 @@ headers. [PyGObject build prerequisites](https://pygobject.gnome.org/getting_sta
 
 ```bash
 pacman -S python gcc pkgconf cairo glib2-devel gobject-introspection \
-  gtk4 libadwaita webkitgtk-6.0 7zip adwaita-icon-theme
+  gtk4 libadwaita webkitgtk-6.0 gsettings-desktop-schemas 7zip adwaita-icon-theme
 ```
 
 #### Fedora
 
 ```bash
-dnf install gcc pkgconf-pkg-config python3-devel cairo-devel glib2-devel \
-  gobject-introspection-devel gtk4-devel libadwaita-devel webkitgtk6.0-devel \
-  p7zip p7zip-plugins adwaita-icon-theme
+dnf install gcc pkgconf-pkg-config python3-devel cairo-devel cairo-gobject-devel \
+  glib2-devel gobject-introspection-devel gtk4-devel libadwaita-devel \
+  webkitgtk6.0-devel gsettings-desktop-schemas p7zip p7zip-plugins adwaita-icon-theme
 ```
 
 #### Ubuntu 24.04+ / Debian 13+
 
 ```bash
-apt install build-essential pkg-config libcairo2-dev \
+apt install build-essential pkg-config python3-dev libcairo2-dev \
   libgirepository-2.0-dev gobject-introspection libgtk-4-dev libadwaita-1-dev \
-  libwebkitgtk-6.0-dev p7zip-full adwaita-icon-theme librsvg2-common
+  libwebkitgtk-6.0-dev gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit-6.0 \
+  gsettings-desktop-schemas p7zip-full adwaita-icon-theme librsvg2-common
 ```
 
 #### openSUSE Tumbleweed
@@ -163,7 +163,8 @@ apt install build-essential pkg-config libcairo2-dev \
 ```bash
 zypper install gcc pkg-config python3-devel cairo-devel glib2-devel \
   gobject-introspection-devel gtk4-devel libadwaita-devel \
-  typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-WebKit-6_0 adwaita-icon-theme
+  typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-WebKit-6_0 \
+  gsettings-desktop-schemas adwaita-icon-theme
 ```
 
 #### Headless GUI Tests
@@ -186,9 +187,9 @@ launcher. It requires a Linux environment that allows Bubblewrap's namespaces.
 
 #### Interface icons
 
-Use the named roles in `gui/symbolic_icons.py` for DMM controls. The bundled GTK symbolic SVGs live
-under `gui/icons/hicolor/scalable/actions/`. Preserve the Lucide outlines as filled paths and verify
-the icon in both light and dark appearances.
+Use the named roles in `src/dunamodmanager/gui/symbolic_icons.py` for DMM controls. The bundled
+GTK symbolic SVGs live under `src/dunamodmanager/gui/icons/hicolor/scalable/actions/`. Preserve the
+Lucide outlines as filled paths and verify the icon in both light and dark appearances.
 
 ---
 
@@ -206,10 +207,9 @@ Clone the repository and set up a virtual environment using `uv` (recommended) o
 ```bash
 git clone https://github.com/dunarand/dunamodmanager.git
 cd dunamodmanager
-uv venv --python 3.14
+just setup
+# (or manually: uv venv --python 3.14 && uv sync --extra dev)
 source .venv/bin/activate
-uv sync --extra dev
-# (or: uv pip install -e ".[dev]")
 ```
 
 #### Using `python3 -m venv`
@@ -258,10 +258,10 @@ Launch the development build directly from your virtual environment:
 
 ```bash
 # Launch the GTK4 GUI
-python -m dunamodmanager
+just run
 
 # Or launch the CLI
-python -m dunamodmanager --help
+just run --help
 ```
 
 ---
@@ -336,10 +336,13 @@ pytest arguments, type-check exclusions, command durations and exit codes, and
 checks omitted by preflight or fail-fast behavior. A narrowed or static pass
 does not claim a full gate pass.
 
-CI calls this same runner with `--profile ci`, which additionally requires
-ShellCheck, AppStream, and desktop-file-utils. Python dependencies come from
-`uv sync --frozen --extra dev` in each supported Python environment; native
-GTK/introspection build prerequisites are installed before syncing.
+CI routes changes by path (`scripts/ci_changes.py`): scoped changes (such as translations,
+wiki pages, game plugins, or packaging metadata) run their dedicated lanes, while runtime,
+dependency, or test changes run the full matrix (Python 3.14 with `--profile ci` and Python 3.15
+with `--profile tests`). `ci` additionally requires ShellCheck, AppStream, and desktop-file-utils.
+Markdown changes are also checked with `rumdl`. Python dependencies come from
+`uv sync --frozen --extra dev` in each supported Python environment; native GTK/introspection build
+prerequisites are installed before syncing.
 Use `pytest -m 'not gui'` to select backend tests without starting a display.
 Tests in GUI directories are marked `gui`. Widget tests elsewhere must use
 `@pytest.mark.gui`. Other pytest selections can collect modules that initialize
@@ -366,7 +369,7 @@ Existing exclusions are diagnostic limitations, not proof those files are typed.
 ### Run the Test Suite
 
 ```bash
-pytest
+just test
 ```
 
 *Note: Tests run safely in headless mode. Automated fixtures ensure windows are never presented to
@@ -378,12 +381,11 @@ Default pytest and QA runs exclude QA/CI tooling tests. When changing maintenanc
 tools or their validation contracts, opt in explicitly:
 
 ```bash
-pytest scripts/tests
+just test-scripts
 ```
 
-`just test-scripts` is equivalent. Install Just to exercise the recipe
-regressions and the headless display prerequisites above for tests that use a
-real display. The ordinary application CI matrix runs application tests only.
+Install Just to exercise the recipe regressions and the headless display prerequisites above for
+tests that use a real display. The ordinary application CI matrix runs application tests only.
 Releases also require the separate Docker lane. The tooling workflow runs
 `just test-scripts` when the `Justfile`, tooling, CI definitions, or relevant
 validation contracts change, or on manual dispatch.
@@ -431,14 +433,13 @@ still cover all `src/`, including the shared development harness; Docker QA also
 checks the harness together with its orchestrators and Docker command scripts.
 Architectural/catalog checks remain application-wide.
 
-Docker environment QA runs for relevant PRs (including QA/selection changes),
-manual dispatch, and every `main`/`master` push. Required image integration runs
-on **every default-branch push**, including application-only merges, and on
-manual dispatch. PRs run daemon-free checks. Both CI workflows are reusable:
-release publishing depends on application CI and the complete Docker lane
-succeeding for `github.sha` of the tag event. Both checkouts and image builds use
-that revision; an earlier green branch run cannot satisfy a release gate.
-QA-tooling regressions remain a separately triggered maintenance workflow.
+Docker environment QA runs for relevant PRs, relevant `main`/`master` pushes (Docker, runtime,
+dependency, or QA-runner changes), manual dispatch, and release builds. Required image integration
+runs on non-PR triggers of that workflow (relevant default-branch pushes, manual dispatch, and
+releases). Both CI workflows are reusable: release publishing depends on application CI and the
+complete Docker lane succeeding for `github.sha` of the tag event. Both checkouts and image builds
+use that revision; an earlier green branch run cannot satisfy a release gate. QA-tooling regressions
+remain a separately triggered maintenance workflow.
 
 Image provenance has two distinct scopes: the offline CLI startup probes execute
 the image's baked `/opt/venv` application without a source mount. The smoke/GUI
@@ -472,25 +473,29 @@ a host or CI runner that can deliver Docker stop signals. A pass for the
 in-container SIGTERM test verifies the application cleanup path, while the
 external `docker stop` case remains required for a complete image gate.
 
-### Code Formatting & Linting
+### Code Formatting, Linting & Markdown
 
-We use [Ruff](https://github.com/astral-sh/ruff) for linting and formatting:
+We use [Ruff](https://github.com/astral-sh/ruff) for Python linting and formatting, and
+[rumdl](https://github.com/rvben/rumdl) for Markdown checks:
 
 ```bash
-# Check lint rules
+# Check Python lint rules
 ruff check .
 
-# Check formatting
+# Check Python formatting
 ruff format --check .
+
+# Check and format-check Markdown files
+rumdl check && rumdl fmt --check
 ```
 
 ### Static Type Checking
 
 Use [Pyright](https://github.com/microsoft/pyright) to type-check the configured application source
-and QA scripts (equivalent to `just types`).
+and QA scripts:
 
 ```bash
-pyright
+just types
 ```
 
 ### Internationalization Audit
@@ -498,7 +503,7 @@ pyright
 Verify that no translation keys, formatting placeholders, or hardcoded strings exist:
 
 ```bash
-python scripts/i18n.py audit --strict
+just tr
 ```
 
 ### Game Plugin Validation
@@ -507,7 +512,7 @@ Verify that all game plugin configurations adhere to expected YAML schemas and d
 strategies:
 
 ```bash
-python scripts/validate_plugin.py --all
+just validate-plugin
 ```
 
 ### Architectural & Safety Rules Check
@@ -515,10 +520,10 @@ python scripts/validate_plugin.py --all
 Verify compliance with codebase architectural invariants:
 
 ```bash
-python scripts/lint_rules.py
+just lint-rules
 ```
 
-`scripts/lint_rules.py --audit-debt` is an inventory, not a validation pass.
+`python scripts/lint_rules.py --audit-debt` is an inventory, not a validation pass.
 Unknown CLI flags and incomplete source scans fail rather than certify unchecked
 inputs. The AST rules cover documented syntactic cases; passing them does not
 replace review of ownership, trust boundaries, or failure behavior.
@@ -527,8 +532,8 @@ Translation orphan scans are previews. Destructive pruning requires a complete
 scan and explicit repeated `--prune-key KEY` selections, for example:
 
 ```bash
-python scripts/i18n.py find-orphans
-python scripts/i18n.py find-orphans --prune --prune-key ui.example.obsolete
+just tr find-orphans
+just tr find-orphans --prune --prune-key ui.example.obsolete
 ```
 
 Review the selected keys first; unresolved dynamic references block pruning and
@@ -585,19 +590,28 @@ To keep the codebase maintainable, secure, and robust, adhere to these key archi
 
 ## Protected Files Notice
 
-The **Protected files guard** in Continuous Integration fails when a pull request
-targeting `main` or `master` changes a protected path. Protected paths include
+The **Protected files guard** in Continuous Integration fails when a pull request targeting `main`
+or `master` adds or modifies a guarded path. It covers two categories:
+
+**Protected repository paths** (tracked files requiring maintainer coordination before changing):
 
 - `LICENSE`
 - `src/dunamodmanager/gui/dependency_graph/graph_assets/` (bundled third-party JavaScript libraries)
 - `.github/workflows/` (CI pipelines and security checks)
-- `.agents/`, `.agent/`, `.codex/`, and `.gemini/` (local tooling directories)
-- Root files `GEMINI.md`, `.mcp.json`, `mcp_config.json`, `implementation_plan.md`, and
+
+**Blocked local agent & tooling paths** (ignored files that must not be committed to the public
+repository):
+
+- `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `.windsurf/`, `.cline/`,
+  `.roo/`, and `.kiro/`
+- Root files `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `.cursorrules`,
+  `.windsurfrules`, `.clinerules`, `.mcp.json`, `mcp_config.json`, `implementation_plan.md`, and
   `walkthrough.md`
 
-If a change requires a protected path, discuss the path and reason with a maintainer before opening
-a pull request. Keep the protected changes out of the ordinary PR and let maintainers coordinate how
-to review and apply them. The current guard has no PR approval exception. See the
+If a change requires a protected repository path, discuss the path and reason with a maintainer
+before opening a pull request. Keep those changes out of the ordinary PR and let maintainers
+coordinate how to review and apply them; the current guard has no PR approval exception. Keep
+blocked local agent and tooling files untracked on your machine. See the
 [protected-path checker](scripts/check_protected_paths.py).
 
 The [code owners file](.github/CODEOWNERS) also routes changes to release inputs, dependency
