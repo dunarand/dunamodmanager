@@ -28,6 +28,11 @@ jobs:
       contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.release_meta.outputs.version }}
+      tag: ${{ steps.release_meta.outputs.tag }}
+      stage: ${{ steps.release_meta.outputs.stage }}
+      nexus_version: ${{ steps.release_meta.outputs.nexus_version }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,10 +100,18 @@ jobs:
               raise SystemExit(f"CHANGELOG.md requires a dated section for {tag!r}: {section}YYYY-MM-DD")
 
           Path("release_notes.md").write_text(notes + "\n", encoding="utf-8")
+          nexus_version = f"{version}-{stage}" if stage.is_prerelease else version
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               prerelease = str(stage.is_prerelease).lower()
               make_latest = str(not stage.is_prerelease).lower()
-              output.write(f"version={version}\ntag={tag}\nstage={stage}\nprerelease={prerelease}\nlatest={make_latest}\n")
+              output.write(
+                  f"version={version}\n"
+                  f"tag={tag}\n"
+                  f"stage={stage}\n"
+                  f"prerelease={prerelease}\n"
+                  f"latest={make_latest}\n"
+                  f"nexus_version={nexus_version}\n"
+              )
           EOF
 
       - name: Build Release Tarball
@@ -226,3 +239,118 @@ jobs:
               --latest="${MAKE_LATEST}" \
               --title "Duna Mod Manager v${VERSION} (${RELEASE_STAGE})" \
               --notes-file release_notes.md
+
+  publish-nexus:
+    needs: [build-and-release]
+    name: Publish Release to Nexus Mods
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Validate Nexus Mods Configuration
+        env:
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUSMODS_MOD_ID: ${{ vars.NEXUSMODS_MOD_ID }}
+          NEXUSMODS_TARBALL_FILE_ID: ${{ vars.NEXUSMODS_TARBALL_FILE_ID }}
+          NEXUSMODS_APPIMAGE_FILE_ID: ${{ vars.NEXUSMODS_APPIMAGE_FILE_ID }}
+        run: |
+          python3 - <<'EOF'
+          import os
+
+          required = (
+              "NEXUSMODS_API_KEY",
+              "NEXUSMODS_MOD_ID",
+              "NEXUSMODS_TARBALL_FILE_ID",
+              "NEXUSMODS_APPIMAGE_FILE_ID",
+          )
+          missing = [name for name in required if not os.environ.get(name, "").strip()]
+          if missing:
+              raise SystemExit(f"Missing Nexus Mods configuration: {', '.join(missing)}")
+          EOF
+
+      - name: Download & Package Release Archives for Nexus Mods
+        id: nexus_package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build-and-release.outputs.tag }}
+          VERSION: ${{ needs.build-and-release.outputs.version }}
+        run: |
+          mkdir -p nexus-dist
+          tarball="dunamodmanager-v${VERSION}.tar.gz"
+          appimage="dunamodmanager-v${VERSION}-x86_64.AppImage"
+
+          gh release download "${TAG}" \
+            --repo "${GH_REPO}" \
+            --dir nexus-dist \
+            --pattern "${tarball}" \
+            --pattern "${tarball}.sha256" \
+            --pattern "${appimage}" \
+            --pattern "${appimage}.sha256"
+
+          (cd nexus-dist && sha256sum -c "${tarball}.sha256" "${appimage}.sha256")
+
+          gh release view "${TAG}" --repo "${GH_REPO}" --json body -q .body > nexus-dist/release_notes.md
+
+          TARBALL="${tarball}" APPIMAGE="${appimage}" python3 - <<'EOF'
+          import os
+          import uuid
+          import zipfile
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          dist = Path("nexus-dist")
+          tarball = os.environ["TARBALL"]
+          appimage = os.environ["APPIMAGE"]
+
+          tarball_zip = dist / f"dunamodmanager-v{version}-tarball.zip"
+          appimage_zip = dist / f"dunamodmanager-v{version}-x86_64-AppImage.zip"
+
+          for archive_path, members in (
+              (tarball_zip, (tarball, f"{tarball}.sha256")),
+              (appimage_zip, (appimage, f"{appimage}.sha256")),
+          ):
+              with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for member in members:
+                      zf.write(dist / member, arcname=member)
+
+          changelog = (dist / "release_notes.md").read_text(encoding="utf-8").strip()
+          delimiter = f"NEXUS_CHANGELOG_{uuid.uuid4().hex}"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"tarball_zip={tarball_zip.as_posix()}\n")
+              output.write(f"appimage_zip={appimage_zip.as_posix()}\n")
+              output.write(f"changelog<<{delimiter}\n{changelog}\n{delimiter}\n")
+          EOF
+
+      - name: Upload Tarball to Nexus Mods
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUSMODS_TARBALL_FILE_ID }}
+          filename: ${{ steps.nexus_package.outputs.tarball_zip }}
+          display_name: dmm - Tarball
+          description: Source release tarball and SHA-256 checksum. Extract the zip and verify before installing.
+          version: ${{ needs.build-and-release.outputs.nexus_version }}
+          category: main
+          archive_existing_version: 'true'
+          primary_mod_manager_download: 'false'
+          allow_mod_manager_download: 'false'
+          update_mod_version: 'true'
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID }}
+          changelog: ${{ steps.nexus_package.outputs.changelog }}
+
+      - name: Upload AppImage to Nexus Mods
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUSMODS_APPIMAGE_FILE_ID }}
+          filename: ${{ steps.nexus_package.outputs.appimage_zip }}
+          display_name: dmm - AppImage
+          description: Standalone x86_64 AppImage with bundled Python 3.14 and SHA-256 checksum. Extract the zip and verify before running.
+          version: ${{ needs.build-and-release.outputs.nexus_version }}
+          category: main
+          archive_existing_version: 'true'
+          primary_mod_manager_download: 'false'
+          allow_mod_manager_download: 'false'
+          update_mod_version: 'true'

@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import tarfile
+import zipfile
 from datetime import datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -317,12 +319,14 @@ def test_release_stage_controls_publication(
     )
     assert result.returncode == 0, result.stderr
     metadata = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+    expected_nexus_version = "1.2.3" if stage == "stable" else f"1.2.3-{stage}"
     assert metadata == {
         "version": "1.2.3",
         "tag": "v1.2.3",
         "stage": stage,
         "prerelease": prerelease,
         "latest": latest,
+        "nexus_version": expected_nexus_version,
     }
 
     fake_gh = tmp_path / "gh"
@@ -709,3 +713,151 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
     appimage_step = next(step for step in release_steps if "AppImage" in step.get("name", ""))
     assert "--cache-from type=gha,scope=dmm-dev-image" in appimage_step["run"]
     assert "--build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in appimage_step["run"]
+
+
+@pytest.mark.parametrize(
+    "missing_var",
+    [
+        "NEXUSMODS_API_KEY",
+        "NEXUSMODS_MOD_ID",
+        "NEXUSMODS_TARBALL_FILE_ID",
+        "NEXUSMODS_APPIMAGE_FILE_ID",
+        None,
+    ],
+)
+def test_nexus_publish_job_fails_loudly_when_configuration_is_missing(
+    release_workflow, missing_var
+):
+    job = release_workflow["jobs"]["publish-nexus"]
+    assert job["needs"] == ["build-and-release"]
+    assert job["permissions"] == {"contents": "read"}
+    validate_step = next(
+        step for step in job["steps"] if step.get("name") == "Validate Nexus Mods Configuration"
+    )
+    env = {
+        **os.environ,
+        "NEXUSMODS_API_KEY": "secret-key",
+        "NEXUSMODS_MOD_ID": "2474",
+        "NEXUSMODS_TARBALL_FILE_ID": "101",
+        "NEXUSMODS_APPIMAGE_FILE_ID": "102",
+    }
+    if missing_var is not None:
+        env[missing_var] = ""
+    result = subprocess.run(
+        ["bash", "-eu", "-c", validate_step["run"]],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if missing_var is not None:
+        assert result.returncode != 0
+        assert missing_var in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("corrupt_checksum", [False, True])
+def test_nexus_packaging_verifies_checksums_and_zips_each_artifact(
+    tmp_path, release_workflow, corrupt_checksum
+):
+    steps = release_workflow["jobs"]["publish-nexus"]["steps"]
+    package_step = next(step for step in steps if step.get("id") == "nexus_package")
+    assert "${{" not in package_step["run"]
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    tarball_name = "dunamodmanager-v1.2.3.tar.gz"
+    appimage_name = "dunamodmanager-v1.2.3-x86_64.AppImage"
+    for name, content in (
+        (tarball_name, b"tarball-bytes"),
+        (appimage_name, b"appimage-bytes"),
+    ):
+        payload = upstream / name
+        payload.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        if corrupt_checksum and name == appimage_name:
+            digest = "0" * 64
+        (upstream / f"{name}.sha256").write_text(f"{digest}  {name}\n")
+
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text(
+        f"#!{sys.executable}\n"
+        + """
+import shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:2] == ["release", "download"]:
+    target_dir = Path(args[args.index("--dir") + 1])
+    for item in Path(sys.argv[0]).with_name("upstream").iterdir():
+        shutil.copy2(item, target_dir / item.name)
+elif args[:2] == ["release", "view"]:
+    sys.stdout.write("### Added\\n- First line\\n- Second line\\n")
+else:
+    raise SystemExit(f"Unexpected gh args: {args}")
+"""
+    )
+    fake_gh.chmod(0o755)
+
+    output_file = tmp_path / "github_output"
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join((str(tmp_path), os.environ["PATH"])),
+        "GH_TOKEN": "token",
+        "GH_REPO": "fixture/project",
+        "TAG": "v1.2.3",
+        "VERSION": "1.2.3",
+        "GITHUB_OUTPUT": str(output_file),
+    }
+    result = subprocess.run(
+        ["bash", "-eu", "-c", package_step["run"]],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if corrupt_checksum:
+        assert result.returncode != 0
+        assert not (tmp_path / "nexus-dist/dunamodmanager-v1.2.3-tarball.zip").exists()
+        return
+
+    assert result.returncode == 0, result.stderr
+    tarball_zip = tmp_path / "nexus-dist/dunamodmanager-v1.2.3-tarball.zip"
+    appimage_zip = tmp_path / "nexus-dist/dunamodmanager-v1.2.3-x86_64-AppImage.zip"
+    with zipfile.ZipFile(tarball_zip) as zf:
+        assert set(zf.namelist()) == {tarball_name, f"{tarball_name}.sha256"}
+        assert zf.read(tarball_name) == b"tarball-bytes"
+    with zipfile.ZipFile(appimage_zip) as zf:
+        assert set(zf.namelist()) == {appimage_name, f"{appimage_name}.sha256"}
+        assert zf.read(appimage_name) == b"appimage-bytes"
+
+    output_text = output_file.read_text(encoding="utf-8")
+    assert "tarball_zip=nexus-dist/dunamodmanager-v1.2.3-tarball.zip" in output_text
+    assert "appimage_zip=nexus-dist/dunamodmanager-v1.2.3-x86_64-AppImage.zip" in output_text
+    assert "### Added\n- First line\n- Second line" in output_text
+
+
+def test_nexus_upload_steps_enforce_manual_main_files_and_single_changelog(release_workflow):
+    steps = release_workflow["jobs"]["publish-nexus"]["steps"]
+    uploads = [
+        step for step in steps if step.get("uses", "").startswith("Nexus-Mods/upload-action@")
+    ]
+    assert len(uploads) == 2
+    for step in uploads:
+        sha = step["uses"].split("@", 1)[1]
+        assert re.fullmatch(r"[0-9a-f]{40}", sha), f"Upload action must be SHA-pinned: {step}"
+        with_cfg = step["with"]
+        assert with_cfg["category"] == "main"
+        assert with_cfg["allow_mod_manager_download"] == "false"
+        assert with_cfg["primary_mod_manager_download"] == "false"
+        assert with_cfg["archive_existing_version"] == "true"
+        assert with_cfg["update_mod_version"] == "true"
+        assert with_cfg["version"] == "${{ needs.build-and-release.outputs.nexus_version }}"
+        assert len(with_cfg["display_name"]) <= 50
+        assert len(with_cfg["description"]) <= 255
+    assert [step["with"]["display_name"] for step in uploads] == [
+        "dmm - Tarball",
+        "dmm - AppImage",
+    ]
+    changelog_uploads = [step for step in uploads if "changelog" in step["with"]]
+    assert len(changelog_uploads) == 1
+    assert changelog_uploads[0]["with"]["mod_id"] == "${{ vars.NEXUSMODS_MOD_ID }}"

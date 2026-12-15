@@ -105,9 +105,11 @@ Install the latest published build during alpha with the preview channel:
 
 [b]Option B — Release tarball ([font=Courier New]./install.sh[/font])[/b]
 
-Download [font=Courier New]dunamodmanager-vX.Y.Z.tar.gz[/font] and its matching [font=Courier New].sha256[/font] file from the [b]Files[/b] tab on this page or [url=https://github.com/dunarand/dunamodmanager/releases]GitHub Releases[/url], replace [font=Courier New]v0.1.0[/font] with your chosen tag, and run the included installer:
+From the [b]Files[/b] tab on this page, manually download [font=Courier New]dmm - Tarball[/font] ([font=Courier New]dunamodmanager-vX.Y.Z-tarball.zip[/font]) and extract it to get [font=Courier New]dunamodmanager-vX.Y.Z.tar.gz[/font] and its matching [font=Courier New].sha256[/font] file (or download both files directly from [url=https://github.com/dunarand/dunamodmanager/releases]GitHub Releases[/url]), replace [font=Courier New]v0.1.0[/font] with your chosen tag, and run the included installer:
 
 [code]tag=v0.1.0
+# If downloaded from Nexus Mods, extract the zip first:
+# unzip "dunamodmanager-${tag}-tarball.zip"
 archive="dunamodmanager-${tag}.tar.gz"
 sha256sum -c "${archive}.sha256" &&
   tar -xzf "$archive" &&
@@ -121,9 +123,11 @@ Use [font=Courier New]--channel stable[/font] for stable releases only. Stable i
 
 [b]Note:[/b] AppImage builds may have compatibility issues in early alpha across distributions. Until those are ironed out, the [font=Courier New]install.sh[/font] methods above are recommended.
 
-Download the [font=Courier New]x86_64[/font] AppImage and its SHA-256 file from the [b]Files[/b] tab on this page or from [url=https://github.com/dunarand/dunamodmanager/releases]GitHub Releases[/url], then verify and run it from the download directory:
+From the [b]Files[/b] tab on this page, manually download [font=Courier New]dmm - AppImage[/font] ([font=Courier New]dunamodmanager-vX.Y.Z-x86_64-AppImage.zip[/font]) and extract it to get the [font=Courier New]x86_64[/font] AppImage and its SHA-256 file (or download both files directly from [url=https://github.com/dunarand/dunamodmanager/releases]GitHub Releases[/url]), then verify and run it from the download directory:
 
-[code]sha256sum -c dunamodmanager-v0.1.0-x86_64.AppImage.sha256
+[code]# If downloaded from Nexus Mods, extract the zip first:
+# unzip dunamodmanager-v0.1.0-x86_64-AppImage.zip
+sha256sum -c dunamodmanager-v0.1.0-x86_64.AppImage.sha256
 chmod +x dunamodmanager-v0.1.0-x86_64.AppImage
 ./dunamodmanager-v0.1.0-x86_64.AppImage[/code]
 
