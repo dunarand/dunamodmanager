@@ -785,3 +785,42 @@ def register_test_mod() -> Any:
         ).mod_uid
 
     return register
+
+
+_GI_STATIC_DUMMY_MODULES = frozenset({"gobject", "glib", "gio", "gtk", "gtk.gdk"})
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Prevent pytest-xdist from crashing when unserializing PyGObject C warnings.
+
+    PyGObject C warning types report legacy module names (such as ``gobject``)
+    while ``gi`` replaces those entries in ``sys.modules`` with dummy modules
+    that raise ``AttributeError`` on attribute lookup.
+    """
+    if hasattr(config, "workerinput"):
+        return
+    try:
+        import xdist.workermanage as workermanage
+    except ImportError:
+        return
+    original = workermanage.unserialize_warning_message
+    if getattr(original, "_dmm_gi_warning_safe", False):
+        return
+
+    def _safe_unserialize_warning_message(data: dict[str, Any]) -> Any:
+        patched = data
+        if (
+            data.get("message_module") in _GI_STATIC_DUMMY_MODULES
+            or data.get("category_module") in _GI_STATIC_DUMMY_MODULES
+        ):
+            patched = dict(data)
+            if patched.get("message_module") in _GI_STATIC_DUMMY_MODULES:
+                patched["message_module"] = "builtins"
+                patched["message_class_name"] = "Warning"
+            if patched.get("category_module") in _GI_STATIC_DUMMY_MODULES:
+                patched["category_module"] = "builtins"
+                patched["category_class_name"] = "Warning"
+        return original(patched)
+
+    _safe_unserialize_warning_message._dmm_gi_warning_safe = True  # type: ignore[attr-defined]
+    workermanage.unserialize_warning_message = _safe_unserialize_warning_message

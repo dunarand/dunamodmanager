@@ -89,6 +89,7 @@ jobs:
         with:
           version: "0.13.15"
           enable-cache: true
+          cache-suffix: "i18n-py314"
 
       - name: Audit translation catalogs and markup rules
         run: |
@@ -118,6 +119,7 @@ jobs:
         with:
           version: "0.13.15"
           enable-cache: true
+          cache-suffix: "wiki-py314"
 
       - name: Verify wiki rendering and relative link rewrites
         run: |
@@ -139,7 +141,7 @@ jobs:
       - name: Install shell and metadata validators
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck appstream desktop-file-utils
+          sudo apt-get install -y --no-install-recommends shellcheck appstream desktop-file-utils
 
       - name: Run shared packaging QA profile
         run: python3 scripts/qa.py --keep-going --profile packaging --log-dir .pytest_cache/qa/packaging
@@ -173,13 +175,14 @@ jobs:
       - name: Install minimal Python build prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-glib-2.0
+          sudo apt-get install -y --no-install-recommends gcc pkg-config python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-glib-2.0
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.15"
           enable-cache: true
+          cache-suffix: "scoped-py314"
 
       - name: Verify lockfile and install locked test dependencies
         run: |
@@ -204,6 +207,62 @@ jobs:
         run: |
           uv run --frozen --python "3.14" pytest scripts/tests/test_sync_wiki.py
 
+  static:
+    name: Static & Packaging QA
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact event revision with comparison history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install minimal Python build and metadata prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc pkg-config python3-dev libcairo2-dev \
+            libgirepository-2.0-dev shellcheck appstream desktop-file-utils
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+          cache-suffix: "dev-py314"
+
+      - name: Verify lockfile and install locked dev dependencies
+        run: |
+          uv lock --check
+          uv sync --frozen --extra dev --python "3.14"
+
+      - name: Run static and packaging QA profiles
+        run: |
+          status=0
+          uv run --frozen --python "3.14" python scripts/qa.py --keep-going \
+            --profile static --log-dir .pytest_cache/qa/static || status=$?
+          uv run --frozen --python "3.14" python scripts/qa.py --keep-going \
+            --profile packaging --log-dir .pytest_cache/qa/packaging || status=$?
+          exit "$status"
+
+      - name: Retain static and packaging QA logs on success or failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-static-packaging
+          path: |
+            .pytest_cache/qa/static/
+            .pytest_cache/qa/packaging/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
   quality:
     name: QA (Python ${{ matrix.python-version }})
     needs: changes
@@ -215,11 +274,11 @@ jobs:
       matrix:
         include:
           - python-version: "3.14"
-            qa-profile: "ci"
-            run-static-and-packaging: true
+            qa-profile: "tests"
+            run-coverage: true
           - python-version: "3.15"
             qa-profile: "tests"
-            run-static-and-packaging: false
+            run-coverage: false
     steps:
       - name: Checkout exact event revision with comparison history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -232,20 +291,13 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install native build, GUI, and metadata prerequisites
-        env:
-          INSTALL_STATIC_TOOLS: ${{ matrix.run-static-and-packaging }}
+      - name: Install native build and GUI test prerequisites
         run: |
-          extra_pkgs=()
-          if [ "$INSTALL_STATIC_TOOLS" = "true" ]; then
-            extra_pkgs+=(shellcheck appstream desktop-file-utils)
-          fi
           sudo apt-get update
-          sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
-            libgirepository-2.0-dev libgtk-4-dev libadwaita-1-dev \
-            libwebkitgtk-6.0-dev gobject-introspection gir1.2-gtk-4.0 \
-            gir1.2-adw-1 gir1.2-webkit-6.0 libgtk-4-bin xvfb bubblewrap \
-            p7zip-full "${extra_pkgs[@]}"
+          sudo apt-get install -y --no-install-recommends gcc pkg-config python3-dev libcairo2-dev \
+            libgirepository-2.0-dev gobject-introspection gir1.2-gtk-4.0 \
+            gir1.2-adw-1 gir1.2-webkit-6.0 libgtk-4-bin librsvg2-common \
+            gsettings-desktop-schemas xvfb bubblewrap p7zip-full
 
       - name: Allow Bubblewrap user namespaces in AppArmor
         run: |
@@ -266,22 +318,22 @@ jobs:
         with:
           version: "0.13.15"
           enable-cache: true
+          cache-suffix: "test-py${{ matrix.python-version }}"
 
-      - name: Verify lockfile and install locked dependencies
+      - name: Install locked test dependencies
         run: |
-          uv lock --check
-          uv sync --frozen --extra dev --python "${{ matrix.python-version }}"
+          uv sync --frozen --extra test --python "${{ matrix.python-version }}"
 
-      - name: Run shared read-only CI profile
+      - name: Run shared read-only CI test profile
         env:
           # WebKitGTK's bwrap dbus-proxy aborts with SIGTRAP on headless Ubuntu 24.04 runners.
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
           QA_PROFILE: ${{ matrix.qa-profile }}
-          RUN_COVERAGE: ${{ matrix.run-static-and-packaging }}
+          RUN_COVERAGE: ${{ matrix.run-coverage }}
         run: |
-          extra_args=()
+          extra_args=(-- -n auto --dist worksteal)
           if [ "$RUN_COVERAGE" = "true" ]; then
-            extra_args+=(-- --cov=dunamodmanager --cov-report=xml:.pytest_cache/qa/ci/coverage.xml --cov-report=term)
+            extra_args+=(--cov=dunamodmanager --cov-report=xml:.pytest_cache/qa/ci/coverage.xml --cov-report=term)
           fi
           uv run --frozen --python "${{ matrix.python-version }}" python scripts/qa.py --keep-going \
             --profile "$QA_PROFILE" --xvfb --timeout 900 --log-dir .pytest_cache/qa/ci "${extra_args[@]}"
@@ -297,7 +349,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, i18n, wiki, packaging, scoped, quality]
+    needs: [changes, i18n, wiki, packaging, scoped, static, quality]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -309,11 +361,12 @@ jobs:
           WIKI_RESULT: ${{ needs.wiki.result }}
           PACKAGING_RESULT: ${{ needs.packaging.result }}
           SCOPED_RESULT: ${{ needs.scoped.result }}
+          STATIC_RESULT: ${{ needs.static.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           ROUTING_REASON: ${{ needs.changes.outputs.reason }}
         run: |
           echo "Routing summary: ${ROUTING_REASON:-unavailable}"
-          echo "Results: changes=$CHANGES_RESULT i18n=$I18N_RESULT wiki=$WIKI_RESULT packaging=$PACKAGING_RESULT scoped=$SCOPED_RESULT quality=$QUALITY_RESULT"
+          echo "Results: changes=$CHANGES_RESULT i18n=$I18N_RESULT wiki=$WIKI_RESULT packaging=$PACKAGING_RESULT scoped=$SCOPED_RESULT static=$STATIC_RESULT quality=$QUALITY_RESULT"
           if [ "$CHANGES_RESULT" != "success" ]; then
             echo "::error::Change detection or protected-paths guard failed ($CHANGES_RESULT)."
             exit 1
@@ -323,6 +376,7 @@ jobs:
             "wiki:$WIKI_RESULT" \
             "packaging:$PACKAGING_RESULT" \
             "scoped:$SCOPED_RESULT" \
+            "static:$STATIC_RESULT" \
             "quality:$QUALITY_RESULT"; do
             job="${pair%%:*}"
             res="${pair#*:}"

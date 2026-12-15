@@ -62,9 +62,10 @@ jobs:
       - name: Install native build, GUI, and shell prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
+          sudo apt-get install -y --no-install-recommends gcc pkg-config python3-dev libcairo2-dev \
             libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1 \
-            gir1.2-webkit-6.0 libgtk-4-bin xvfb bubblewrap dbus-daemon shellcheck
+            gir1.2-webkit-6.0 libgtk-4-bin librsvg2-common gsettings-desktop-schemas \
+            xvfb bubblewrap dbus-daemon shellcheck
 
       - name: Allow Bubblewrap user namespaces in AppArmor
         run: |
@@ -85,6 +86,7 @@ jobs:
         with:
           version: "0.13.15"
           enable-cache: true
+          cache-suffix: "dev-py314"
 
       - name: Verify lockfile and install locked dependencies
         run: |
@@ -104,7 +106,6 @@ jobs:
   images:
     name: Baked image and mounted source integration
     if: github.event_name != 'pull_request'
-    needs: environment
     runs-on: ubuntu-24.04
     # Up to 32 minutes for image setup and 15 for image tests, plus runner setup and log upload.
     timeout-minutes: 60
@@ -122,7 +123,7 @@ jobs:
       - name: Install host Python build and pytest display prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
+          sudo apt-get install -y --no-install-recommends gcc pkg-config python3-dev libcairo2-dev \
             libgirepository-2.0-dev libgtk-4-bin
 
       - name: Set up uv
@@ -130,11 +131,15 @@ jobs:
         with:
           version: "0.13.15"
           enable-cache: true
+          cache-suffix: "dev-py314"
 
       - name: Verify lockfile and install locked dependencies
         run: |
           uv lock --check
           uv sync --frozen --extra dev --python "3.14"
+
+      - name: Expose GitHub Actions runtime for Buildx GHA cache
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

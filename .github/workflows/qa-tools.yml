@@ -64,20 +64,21 @@ jobs:
       - name: Install tooling test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
-            libgirepository-2.0-dev libgtk-4-dev libadwaita-1-dev \
-            gir1.2-gtk-4.0 gir1.2-adw-1 just xvfb libgtk-4-bin
+          sudo apt-get install -y --no-install-recommends gcc pkg-config python3-dev libcairo2-dev \
+            libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1 librsvg2-common \
+            gsettings-desktop-schemas just xvfb libgtk-4-bin
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.15"
           enable-cache: true
+          cache-suffix: "dev-py314"
       - run: uv sync --frozen --extra dev --python "3.14"
       - name: Lint maintenance regression tests
         run: |
           .venv/bin/ruff format --check scripts/tests/
           .venv/bin/ruff check scripts/tests/
       - name: Run maintenance tests without invoking the application QA gate
-        run: just test-scripts --junitxml=tooling-results.xml
+        run: just test-scripts -n auto --dist worksteal --junitxml=tooling-results.xml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

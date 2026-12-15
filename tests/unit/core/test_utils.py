@@ -368,7 +368,10 @@ def test_parse_thunderstore_package_url_and_id_resolution():
     assert parse_thunderstore_package_url("https://www.nexusmods.com/testgame/mods/100") is None
 
 
-@pytest.mark.parametrize("invalid", [str(uuid4()), "owner/repo", "github_old", "offsite_old", "0"])
+@pytest.mark.parametrize(
+    "invalid",
+    ["00000000-0000-4000-8000-000000000004", "owner/repo", "github_old", "offsite_old", "0"],
+)
 def test_nexus_transport_rejects_non_provider_ids_before_requests(monkeypatch, invalid):
     from dunamodmanager.core.api.client import NexusAPIClient
 

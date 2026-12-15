@@ -27,9 +27,6 @@ RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire
     gir1.2-adw-1 \
     gir1.2-webkit-6.0 \
     libgtk-4-bin \
-    libgtk-4-dev \
-    libadwaita-1-dev \
-    libwebkitgtk-6.0-dev \
     gsettings-desktop-schemas \
     adwaita-icon-theme \
     librsvg2-common \
@@ -99,8 +96,6 @@ RUN uv python install "${PYTHON_VERSION}" \
     && chown -R dev:dev /opt/venv /opt/runtime-venv
 
 COPY pyproject.toml uv.lock README.md LICENSE THIRD_PARTY_LICENSES.md /tmp/build/
-COPY src /tmp/build/src
-COPY docs/wiki /tmp/build/docs/wiki
 
 RUN uv export --all-extras --no-emit-project --frozen --project /tmp/build -o /tmp/build/requirements.txt \
     && uv export --no-dev --no-emit-project --frozen --project /tmp/build -o /tmp/build/runtime-requirements.txt \
@@ -109,11 +104,15 @@ RUN uv export --all-extras --no-emit-project --frozen --project /tmp/build -o /t
     && mkdir -p /etc/dmm-docker/wheels \
     && /opt/venv/bin/pip wheel --no-cache-dir --wheel-dir /etc/dmm-docker/wheels hatchling==1.29.0 editables==0.6 \
     && uv pip install --python /opt/venv/bin/python --no-index --find-links /etc/dmm-docker/wheels hatchling editables \
-    && uv pip install --python /opt/venv/bin/python --no-deps --no-build-isolation /tmp/build \
     && /opt/venv/bin/python -c "import sys, gi, cairo; assert sys.version_info[:2] == (3, 14); gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); gi.require_version('WebKit', '6.0'); gi.require_foreign('cairo'); from gi.repository import Gtk, Adw, WebKit" \
     && /opt/runtime-venv/bin/python -c "import sys, gi, cairo; assert sys.version_info[:2] == (3, 14); gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); gi.require_version('WebKit', '6.0'); gi.require_foreign('cairo'); from gi.repository import Gtk, Adw, WebKit" \
     && sha256sum /tmp/build/uv.lock > /etc/dmm-docker/uv.lock.sha256 \
-    && sha256sum /tmp/build/pyproject.toml > /etc/dmm-docker/pyproject.toml.sha256 \
+    && sha256sum /tmp/build/pyproject.toml > /etc/dmm-docker/pyproject.toml.sha256
+
+COPY src /tmp/build/src
+COPY docs/wiki /tmp/build/docs/wiki
+
+RUN uv pip install --python /opt/venv/bin/python --no-deps --no-build-isolation /tmp/build \
     && rm -rf /tmp/build \
     && chown -R dev:dev /opt/venv /opt/runtime-venv /etc/dmm-docker \
     && chmod -R a+rwX /opt/venv /etc/dmm-docker \

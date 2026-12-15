@@ -92,7 +92,7 @@ def test_local_identity_has_no_upstream_availability_alert(isolated_db):
     assert service.get_feed("test_game") == []
 
 
-@pytest.mark.parametrize("uid", ["100", str(uuid4())])
+@pytest.mark.parametrize("uid", ["100", "00000000-0000-4000-8000-000000000003"])
 def test_activity_rejects_unbound_parent(isolated_db, uid):
     db = isolated_db
     service = ActivityService(db)

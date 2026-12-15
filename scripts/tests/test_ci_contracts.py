@@ -108,8 +108,17 @@ def test_release_waits_for_reusable_validation_of_event_revision():
     assert set(release["jobs"]["build-and-release"]["needs"]) == {"validate", "validate-docker"}
     assert release["jobs"]["validate-docker"]["uses"] == "./.github/workflows/docker.yml"
     jobs = ci["jobs"]
-    assert {"changes", "i18n", "wiki", "packaging", "scoped", "quality", "ci-gate"} <= set(jobs)
-    for history_job in ("changes", "quality"):
+    assert {
+        "changes",
+        "i18n",
+        "wiki",
+        "packaging",
+        "scoped",
+        "static",
+        "quality",
+        "ci-gate",
+    } <= set(jobs)
+    for history_job in ("changes", "static", "quality"):
         checkouts = [
             step
             for step in jobs[history_job]["steps"]
@@ -195,7 +204,10 @@ def test_tooling_workflow_provisions_just_and_runs_the_maintenance_recipe():
         if step.get("run", "").startswith("just test-scripts ")
     )
     assert {"just", "xvfb", "libgtk-4-bin"} <= apt_install_packages(steps[:test_index])
-    assert steps[test_index]["run"] == "just test-scripts --junitxml=tooling-results.xml"
+    assert (
+        steps[test_index]["run"]
+        == "just test-scripts -n auto --dist worksteal --junitxml=tooling-results.xml"
+    )
     upload = next(
         step
         for step in steps[test_index + 1 :]
@@ -602,7 +614,7 @@ def test_docker_workflow_scopes_push_and_pr_paths_and_keeps_tag_images_unfiltere
     jobs = workflow["jobs"]
     assert "if" not in jobs["environment"]
     assert jobs["images"]["if"] == "github.event_name != 'pull_request'"
-    assert jobs["images"]["needs"] == "environment"
+    assert "needs" not in jobs["images"]
     # Image setup can spend 32 minutes in bounded commands and image QA another 15.
     assert jobs["images"]["timeout-minutes"] > 32 + 15
     for job in jobs.values():
@@ -646,13 +658,22 @@ def test_ci_workflows_use_full_qa_output_and_consistent_flat_artifact_layout():
     assert upload["with"]["path"].strip() == ".pytest_cache/qa/ci/"
 
 
-def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_across_matrix():
+def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_in_parallel():
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    static_job = ci["jobs"]["static"]
+    assert static_job["needs"] == "changes"
+    assert static_job["if"] == "needs.changes.outputs.full == 'true'"
+    static_qa_step = next(
+        step for step in static_job["steps"] if "scripts/qa.py" in step.get("run", "")
+    )
+    assert "--profile static" in static_qa_step["run"]
+    assert "--profile packaging" in static_qa_step["run"]
+
     job = ci["jobs"]["quality"]
     matrix_entries = job["strategy"]["matrix"]["include"]
     assert matrix_entries == [
-        {"python-version": "3.14", "qa-profile": "ci", "run-static-and-packaging": True},
-        {"python-version": "3.15", "qa-profile": "tests", "run-static-and-packaging": False},
+        {"python-version": "3.14", "qa-profile": "tests", "run-coverage": True},
+        {"python-version": "3.15", "qa-profile": "tests", "run-coverage": False},
     ]
 
     steps = job["steps"]
@@ -667,6 +688,7 @@ def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_across_matr
     assert "/etc/apparmor.d/bwrap" in apparmor_step["run"]
     assert "apparmor_parser -r /etc/apparmor.d/bwrap" in apparmor_step["run"]
     assert "bwrap --unshare-user --unshare-net" in apparmor_step["run"]
+    assert "-n auto --dist worksteal" in steps[qa_index]["run"]
 
     changes_steps = ci["jobs"]["changes"]["steps"]
     guard_step = next(step for step in changes_steps if step.get("name") == "Protected files guard")
@@ -696,6 +718,10 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
 
     image_steps = workflow["jobs"]["images"]["steps"]
     assert any(
+        step.get("uses", "").startswith("crazy-max/ghaction-github-runtime@")
+        for step in image_steps
+    )
+    assert any(
         step.get("uses", "").startswith("docker/setup-buildx-action@") for step in image_steps
     )
     build_step = next(
@@ -707,6 +733,10 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
 
     release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
     release_steps = release["jobs"]["build-and-release"]["steps"]
+    assert any(
+        step.get("uses", "").startswith("crazy-max/ghaction-github-runtime@")
+        for step in release_steps
+    )
     assert any(
         step.get("uses", "").startswith("docker/setup-buildx-action@") for step in release_steps
     )

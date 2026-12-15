@@ -124,7 +124,7 @@ def test_matching_provider_and_file_ids_remain_isolated(isolated_db: DatabaseMan
         )
 
 
-@pytest.mark.parametrize("bad_parent", ["100", "", str(uuid4())])
+@pytest.mark.parametrize("bad_parent", ["100", "", "00000000-0000-4000-8000-000000000001"])
 def test_unknown_parents_cannot_enter_metadata_or_files(
     isolated_db: DatabaseManager,
     bad_parent: str,
@@ -219,7 +219,7 @@ def test_dependency_stubs_are_unresolved_until_they_have_local_files(
     )
 
 
-@pytest.mark.parametrize("bad_target", ["200", str(uuid4())])
+@pytest.mark.parametrize("bad_target", ["200", "00000000-0000-4000-8000-000000000002"])
 def test_invalid_dependency_refresh_preserves_prior_graph(
     isolated_db: DatabaseManager,
     bad_target: str,
