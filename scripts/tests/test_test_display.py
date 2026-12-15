@@ -14,6 +14,7 @@ def automatic_display_selection(monkeypatch):
     monkeypatch.delenv("DMM_TEST_DISPLAY", raising=False)
     monkeypatch.setattr(test_display, "_XVFB_NAMESPACED", False)
     monkeypatch.setattr(test_display, "_PARENT_XVFB_DISPLAY", None)
+    monkeypatch.setattr(test_display, "_PARENT_XVFB_NAMESPACES", None)
 
 
 @pytest.fixture
@@ -108,13 +109,18 @@ def test_parent_owned_xvfb_validates_namespaces_and_reuses_display_without_spawn
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-host")
     before = os.environ.copy()
 
+    assert test_display.parent_namespaced_xvfb() is None
     test_display.use_parent_namespaced_xvfb("tmp", "net", ":77")
+    assert test_display.parent_namespaced_xvfb() == ("tmp", "net", ":77")
     with test_display.headless_display():
         assert os.environ["GDK_BACKEND"] == "x11"
         assert os.environ["GSK_RENDERER"] == "cairo"
         assert os.environ["DISPLAY"] == ":77"
         assert {"WAYLAND_DISPLAY", "BROADWAY_DISPLAY"}.isdisjoint(os.environ)
     assert os.environ == before
+
+    test_display.enable_namespaced_xvfb("tmp", "net")
+    assert test_display.parent_namespaced_xvfb() is None
 
 
 def test_early_server_exit_is_reported_and_cleaned(monkeypatch):

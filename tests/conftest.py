@@ -407,6 +407,15 @@ _MAX_GLIB_DRAIN = 256
 _BACKGROUND_DRAIN_TIMEOUT = 5.0
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:
+    """Forward the supervisor-owned namespaced Xvfb handoff to xdist worker processes."""
+    from scripts.test_display import parent_namespaced_xvfb
+
+    if (spec := parent_namespaced_xvfb()) is not None:
+        node.workerinput["dmm_parent_xvfb"] = spec
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Prepare for GTK imports during collection without reaching the host display."""
     stack = ExitStack()
@@ -421,9 +430,12 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     if session.config.getoption("markexpr").split() == ["not", "gui"]:
         return
 
-    from scripts.test_display import headless_display
+    from scripts.test_display import headless_display, use_parent_namespaced_xvfb
 
     try:
+        workerinput = getattr(session.config, "workerinput", None)
+        if isinstance(workerinput, dict) and (spec := workerinput.get("dmm_parent_xvfb")):
+            use_parent_namespaced_xvfb(*spec)
         stack.enter_context(headless_display())
     except (OSError, RuntimeError) as exc:
         session.config.stash[_DISPLAY_ERROR] = str(exc)

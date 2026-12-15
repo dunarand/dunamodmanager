@@ -18,6 +18,7 @@ _STOP_TIMEOUT = 2.0
 _STDERR_TAIL = 4096
 _XVFB_NAMESPACED = False
 _PARENT_XVFB_DISPLAY: str | None = None
+_PARENT_XVFB_NAMESPACES: tuple[str, str] | None = None
 
 
 def display_namespace_ids() -> tuple[str, str]:
@@ -35,8 +36,9 @@ def _verify_private_namespaces(host_tmp: str, host_network: str) -> None:
 def enable_namespaced_xvfb(host_tmp: str, host_network: str) -> None:
     """Enable Xvfb only after the launcher has isolated both socket namespaces."""
     _verify_private_namespaces(host_tmp, host_network)
-    global _XVFB_NAMESPACED, _PARENT_XVFB_DISPLAY
+    global _XVFB_NAMESPACED, _PARENT_XVFB_DISPLAY, _PARENT_XVFB_NAMESPACES
     _PARENT_XVFB_DISPLAY = None
+    _PARENT_XVFB_NAMESPACES = None
     _XVFB_NAMESPACED = True
 
 
@@ -46,9 +48,17 @@ def use_parent_namespaced_xvfb(host_tmp: str, host_network: str, display: str) -
     number = display[1:] if display.startswith(":") else ""
     if not number.isdigit() or len(number) > 10:
         raise RuntimeError("invalid Xvfb display number")
-    global _XVFB_NAMESPACED, _PARENT_XVFB_DISPLAY
+    global _XVFB_NAMESPACED, _PARENT_XVFB_DISPLAY, _PARENT_XVFB_NAMESPACES
     _XVFB_NAMESPACED = True
     _PARENT_XVFB_DISPLAY = display
+    _PARENT_XVFB_NAMESPACES = (host_tmp, host_network)
+
+
+def parent_namespaced_xvfb() -> tuple[str, str, str] | None:
+    """Return the active parent-owned Xvfb handoff tuple for xdist worker processes."""
+    if _PARENT_XVFB_DISPLAY is None or _PARENT_XVFB_NAMESPACES is None:
+        return None
+    return (*_PARENT_XVFB_NAMESPACES, _PARENT_XVFB_DISPLAY)
 
 
 def _reap(process: subprocess.Popen[bytes]) -> None:
