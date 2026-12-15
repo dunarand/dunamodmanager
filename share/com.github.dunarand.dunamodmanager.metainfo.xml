@@ -48,7 +48,7 @@
     <name>dunarand</name>
   </developer>
   <releases>
-    <release type="development" version="0.1.0" date="2026-10-02">
+    <release type="development" version="0.1.0" date="2026-12-15">
       <description>
         <p>Initial alpha release of Duna Mod Manager with GTK 4 / Libadwaita GUI, Nexus Mods integration, declarative game plugins, and automated troubleshooting.</p>
       </description>

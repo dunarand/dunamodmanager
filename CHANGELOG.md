@@ -7,8 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.1.0] - Unreleased
+## [Unreleased]
+
+## [0.1.0] - 2026-12-15
+
+First public Alpha preview of **Duna Mod Manager**. Please back up existing mod setups before
+testing, and share compatibility results or bug reports in GitHub Discussions and Issues.
 
 ### Added
 
-- Initial release of Duna Mod Manager.
+- Native GTK 4 / Libadwaita desktop GUI and full `dmm` CLI for managing Linux and Proton modlists.
+- Mod downloads and imports from Nexus Mods (`nxm://`), Thunderstore (`ror2mm://`), GitHub
+  Releases, and local archives (`.zip`, `.7z`, `.rar`, `.tar.*`), with FOMOD installer support.
+- Non-destructive staging deployment with per-game Mod Profiles, custom deploy and load order,
+  multi-drive staging, and reusable Mod Recipes.
+- Conflict resolution, Deployment Health diagnostics, Dependency Analyzer, and interactive
+  Dependency Graph.
+- Guided crash bisection troubleshooter, Game Log Parser, and native Linux / Proton modding tool
+  launcher.
+- Declarative YAML game plugins with built-in discovery across Steam, Lutris, Heroic, and custom
+  installs.
+- Release packaging via an x86_64 AppImage (with bundled Python 3.14) and verified source tarballs
+  with `install.sh` / `uninstall.sh`.
+
+### Known Limitations
+
+- The interactive Dependency Graph is currently disabled in the alpha AppImage (it requires
+  WebKitGTK 6.0; available in source and tarball installations).
+- Source and tarball installations running on system GTK older than 4.18 without the upstream popup
+  surface backport may hit an intermittent crash when unstaging a mod (the AppImage includes the
+  backport).
