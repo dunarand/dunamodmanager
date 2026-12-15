@@ -1,0 +1,47 @@
+schema_version: 1
+game_id: "Generic Game"
+domain_name: "generic"
+display_name: "Generic Game"
+deployment_root: null
+staging_root: null
+exe_names: []
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: null
+deployment_rules:
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "__MACOSX/**"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "hardlink"
+    fallback: "symlink"
+allowed_custom_folders: []
+game_log_dirs: []
+mod_log_dirs: []
+internal_version: 2

@@ -1,0 +1,15 @@
+schema_version: 1
+
+tools:
+  - id: "retool"
+    name: "i18n:tools.presets.retool.name"
+    description: "i18n:tools.presets.retool.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://www.patreon.com/FluffyQuack/posts/retool-modding-36746173"
+    match:
+      exe_names:
+        - "REtool.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+    auto_register: false

@@ -1,0 +1,77 @@
+name: Game Plugin Bug or Rule Update
+description: Report a bug or suggest improvements for an existing game plugin (game.yaml, troubleshoot.yaml, tools.yaml)
+title: "[Plugin]: "
+labels: ["game-plugin", "bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template to report issues with game plugins, such as incorrect mod staging roots, missing deployment rules, broken diagnostic checks, or outdated tool paths.
+
+  - type: input
+    id: game_name
+    attributes:
+      label: Game Name
+      description: The name of the supported game (e.g., Cyberpunk 2077, Starfield).
+      placeholder: "e.g., Cyberpunk 2077"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: plugin_origin
+    attributes:
+      label: Plugin Origin / Location
+      description: Where is this game plugin installed from?
+      options:
+        - "Built-in (bundled with dunamodmanager)"
+        - "Custom / Community plugin (~/.config/dunamodmanager/plugins/)"
+        - "Unsure"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: affected_component
+    attributes:
+      label: Affected Plugin Component
+      description: Which part of the game plugin configuration is affected?
+      options:
+        - "game.yaml (directories, deployment roots, load order rules, collision rules)"
+        - "troubleshoot.yaml (diagnostics, sanity checks, self-healing steps)"
+        - "tools.yaml (script extenders, third-party modding tools, launch arguments)"
+        - "Multiple / Unsure"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Issue Description / Needed Rule Change
+      description: A clear explanation of what is wrong or what rule needs to be added/updated.
+    validations:
+      required: true
+
+  - type: textarea
+    id: example_mod
+    attributes:
+      label: Example Mod (URL or Archive Name)
+      description: Link to the mod or name of the archive that reproduced the issue.
+      placeholder: "e.g., https://www.nexusmods.com/cyberpunk2077/mods/..."
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      description: Where were files linked vs where should they have been deployed? Or what check failed incorrectly?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs_or_yaml
+    attributes:
+      label: Logs, Staging Manifest, or YAML Suggestions
+      description: "Paste relevant excerpts from `~/.local/share/dunamodmanager/logs/dmm_*.log`, staging errors, or proposed YAML edits. For a diagnostic export, run `dmm log export --out dmm-diagnostics.json` and review the output before sharing."
+      render: yaml
+    validations:
+      required: false

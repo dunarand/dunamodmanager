@@ -1,0 +1,40 @@
+# ==============================================================================
+# Game Troubleshooting Configuration Template (troubleshoot.yaml)
+# ==============================================================================
+schema_version: 1
+game_id: "examplegame"
+entry_point: "select_symptom"
+
+steps:
+  select_symptom:
+    type: "question"
+    title: "Game Launch Issue"
+    description: "Does the game crash immediately upon launch or during gameplay?"
+    options:
+      - id: "startup_crash"
+        label: "Crashes on launch before main menu"
+        next: "verify_deployments"
+      - id: "gameplay_crash"
+        label: "Crashes during gameplay or loading a save"
+        next: "bisect_mods"
+
+  verify_deployments:
+    type: "action"
+    tool: "verify_deployments"
+    next: "bisect_mods"
+
+  bisect_mods:
+    type: "bisector"
+    title: "Isolate a Faulting Mod"
+    capture_snapshot: true
+    on_complete: "bisection_complete"
+
+  bisection_complete:
+    type: "resolution"
+    title: "Follow up on your bisection results"
+    severity: "info"
+    description: "Use the bisection results to decide which mods to check for updates."
+    actions:
+      - type: "navigate_view"
+        target: "list"
+        label: "Open Mod List"

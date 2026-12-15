@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=Duna Mod Manager
+Comment=Native Linux mod manager built to keep complex modlists working
+# A stable executable lets desktop implementations validate Exec before
+# expanding escaped percent signs in the interpreter path argument.
+Exec=/usr/bin/env @VENV_PYTHON@ -m dunamodmanager.cli %u
+Path=@PROJECT_DIR@
+Icon=com.github.dunarand.dunamodmanager
+Type=Application
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=com.github.dunarand.dunamodmanager
+Keywords=mod;manager;nexus;nexusmods;thunderstore;ror2mm;duna;
+MimeType=x-scheme-handler/nxm;x-scheme-handler/ror2mm;
+DBusActivatable=true

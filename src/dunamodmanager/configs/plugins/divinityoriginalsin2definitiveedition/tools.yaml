@@ -1,0 +1,28 @@
+schema_version: 1
+
+tools:
+  - id: "lslib_converter"
+    name: "i18n:tools.presets.lslib_converter.name"
+    description: "i18n:tools.presets.lslib_converter.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/Norbyte/lslib/releases"
+    match:
+      exe_names:
+        - "ConverterApp.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+    auto_register: false
+
+  - id: "lslib_divine"
+    name: "i18n:tools.presets.lslib_divine.name"
+    description: "i18n:tools.presets.lslib_divine.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://github.com/Norbyte/lslib/releases"
+    match:
+      exe_names:
+        - "Divine.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+    auto_register: false

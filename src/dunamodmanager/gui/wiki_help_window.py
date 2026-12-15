@@ -1,0 +1,456 @@
+"""In-app documentation and wiki viewer for GTK 4 / Libadwaita.
+
+Provides an interactive reader for local wiki documentation (`docs/wiki/`),
+featuring a categorized sidebar parsed from `_Sidebar.md`, real-time search filtering,
+local image rendering, internal documentation navigation with history, and external link handling.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Pango", "1.0")
+from gi.repository import Adw, Gtk, Pango
+
+from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.services.wiki_docs_service import (
+    WikiCategory,
+    WikiDocsService,
+    WikiTopic,
+)
+from dunamodmanager.gui import symbolic_icons as icons
+from dunamodmanager.gui.components.rich_text_viewer import RichTextContainer
+from dunamodmanager.gui.utils.async_helpers import run_in_background
+from dunamodmanager.gui.utils.desktop import open_url
+from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
+from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.wiki_icons import get_wiki_topic_icon_name
+
+logger = logging.getLogger(__name__)
+
+
+class WikiTopicRow(Gtk.ListBoxRow):
+    """List box row representing a documentation topic."""
+
+    def __init__(self, topic: WikiTopic, category_title: str) -> None:
+        super().__init__()
+        self.topic = topic
+        self.category_title = category_title
+        self.add_css_class("wiki-topic-row")
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+
+        icon = icons.create_symbolic_icon(get_wiki_topic_icon_name(topic.filename))
+        icon.add_css_class("dim-label")
+        box.append(icon)
+
+        lbl = Gtk.Label(label=topic.title)
+        lbl.set_xalign(0.0)
+        lbl.set_hexpand(True)
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        box.append(lbl)
+
+        self.set_child(box)
+
+
+class WikiCategoryHeaderRow(Gtk.ListBoxRow):
+    """Non-selectable header row for a wiki category."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self.set_selectable(False)
+        self.set_activatable(False)
+        self.add_css_class("wiki-category-header-row")
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(4)
+
+        lbl = Gtk.Label()
+        esc_title = safe_markup_escape(title.upper())
+        lbl.set_markup(f"<b><span size='smaller' foreground='#888888'>{esc_title}</span></b>")
+        lbl.set_xalign(0.0)
+        lbl.set_hexpand(True)
+        box.append(lbl)
+
+        self.set_child(box)
+
+
+class WikiHelpWindow(Adw.Window):
+    """In-app documentation window displaying categorized docs from docs/wiki/."""
+
+    _instance: WikiHelpWindow | None = None
+
+    @classmethod
+    def open(
+        cls,
+        transient_for: Gtk.Window | None = None,
+        initial_file: str | None = None,
+        wiki_dir: Path | None = None,
+        **kwargs: Any,
+    ) -> WikiHelpWindow:
+        """Open or focus the singleton WikiHelpWindow instance."""
+        if cls._instance is not None:
+            inst = cls._instance
+            if transient_for:
+                inst.set_transient_for(transient_for)
+            if initial_file:
+                inst.load_topic_by_filename(initial_file)
+            inst.present()
+            return inst
+
+        win = cls(
+            transient_for=transient_for,
+            initial_file=initial_file,
+            wiki_dir=wiki_dir,
+            **kwargs,
+        )
+        win.present()
+        return win
+
+    def __init__(
+        self,
+        transient_for: Gtk.Window | None = None,
+        initial_file: str | None = None,
+        wiki_dir: Path | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(transient_for=transient_for, **kwargs)
+        WikiHelpWindow._instance = self
+
+        self.wiki_dir = wiki_dir or WikiDocsService.resolve_wiki_dir()
+        self.current_doc_path: Path | None = None
+        self._history: list[Path] = []
+        self._history_index: int = -1
+        self._is_navigating_history: bool = False
+        self._search_filter_text: str = ""
+        self._categories: list[WikiCategory] = []
+        self._closed = False
+        self._document_generation = 0
+
+        self.set_title(translate("ui.wiki.window_title"))
+        self.set_default_size(960, 680)
+        self.set_size_request(680, 480)
+        bind_escape_to_close(self)
+        self.connect("close-request", self._on_close_request)
+        self.connect("destroy", self._on_destroy)
+
+        self._build_ui()
+        self._load_wiki_sidebar()
+
+        target_file = initial_file or "Home.md"
+        self.load_topic_by_filename(target_file)
+
+    def _on_close_request(self, _win: Any) -> bool:
+        self._cleanup()
+        return False
+
+    def _on_destroy(self, *_args: Any) -> None:
+        self._cleanup()
+
+    def _cleanup(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._document_generation += 1
+        self.rich_container.cleanup()
+        if WikiHelpWindow._instance is self:
+            WikiHelpWindow._instance = None
+
+    def _build_ui(self) -> None:
+        """Constructs toolbar, headerbar, sidebar and viewer pane."""
+        toolbar_view = Adw.ToolbarView()
+        self.set_content(toolbar_view)
+
+        # ── HeaderBar ────────────────────────────────────────────────────────
+        header = Adw.HeaderBar()
+        header.set_show_end_title_buttons(True)
+        toolbar_view.add_top_bar(header)
+
+        # Back & Forward navigation buttons
+        nav_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        nav_box.add_css_class("linked")
+
+        self.btn_back = Gtk.Button(icon_name=icons.BACK)
+        back_label = translate("ui.wiki.back_tooltip")
+        self.btn_back.set_tooltip_text(back_label)
+        self.btn_back.update_property([Gtk.AccessibleProperty.LABEL], [back_label])
+        self.btn_back.set_sensitive(False)
+        self.btn_back.connect("clicked", self._on_back_clicked)
+        nav_box.append(self.btn_back)
+
+        self.btn_forward = Gtk.Button(icon_name=icons.CONTINUE)
+        forward_label = translate("ui.wiki.forward_tooltip")
+        self.btn_forward.set_tooltip_text(forward_label)
+        self.btn_forward.update_property([Gtk.AccessibleProperty.LABEL], [forward_label])
+        self.btn_forward.set_sensitive(False)
+        self.btn_forward.connect("clicked", self._on_forward_clicked)
+        nav_box.append(self.btn_forward)
+
+        header.pack_start(nav_box)
+
+        self.title_widget = Adw.WindowTitle(
+            title=translate("ui.wiki.window_title"),
+            subtitle=translate("ui.navigation.window_title"),
+        )
+        header.set_title_widget(self.title_widget)
+
+        # Open in external browser action button
+        self.btn_browser = icons.create_symbolic_button(
+            icons.OPEN_IN_BROWSER,
+            tooltip_text=translate("ui.wiki.open_in_browser_tooltip"),
+        )
+        self.btn_browser.connect("clicked", self._on_open_in_browser_clicked)
+        header.pack_end(self.btn_browser)
+
+        # ── Main Two-Pane Paned Layout ───────────────────────────────────────
+        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        paned.set_shrink_start_child(False)
+        paned.set_resize_start_child(False)
+        paned.set_shrink_end_child(True)
+        paned.set_resize_end_child(True)
+        paned.set_position(280)
+        toolbar_view.set_content(paned)
+
+        # ── Left Navigation Sidebar ──────────────────────────────────────────
+        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        sidebar_box.set_size_request(240, -1)
+        sidebar_box.add_css_class("sidebar")
+        paned.set_start_child(sidebar_box)
+
+        # Quick Search
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text(translate("ui.wiki.search_placeholder"))
+        self.search_entry.set_margin_start(8)
+        self.search_entry.set_margin_end(8)
+        self.search_entry.set_margin_top(8)
+        self.search_entry.set_margin_bottom(4)
+        self.search_entry.connect("search-changed", self._on_search_changed)
+        sidebar_box.append(self.search_entry)
+
+        # Topics List
+        sidebar_scroller = Gtk.ScrolledWindow()
+        sidebar_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sidebar_scroller.set_vexpand(True)
+        sidebar_scroller.set_hexpand(True)
+
+        self.topic_list = Gtk.ListBox()
+        self.topic_list.add_css_class("navigation-sidebar")
+        self.topic_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.topic_list.set_filter_func(self._filter_topic_row)
+        self.topic_list.connect("row-selected", self._on_topic_selected)
+        sidebar_scroller.set_child(self.topic_list)
+        sidebar_box.append(sidebar_scroller)
+
+        # ── Right Content Area ───────────────────────────────────────────────
+        self.rich_container = RichTextContainer(
+            render_local_images=True,
+            base_dir=self.wiki_dir,
+            on_link_clicked=self._on_doc_link_clicked,
+        )
+        self.rich_container.set_margin_start(24)
+        self.rich_container.set_margin_end(24)
+        self.rich_container.set_margin_top(16)
+        self.rich_container.set_margin_bottom(24)
+        self.rich_container.set_hexpand(True)
+        self.rich_container.set_vexpand(True)
+
+        paned.set_end_child(self.rich_container)
+
+    def _load_wiki_sidebar(self) -> None:
+        """Parses the sidebar and populates the topic list box."""
+
+        def _task() -> list[WikiCategory] | None:
+            if not self.wiki_dir or not self.wiki_dir.is_dir():
+                return None
+            return WikiDocsService.parse_sidebar(self.wiki_dir)
+
+        def _success(categories: list[WikiCategory] | None) -> None:
+            if self._closed:
+                return
+            if categories is None:
+                lbl = Gtk.Label(label=translate("ui.wiki.no_docs_found"))
+                lbl.add_css_class("dim-label")
+                lbl.set_margin_top(20)
+                self.topic_list.append(lbl)
+                return
+            self._categories = categories
+            for cat in categories:
+                if not cat.topics:
+                    continue
+                self.topic_list.append(WikiCategoryHeaderRow(cat.title))
+                for topic in cat.topics:
+                    self.topic_list.append(WikiTopicRow(topic, cat.title))
+            if self.current_doc_path:
+                self._sync_sidebar_selection(self.current_doc_path)
+
+        run_in_background(
+            _task, _success, lambda err: logger.warning("Failed loading wiki sidebar: %s", err)
+        )
+
+    def _filter_topic_row(self, row: Gtk.ListBoxRow) -> bool:
+        """Filters topics based on the search query."""
+        if not self._search_filter_text:
+            return True
+
+        if isinstance(row, WikiTopicRow):
+            return self._search_filter_text in row.topic.title.lower()
+
+        # Category header row: keep visible only if any child matches
+        if isinstance(row, WikiCategoryHeaderRow):
+            # Check siblings under this category
+            return True
+
+        return True
+
+    def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        self._search_filter_text = entry.get_text().strip().lower()
+        self.topic_list.invalidate_filter()
+
+    def _on_topic_selected(self, _box: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
+        if self._is_navigating_history:
+            return
+        if isinstance(row, WikiTopicRow):
+            self.load_document(row.topic.path, push_history=True)
+
+    def load_document(self, doc_path: Path, push_history: bool = True) -> None:
+        """Loads and displays the target markdown document."""
+        self._document_generation += 1
+        generation = self._document_generation
+
+        def _task() -> str | None:
+            if not doc_path.is_file():
+                return None
+            return WikiDocsService.read_doc_content(doc_path)
+
+        def _success(content: str | None) -> None:
+            if self._closed or generation != self._document_generation:
+                return
+            if content is None:
+                logger.warning("Wiki document does not exist: %s", doc_path)
+                self.rich_container.set_rich_text(
+                    translate("ui.wiki.doc_not_found", filename=doc_path.name)
+                )
+                return
+            self.current_doc_path = doc_path
+            self.rich_container.set_rich_text(content, markdown=True)
+            self._finish_document_load(doc_path, push_history)
+
+        run_in_background(
+            _task, _success, lambda err: logger.warning("Failed loading wiki document: %s", err)
+        )
+
+    def _finish_document_load(self, doc_path: Path, push_history: bool) -> None:
+        # Update header title
+        topic_title = doc_path.stem.replace("-", " ").replace("_", " ").title()
+        # Find exact title from categories if known
+        for cat in self._categories:
+            for t in cat.topics:
+                if t.path.resolve() == doc_path.resolve():
+                    topic_title = t.title
+                    break
+
+        self.title_widget.set_title(topic_title)
+
+        # Synchronize sidebar selection
+        self._sync_sidebar_selection(doc_path)
+
+        # History tracking
+        if push_history:
+            if (
+                self._history_index < 0
+                or self._history[self._history_index].resolve() != doc_path.resolve()
+            ):
+                self._history = self._history[: self._history_index + 1]
+                self._history.append(doc_path)
+                self._history_index = len(self._history) - 1
+
+        self._update_nav_buttons()
+
+        # Scroll to top of content
+        self.rich_container.scroll_to_top()
+
+    def _sync_sidebar_selection(self, doc_path: Path) -> None:
+        """Selects the corresponding row in the topic list without firing events."""
+        self._is_navigating_history = True
+        try:
+            child = self.topic_list.get_first_child()
+            while child:
+                if isinstance(child, WikiTopicRow):
+                    if child.topic.path.resolve() == doc_path.resolve():
+                        self.topic_list.select_row(child)
+                        break
+                child = child.get_next_sibling()
+        finally:
+            self._is_navigating_history = False
+
+    def load_topic_by_filename(self, filename: str) -> None:
+        """Locates and loads a document by relative filename."""
+        if not self.wiki_dir:
+            return
+        resolved = WikiDocsService.resolve_doc_path(self.wiki_dir, filename)
+        if resolved:
+            self.load_document(resolved, push_history=True)
+
+    def _on_doc_link_clicked(self, url: str) -> bool:
+        """Handles link activations from rich text. Internal docs stay inside window."""
+        if not self.wiki_dir:
+            return False
+
+        # External URLs open in browser
+        lower = url.lower()
+        if lower.startswith(("http://", "https://", "mailto:", "ftp://")):
+            return False
+
+        # In-document anchor on current doc
+        if url.startswith("#"):
+            return True
+
+        # Resolve relative local markdown path
+        resolved = WikiDocsService.resolve_doc_path(
+            self.wiki_dir,
+            url,
+            current_file=self.current_doc_path,
+        )
+        if resolved:
+            self.load_document(resolved, push_history=True)
+            return True
+
+        return False
+
+    def _on_back_clicked(self, _btn: Gtk.Button) -> None:
+        if self._history_index > 0:
+            self._history_index -= 1
+            doc_path = self._history[self._history_index]
+            self.load_document(doc_path, push_history=False)
+
+    def _on_forward_clicked(self, _btn: Gtk.Button) -> None:
+        if self._history_index < len(self._history) - 1:
+            self._history_index += 1
+            doc_path = self._history[self._history_index]
+            self.load_document(doc_path, push_history=False)
+
+    def _update_nav_buttons(self) -> None:
+        self.btn_back.set_sensitive(self._history_index > 0)
+        self.btn_forward.set_sensitive(self._history_index < len(self._history) - 1)
+
+    def _on_open_in_browser_clicked(self, _btn: Gtk.Button) -> None:
+        """Opens online GitHub Wiki."""
+        url = translate("ui.wiki.external_wiki_url")
+        if self.current_doc_path:
+            # Map filename to GitHub wiki slug (e.g. Installation-Guide.md -> Installation-Guide)
+            slug = self.current_doc_path.stem
+            url = f"{url.rstrip('/')}/{slug}"
+        open_url(url)

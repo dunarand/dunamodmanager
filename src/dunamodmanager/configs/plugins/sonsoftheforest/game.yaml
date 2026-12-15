@@ -1,0 +1,152 @@
+schema_version: 1
+game_id: "Sons of the Forest"
+domain_name: "sonsoftheforest"
+display_name: "Sons of the Forest"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "SonsOfTheForest.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "1326470"
+thunderstore_community: "sons-of-the-forest"
+deployment_rules:
+  # 1. RedLoader framework and mods
+  - pattern: "Mods/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Libs/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "UserData/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "_Redloader/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "version.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dobby.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "winhttp.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "doorstop_config.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "manifest.json"
+    strategy: "ignore"
+  - pattern: "icon.png"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/AppData/LocalLow/Endnight/SonsOfTheForest"
+mod_log_dirs:
+  - "_Redloader"
+  - "_Redloader/Latest.log"
+  - "Mods"
+proxy_overrides:
+  - id: "redloader"
+    name: "RedLoader"
+    target_dll: "version"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "version.dll"
+      - "_Redloader/net6/RedLoader.dll"
+    description: "RedLoader proxy DLL (version.dll) requiring a Proton WINEDLLOVERRIDES entry."
+    url: "https://github.com/ToniMacaroni/RedLoader"
+framework_onboarding:
+  enabled: true
+  rule_id: "redloader"
+  title: "RedLoader Setup Required"
+  description: "Sons of the Forest mods using RedLoader under Proton require a WINEDLLOVERRIDES entry (version=n,b) in Steam launch options."
+  docs_url: "https://github.com/ToniMacaroni/RedLoader"
+archive_transforms:
+  - id: "sotf_redloader_folder_routing"
+    name: "RedLoader Mod Folder Routing"
+    description: "Routes top-level RedLoader mod folders containing manifest.json into Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/manifest.json"
+      missing_all:
+        - "Mods/**"
+        - "_Redloader/**"
+        - "SonsOfTheForest_Data/**"
+    route:
+      - match: "*"
+        to: "Mods"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+  - id: "sotf_bare_dll_routing"
+    name: "Sons of the Forest Bare DLL Routing"
+    description: "Routes root-level RedLoader mod DLLs into Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.dll"
+      missing_all:
+        - "Mods/**"
+        - "Libs/**"
+        - "UserData/**"
+        - "_Redloader/**"
+        - "version.dll"
+        - "dobby.dll"
+        - "winhttp.dll"
+        - "doorstop_config.ini"
+        - "*/manifest.json"
+        - "manifest.json"
+        - "SonsOfTheForest_Data/**"
+    route:
+      - match: "*.dll"
+        to: "Mods"
+internal_version: 1

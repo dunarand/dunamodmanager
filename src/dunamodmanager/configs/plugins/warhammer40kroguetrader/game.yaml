@@ -1,0 +1,197 @@
+schema_version: 1
+game_id: "Warhammer 40,000: Rogue Trader"
+domain_name: "warhammer40kroguetrader"
+display_name: "Warhammer 40,000: Rogue Trader"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "WH40KRT.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "2186680"
+target_roots:
+  locallow_mods:
+    label: "Rogue Trader LocalLow (UnityModManager & Modifications)"
+    path: "%USERPROFILE%/AppData/LocalLow/Owlcat Games/Warhammer 40000 Rogue Trader"
+deployment_rules:
+  # 1. Unity Mod Manager and Owlcat Modification mods in LocalLow
+  - pattern: "UnityModManager/**"
+    target_root: "locallow_mods"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "Modifications/**"
+    target_root: "locallow_mods"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Unity Mod Manager Doorstop loader files in game_root
+  - pattern: "winhttp.dll"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "doorstop_config.ini"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "doorstop_libs/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: ".doorstop_version"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/AppData/LocalLow/Owlcat Games/Warhammer 40000 Rogue Trader"
+mod_log_dirs:
+  - "%USERPROFILE%/AppData/LocalLow/Owlcat Games/Warhammer 40000 Rogue Trader/UnityModManager"
+  - "%USERPROFILE%/AppData/LocalLow/Owlcat Games/Warhammer 40000 Rogue Trader/Modifications"
+proxy_overrides:
+  - id: "umm"
+    name: "Unity Mod Manager (Doorstop)"
+    target_dll: "winhttp"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+    description: "Unity Mod Manager Doorstop proxy DLL loader requiring a Proton WINEDLLOVERRIDES entry."
+    url: "https://www.nexusmods.com/site/mods/21"
+framework_onboarding:
+  enabled: false
+  rule_id: "umm"
+  title: "Unity Mod Manager Setup Required"
+  description: "Warhammer 40,000: Rogue Trader mods using Unity Mod Manager (Doorstop) under Proton require a WINEDLLOVERRIDES entry (winhttp=n,b) in Steam launch options."
+  docs_url: "https://www.nexusmods.com/site/mods/21"
+archive_transforms:
+  - id: "roguetrader_umm_folder_routing"
+    name: "UMM Mod Folder Routing"
+    description: "Routes top-level Unity Mod Manager mod folders containing Info.json into UnityModManager/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/Info.json"
+        - "*/info.json"
+      missing_all:
+        - "UnityModManager/**"
+        - "Modifications/**"
+    route:
+      - match: "*"
+        to: "UnityModManager"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+  - id: "roguetrader_umm_flat_routing"
+    name: "UMM Flat Mod Routing"
+    description: "Routes bare Info.json UMM archives into UnityModManager/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "Info.json"
+        - "info.json"
+      missing_all:
+        - "UnityModManager/**"
+        - "Modifications/**"
+    route:
+      - match: "*"
+        to: "UnityModManager/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+  - id: "roguetrader_owlcat_folder_routing"
+    name: "Owlcat Modification Folder Routing"
+    description: "Routes top-level Owlcat Modification folders containing OwlcatModificationManifest.json into Modifications/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/OwlcatModificationManifest.json"
+      missing_all:
+        - "UnityModManager/**"
+        - "Modifications/**"
+    route:
+      - match: "*"
+        to: "Modifications"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+  - id: "roguetrader_owlcat_flat_routing"
+    name: "Owlcat Modification Flat Routing"
+    description: "Routes bare OwlcatModificationManifest.json archives into Modifications/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "OwlcatModificationManifest.json"
+      missing_all:
+        - "UnityModManager/**"
+        - "Modifications/**"
+    route:
+      - match: "*"
+        to: "Modifications/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+internal_version: 1

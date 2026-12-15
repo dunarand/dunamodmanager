@@ -1,0 +1,169 @@
+schema_version: 1
+game_id: "Divinity: Original Sin 2"
+domain_name: "divinityoriginalsin2definitiveedition"
+display_name: "Divinity: Original Sin 2 - Definitive Edition"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "DefEd/bin/EoCApp.exe"
+  - "bin/EoCApp.exe"
+  - "DefEd/bin/SupportTool.exe"
+  - "Launcher/LariLauncher.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "435150"
+launch_targets:
+  - id: "vanilla"
+    name: "Divinity: Original Sin 2 (Steam / Launcher)"
+    runner: "steam"
+    steam_app_id: "435150"
+    default: true
+  - id: "direct"
+    name: "Divinity: Original Sin 2 (Direct EoCApp.exe)"
+    executable: "DefEd/bin/EoCApp.exe"
+    runner: "proton"
+    requires_steam: true
+target_roots:
+  documents_mods:
+    label: "DOS2 Mods (Documents)"
+    path: "%USERPROFILE%/Documents/Larian Studios/Divinity Original Sin 2 Definitive Edition/Mods"
+deployment_rules:
+  # 1. Packed DOS2 .pak mods deploy to Documents/.../Mods (enabled via in-game mod manager)
+  - pattern: "*.pak"
+    target_root: "documents_mods"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Norbyte's Script Extender (DXGI.dll), ReShade (d3d11.dll), & loose DefEd overrides
+  - pattern: "DefEd/bin/OsirisExtenderSettings.json"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "DefEd/bin/d3d11.dll"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "DefEd/bin/ReShade.ini"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "DefEd/bin/reshade-shaders/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "DefEd/bin/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "DefEd/Data/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Packaging & documentation to skip
+  - pattern: "info.json"
+    strategy: "ignore"
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/Documents/Larian Studios/Divinity Original Sin 2 Definitive Edition"
+mod_log_dirs:
+  - "%USERPROFILE%/Documents/Larian Studios/Divinity Original Sin 2 Definitive Edition/Mods"
+  - "%USERPROFILE%/Documents/Larian Studios/Divinity Original Sin 2 Definitive Edition/Osiris Data"
+  - "%USERPROFILE%/Documents/OsirisLogs"
+proxy_overrides:
+  - id: "dos2se"
+    name: "Norbyte's Script Extender (DOS2)"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "DefEd/bin/DXGI.dll"
+    description: "Norbyte's DOS2 Script Extender hooks DXGI.dll in DefEd/bin/ and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://github.com/Norbyte/ositools/releases"
+  - id: "reshade"
+    name: "ReShade (d3d11)"
+    target_dll: "d3d11"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "DefEd/bin/d3d11.dll"
+    description: "ReShade hooks d3d11.dll in DefEd/bin/ (avoiding dxgi.dll used by Script Extender) and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+archive_transforms:
+  - id: "dos2_se_bin_routing"
+    name: "DOS2 Script Extender DefEd/bin Routing"
+    description: "Routes bare root DXGI.dll and OsirisExtenderSettings.json into DefEd/bin/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "DXGI.dll"
+        - "OsirisExtenderSettings.json"
+      missing_all:
+        - "DefEd/**"
+        - "*.pak"
+    route:
+      - match: "DXGI.dll"
+        to: "DefEd/bin"
+      - match: "OsirisExtenderSettings.json"
+        to: "DefEd/bin"
+  - id: "dos2_mods_pak_routing"
+    name: "DOS2 Mods Folder PAK Flattening"
+    description: "Flattens Mods/*.pak archives so .pak files deploy directly into Documents Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "Mods/*.pak"
+      missing_all:
+        - "*.pak"
+        - "DefEd/**"
+    route:
+      - match: "Mods/*.pak"
+        to: "."
+  - id: "dos2_wrapped_pak_routing"
+    name: "DOS2 Wrapped PAK Flattening"
+    description: "Flattens subfolder-wrapped *.pak mods to root for Documents Mods/ deployment."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/*.pak"
+      missing_all:
+        - "*.pak"
+        - "Mods/**"
+        - "DefEd/**"
+    route:
+      - match: "*/*.pak"
+        to: "."
+internal_version: 1

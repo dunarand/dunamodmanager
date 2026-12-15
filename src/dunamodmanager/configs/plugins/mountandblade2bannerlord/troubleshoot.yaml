@@ -1,0 +1,195 @@
+# Bannerlord launcher, module dependencies, and save triage.
+schema_version: 1
+game_id: mountandblade2bannerlord
+
+preflight_checks:
+  - id: staging_integrity
+    tool: verify_deployments
+    label: i18n:ui.troubleshooting.bundled.preflight_deployment
+    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+  - id: dependency_check
+    tool: check_dependencies
+    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
+    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+  - id: conflict_check
+    tool: check_conflicts
+    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
+    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+  - id: gamelogs_parser
+    tool: gamelogs_parser
+    label: i18n:ui.troubleshooting.bundled.preflight_logs
+    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+
+entry_point: select_symptom
+steps:
+  select_symptom:
+    type: question
+    title: i18n:ui.troubleshooting.bannerlord.select_symptom
+    options:
+      - id: launcher
+        label: i18n:ui.troubleshooting.bannerlord.launcher
+        next: scan_startup
+      - id: module
+        label: i18n:ui.troubleshooting.bannerlord.module
+        next: verify_modules
+      - id: save
+        label: i18n:ui.troubleshooting.bannerlord.save
+        next: save_test
+      - id: gameplay
+        label: i18n:ui.troubleshooting.bannerlord.gameplay
+        next: reproduce
+
+  scan_startup:
+    type: action
+    tool: parse_game_logs
+    params:
+      force_refresh: true
+    next: launcher_test
+
+  launcher_test:
+    type: question
+    title: i18n:ui.troubleshooting.bannerlord.launcher_test
+    description: i18n:ui.troubleshooting.bannerlord.launcher_test_description
+    options:
+      - id: steam_works
+        label: i18n:ui.troubleshooting.bannerlord.steam_works
+        next: blse_help
+      - id: mods_trigger
+        label: i18n:ui.troubleshooting.bannerlord.mods_trigger
+        next: reproduce
+      - id: steam_fails
+        label: i18n:ui.troubleshooting.bannerlord.steam_fails
+        next: vanilla_help
+
+  blse_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.bannerlord.blse_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.bannerlord.blse_help_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.bannerlord.open_logs
+      - type: open_url
+        url: https://github.com/BUTR/Bannerlord.BLSE
+        label: i18n:ui.troubleshooting.bannerlord.blse_docs
+      - type: navigate_view
+        target: deployment_health
+        label: i18n:ui.troubleshooting.bannerlord.open_deployment
+
+  vanilla_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.bannerlord.vanilla_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.bannerlord.vanilla_help_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.bannerlord.open_logs
+
+  verify_modules:
+    type: action
+    tool: verify_deployments
+    next: module_help
+
+  module_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.bannerlord.module_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.bannerlord.module_help_description
+    actions:
+      - type: navigate_view
+        target: deployment_health
+        label: i18n:ui.troubleshooting.bannerlord.open_deployment
+      - type: navigate_view
+        target: dependency_analyzer
+        label: i18n:ui.troubleshooting.bannerlord.open_dependencies
+      - type: open_url
+        url: https://github.com/BUTR/Bannerlord.BLSE#community-dependency-metadata
+        label: i18n:ui.troubleshooting.bannerlord.metadata_docs
+
+  save_test:
+    type: question
+    title: i18n:ui.troubleshooting.bannerlord.save_test
+    description: i18n:ui.troubleshooting.bannerlord.save_test_description
+    options:
+      - id: fresh_works
+        label: i18n:ui.troubleshooting.bannerlord.fresh_works
+        next: save_help
+      - id: fresh_fails
+        label: i18n:ui.troubleshooting.bannerlord.fresh_fails
+        next: reproduce
+
+  save_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.bannerlord.save_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.bannerlord.save_help_description
+    actions:
+      - type: open_url
+        url: https://github.com/BUTR/Bannerlord.BLSE
+        label: i18n:ui.troubleshooting.bannerlord.blse_docs
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.bannerlord.open_logs
+
+  reproduce:
+    type: question
+    title: i18n:ui.troubleshooting.bannerlord.reproduce
+    description: i18n:ui.troubleshooting.bannerlord.reproduce_description
+    options:
+      - id: repeatable
+        label: i18n:ui.troubleshooting.bannerlord.repeatable
+        next: bisect_modules
+      - id: interaction
+        label: i18n:ui.troubleshooting.bannerlord.interaction
+        next: bisect_conflicts
+      - id: intermittent
+        label: i18n:ui.troubleshooting.bannerlord.intermittent
+        next: collect_logs
+
+  collect_logs:
+    type: resolution
+    title: i18n:ui.troubleshooting.bannerlord.collect_logs
+    severity: INFO
+    description: i18n:ui.troubleshooting.bannerlord.collect_logs_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.bannerlord.open_logs
+      - type: open_url
+        url: https://github.com/BUTR/Bannerlord.BLSE
+        label: i18n:ui.troubleshooting.bannerlord.blse_docs
+
+  bisect_modules:
+    type: bisector
+    capture_snapshot: true
+    mode: culprit
+    initial_conflict_check: true
+    exclude_tiers:
+      - core_engine
+    preserve_dependencies: true
+    path_patterns:
+      - Modules/**
+      - SubModule.xml
+    on_complete: show_bisection_resolution
+
+  bisect_conflicts:
+    type: bisector
+    capture_snapshot: true
+    mode: conflict
+    initial_conflict_check: false
+    exclude_tiers:
+      - core_engine
+    preserve_dependencies: true
+    on_complete: show_bisection_resolution
+
+  show_bisection_resolution:
+    type: resolution
+    title: i18n:ui.troubleshooting.resolution.bisection_followup
+    severity: INFO
+    description: i18n:ui.troubleshooting.resolution.bisection_followup_description
+    actions:
+      - type: navigate_view
+        target: list
+        label: i18n:ui.troubleshooting.resolution.open_mod_list

@@ -1,0 +1,97 @@
+schema_version: 1
+game_id: "Cities: Skylines"
+domain_name: "citiesskylines"
+display_name: "Cities: Skylines"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "Cities.x64"
+  - "Cities.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "255710"
+steam_native_depot: "255713"
+target_roots:
+  addons_mods:
+    label: "Cities: Skylines Local Mods"
+    native_path: "$XDG_DATA_HOME/Colossal Order/Cities_Skylines/Addons/Mods"
+    proton_target: "proton_mods"
+  proton_mods:
+    label: "Cities: Skylines Local Mods (Proton)"
+    path: "%LOCALAPPDATA%/Colossal Order/Cities_Skylines/Addons/Mods"
+  addons_assets:
+    label: "Cities: Skylines Local Assets"
+    native_path: "$XDG_DATA_HOME/Colossal Order/Cities_Skylines/Addons/Assets"
+    proton_target: "proton_assets"
+  proton_assets:
+    label: "Cities: Skylines Local Assets (Proton)"
+    path: "%LOCALAPPDATA%/Colossal Order/Cities_Skylines/Addons/Assets"
+deployment_rules:
+  # 1. Local Assets (.crp) deploy to Addons/Assets
+  - pattern: "**/*.crp"
+    target_root: "addons_assets"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Local C# Mods (.dll) deploy to Addons/Mods
+  - pattern: "**/*.dll"
+    target_root: "addons_mods"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "*.dll"
+    target_root: "addons_mods"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Game Files directory overrides
+  - pattern: "Files/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 4. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "$XDG_CONFIG_HOME/unity3d/Colossal Order/Cities: Skylines"
+  - "Cities_Data"
+mod_log_dirs:
+  - "$XDG_DATA_HOME/Colossal Order/Cities_Skylines/Addons/Mods"
+  - "$XDG_DATA_HOME/Colossal Order/Cities_Skylines/Addons/Assets"
+  - "%LOCALAPPDATA%/Colossal Order/Cities_Skylines/Addons/Mods"
+  - "%LOCALAPPDATA%/Colossal Order/Cities_Skylines/Addons/Assets"
+internal_version: 1

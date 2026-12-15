@@ -1,0 +1,115 @@
+schema_version: 1
+game_id: "Darkest Dungeon"
+domain_name: "darkestdungeon"
+display_name: "Darkest Dungeon"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "_windows/win64/Darkest.exe"
+  - "_windows/Darkest.exe"
+  - "_windowsnosteam/win64/Darkest.exe"
+  - "_windowsnosteam/Darkest.exe"
+  - "darkest.bin.x86_64"
+  - "_linux/darkest.bin.x86_64"
+  - "_linuxnosteam/darkest.bin.x86_64"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "262060"
+deployment_rules:
+  # 1. Darkest Dungeon mods directory
+  - pattern: "mods/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "$XDG_DATA_HOME/Red Hook Studios/Darkest"
+  - "%USERPROFILE%/Documents/Darkest"
+mod_log_dirs:
+  - "mods"
+archive_transforms:
+  - id: "darkestdungeon_mod_folder_routing"
+    name: "Darkest Dungeon Mod Folder Routing"
+    description: "Routes top-level mod folders containing project.xml into mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/project.xml"
+      missing_all:
+        - "mods/**"
+    route:
+      - match: "*"
+        to: "mods"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+  - id: "darkestdungeon_flat_mod_routing"
+    name: "Darkest Dungeon Flat Mod Routing"
+    description: "Routes bare project.xml archives into mods/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "project.xml"
+      missing_all:
+        - "mods/**"
+    route:
+      - match: "*"
+        to: "mods/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+internal_version: 1

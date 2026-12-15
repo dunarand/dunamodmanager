@@ -1,0 +1,153 @@
+schema_version: 1
+game_id: "NieR: Automata"
+domain_name: "nierautomata"
+display_name: "NieR: Automata"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "NieRAutomata.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "524220"
+deployment_rules:
+  # 1. Special K / FAR texture packs & game data overrides
+  - pattern: "FAR_Res/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "SK_Res/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "data/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Special K / FAR proxy DLLs & configs
+  - pattern: "dinput8.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dxgi.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "d3d11.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dinput8.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dxgi.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "d3d11.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "FAR.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "SpecialK.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 3. ReShade shaders and preset
+  - pattern: "reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 4. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "logs"
+  - "logs/SpecialK.log"
+  - "logs/crash.log"
+mod_log_dirs:
+  - "logs"
+  - "SpecialK.log"
+proxy_overrides:
+  - id: "specialk_dinput8"
+    name: "Special K / FAR (dinput8.dll)"
+    target_dll: "dinput8"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dinput8.dll"
+    description: "Special K / FAR via dinput8.dll requires a Proton WINEDLLOVERRIDES entry (dinput8=n,b)."
+    url: "https://wiki.special-k.info/"
+  - id: "specialk_dxgi"
+    name: "Special K / FAR / ReShade (dxgi.dll)"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dxgi.dll"
+    description: "Special K / FAR or ReShade via dxgi.dll requires a Proton WINEDLLOVERRIDES entry (dxgi=n,b)."
+    url: "https://wiki.special-k.info/"
+  - id: "specialk_d3d11"
+    name: "Special K / ReShade (d3d11.dll)"
+    target_dll: "d3d11"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "d3d11.dll"
+    description: "Special K or ReShade via d3d11.dll requires a Proton WINEDLLOVERRIDES entry (d3d11=n,b)."
+    url: "https://wiki.special-k.info/"
+archive_transforms:
+  - id: "nierautomata_pl_data_routing"
+    name: "NieR: Automata Player Model Data Routing"
+    description: "Routes bare root pl/ model folders into data/pl/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "pl/**"
+      missing_all:
+        - "data/**"
+    route:
+      - match: "pl/**"
+        to: "data/pl"
+  - id: "nierautomata_sk_inject_routing"
+    name: "NieR: Automata Special K Texture Routing"
+    description: "Routes bare root inject/ texture packs into SK_Res/inject/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "inject/**"
+      missing_all:
+        - "SK_Res/**"
+        - "FAR_Res/**"
+    route:
+      - match: "inject/**"
+        to: "SK_Res/inject"
+internal_version: 1

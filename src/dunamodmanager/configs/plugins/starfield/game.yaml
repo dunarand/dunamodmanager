@@ -1,0 +1,240 @@
+schema_version: 1
+game_id: "Starfield"
+domain_name: "starfield"
+display_name: "Starfield"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "Starfield.exe"
+  - "sfse_loader.exe"
+preferred_exe: "sfse_loader.exe"
+launch_method: "proton"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "1716740"
+launch_targets:
+  - id: "sfse"
+    name: "Starfield (SFSE)"
+    executable: "sfse_loader.exe"
+    runner: "proton"
+    default: true
+    requires_steam: true
+    command_args: ""
+    working_dir: null
+  - id: "vanilla"
+    name: "Starfield (Vanilla)"
+    runner: "steam"
+    steam_app_id: "1716740"
+deployment_rules:
+  # 1. SFSE plugins: Hardlink preferred, copy fallback for cross-device Proton compatibility
+  - pattern: "Data/SFSE/Plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Core Creation Engine 2 Data directory
+  - pattern: "Data/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. SFSE root loader & runtime libraries
+  - pattern: "sfse_loader.exe"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "sfse_*.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 4. ASI loaders & ReShade root files
+  - pattern: "Plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bink2w64.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "bink2w64Hooked.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "winhttp.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "version.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "dinput8.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "dxgi.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "ReShadePreset.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 5. Packaging, installers & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "src/**"
+    strategy: "ignore"
+  - pattern: "meta.ini"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/Documents/My Games/Starfield/Logs/Script"
+  - "%USERPROFILE%/Documents/My Games/Starfield/Logs"
+  - "%LOCALAPPDATA%/Starfield"
+mod_log_dirs:
+  - "%USERPROFILE%/Documents/My Games/Starfield/SFSE/Logs"
+  - "%USERPROFILE%/Documents/My Games/Starfield/SFSE/Crashlogs"
+  - "Data/SFSE/Plugins"
+  - "Plugins"
+deploy_order:
+  enabled: true
+  strategy: "plugins_txt"
+  rule: "last_wins"
+  target_patterns:
+    - "Data/*.esm"
+    - "Data/*.esp"
+    - "Data/*.esl"
+  step_size: 10
+  plugins_txt_path: "%LOCALAPPDATA%/Starfield/plugins.txt"
+  loadorder_txt_path: "%LOCALAPPDATA%/Starfield/loadorder.txt"
+  ccc_file_path: "Starfield.ccc"
+  data_subdir: "Data"
+  prefix_active_asterisk: true
+  sync_file_timestamps: false
+  light_plugins_supported: true
+  medium_plugins_supported: true
+  bethesda_header_format: "starfield"
+  full_plugin_limit: 253
+  light_plugin_limit: 4096
+  medium_plugin_limit: 256
+  hardcoded_masters:
+    - "Starfield.esm"
+  optional_masters:
+    - "ShatteredSpace.esm"
+    - "Constellation.esm"
+    - "OldMars.esm"
+    - "BlueprintShips-Starfield.esm"
+    - "SFBGS003.esm"
+    - "SFBGS004.esm"
+    - "SFBGS006.esm"
+    - "SFBGS007.esm"
+    - "SFBGS008.esm"
+proxy_overrides:
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+  - id: "asi_loader"
+    name: "ASI Loader"
+    target_dll: "winhttp"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "winhttp.dll"
+    description: "ASI loaders hooking winhttp.dll require a Proton WINEDLLOVERRIDES entry."
+  - id: "bink2w64_asi"
+    name: "Ultimate ASI Loader (bink2w64)"
+    target_dll: "bink2w64"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "bink2w64.dll"
+    description: "Ultimate ASI Loader using bink2w64.dll (paired with bink2w64Hooked.dll) requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases"
+archive_transforms:
+  - id: "starfield_data_elevation"
+    name: "Starfield Data Folder Elevation"
+    description: "Routes flat Creation Engine 2 plugins, BA2 archives, and asset folders into Data/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.esm"
+        - "*.esp"
+        - "*.esl"
+        - "*.ba2"
+        - "SFSE/**"
+        - "meshes/**"
+        - "textures/**"
+        - "geometries/**"
+        - "materials/**"
+        - "scripts/**"
+        - "interface/**"
+        - "sound/**"
+        - "strings/**"
+        - "video/**"
+        - "terrain/**"
+        - "particles/**"
+        - "shadersfx/**"
+      missing_all:
+        - "Data/**"
+        - "sfse_loader.exe"
+        - "sfse_*.dll"
+        - "Plugins/**"
+        - "bink2w64.dll"
+        - "winhttp.dll"
+        - "version.dll"
+        - "dinput8.dll"
+        - "dxgi.dll"
+        - "reshade-shaders/**"
+        - "ReShade.ini"
+    route:
+      - match: "*"
+        to: "Data"
+        exclude:
+          - "fomod"
+          - "meta.ini"
+          - "manifest.json"
+          - "icon.png"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+          - "*.tar"
+          - "*.gz"
+internal_version: 1

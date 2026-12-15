@@ -1,0 +1,326 @@
+schema_version: 1
+game_id: "Cyberpunk 2077"
+domain_name: "cyberpunk2077"
+display_name: "Cyberpunk 2077"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "Cyberpunk2077.exe"
+  - "bin/x64/Cyberpunk2077.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "1091500"
+launch_targets:
+  - id: "vanilla"
+    name: "Cyberpunk 2077 (Steam)"
+    runner: "steam"
+    default: true
+  - id: "redmod"
+    name: "Cyberpunk 2077 (REDmod)"
+    runner: "proton"
+    executable: "bin/x64/Cyberpunk2077.exe"
+    requires_steam: true
+    command_args: "-modded"
+    working_dir: "bin/x64"
+    pre_launch_tools:
+      - "redmod"
+deployment_rules:
+  # 1. CET scripts/configs & ReShade mutable configs: Hardlink preferred, copy fallback for cross-device
+  - pattern: "bin/x64/plugins/cyber_engine_tweaks/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/x64/ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/x64/ReShadePreset.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/x64/ReShade64.json"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "red4ext/plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Archive & engine files: Hardlink preferred, symlink fallback
+  - pattern: "archive/pc/mod/*.archive"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "archive/pc/mod/*.xl"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "archive/pc/mod/*.archive.xl"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "bin/x64/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "engine/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "r6/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "red4ext/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "mods/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%LOCALAPPDATA%/REDEngine/ReportQueue"
+  - "%LOCALAPPDATA%/CD Projekt Red/Cyberpunk 2077"
+  - "%LOCALAPPDATA%/Temp/*cyberpunk*.*"
+  - "%LOCALAPPDATA%/Temp/*redengine*.*"
+mod_log_dirs:
+  - "bin/x64/plugins/cyber_engine_tweaks"
+  - "red4ext/logs"
+  - "red4ext/plugins"
+  - "r6/logs"
+  - "r6/logs/mods"
+deploy_order:
+  enabled: true
+  strategy: "prefix_rename"
+  rule: "first_wins"
+  target_patterns:
+    - "archive/pc/mod/*.archive"
+    - "archive/pc/mod/*.xl"
+  prefix_format: "{index:04d}_"
+  step_size: 1
+  conflicting_order_files:
+    - "archive/pc/mod/modlist.txt"
+proxy_overrides:
+  - id: "cet"
+    name: "Cyber Engine Tweaks"
+    target_dll: "version"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "bin/x64/version.dll"
+    description: "Cyber Engine Tweaks hooks version.dll in bin/x64/ and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://www.nexusmods.com/cyberpunk2077/mods/107"
+    mod_ids:
+      - "107"
+  - id: "red4ext"
+    name: "RED4ext"
+    target_dll: "winmm"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "bin/x64/winmm.dll"
+    description: "RED4ext hooks winmm.dll in bin/x64/ and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://www.nexusmods.com/cyberpunk2077/mods/2380"
+    mod_ids:
+      - "2380"
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "bin/x64/dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll in bin/x64/ and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+archive_transforms:
+  - id: "cp2077_root_archive_routing"
+    name: "REDengine Archive Routing"
+    description: "Routes bare root .archive and .xl files into archive/pc/mod."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.archive"
+        - "*.xl"
+      missing_all:
+        - "archive/**"
+        - "bin/**"
+        - "r6/**"
+        - "red4ext/**"
+        - "mods/**"
+        - "engine/**"
+    route:
+      - match: "*.archive"
+        to: "archive/pc/mod"
+      - match: "*.xl"
+        to: "archive/pc/mod"
+  - id: "cp2077_partial_archive_routing"
+    name: "REDengine Partial Archive Path Routing"
+    description: "Routes partial pc/mod/ hierarchies into archive/pc/mod/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "pc/mod/**"
+      missing_all:
+        - "archive/**"
+        - "bin/**"
+        - "r6/**"
+        - "red4ext/**"
+        - "mods/**"
+        - "engine/**"
+    route:
+      - match: "pc/mod/**"
+        to: "archive/pc/mod"
+  - id: "cp2077_cet_folder_routing"
+    name: "CET Folder Routing"
+    description: "Routes partial cyber_engine_tweaks/ or plugins/cyber_engine_tweaks/ folders into bin/x64/plugins/cyber_engine_tweaks/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "cyber_engine_tweaks/**"
+        - "plugins/cyber_engine_tweaks/**"
+      missing_all:
+        - "archive/**"
+        - "bin/**"
+        - "r6/**"
+        - "red4ext/**"
+        - "mods/**"
+        - "engine/**"
+    route:
+      - match: "plugins/cyber_engine_tweaks/**"
+        to: "bin/x64/plugins/cyber_engine_tweaks"
+      - match: "cyber_engine_tweaks/**"
+        to: "bin/x64/plugins/cyber_engine_tweaks"
+  - id: "cp2077_cet_bare_routing"
+    name: "CET Bare Lua Mod Routing"
+    description: "Routes bare root init.lua CET mods into bin/x64/plugins/cyber_engine_tweaks/mods/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "init.lua"
+      missing_all:
+        - "archive/**"
+        - "bin/**"
+        - "r6/**"
+        - "red4ext/**"
+        - "mods/**"
+        - "engine/**"
+        - "cyber_engine_tweaks/**"
+        - "plugins/**"
+    route:
+      - match: "*"
+        to: "bin/x64/plugins/cyber_engine_tweaks/mods/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+          - "*.tar"
+          - "*.gz"
+  - id: "cp2077_redscript_routing"
+    name: "Redscript Routing"
+    description: "Routes partial scripts/*.reds folders and bare .reds files into r6/scripts/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.reds"
+        - "scripts/**/*.reds"
+      missing_all:
+        - "archive/**"
+        - "bin/**"
+        - "r6/**"
+        - "red4ext/**"
+        - "mods/**"
+        - "engine/**"
+    route:
+      - match: "scripts/**"
+        to: "r6/scripts"
+      - match: "*.reds"
+        to: "r6/scripts/{mod_title}"
+  - id: "cp2077_tweakxl_routing"
+    name: "TweakXL YAML Routing"
+    description: "Routes partial tweaks/ folders and bare TweakXL .yaml/.yml files into r6/tweaks/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.yaml"
+        - "*.yml"
+        - "tweaks/**/*.yaml"
+        - "tweaks/**/*.yml"
+      missing_all:
+        - "archive/**"
+        - "bin/**"
+        - "r6/**"
+        - "red4ext/**"
+        - "mods/**"
+        - "engine/**"
+        - "*.archive"
+        - "*.xl"
+        - "*.reds"
+        - "init.lua"
+    route:
+      - match: "tweaks/**"
+        to: "r6/tweaks"
+      - match: "*.yaml"
+        to: "r6/tweaks/{mod_title}"
+        exclude:
+          - "info.json"
+          - "manifest.json"
+      - match: "*.yml"
+        to: "r6/tweaks/{mod_title}"
+  - id: "cp2077_reshade_routing"
+    name: "ReShade Preset Routing"
+    description: "Routes root ReShade shaders and preset files into bin/x64/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "reshade-shaders/**"
+        - "ReShade.ini"
+        - "ReShadePreset.ini"
+      missing_all:
+        - "archive/**"
+        - "bin/**"
+        - "r6/**"
+        - "red4ext/**"
+        - "mods/**"
+        - "engine/**"
+    route:
+      - match: "reshade-shaders/**"
+        to: "bin/x64/reshade-shaders"
+      - match: "ReShade.ini"
+        to: "bin/x64"
+      - match: "ReShadePreset.ini"
+        to: "bin/x64"
+      - match: "*.ini"
+        to: "bin/x64"
+internal_version: 6

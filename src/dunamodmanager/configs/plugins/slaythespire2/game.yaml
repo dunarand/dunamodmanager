@@ -1,0 +1,61 @@
+schema_version: 1
+game_id: "Slay the Spire 2"
+domain_name: "slaythespire2"
+display_name: "Slay the Spire 2"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "SlayTheSpire2"
+  - "SlayTheSpire2.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "2868840"
+deployment_rules:
+  - pattern: "mods/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "$XDG_DATA_HOME/SlayTheSpire2/logs"
+  - "%APPDATA%/SlayTheSpire2/logs"
+mod_log_dirs:
+  - "$XDG_DATA_HOME/SlayTheSpire2/logs"
+  - "%APPDATA%/SlayTheSpire2/logs"
+archive_transforms:
+  - id: "slaythespire2_mods_directory"
+    name: "Slay the Spire 2 Mods Directory"
+    description: "Places a packaged mods directory at the game root."
+    when:
+      has_any:
+        - "mods/**/*.json"
+        - "*/mods/**/*.json"
+    route:
+      - match: "mods/**"
+        to: "mods"
+      - match: "*/mods/**"
+        to: "mods"
+  - id: "slaythespire2_manifest_routing"
+    name: "Slay the Spire 2 Mod Routing"
+    description: "Keeps the mod manifest and its files together under mods/."
+    when:
+      has_any:
+        - "**/*.json"
+      missing_all:
+        - "mods/**"
+    route:
+      - match: "*"
+        to: "mods/{mod_uid}"
+        exclude:
+          - "*.md"
+          - "*.txt"
+          - "*.pdf"
+          - "*.url"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+internal_version: 1

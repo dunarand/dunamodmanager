@@ -1,0 +1,36 @@
+name: Markdown
+
+on:
+  push:
+    branches: ["master", "main"]
+    paths: ["**/*.md", "pyproject.toml", ".github/workflows/markdown.yml"]
+  pull_request:
+    branches: ["master", "main"]
+    paths: ["**/*.md", "pyproject.toml", ".github/workflows/markdown.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rumdl:
+    name: Lint & Format Markdown
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Lint Markdown
+        uses: rvben/rumdl@v0
+        with:
+          command: check
+          report-type: annotations
+
+      - name: Check Markdown formatting
+        uses: rvben/rumdl@v0
+        with:
+          command: fmt-check
+          report-type: annotations

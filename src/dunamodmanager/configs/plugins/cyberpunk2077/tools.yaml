@@ -1,0 +1,106 @@
+# Cyberpunk 2077 Pre-Configured Modding Tools & Blacklist
+schema_version: 1
+
+# Framework mods with internal executables that should never be registered as external tools
+ignored:
+  mod_ids:
+    - "1511"              # redscript (scc.exe compiler is invoked internally by engine)
+  exe_names:
+    - "scc.exe"           # redscript compiler CLI
+    - "Cyberpunk2077.exe"
+
+# Known standalone user-facing modding tools
+tools:
+  - id: "cybercat"
+    name: "i18n:tools.presets.cybercat.name"
+    description: "i18n:tools.presets.cybercat.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://www.nexusmods.com/cyberpunk2077/mods/718"
+    match:
+      mod_ids:
+        - "718"           # Nexus Mods Save Editor (CyberCAT-SimpleGUI)
+      exe_names:
+        - "CP2077SaveEditor.exe"
+      archive_patterns:
+        - "*CyberCAT*"
+        - "*SaveEditor*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "wolvenkit"
+    name: "i18n:tools.presets.cyberpunk2077.wolvenkit.name"
+    description: "i18n:tools.presets.cyberpunk2077.wolvenkit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/cyberpunk2077/mods/2201"
+    match:
+      mod_ids:
+        - "2201"          # Nexus Mods WolvenKit
+      exe_names:
+        - "WolvenKit.exe"
+      archive_patterns:
+        - "*WolvenKit*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "wolvenkit_cli"
+    name: "i18n:tools.presets.wolvenkit_cli.name"
+    description: "i18n:tools.presets.wolvenkit_cli.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://github.com/WolvenKit/WolvenKit"
+    match:
+      exe_names:
+        - "WolvenKit.CLI.exe"
+        - "cp77tools.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "redmod"
+    name: "i18n:tools.presets.redmod.name"
+    description: "i18n:tools.presets.redmod.description"
+    icon_name: "system-run-symbolic"
+    url: "https://store.steampowered.com/app/2060310/Cyberpunk_2077_REDmod/"
+    match:
+      exe_names:
+        - "redmod.exe"
+        - "redMod.exe"
+    config:
+      executable_path: "tools/redmod/bin/redMod.exe"
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: "deploy -root={game_dir_windows}"
+      is_pre_launch: true
+      is_post_launch: false
+    auto_register: false
+
+  - id: "archive_conflict"
+    name: "i18n:tools.presets.archive_conflict.name"
+    description: "i18n:tools.presets.archive_conflict.description"
+    icon_name: ""
+    url: "https://www.nexusmods.com/cyberpunk2077/mods/11126"
+    match:
+      mod_ids:
+        - "11126"
+      exe_names:
+        - "red4-conflicts.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true

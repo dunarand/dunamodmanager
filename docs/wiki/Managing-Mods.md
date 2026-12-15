@@ -1,0 +1,59 @@
+# Mod Library
+
+Open a game from **Managed Games** to see its mod library. The library is where you import archives,
+choose which mods to enable, and inspect versions, files, and requirements.
+
+![Mod Library showing installed mods, deployment status indicators, version updates, and the Details inspector](images/dmm-modlist-mod-details.png)
+
+## Add and enable a mod
+
+- To import a local mod, choose **Add Mod** in the header and select an archive. The menu also
+  offers an uncompressed folder, a GitHub release, or a Thunderstore package.
+- For a mod you downloaded through DMM, wait for it to appear in the library.
+  [Downloads](Downloads.md)
+
+![Add Mod from GitHub dialog showing repository URL lookup, release selection, and archive download](images/dmm-add-mod-from-github.png)
+
+| State | What it means | Next action |
+| --- | --- | --- |
+| **Downloaded** | DMM has the archive. | **Stage** to extract it, or **Enable** to stage and deploy it. |
+| **Disabled** | The extracted files are in staging. | **Enable** to deploy them. **Unstage** removes those files and keeps the archive. |
+| **Enabled** | DMM has deployed the files using the game's rules. | **Disable** to remove the deployment and keep the staged files. |
+
+Right-click a mod for the available actions. When the mod includes an installer, follow its prompts
+to choose the appropriate variant and any required patches.
+
+![Downloaded mod row with its context menu open showing Enable, Stage, Update Mod, Properties, Files, Tags, and Dependencies actions](images/dmm-mod-context-menu.png)
+
+## Find and inspect a mod
+
+Press `Ctrl+F` to search the library. Open the filters pane with `Ctrl+Shift+F`. Clear the search
+and any filters if an expected mod is missing from the table.
+
+Select a row and open the side pane if it is collapsed. **Details** shows the available mod
+metadata, **Reqs** lists prerequisites, and **Files** shows archives and staged files. Right-click a
+mod for version, requirement, and other actions available for that entry.
+
+![Mod Details Files tab showing selective staged file toggles and Apply File Changes](images/dmm-mod-details-files.png)
+
+![Mod Details Requirements tab showing required prerequisites and enabled status](images/dmm-mod-details-requirements.png)
+
+### Mod Properties
+
+Open **Properties** from a mod's context menu to read its full description, manage custom
+requirement overrides and replacement aliases, or edit metadata for local mods.
+
+![Mod Properties Description tab showing formatted mod overview and collapsible spoiler sections](images/dmm-mod-properties-description.png)
+
+![Mod Properties Dependencies tab showing upstream requirements, custom requirement controls, and replacement aliases](images/dmm-mod-properties-dependencies.png)
+
+![Local Mod Properties Metadata tab showing editable title, author, version, category, cover image, and description](images/dmm-local-mod-properties-metadata.png)
+
+## Work with a loadout
+
+Use [Mod Profiles](Mod-Profiles.md) to save a configuration you want to return to. For a collision
+indicator, start in [Deployment Health](Deployment-Health.md). For a missing prerequisite, open
+[Dependency Analyzer](Dependency-Analyzer.md).
+
+Before verifying files through Steam, disable the enabled mods in DMM. After Steam finishes, enable
+the same mods again.

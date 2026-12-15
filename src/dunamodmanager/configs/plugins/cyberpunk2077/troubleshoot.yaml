@@ -1,0 +1,339 @@
+schema_version: 1
+game_id: "cyberpunk2077"
+
+preflight_checks:
+  - id: "staging_integrity"
+    tool: "verify_deployments"
+    label: "i18n:ui.troubleshooting.bundled.preflight_deployment"
+    description: "i18n:ui.troubleshooting.bundled.preflight_deployment_description"
+  - id: "dependency_check"
+    tool: "check_dependencies"
+    label: "i18n:ui.troubleshooting.bundled.preflight_dependencies"
+    description: "i18n:ui.troubleshooting.bundled.preflight_dependencies_description"
+  - id: "conflict_check"
+    tool: "check_conflicts"
+    label: "i18n:ui.troubleshooting.bundled.preflight_conflicts"
+    description: "i18n:ui.troubleshooting.bundled.preflight_conflicts_description"
+  - id: "gamelogs_parser"
+    tool: "gamelogs_parser"
+    label: "i18n:ui.troubleshooting.bundled.preflight_logs"
+    description: "i18n:ui.troubleshooting.bundled.preflight_logs_description"
+
+entry_point: "select_symptom"
+
+steps:
+  select_symptom:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.select_symptom"
+    options:
+      - id: "startup"
+        label: "i18n:ui.troubleshooting.cyberpunk.startup"
+        icon: "dialog-error-symbolic"
+        next: "startup_error"
+      - id: "load_save"
+        label: "i18n:ui.troubleshooting.cyberpunk.load_save"
+        icon: "dialog-error-symbolic"
+        next: "save_test"
+      - id: "gameplay"
+        label: "i18n:ui.troubleshooting.cyberpunk.gameplay"
+        icon: "dialog-error-symbolic"
+        next: "gameplay_test"
+      - id: "mods_broken"
+        label: "i18n:ui.troubleshooting.cyberpunk.mods_broken"
+        icon: "emblem-synchronizing-symbolic"
+        next: "mod_symptom"
+
+  startup_error:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.startup_error"
+    options:
+      - id: "redscript_error"
+        label: "i18n:ui.troubleshooting.cyberpunk.redscript_error"
+        next: "redscript_triage"
+      - id: "missing_scripts"
+        label: "i18n:ui.troubleshooting.cyberpunk.missing_scripts"
+        next: "verify_game"
+      - id: "missing_archives"
+        label: "i18n:ui.troubleshooting.cyberpunk.missing_archives"
+        next: "archive_triage"
+      - id: "red4ext_incompatible"
+        label: "i18n:ui.troubleshooting.cyberpunk.red4ext_incompatible"
+        next: "red4ext_help"
+      - id: "startup_other"
+        label: "i18n:ui.troubleshooting.cyberpunk.startup_other"
+        next: "analyze_startup_logs"
+
+  analyze_startup_logs:
+    type: "action"
+    title: "i18n:ui.troubleshooting.cyberpunk.scanning_logs"
+    tool: "parse_game_logs"
+    params:
+      force_refresh: true
+    next: "evaluate_startup_logs"
+    default_next: "check_proton_loaders"
+
+  evaluate_startup_logs:
+    type: "branch"
+    conditions:
+      - check: "has_crash_signature"
+        signature: "redscript_compilation_failure"
+        next: "redscript_triage"
+      - check: "has_crash_signature"
+        signature: "cyber_engine_tweaks_initialization_error"
+        next: "cet_help"
+    default_next: "check_proton_loaders"
+
+  check_proton_loaders:
+    type: "custom_python"
+    function: "check_proton_loaders"
+    fallback_next: "startup_baseline"
+
+  startup_baseline:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.startup_baseline"
+    description: "i18n:ui.troubleshooting.cyberpunk.startup_baseline_description"
+    options:
+      - id: "baseline_pass"
+        label: "i18n:ui.troubleshooting.cyberpunk.baseline_pass"
+        next: "start_bisection"
+      - id: "baseline_fail"
+        label: "i18n:ui.troubleshooting.cyberpunk.baseline_fail"
+        next: "clean_launch"
+
+  redscript_triage:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.redscript_triage"
+    description: "i18n:ui.troubleshooting.cyberpunk.redscript_triage_description"
+    options:
+      - id: "review_redscript"
+        label: "i18n:ui.troubleshooting.cyberpunk.review_redscript"
+        next: "redscript_help"
+      - id: "bisect_redscript"
+        label: "i18n:ui.troubleshooting.cyberpunk.bisect_redscript"
+        next: "bisect_scripts"
+
+  redscript_help:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.redscript_help"
+    severity: "warning"
+    description: "i18n:ui.troubleshooting.cyberpunk.redscript_help_description"
+    actions:
+      - type: "navigate_view"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.redscript_docs"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/user-guide-troubleshooting#redscript-compilation-error"
+
+  verify_game:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.verify_game"
+    severity: "warning"
+    description: "i18n:ui.troubleshooting.cyberpunk.verify_game_description"
+    actions:
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_guide"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/user-guide-troubleshooting"
+
+  archive_triage:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.archive_triage"
+    description: "i18n:ui.troubleshooting.cyberpunk.archive_triage_description"
+    options:
+      - id: "baseline_pass"
+        label: "i18n:ui.troubleshooting.cyberpunk.baseline_pass"
+        next: "bisect_archives"
+      - id: "baseline_fail"
+        label: "i18n:ui.troubleshooting.cyberpunk.baseline_fail"
+        next: "verify_game"
+
+  red4ext_help:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.red4ext_help"
+    severity: "warning"
+    description: "i18n:ui.troubleshooting.cyberpunk.red4ext_help_description"
+    actions:
+      - type: "navigate_view"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_update_guide"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/user-guide-troubleshooting/users-troubleshooting-after-a-game-update"
+
+  clean_launch:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.clean_launch"
+    severity: "info"
+    description: "i18n:ui.troubleshooting.cyberpunk.clean_launch_description"
+    actions:
+      - type: "navigate_view"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_guide"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/user-guide-troubleshooting"
+
+  save_test:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.save_test"
+    description: "i18n:ui.troubleshooting.cyberpunk.save_test_description"
+    options:
+      - id: "new_game_starts"
+        label: "i18n:ui.troubleshooting.cyberpunk.new_game_starts"
+        next: "save_specific"
+      - id: "new_game_crashes"
+        label: "i18n:ui.troubleshooting.cyberpunk.new_game_crashes"
+        next: "save_general"
+
+  save_specific:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.save_specific"
+    severity: "info"
+    description: "i18n:ui.troubleshooting.cyberpunk.save_specific_description"
+    actions:
+      - type: "navigate_view"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_guide"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/user-guide-troubleshooting"
+
+  save_general:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.save_general"
+    description: "i18n:ui.troubleshooting.cyberpunk.save_general_description"
+    options:
+      - id: "save_bisect"
+        label: "i18n:ui.troubleshooting.cyberpunk.save_bisect"
+        next: "start_bisection"
+      - id: "intermittent"
+        label: "i18n:ui.troubleshooting.cyberpunk.intermittent"
+        next: "collect_logs"
+
+  gameplay_test:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.gameplay_test"
+    description: "i18n:ui.troubleshooting.cyberpunk.gameplay_test_description"
+    options:
+      - id: "reproducible"
+        label: "i18n:ui.troubleshooting.cyberpunk.reproducible"
+        next: "start_bisection"
+      - id: "intermittent"
+        label: "i18n:ui.troubleshooting.cyberpunk.intermittent"
+        next: "collect_logs"
+
+  collect_logs:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.collect_logs"
+    severity: "info"
+    description: "i18n:ui.troubleshooting.cyberpunk.collect_logs_description"
+    actions:
+      - type: "navigate_view"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_guide"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/user-guide-troubleshooting"
+
+  mod_symptom:
+    type: "question"
+    title: "i18n:ui.troubleshooting.cyberpunk.mod_symptom"
+    options:
+      - id: "cet_missing"
+        label: "i18n:ui.troubleshooting.cyberpunk.cet_missing"
+        next: "cet_help"
+      - id: "redmod_missing"
+        label: "i18n:ui.troubleshooting.cyberpunk.redmod_missing"
+        next: "redmod_help"
+      - id: "content_missing"
+        label: "i18n:ui.troubleshooting.cyberpunk.content_missing"
+        next: "deployment_help"
+      - id: "mod_interaction"
+        label: "i18n:ui.troubleshooting.cyberpunk.mod_interaction"
+        next: "start_conflict_bisection"
+      - id: "mod_glitch"
+        label: "i18n:ui.troubleshooting.cyberpunk.mod_glitch"
+        next: "start_bisection"
+
+  cet_help:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.cet_help"
+    severity: "info"
+    description: "i18n:ui.troubleshooting.cyberpunk.cet_help_description"
+    actions:
+      - type: "navigate_view"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.cet_docs"
+        url: "https://wiki.redmodding.org/cyber-engine-tweaks/getting-started/installing/linux-proton"
+
+  redmod_help:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.redmod_help"
+    severity: "info"
+    description: "i18n:ui.troubleshooting.cyberpunk.redmod_help_description"
+    actions:
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.redmod_docs"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/users-modding-cyberpunk-2077/redmod/usage"
+
+  deployment_help:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.deployment_help"
+    severity: "info"
+    description: "i18n:ui.troubleshooting.cyberpunk.deployment_help_description"
+    actions:
+      - type: "navigate_view"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_deployment"
+        target: "deployment_health"
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_guide"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/user-guide-troubleshooting"
+
+  bisect_scripts:
+    type: "bisector"
+    mode: "culprit"
+    initial_conflict_check: false
+    exclude_tiers: ["core_engine"]
+    path_patterns: ["*.reds"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  bisect_archives:
+    type: "bisector"
+    mode: "culprit"
+    initial_conflict_check: false
+    exclude_tiers: ["core_engine"]
+    path_patterns: ["*.archive"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  start_bisection:
+    type: "bisector"
+    mode: "culprit"
+    initial_conflict_check: true
+    exclude_tiers: ["core_engine"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  start_conflict_bisection:
+    type: "bisector"
+    mode: "conflict"
+    initial_conflict_check: false
+    exclude_tiers: ["core_engine"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  show_bisection_resolution:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.cyberpunk.bisection_complete"
+    severity: "info"
+    description: "i18n:ui.troubleshooting.cyberpunk.bisection_complete_description"
+    actions:
+      - type: "navigate_view"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "i18n:ui.troubleshooting.cyberpunk.open_reporting_guide"
+        url: "https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/user-guide-troubleshooting/broken-mods-how-to-help"

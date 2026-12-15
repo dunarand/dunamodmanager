@@ -1,0 +1,955 @@
+"""Multi-provider mod metadata scanning and update synchronization service."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import logging
+import threading
+import time
+from collections.abc import Callable
+from contextlib import ExitStack
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from dunamodmanager.core.api import NexusAPIClient
+from dunamodmanager.core.api.transport import RateLimitError
+from dunamodmanager.core.config import config
+from dunamodmanager.core.db.manager import DatabaseManager
+from dunamodmanager.core.game_domain import get_game_domain, is_version_strictly_newer
+from dunamodmanager.core.models import ModIdentity, ModSourceType, ModStatus, ProviderModReference
+from dunamodmanager.core.parser import extract_mod_info, is_unavailable_mod_description
+from dunamodmanager.core.plugins.registry import plugin_registry
+from dunamodmanager.core.services import thunderstore_service
+from dunamodmanager.core.services.activity_service import ActivityService
+from dunamodmanager.core.services.github_service import GitHubModService
+from dunamodmanager.core.services.nexus_service import NexusService
+from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
+from dunamodmanager.core.utils.strings import clean_title_for_grouping
+
+logger = logging.getLogger(__name__)
+
+
+class ModCheckStatus(StrEnum):
+    CHECKED = "checked"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+    UNAVAILABLE = "unavailable"
+
+
+__all__ = [
+    "ModCheckStatus",
+    "parse_and_fetch_mods",
+]
+
+
+def _scan_and_sync_local_downloads(
+    download_dir: Path,
+    game_domain: str,
+    db: Any,
+) -> tuple[set[str], dict[str, list[dict[str, Any]]]]:
+    """Resolve known archives first; allocate a Nexus UUID only for unregistered filenames."""
+    files_by_mod_uid: dict[str, list[dict[str, Any]]] = {}
+    with db.get_connection() as conn:
+        registrations = conn.execute(
+            "SELECT file_name, mod_uid FROM downloaded_archives WHERE game_id = ? "
+            "AND COALESCE(status, 'Completed') = 'Completed' "
+            "UNION SELECT file_name, mod_uid FROM local_files WHERE game_id = ?",
+            (game_domain, game_domain),
+        ).fetchall()
+    registered: dict[str, str] = {}
+    for row in registrations:
+        filename, uid = row["file_name"], row["mod_uid"]
+        if filename in registered and registered[filename] != uid:
+            raise ValueError("Archive filename has multiple mod owners")
+        registered[filename] = uid
+    files_to_save = []
+    for path in download_dir.iterdir():
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        raw_info = extract_mod_info(path.name)
+        if path.name in registered:
+            uid = registered[path.name]
+            identity = ProviderIdentityService(db).require(game_domain, uid)
+            metadata = db.get_mod_metadata(game_domain, uid)
+            info = {
+                "name": metadata["name"] if metadata and metadata["name"] else path.stem,
+                "raw_version": metadata["version"] if metadata and metadata["version"] else "1.0",
+                "timestamp": metadata["updated_timestamp"] if metadata else 0,
+            }
+            if raw_info and identity.source == ModSourceType.NEXUS:
+                info.update(raw_version=raw_info["raw_version"], timestamp=raw_info["timestamp"])
+        elif raw_info:
+            identity = db.identities.get_or_create(
+                ProviderModReference(
+                    game_domain, ModSourceType.NEXUS, str(raw_info["provider_mod_id"])
+                )
+            )
+            uid, info = identity.mod_uid, dict(raw_info)
+        else:
+            continue
+        info["mod_uid"] = uid
+        if not info.get("timestamp"):
+            info["timestamp"] = int(path.stat().st_mtime)
+        files_by_mod_uid.setdefault(uid, []).append(info)
+        files_to_save.append((game_domain, uid, path.name, ModStatus.DOWNLOADED))
+    db.save_local_files_batch(files_to_save)
+    # A missing archive is not permission to delete metadata, staged state, or dependency stubs.
+    existing_names = {row[2] for row in files_to_save}
+    for name in registered:
+        if name not in existing_names and not (download_dir / name).exists():
+            db.delete_local_file(game_domain, name)
+    return set(files_by_mod_uid), files_by_mod_uid
+
+
+def _calculate_smart_update_cutoff() -> float | None:
+    """Calculate the timestamp cutoff for smart updates if enabled."""
+    if not config.smart_update_enabled:
+        return None
+    multipliers = {
+        "days": 86400,
+        "weeks": 7 * 86400,
+        "months": 30 * 86400,
+        "years": 365 * 86400,
+    }
+    val = max(1, config.smart_update_value)
+    unit = config.smart_update_unit.lower()
+    delta = val * multipliers.get(unit, 365 * 86400)
+    return time.time() - delta
+
+
+def _is_mod_older_than_cutoff(
+    existing_files: list[Any] | None,
+    files_by_mod_uid: dict[str, list[dict[str, Any]]],
+    mod_uid_str: str,
+    cutoff_ts: float | None,
+    existing_meta: dict[str, Any] | None = None,
+) -> bool:
+    """Check if mod was uploaded earlier than the smart update cutoff timestamp."""
+    if cutoff_ts is None or not existing_files:
+        return False
+    mod_ts = 0
+    if existing_meta:
+        try:
+            up_ts = existing_meta["updated_timestamp"]
+            if up_ts:
+                mod_ts = up_ts
+        except (IndexError, KeyError) as e:
+            logger.debug("Could not read updated_timestamp from metadata: %s", e)
+    for f in existing_files:
+        up_ts = f["uploaded_timestamp"] or 0
+        if up_ts > mod_ts:
+            mod_ts = up_ts
+
+    if mod_ts == 0:
+        for item_info in files_by_mod_uid.get(mod_uid_str, []):
+            f_ts = item_info.get("timestamp") or 0
+            if f_ts > mod_ts:
+                mod_ts = f_ts
+
+    return 0 < mod_ts < cutoff_ts
+
+
+def _is_mod_pinned_to_older_version(
+    mod_uid_str: str,
+    files_by_mod_uid: dict[str, list[dict[str, Any]]],
+    user_options_by_mod: dict[str, list[dict[str, Any]]],
+) -> bool:
+    """Check if the user intentionally pinned this mod to an older version."""
+    if getattr(config, "smart_update_skip_older_versions", False) is not True:
+        return False
+
+    mod_files_info = files_by_mod_uid.get(mod_uid_str, [])
+    components: dict[str, list[dict[str, Any]]] = {}
+    for item_info in mod_files_info:
+        c_name = clean_title_for_grouping(item_info.get("name") or "")
+        components.setdefault(c_name, []).append(item_info)
+
+    mod_opts = user_options_by_mod.get(mod_uid_str, [])
+    for c_name, c_files in components.items():
+        if len(c_files) <= 1:
+            continue
+        max_v = c_files[0].get("raw_version")
+        for item_info in c_files[1:]:
+            cand_v = item_info.get("raw_version")
+            if is_version_strictly_newer(cand_v, max_v):
+                max_v = cand_v
+
+        for opt_v in mod_opts:
+            active_fn = opt_v.get("active_file_name")
+            if active_fn:
+                active_info = extract_mod_info(active_fn)
+                if (
+                    active_info
+                    and clean_title_for_grouping(active_info.get("name") or "") == c_name
+                ):
+                    if is_version_strictly_newer(max_v, active_info.get("raw_version")):
+                        return True
+    return False
+
+
+def _filter_candidates_for_update(
+    game_domain: str,
+    target_mod_uids: set[str],
+    mod_uids: list[str] | None,
+    force_fetch: bool,
+    db: Any,
+    files_by_mod_uid: dict[str, list[dict[str, Any]]],
+) -> list[tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None]]:
+    """Determine which mod IDs need metadata/file updates from the API."""
+    cutoff_ts = _calculate_smart_update_cutoff()
+
+    staged_or_enabled_mod_uids: set[str] = set()
+    if getattr(config, "smart_update_skip_unstaged", False) is True:
+        for s in db.get_installed_mod_summaries(game_domain):
+            if s.get("status") in (
+                ModStatus.ENABLED,
+                ModStatus.DISABLED,
+                ModStatus.STAGED,
+            ) and s.get("mod_uid"):
+                staged_or_enabled_mod_uids.add(str(s["mod_uid"]))
+
+    user_options = db.get_mod_user_options(game_domain)
+    user_options_by_mod: dict[str, list[dict[str, Any]]] = {}
+    for opt_v in user_options.values():
+        m_id = opt_v["mod_uid"]
+        user_options_by_mod.setdefault(m_id, []).append(opt_v)
+
+    to_fetch: list[tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None]] = []
+    for mod_uid in target_mod_uids:
+        mod_uid_str = str(mod_uid)
+        identity = ProviderIdentityService(db).require(game_domain, mod_uid_str)
+        if identity.source == ModSourceType.OFFSITE:
+            continue
+        existing_row = db.get_mod_metadata(game_domain, mod_uid_str)
+        existing = dict(existing_row) if existing_row else None
+        existing_files_rows = db.get_mod_files_all(game_domain, mod_uid_str)
+        existing_files = [dict(r) for r in existing_files_rows] if existing_files_rows else None
+
+        is_explicitly_requested = bool(mod_uids and mod_uid in mod_uids)
+        needs_meta_update = bool(
+            existing
+            and (
+                (
+                    identity.source == ModSourceType.NEXUS
+                    and (
+                        existing.get("category_id") is None
+                        or (force_fetch and is_explicitly_requested and existing.get("custom_url"))
+                    )
+                )
+                or existing.get("version") is None
+                or not existing.get("name")
+                or existing.get("name") == f"Mod {mod_uid_str}"
+                or is_unavailable_mod_description(existing.get("description"))
+            )
+        )
+
+        is_older_than_cutoff = not is_explicitly_requested and _is_mod_older_than_cutoff(
+            existing_files, files_by_mod_uid, mod_uid_str, cutoff_ts, existing
+        )
+        is_pinned_older = not is_explicitly_requested and _is_mod_pinned_to_older_version(
+            mod_uid_str, files_by_mod_uid, user_options_by_mod
+        )
+        is_unstaged = (
+            not is_explicitly_requested
+            and getattr(config, "smart_update_skip_unstaged", False) is True
+            and existing
+            and existing_files
+            and (mod_uid_str not in staged_or_enabled_mod_uids)
+        )
+
+        if (
+            existing
+            and existing_files
+            and not needs_meta_update
+            and (not force_fetch or is_older_than_cutoff or is_pinned_older or is_unstaged)
+        ):
+            if is_unstaged and force_fetch:
+                logger.debug(
+                    "Smart update check: skipping mod %s (mod is not currently staged or enabled)",
+                    mod_uid,
+                )
+            elif is_pinned_older and force_fetch:
+                logger.debug(
+                    "Smart update check: skipping mod %s "
+                    "(user chose older version despite newer local version available)",
+                    mod_uid,
+                )
+            elif is_older_than_cutoff and force_fetch:
+                logger.debug(
+                    "Smart update check: skipping mod %s (older than %s %s)",
+                    mod_uid,
+                    config.smart_update_value,
+                    config.smart_update_unit,
+                )
+            continue
+
+        to_fetch.append((mod_uid_str, needs_meta_update, force_fetch, existing, existing_files))
+
+    return to_fetch
+
+
+def _batch_verify_unavailable_mods(
+    game_domain: str,
+    candidate_ids: list[str],
+    client: NexusAPIClient,
+    db: Any,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+) -> set[str]:
+    """Pre-check mods with batch API to find removed/hidden mods and cache stubs."""
+    unavailable_mod_uids: set[str] = set()
+    if not candidate_ids:
+        return unavailable_mod_uids
+
+    if progress_callback:
+        try:
+            progress_callback(
+                0,
+                len(candidate_ids),
+                f"Verifying status for {len(candidate_ids)} mods...",
+            )
+        except Exception as pe:
+            logger.debug("Progress callback error: %s", pe)
+
+    identity_service = ProviderIdentityService(db)
+    raw_to_uid = {
+        str(identity_service.require(game_domain, uid, ModSourceType.NEXUS).provider_mod_id): uid
+        for uid in candidate_ids
+    }
+    try:
+        batch_mods = client.get_mods_batch(game_domain, list(raw_to_uid))
+    except (requests.RequestException, RateLimitError, ValueError) as be:
+        logger.debug("Batch status pre-check unavailable: %s", be)
+        return unavailable_mod_uids
+
+    for b_mod in batch_mods:
+        provider_mod_id = str(b_mod.get("mod_id"))
+        b_status = b_mod.get("status")
+        if provider_mod_id not in raw_to_uid or b_status not in (
+            "not_found",
+            "hidden",
+            "removed",
+            "wastebinned",
+        ):
+            continue
+        b_id = raw_to_uid[provider_mod_id]
+        existing = db.get_mod_metadata(game_domain, b_id)
+        mod_title = (
+            (existing["name"] if existing and existing["name"] else None)
+            or b_mod.get("name")
+            or f"Mod {provider_mod_id}"
+        )
+        author = (
+            (existing["author"] if existing and existing["author"] else None)
+            or b_mod.get("author")
+            or "Unknown"
+        )
+        version = (existing["version"] if existing and existing["version"] else None) or "1.0"
+        pic_url = (
+            (existing["picture_url"] if existing and existing["picture_url"] else None)
+            or b_mod.get("thumbnail_url")
+            or ""
+        )
+        cat_id = existing["category_id"] if existing else None
+        updated_ts = existing["updated_timestamp"] if existing else None
+
+        stub_meta = {
+            "name": mod_title,
+            "author": author,
+            "version": version,
+            "description": f"Unavailable on Nexus Mods ({b_status})",
+            "picture_url": pic_url,
+            "category_id": cat_id,
+            "updated_timestamp": updated_ts,
+            "contains_adult_content": existing["contains_adult_content"] if existing else 0,
+        }
+        db.save_mod_metadata(game_domain, b_id, stub_meta)
+        unavailable_mod_uids.add(b_id)
+
+        try:
+            ActivityService(db).record_mod_unavailable(game_domain, b_id, mod_title, b_status)
+        except Exception as ae:
+            logger.debug("Failed recording mod unavailable activity: %s", ae)
+
+    return unavailable_mod_uids
+
+
+def _fetch_single_mod_metadata(
+    game_domain: str,
+    client: NexusAPIClient,
+    args: tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None],
+    identity: ModIdentity,
+    cancel_token: threading.Event | None = None,
+) -> tuple[
+    str,
+    dict[str, Any] | None,
+    list[dict[str, Any]] | None,
+    list[dict[str, Any]] | None,
+    dict[str, Any] | None,
+    Exception | None,
+]:
+    """Fetch metadata and files for a single mod candidate."""
+    (
+        f_mod_uid,
+        f_needs_meta,
+        f_force,
+        f_existing,
+        f_existing_files,
+    ) = args
+    if cancel_token and cancel_token.is_set():
+        return f_mod_uid, None, None, None, f_existing, InterruptedError("Cancelled")
+
+    logger.debug("Fetching metadata for %s mod %s", game_domain, f_mod_uid)
+    data = None
+    files = None
+    file_updates = None
+    try:
+        if not f_existing or f_needs_meta:
+            data = client.get_mod(game_domain, str(identity.provider_mod_id))
+
+        if cancel_token and cancel_token.is_set():
+            return f_mod_uid, None, None, None, f_existing, InterruptedError("Cancelled")
+
+        if not f_existing_files or f_force:
+            files_data = client.get_mod_files(game_domain, str(identity.provider_mod_id))
+            if not isinstance(files_data, dict) or not isinstance(files_data.get("files"), list):
+                raise ValueError("Nexus mod files response did not contain a file list")
+            files = files_data["files"]
+            file_updates = files_data.get("file_updates", [])
+
+            # Preserve original categories
+            existing_cat_map = {
+                str(row["file_id"]): row["original_category"] or row["category_name"]
+                for row in f_existing_files or []
+            }
+            for f in files:
+                fid = str(f.get("file_id"))
+                f["original_category"] = existing_cat_map.get(fid, f.get("category_name"))
+
+            if f_existing and not data:
+                existing_max_ts = f_existing.get("updated_timestamp") or 0
+                has_newer_files = any(
+                    (f.get("uploaded_timestamp") or 0) > existing_max_ts for f in files
+                )
+                new_files_found = any(str(f.get("file_id")) not in existing_cat_map for f in files)
+                if new_files_found or file_updates or has_newer_files:
+                    try:
+                        data = client.get_mod(game_domain, str(identity.provider_mod_id))
+                    except Exception as me:
+                        logger.debug(
+                            "Could not refresh metadata for updated mod %s: %s", f_mod_uid, me
+                        )
+
+        return f_mod_uid, data, files, file_updates, f_existing, None
+    except Exception as e:
+        logger.debug("Fetch failed for mod %s: %s", f_mod_uid, e)
+        return f_mod_uid, None, None, None, f_existing, e
+
+
+def _persist_fetched_mod_result(
+    game_domain: str,
+    db: Any,
+    mod_uid: str,
+    data: dict[str, Any] | None,
+    files: list[dict[str, Any]] | None,
+    file_updates: list[dict[str, Any]] | None,
+    was_existing: dict[str, Any] | None,
+    err: Exception | str | None,
+    existing_fids: set[str] | None = None,
+) -> ModCheckStatus:
+    """Persist fetched mod metadata and files or error placeholders to database."""
+    identity = db.identities.get(mod_uid)
+    if identity is None or identity.game_domain != game_domain:
+        raise ValueError("Cannot persist metadata for an unknown or wrong-game UUID")
+    provider_mod_id = identity.provider_mod_id or ""
+    if err:
+        http_error_cls = requests.HTTPError
+        err_resp = getattr(err, "response", None) if isinstance(err, Exception) else None
+        resp_status = getattr(err_resp, "status_code", None)
+        # GitHub returns 404 for both deleted repos and private repos lacking access.
+        is_ambiguous_github_not_found = (
+            identity.source == ModSourceType.GITHUB
+            and isinstance(err, http_error_cls)
+            and err_resp is not None
+            and resp_status == 404
+        )
+        is_not_found_err = not is_ambiguous_github_not_found and (
+            err == "NOT_FOUND"
+            or (
+                isinstance(err, http_error_cls)
+                and err_resp is not None
+                and resp_status in (404, 410)
+            )
+        )
+        if is_not_found_err:
+            status_code: int | str = (
+                resp_status
+                if isinstance(err, http_error_cls) and resp_status is not None
+                else "not_found"
+            )
+            source_label = (
+                "Thunderstore"
+                if identity.source == ModSourceType.THUNDERSTORE
+                else ("GitHub" if identity.source == ModSourceType.GITHUB else "Nexus Mods")
+            )
+            logger.warning("Mod %s is unavailable on %s (%s).", mod_uid, source_label, status_code)
+            existing_raw = was_existing or db.get_mod_metadata(game_domain, mod_uid)
+            existing = dict(existing_raw) if existing_raw else None
+            mod_title = str(
+                (existing.get("name") if existing and existing.get("name") else None)
+                or f"Mod {provider_mod_id}"
+            )
+            author = str(
+                (existing.get("author") if existing and existing.get("author") else None)
+                or "Unknown"
+            )
+            version = str(
+                (existing.get("version") if existing and existing.get("version") else None) or "1.0"
+            )
+            pic_url = str(
+                (existing.get("picture_url") if existing and existing.get("picture_url") else None)
+                or ""
+            )
+            cat_id = existing.get("category_id") if existing else None
+            updated_ts = existing.get("updated_timestamp") if existing else None
+
+            stub_meta = {
+                "name": mod_title,
+                "author": author,
+                "version": version,
+                "description": f"Unavailable on {source_label} ({status_code})",
+                "picture_url": pic_url,
+                "category_id": cat_id,
+                "updated_timestamp": updated_ts,
+                "custom_url": existing.get("custom_url") if existing else None,
+                "contains_adult_content": existing.get("contains_adult_content", 0)
+                if existing
+                else 0,
+            }
+            db.save_mod_metadata(game_domain, mod_uid, stub_meta)
+            try:
+                act_service = ActivityService(db)
+                act_service.record_mod_unavailable(
+                    game_domain,
+                    mod_uid,
+                    mod_title,
+                    status_code,
+                    reason="not_found" if str(status_code) in ("404", "not_found") else None,
+                )
+            except Exception as ae:
+                logger.debug("Failed recording mod unavailable activity: %s", ae)
+            return ModCheckStatus.UNAVAILABLE
+        elif is_ambiguous_github_not_found:
+            logger.warning(
+                "Could not verify GitHub repository for mod %s "
+                "(HTTP 404: repository may be removed or require access).",
+                mod_uid,
+            )
+            return ModCheckStatus.FAILED
+        else:
+            logger.error("Failed to fetch metadata for mod %s: %s", mod_uid, err)
+            return ModCheckStatus.FAILED
+    else:
+        if data:
+            if was_existing is not None:
+                data = dict(data)
+                data["contains_adult_content"] = was_existing.get("contains_adult_content", 0)
+                saved_cover = was_existing.get("picture_url")
+                if str(saved_cover or "").startswith("file:"):
+                    data["picture_url"] = saved_cover
+            db.save_mod_metadata(game_domain, mod_uid, data)
+            if data.get("is_deprecated"):
+                try:
+                    act_service = ActivityService(db)
+                    mod_title = str(
+                        data.get("name")
+                        or (was_existing.get("name") if was_existing else None)
+                        or f"Mod {provider_mod_id}"
+                    )
+                    act_service.record_mod_deprecated(
+                        game_domain,
+                        mod_uid,
+                        mod_title,
+                        version=str(data.get("version") or ""),
+                    )
+                except Exception as de:
+                    logger.debug("Failed recording mod deprecated activity: %s", de)
+            if (
+                not was_existing
+                and config.auto_tag_adult_content
+                and data.get("contains_adult_content")
+            ):
+                try:
+                    db.ensure_system_tag(
+                        game_domain,
+                        "system_adult",
+                        "Adult",
+                        "#e01b24",
+                        "Nexus Mods adult content",
+                    )
+                    db.add_mod_tag(game_domain, mod_uid, "system_adult")
+                except Exception as te:
+                    logger.debug("Failed to auto-tag adult mod %s: %s", mod_uid, te)
+        if files:
+            if was_existing:
+                try:
+                    act_service = ActivityService(db)
+                    existing_dict = dict(was_existing) if was_existing else {}
+                    mod_title = str(
+                        (data.get("name") if data else None)
+                        or existing_dict.get("name")
+                        or f"Mod {provider_mod_id}"
+                    )
+                    act_service.evaluate_mod_files_activity(
+                        game_domain,
+                        mod_uid,
+                        mod_title,
+                        files,
+                        existing_fids=existing_fids,
+                        file_updates=file_updates,
+                    )
+                except Exception as ae:
+                    logger.debug("Activity evaluation failed for mod %s: %s", mod_uid, ae)
+
+            db.save_mod_files(game_domain, mod_uid, files, file_updates)
+        return ModCheckStatus.CHECKED
+
+
+def parse_and_fetch_mods(
+    game_name: str,
+    force_fetch: bool = False,
+    mod_uids: list[str] | None = None,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+    cancel_token: threading.Event | None = None,
+) -> dict[str, ModCheckStatus]:
+    """Sync local archives and return the provider check outcome for each targeted mod."""
+    game_domain = get_game_domain(game_name)
+    download_dir = config.get_game_download_dir(game_domain)
+
+    if not download_dir.exists():
+        logger.warning("Download directory does not exist: %s", download_dir)
+        return dict.fromkeys(mod_uids or (), ModCheckStatus.SKIPPED)
+
+    with ExitStack() as stack:
+        db = DatabaseManager(config.db_path)
+        stack.callback(db.close)
+        client = NexusAPIClient()
+        stack.callback(client.close)
+        stack.enter_context(ActivityService(db).batch_notifications())
+        if progress_callback:
+            try:
+                progress_callback(0, 1, "Scanning local mods...")
+            except Exception as pe:
+                logger.debug("Progress callback error: %s", pe)
+
+        # Repair missing catalogues even when mod metadata is already complete.
+        NexusService(db, lambda: client).ensure_game_categories(game_domain, force=force_fetch)
+
+        # 1. Parse directory for mod IDs and sync local files
+        found_mod_uids, files_by_mod_uid = _scan_and_sync_local_downloads(
+            download_dir, game_domain, db
+        )
+
+        # Filter targets if specific mod_uids were requested
+        target_mod_uids = set(found_mod_uids)
+        if mod_uids:
+            requested_ids = set(mod_uids)
+            target_mod_uids = (found_mod_uids & requested_ids) | requested_ids
+
+        logger.info("Found %d mod IDs in %s", len(found_mod_uids), download_dir)
+
+        # 2. Filter candidates needing API updates
+        to_fetch = _filter_candidates_for_update(
+            game_domain, target_mod_uids, mod_uids, force_fetch, db, files_by_mod_uid
+        )
+        identities = {
+            item[0]: ProviderIdentityService(db).require(game_domain, item[0]) for item in to_fetch
+        }
+        outcomes = dict.fromkeys(target_mod_uids - identities.keys(), ModCheckStatus.SKIPPED)
+        if not to_fetch:
+            return outcomes
+
+        nexus_to_fetch = [
+            item for item in to_fetch if identities[item[0]].source == ModSourceType.NEXUS
+        ]
+        github_to_fetch = [
+            item for item in to_fetch if identities[item[0]].source == ModSourceType.GITHUB
+        ]
+        thunderstore_to_fetch = [
+            item for item in to_fetch if identities[item[0]].source == ModSourceType.THUNDERSTORE
+        ]
+
+        # 3. Batch verify unavailable Nexus mods
+        active_nexus_to_fetch: list[
+            tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None]
+        ] = []
+        if nexus_to_fetch:
+            nexus_candidate_ids = [item[0] for item in nexus_to_fetch]
+            unavailable_mod_uids = _batch_verify_unavailable_mods(
+                game_domain, nexus_candidate_ids, client, db, progress_callback
+            )
+            outcomes.update(dict.fromkeys(unavailable_mod_uids, ModCheckStatus.UNAVAILABLE))
+            active_nexus_to_fetch = [
+                item for item in nexus_to_fetch if item[0] not in unavailable_mod_uids
+            ]
+
+        total_fetch = len(active_nexus_to_fetch) + len(github_to_fetch) + len(thunderstore_to_fetch)
+        logger.info("Fetching metadata for %d mods concurrently...", total_fetch)
+        if progress_callback:
+            try:
+                progress_callback(0, total_fetch, f"Checking updates for {total_fetch} mods...")
+            except Exception as pe:
+                logger.debug("Progress callback error: %s", pe)
+
+        # 4. Fetch Nexus metadata concurrently
+        completed_fetch = 0
+
+        if active_nexus_to_fetch:
+
+            def _worker(
+                item: tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None],
+            ) -> tuple[
+                str,
+                dict[str, Any] | None,
+                list[dict[str, Any]] | None,
+                list[dict[str, Any]] | None,
+                dict[str, Any] | None,
+                Exception | None,
+            ]:
+                return _fetch_single_mod_metadata(
+                    game_domain, client, item, identities[item[0]], cancel_token
+                )
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+                for (
+                    mod_uid,
+                    data,
+                    files,
+                    file_updates,
+                    was_existing,
+                    err,
+                ) in executor.map(_worker, active_nexus_to_fetch):
+                    if cancel_token and cancel_token.is_set():
+                        logger.info("parse_and_fetch_mods cancelled by user")
+                        break
+                    completed_fetch += 1
+                    outcomes[mod_uid] = _persist_fetched_mod_result(
+                        game_domain,
+                        db,
+                        mod_uid,
+                        data,
+                        files,
+                        file_updates,
+                        was_existing,
+                        err,
+                    )
+
+                    if progress_callback:
+                        mod_name = (
+                            data.get("name") if data else None
+                        ) or f"Mod {identities[mod_uid].provider_mod_id}"
+                        try:
+                            progress_callback(completed_fetch, total_fetch, mod_name)
+                        except Exception as pe:
+                            logger.debug("Progress callback error: %s", pe)
+
+        # 5. Sync GitHub mods
+        if github_to_fetch and not (cancel_token and cancel_token.is_set()):
+            github_svc = GitHubModService(db)
+            stack.callback(github_svc.close)
+            for mod_uid, _needs_meta, _force, was_existing, existing_files in github_to_fetch:
+                if cancel_token and cancel_token.is_set():
+                    logger.info("parse_and_fetch_mods cancelled by user")
+                    break
+                old_files = (
+                    existing_files
+                    if existing_files is not None
+                    else [dict(r) for r in db.get_mod_files_all(game_domain, mod_uid)]
+                )
+                old_fids = {
+                    str(r["file_id"])
+                    for r in old_files
+                    if r and "file_id" in r and r["file_id"] is not None
+                }
+                data, files, file_updates, err = github_svc.sync_mod(
+                    game_domain, mod_uid, existing_meta=was_existing
+                )
+                completed_fetch += 1
+                outcomes[mod_uid] = _persist_fetched_mod_result(
+                    game_domain,
+                    db,
+                    mod_uid,
+                    data,
+                    files,
+                    file_updates,
+                    was_existing,
+                    err,
+                    existing_fids=old_fids,
+                )
+                if progress_callback:
+                    mod_name = (
+                        (data.get("name") if data else None)
+                        or (was_existing.get("name") if was_existing else None)
+                        or f"Mod {identities[mod_uid].provider_mod_id}"
+                    )
+                    try:
+                        progress_callback(completed_fetch, total_fetch, mod_name)
+                    except Exception as pe:
+                        logger.debug("Progress callback error: %s", pe)
+
+        # 6. Sync Thunderstore mods
+        if thunderstore_to_fetch and not (cancel_token and cancel_token.is_set()):
+            ts_svc = thunderstore_service.ThunderstoreModService(db)
+            stack.callback(ts_svc.close)
+            plugin = plugin_registry.find_plugin(game_domain)
+            ts_community = getattr(plugin, "thunderstore_community", None)
+
+            # Determine whether to use bulk package-listing-index or targeted per-package REST
+            use_bulk = len(
+                thunderstore_to_fetch
+            ) >= thunderstore_service.THUNDERSTORE_BULK_SYNC_THRESHOLD and bool(ts_community)
+            community_index: dict[str, dict[str, Any]] | None = None
+            if use_bulk and ts_community:
+                logger.info(
+                    "Fetching Thunderstore community index for '%s' (%d mods)...",
+                    ts_community,
+                    len(thunderstore_to_fetch),
+                )
+                try:
+                    community_index = ts_svc.fetch_community_package_index(ts_community)
+                except (requests.RequestException, ValueError) as err:
+                    logger.warning("Thunderstore community index check failed: %s", err)
+                    outcomes.update(
+                        (item[0], ModCheckStatus.FAILED) for item in thunderstore_to_fetch
+                    )
+                    return outcomes
+
+            if community_index is not None:
+                for (
+                    mod_uid,
+                    _needs_meta,
+                    _force,
+                    was_existing,
+                    existing_files,
+                ) in thunderstore_to_fetch:
+                    if cancel_token and cancel_token.is_set():
+                        logger.info("parse_and_fetch_mods cancelled by user")
+                        break
+                    old_files = (
+                        existing_files
+                        if existing_files is not None
+                        else [dict(r) for r in db.get_mod_files_all(game_domain, mod_uid)]
+                    )
+                    old_fids = {
+                        str(r["file_id"])
+                        for r in old_files
+                        if r and "file_id" in r and r["file_id"] is not None
+                    }
+                    package_key = str(identities[mod_uid].provider_mod_id).casefold()
+                    if package_key in community_index:
+                        listing = community_index[package_key]
+                        data, files, file_updates, err = ts_svc.sync_mod_from_listing(
+                            game_domain,
+                            mod_uid,
+                            listing,
+                            existing_meta=was_existing,
+                            community=ts_community,
+                        )
+                    else:
+                        data, files, file_updates, err = ts_svc.sync_mod(
+                            game_domain,
+                            mod_uid,
+                            existing_meta=was_existing,
+                            community=ts_community,
+                        )
+                    completed_fetch += 1
+                    outcomes[mod_uid] = _persist_fetched_mod_result(
+                        game_domain,
+                        db,
+                        mod_uid,
+                        data,
+                        files,
+                        file_updates,
+                        was_existing,
+                        err,
+                        existing_fids=old_fids,
+                    )
+                    if progress_callback:
+                        mod_name = (
+                            (data.get("name") if data else None)
+                            or (was_existing.get("name") if was_existing else None)
+                            or f"Mod {identities[mod_uid].provider_mod_id}"
+                        )
+                        try:
+                            progress_callback(completed_fetch, total_fetch, mod_name)
+                        except Exception as pe:
+                            logger.debug("Progress callback error: %s", pe)
+            else:
+
+                def _ts_worker(
+                    item: tuple[
+                        str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None
+                    ],
+                ) -> tuple[
+                    str,
+                    dict[str, Any] | None,
+                    list[dict[str, Any]] | None,
+                    list[dict[str, Any]] | None,
+                    dict[str, Any] | None,
+                    set[str],
+                    Exception | str | None,
+                ]:
+                    m_id, _n, _f, w_exist, ex_files = item
+                    o_files = (
+                        ex_files
+                        if ex_files is not None
+                        else [dict(r) for r in db.get_mod_files_all(game_domain, m_id)]
+                    )
+                    o_fids = {
+                        str(r["file_id"])
+                        for r in o_files
+                        if r and "file_id" in r and r["file_id"] is not None
+                    }
+                    d, f, fu, e = ts_svc.sync_mod(
+                        game_domain, m_id, existing_meta=w_exist, community=ts_community
+                    )
+                    return m_id, d, f, fu, w_exist, o_fids, e
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+                    for (
+                        mod_uid,
+                        data,
+                        files,
+                        file_updates,
+                        was_existing,
+                        old_fids,
+                        err,
+                    ) in executor.map(_ts_worker, thunderstore_to_fetch):
+                        if cancel_token and cancel_token.is_set():
+                            logger.info("parse_and_fetch_mods cancelled by user")
+                            break
+                        completed_fetch += 1
+                        outcomes[mod_uid] = _persist_fetched_mod_result(
+                            game_domain,
+                            db,
+                            mod_uid,
+                            data,
+                            files,
+                            file_updates,
+                            was_existing,
+                            err,
+                            existing_fids=old_fids,
+                        )
+                        if progress_callback:
+                            mod_name = (
+                                (data.get("name") if data else None)
+                                or (was_existing.get("name") if was_existing else None)
+                                or f"Mod {identities[mod_uid].provider_mod_id}"
+                            )
+                            try:
+                                progress_callback(completed_fetch, total_fetch, mod_name)
+                            except Exception as pe:
+                                logger.debug("Progress callback error: %s", pe)
+        return outcomes

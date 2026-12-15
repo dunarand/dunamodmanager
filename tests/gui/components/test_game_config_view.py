@@ -1,0 +1,853 @@
+"""Behavioral GUI tests for GameConfigView and GameSwitcherPane integration."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import gi
+import pytest
+
+from dunamodmanager.core.dev.archive_server import TINY_PNG
+from dunamodmanager.core.downloader import GameDownloadInProgressError
+from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.plugins.assets import CoverTooLargeError
+from dunamodmanager.core.plugins.base import BaseGamePlugin
+from dunamodmanager.core.plugins.models import (
+    DeploymentRule,
+    DeployOrderConfig,
+    LaunchTarget,
+    ProxyOverrideRule,
+    TargetRootConfig,
+)
+from dunamodmanager.core.services.game_removal import GameRemovalOptions
+from tests.async_helpers import find_widgets, run_in_background_sync
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
+
+from dunamodmanager.gui.components.tag_chip import TagChip  # noqa: E402
+from dunamodmanager.gui.game_switcher import game_config_view, game_config_widgets  # noqa: E402
+from dunamodmanager.gui.game_switcher.game_config_view import GameConfigView  # noqa: E402
+from dunamodmanager.gui.game_switcher.pane import GameSwitcherPane  # noqa: E402
+
+pytestmark = pytest.mark.gui
+
+
+def _make_rich_plugin(tmp_path: Path) -> BaseGamePlugin:
+    game_dir = tmp_path / "game_root"
+    game_dir.mkdir(exist_ok=True)
+    log_dir = game_dir / "Logs"
+    log_dir.mkdir(exist_ok=True)
+    return BaseGamePlugin(
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test & <Game>",
+        deployment_root=game_dir,
+        staging_root=tmp_path / "custom_staging",
+        exe_names=["bin/game.exe", "bin/game_dx11.exe"],
+        preferred_exe="bin/game_dx11.exe",
+        launch_method="proton",
+        steam_app_id="123456",
+        thunderstore_community="test-community",
+        launch_targets=[
+            LaunchTarget(id="vanilla", name="Test Game (Steam)", runner="steam", default=True),
+            LaunchTarget(
+                id="skip_launcher",
+                name="Test Game (Skip Launcher)",
+                runner="proton",
+                executable="bin/game.exe",
+            ),
+        ],
+        target_roots={
+            "game_root": TargetRootConfig(id="game_root", label="Game Directory", default=True),
+            "appdata_mods": TargetRootConfig(
+                id="appdata_mods",
+                label="User Mods Dir",
+                proton_path="%LOCALAPPDATA%/Studio/TestGame/Mods",
+            ),
+        },
+        deployment_rules=[
+            DeploymentRule(
+                pattern="*.pak",
+                strategy="hardlink",
+                fallback="symlink",
+                target_root="appdata_mods",
+            ),
+            DeploymentRule(
+                pattern="bin/NativeMods/**",
+                strategy="hardlink",
+                fallback="copy",
+                target_root="game_root",
+            ),
+            DeploymentRule(pattern="readme.txt", strategy="ignore"),
+            DeploymentRule(pattern="fomod/**", strategy="ignore"),
+        ],
+        allowed_custom_folders=["Optional"],
+        game_log_dirs=["Logs", "MissingLogs"],
+        mod_log_dirs=["ModLogs"],
+        deploy_order=DeployOrderConfig(enabled=True, strategy="lsx_manifest", rule="last_wins"),
+        proxy_overrides=[
+            ProxyOverrideRule(
+                id="extender",
+                name="Script Extender",
+                target_dll="dwrite",
+            )
+        ],
+    )
+
+
+def test_game_icon_picker_rejects_bad_file_and_saves_then_resets_local_icon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = _make_rich_plugin(tmp_path)
+    plugin.steam_app_id = None
+    plugin.cover_url = "https://example.test/existing-cover.png"
+    saved: list[BaseGamePlugin] = []
+    chooser_result = tmp_path / "game_root" / "icon.png"
+    chooser_result.write_bytes(b"invalid image")
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda _p, cb, *_: cb(None)
+    )
+    remote_download = MagicMock()
+    monkeypatch.setattr(game_config_view, "save_remote_game_cover", remote_download)
+    monkeypatch.setattr(
+        game_config_view.plugin_registry, "find_plugin", lambda _d: saved[-1] if saved else plugin
+    )
+    monkeypatch.setattr(
+        game_config_view.plugin_registry,
+        "save_plugin",
+        lambda p: saved.append(p) or (tmp_path / "game.yaml"),
+    )
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    monkeypatch.setattr(view, "_choose_artwork_file", lambda _title, picked: picked(chooser_result))
+
+    try:
+        view.setup_game(plugin)
+        select_icon = next(
+            button
+            for button in find_widgets(view.game_icon_row, Gtk.Button)
+            if button.get_label() == translate("ui.game_config.general.select_file_btn")
+        )
+        select_icon.emit("clicked")
+        view.save_btn.emit("clicked")
+        assert not saved
+        assert view.is_dirty()
+        assert view.banner.get_revealed()
+
+        chooser_result.write_bytes(TINY_PNG)
+        view.save_btn.emit("clicked")
+        assert saved[-1].custom_icon_path == chooser_result.name
+        assert saved[-1].cover_url == plugin.cover_url
+        assert not view.is_dirty()
+
+        view.reset_icon_btn.emit("clicked")
+        view.save_btn.emit("clicked")
+        assert len(saved) == 2
+        assert saved[-1].custom_icon_path is None
+        remote_download.assert_not_called()
+    finally:
+        view.dispose()
+
+
+def test_game_config_view_tabs_a11y_and_preserves_target_root_and_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saving GameConfigView must preserve deployment rule target_root and fallback metadata."""
+    plugin = _make_rich_plugin(tmp_path)
+    saved: list[BaseGamePlugin] = []
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache,
+        "load_game_cover_async",
+        lambda _p, cb, *_a, **_k: cb(None),
+    )
+    monkeypatch.setattr(game_config_view, "refresh_game_cover", lambda _p: None)
+    monkeypatch.setattr(game_config_view.plugin_registry, "find_plugin", lambda _d: plugin)
+    monkeypatch.setattr(
+        game_config_view.plugin_registry,
+        "save_plugin",
+        lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+    )
+
+    mock_window = MagicMock()
+    view = GameConfigView(window=mock_window, manager=MagicMock())
+    try:
+        view.setup_game(plugin)
+
+        # Verify all 3 tabs exist and are selectable
+        for tab_name in ("general", "deployment", "advanced"):
+            view.view_stack.set_visible_child_name(tab_name)
+            assert view.view_stack.get_visible_child_name() == tab_name
+
+        # Every symbolic icon-only button must carry a non-empty tooltip
+        icon_buttons = [
+            btn
+            for btn in find_widgets(view, Gtk.Button)
+            if isinstance(child := btn.get_child(), Gtk.Image)
+            and (child.get_icon_name() or "").startswith("dmm-")
+        ]
+        assert len(icon_buttons) >= 10
+        for btn in icon_buttons:
+            tip = btn.get_tooltip_text()
+            assert tip is not None and tip.strip() != ""
+
+        # Plain-text title/subtitle safety for hostile characters (&, <, >)
+        assert view.title_widget.get_title() == "Test & <Game>"
+        assert "&amp;" not in (view.deployment_dir_row.get_subtitle() or "")
+        assert view.staging_dir_row.get_subtitle() == str(tmp_path / "custom_staging")
+
+        # Edit a pattern on Deployment tab and click Save
+        pak_entries = [
+            entry
+            for entry in find_widgets(view.deployment_rules_group, Gtk.Entry)
+            if entry.get_text() == "*.pak"
+        ]
+        assert len(pak_entries) == 1
+        pak_entries[0].set_text("Mods/*.pak")
+        assert view.is_dirty() is True
+
+        view.save_btn.emit("clicked")
+        assert len(saved) == 1
+        persisted = saved[0]
+        pak_rule = next(r for r in persisted.deployment_rules if r.pattern == "Mods/*.pak")
+        assert pak_rule.target_root == "appdata_mods"
+        assert pak_rule.strategy == "hardlink"
+        assert pak_rule.fallback == "symlink"
+
+        native_rule = next(
+            r for r in persisted.deployment_rules if r.pattern == "bin/NativeMods/**"
+        )
+        assert native_rule.target_root == "game_root"
+        assert native_rule.fallback == "copy"
+
+        ignore_patterns = [r.pattern for r in persisted.deployment_rules if r.strategy == "ignore"]
+        assert ignore_patterns == ["readme.txt", "fomod/**"]
+        assert persisted.staging_root == tmp_path / "custom_staging"
+        assert persisted.thunderstore_community == "test-community"
+        assert view.is_dirty() is False
+
+        # Log directories show folder-found vs folder-missing icons for existing vs absent dirs
+        from dunamodmanager.gui import symbolic_icons as icons
+
+        log_icons = [
+            img.get_icon_name()
+            for img in find_widgets(view.engine_logs_group, Gtk.Image)
+            if img.get_visible()
+            and img.get_icon_name() in (icons.FOLDER_FOUND, icons.FOLDER_MISSING)
+        ]
+        assert log_icons == [icons.FOLDER_FOUND, icons.FOLDER_MISSING]
+
+        # Switching a rule strategy off hardlink toggles the fallback stack to 'none'
+        fb_stacks = [
+            stack
+            for stack in find_widgets(view.deployment_rules_group, Gtk.Stack)
+            if stack.get_child_by_name("dropdown") is not None
+        ]
+        assert fb_stacks
+        assert fb_stacks[0].get_visible_child_name() == "dropdown"
+        first_row_dropdowns = find_widgets(
+            view.deployment_rules_group.tracked_rows[1], Gtk.DropDown
+        )
+        # Order: target_root, strategy, fallback
+        first_row_dropdowns[1].set_selected(0)  # symlink
+        assert fb_stacks[0].get_visible_child_name() == "none"
+    finally:
+        view.dispose()
+
+
+def test_pattern_chips_group_add_deduplicate_and_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Skip-deployment and custom-folder chip groups add, deduplicate, and remove items cleanly."""
+    plugin = _make_rich_plugin(tmp_path)
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        view.setup_game(plugin)
+
+        chips = find_widgets(view.skip_patterns_group, TagChip)
+        assert [c.tag_name for c in chips] == ["readme.txt", "fomod/**"]
+
+        # Add a new pattern and attempt duplicate addition
+        add_entry = find_widgets(view.skip_patterns_group, Gtk.Entry)[-1]
+        add_entry.set_text("*.md")
+        add_entry.emit("activate")
+        assert [c.tag_name for c in find_widgets(view.skip_patterns_group, TagChip)] == [
+            "readme.txt",
+            "fomod/**",
+            "*.md",
+        ]
+        assert view.is_dirty() is True
+
+        add_entry = find_widgets(view.skip_patterns_group, Gtk.Entry)[-1]
+        add_entry.set_text("*.md")
+        add_entry.emit("activate")
+        assert [c.tag_name for c in find_widgets(view.skip_patterns_group, TagChip)] == [
+            "readme.txt",
+            "fomod/**",
+            "*.md",
+        ]
+
+        # Remove the first chip via its remove callback
+        first_chip = find_widgets(view.skip_patterns_group, TagChip)[0]
+        first_chip._on_remove_clicked(MagicMock())
+        assert [c.tag_name for c in find_widgets(view.skip_patterns_group, TagChip)] == [
+            "fomod/**",
+            "*.md",
+        ]
+    finally:
+        view.dispose()
+
+
+def test_unsaved_changes_prompt_on_back_supports_cancel_discard_and_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Back button closes immediately when clean, or prompts Cancel/Discard/Save when dirty."""
+    plugin = _make_rich_plugin(tmp_path)
+    closed_calls: list[bool] = []
+    saved: list[BaseGamePlugin] = []
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache,
+        "load_game_cover_async",
+        lambda _p, cb, *_a, **_k: cb(None),
+    )
+    monkeypatch.setattr(game_config_view, "refresh_game_cover", lambda _p: None)
+    monkeypatch.setattr(game_config_view.plugin_registry, "find_plugin", lambda _d: plugin)
+    monkeypatch.setattr(
+        game_config_view.plugin_registry,
+        "save_plugin",
+        lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+    )
+
+    dialogs: list[Adw.AlertDialog] = []
+    real_new = Adw.AlertDialog.new
+    monkeypatch.setattr(
+        Adw.AlertDialog, "new", lambda h, b: dialogs.append(d := real_new(h, b)) or d
+    )
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda _self, _parent=None: None)
+
+    view = GameConfigView(
+        window=MagicMock(),
+        manager=MagicMock(),
+        on_close_cb=lambda: closed_calls.append(True),
+    )
+    try:
+        view.setup_game(plugin)
+
+        # Clean close requires no prompt
+        assert view.request_close() is True
+        assert closed_calls == [True]
+        assert dialogs == []
+
+        # Dirty edit blocks and prompts with safe cancel defaults
+        view.setup_game(plugin)
+        closed_calls.clear()
+        view.steam_id_row.set_text("999999")
+        assert view.is_dirty() is True
+        assert view.request_close() is False
+        assert len(dialogs) == 1
+        assert dialogs[0].get_default_response() == "cancel"
+        assert dialogs[0].get_close_response() == "cancel"
+
+        # Cancel keeps view open
+        dialogs[0].emit("response", "cancel")
+        assert closed_calls == []
+        assert saved == []
+
+        # Discard closes without saving
+        assert view.request_close() is False
+        dialogs[1].emit("response", "discard")
+        assert closed_calls == [True]
+        assert saved == []
+
+        # Save persists and closes
+        view.setup_game(plugin)
+        closed_calls.clear()
+        view.steam_id_row.set_text("777777")
+        assert view.request_close() is False
+        dialogs[2].emit("response", "save")
+        assert len(saved) == 1
+        assert saved[0].steam_app_id == "777777"
+        assert closed_calls == [True]
+    finally:
+        view.dispose()
+
+
+def test_staged_deployment_root_triggers_secondary_staging_and_scan_only_on_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changing Game Directory stages in memory and runs secondary-staging + scan only on Save."""
+    plugin = _make_rich_plugin(tmp_path)
+    plugin.dismissed_secondary_staging = True
+    new_game_dir = tmp_path / "new_game_root"
+    new_game_dir.mkdir()
+    saved: list[BaseGamePlugin] = []
+    staging_calls: list[tuple[Any, Any, Path]] = []
+    scan_calls: list[tuple[str, Path]] = []
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache,
+        "load_game_cover_async",
+        lambda _p, cb, *_a, **_k: cb(None),
+    )
+    monkeypatch.setattr(game_config_view, "refresh_game_cover", lambda _p: None)
+    monkeypatch.setattr(game_config_view.plugin_registry, "find_plugin", lambda _d: plugin)
+    monkeypatch.setattr(
+        game_config_view.plugin_registry,
+        "save_plugin",
+        lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+    )
+
+    def _fake_check_staging(
+        parent_window: Any, plugin: BaseGamePlugin, game_path: Path, on_complete: Any = None
+    ) -> None:
+        staging_calls.append((parent_window, plugin, game_path))
+        if on_complete:
+            on_complete()
+
+    monkeypatch.setattr(game_config_view, "check_and_prompt_secondary_staging", _fake_check_staging)
+    monkeypatch.setattr(
+        game_config_view,
+        "trigger_game_scan",
+        lambda _win, _mgr, gid, path: scan_calls.append((gid, path)),
+    )
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        view.setup_game(plugin)
+
+        # Stage a new directory directly as the picker completion does
+        view._draft_deployment_root = new_game_dir
+        view._refresh_directory_rows()
+        view._on_field_changed()
+
+        # Nothing written or scanned before clicking Save
+        assert saved == []
+        assert staging_calls == []
+        assert scan_calls == []
+        assert view.is_dirty() is True
+
+        view.save_btn.emit("clicked")
+        assert len(saved) == 1
+        assert saved[0].deployment_root == new_game_dir
+        assert saved[0].dismissed_secondary_staging is False
+        assert len(staging_calls) == 1
+        assert staging_calls[0][2] == new_game_dir
+        assert scan_calls == [("test_game", new_game_dir)]
+    finally:
+        view.dispose()
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_remote_cover_save_confirms_after_preview_or_reports_size_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, oversized: bool
+) -> None:
+    """Saving a remote cover URL confirms after preview load or reports CoverTooLargeError."""
+    plugin = BaseGamePlugin.generic("Test Game", "test_game")
+    toasts: list[str] = []
+    window = MagicMock()
+    window.show_toast.side_effect = lambda msg: toasts.append(msg)
+
+    textures = MagicMock()
+    save_cover = MagicMock(side_effect=CoverTooLargeError if oversized else None)
+    pending_jobs: list[tuple[Any, Any, Any]] = []
+
+    def _capture_bg(task: Any, on_success: Any, on_error: Any = None) -> None:
+        if task.__name__ == "_task":
+            pending_jobs.append((task, on_success, on_error))
+            return
+        run_in_background_sync(task, on_success, on_error)
+
+    monkeypatch.setattr(game_config_view.texture_cache, "load_game_cover_async", textures)
+    monkeypatch.setattr(game_config_view, "save_remote_game_cover", save_cover)
+    monkeypatch.setattr(game_config_view, "run_in_background", _capture_bg)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_view.plugin_registry, "find_plugin", lambda _d: plugin)
+
+    view = GameConfigView(window=window, manager=MagicMock())
+    try:
+        view.setup_game(plugin)
+        # Drain overlay metadata task if queued
+        while pending_jobs:
+            t, ok, err = pending_jobs.pop(0)
+            run_in_background_sync(t, ok, err)
+        textures.reset_mock()
+
+        view.cover_source_row.set_selected(1)
+        view.cover_url_row.set_text("https://example.test/cover.png")
+        view.save_btn.emit("clicked")
+
+        assert not view.save_btn.get_sensitive()
+        assert toasts == []
+        assert len(pending_jobs) == 1
+        task, on_success, on_error = pending_jobs.pop(0)
+        run_in_background_sync(task, on_success, on_error)
+
+        assert save_cover.call_args.args[0].cover_url == "https://example.test/cover.png"
+        if oversized:
+            textures.assert_not_called()
+            expected = translate("ui.game_config.general.cover_url_too_large", limit=10)
+            assert toasts == [expected]
+            assert view.banner.get_revealed() is True
+        else:
+            assert toasts == []
+            texture = Gdk.MemoryTexture.new(
+                1, 1, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(b"\xff" * 4), 4
+            )
+            textures.call_args.args[1](texture)
+            assert any(
+                pic.get_paintable() == texture
+                for pic in find_widgets(view.cover_preview_box, Gtk.Picture)
+            )
+            assert toasts == [translate("ui.game_config.saved_toast", name=plugin.display_name)]
+        assert view.save_btn.get_sensitive()
+    finally:
+        view.dispose()
+
+
+def test_reset_to_bundled_defaults_preserves_directories_and_delete_requires_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resetting bundled defaults keeps game/staging dirs; deleting requires confirmation."""
+    plugin = _make_rich_plugin(tmp_path)
+    bundled_raw = BaseGamePlugin(
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test & <Game>",
+        launch_method="steam",
+        deployment_rules=[DeploymentRule(pattern="Data/**", strategy="symlink")],
+    ).to_dict()
+
+    saved: list[BaseGamePlugin] = []
+    on_deleted_cb_calls: list[str] = []
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        game_config_view.plugin_registry.overlay_loader,
+        "load_bundled_raw",
+        lambda _d: bundled_raw,
+    )
+    monkeypatch.setattr(
+        game_config_view.plugin_registry.overlay_loader,
+        "load_user_overlay_raw",
+        lambda _d: {"launch_method": "proton"},
+    )
+    monkeypatch.setattr(
+        game_config_view.plugin_registry,
+        "save_plugin",
+        lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+    )
+    monkeypatch.setattr(
+        game_config_view.plugin_registry,
+        "find_plugin",
+        lambda _d: saved[-1] if saved else plugin,
+    )
+    dialogs: list[Adw.AlertDialog] = []
+    real_new = Adw.AlertDialog.new
+    monkeypatch.setattr(
+        Adw.AlertDialog, "new", lambda h, b: dialogs.append(d := real_new(h, b)) or d
+    )
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda _self, _parent=None: None)
+
+    manager = MagicMock()
+    view = GameConfigView(
+        window=MagicMock(),
+        manager=manager,
+        on_deleted_cb=lambda d: on_deleted_cb_calls.append(d),
+    )
+    try:
+        view.setup_game(plugin)
+        assert view._is_bundled is True
+        assert view._has_user_overrides is True
+
+        # Reset to bundled defaults preserves deployment_root & staging_root
+        view._confirm_reset_defaults()
+        assert len(dialogs) == 1
+        assert dialogs[0].get_default_response() == "cancel"
+        dialogs[0].emit("response", "reset")
+
+        assert len(saved) == 1
+        restored = saved[0]
+        assert restored.launch_method == "steam"
+        assert restored.deployment_root == plugin.deployment_root
+        assert restored.staging_root == plugin.staging_root
+        assert [r.pattern for r in restored.deployment_rules] == ["Data/**"]
+
+        # Delete profile requires confirmation
+        view.confirm_delete_profile()
+        assert len(dialogs) == 2
+        assert dialogs[1].get_default_response() == "cancel"
+        dialogs[1].emit("response", "cancel")
+        manager.remove_game.assert_not_called()
+
+        view.confirm_delete_profile()
+        dialogs[2].emit("response", "continue")
+        dialogs[3].emit("response", "cancel")
+        manager.remove_game.assert_not_called()
+
+        view.confirm_delete_profile()
+        options = find_widgets(dialogs[4].get_extra_child(), Gtk.CheckButton)
+        assert len(options) == 3
+        assert not any(option.get_active() for option in options)
+        options[1].set_active(True)
+        dialogs[4].emit("response", "continue")
+        dialogs[5].emit("response", "prune")
+        manager.remove_game.assert_called_once_with(
+            "test_game", GameRemovalOptions(downloads=True, prune_database=True)
+        )
+        assert on_deleted_cb_calls == ["test_game"]
+    finally:
+        view.dispose()
+
+
+def test_game_switcher_pane_slide_navigation_and_return_to_mods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clicking GameCard config button or opening with return_to_view transitions cleanly."""
+    plugin = _make_rich_plugin(tmp_path)
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+
+    mock_window = MagicMock()
+    mock_window.manager.get_known_games.return_value = ["test_game"]
+    mock_window.manager.db.get_game_loadout_metrics.return_value = {
+        "total_mods": 0,
+        "enabled_mods": 0,
+    }
+
+    with (
+        patch(
+            "dunamodmanager.gui.game_switcher.pane.run_in_background",
+            side_effect=run_in_background_sync,
+        ),
+        patch(
+            "dunamodmanager.gui.game_switcher.pane.plugin_registry.find_plugin",
+            return_value=plugin,
+        ),
+        patch(
+            "dunamodmanager.gui.game_switcher.pane.plugin_registry.get_plugin",
+            return_value=plugin,
+        ),
+        patch(
+            "dunamodmanager.gui.game_switcher.pane.texture_cache.load_game_cover_async",
+            lambda *a, **k: None,
+        ),
+    ):
+        pane = GameSwitcherPane(mock_window)
+        try:
+            pane.reload()
+            assert len(pane._cards) == 1
+            assert pane.main_stack.get_visible_child_name() == "grid"
+
+            # Clicking card config button opens config subview without selecting mods
+            pane._cards[0].config_btn.emit("clicked")
+            assert pane.main_stack.get_visible_child_name() == "config"
+            mock_window.switch_to_mods.assert_not_called()
+
+            # Back returns to grid
+            pane.game_config_view.back_btn.emit("clicked")
+            assert pane.main_stack.get_visible_child_name() == "grid"
+            mock_window.switch_to_mods.assert_not_called()
+
+            # Opening from mods list returns back to mods list on Back
+            pane.open_game_config("test_game", return_to_view="list")
+            assert pane.main_stack.get_visible_child_name() == "config"
+            pane.game_config_view.back_btn.emit("clicked")
+            assert pane.main_stack.get_visible_child_name() == "grid"
+            mock_window.switch_to_mods.assert_called_once()
+        finally:
+            pane._on_destroy()
+
+
+def test_delete_profile_reports_incomplete_cleanup_and_clears_loaded_domain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Completed removal clears game_domain after callback and warns if cleanup was incomplete."""
+    plugin = _make_rich_plugin(tmp_path)
+    toasts: list[str] = []
+    domains_at_cb: list[str | None] = []
+    window = MagicMock()
+    window.show_toast.side_effect = lambda msg: toasts.append(msg)
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+    dialogs: list[Adw.AlertDialog] = []
+    real_new = Adw.AlertDialog.new
+    monkeypatch.setattr(
+        Adw.AlertDialog, "new", lambda h, b: dialogs.append(d := real_new(h, b)) or d
+    )
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda _self, _parent=None: None)
+
+    manager = MagicMock()
+    manager.remove_game.return_value = False
+    view = GameConfigView(
+        window=window,
+        manager=manager,
+        on_deleted_cb=lambda _d: domains_at_cb.append(view.game_domain),
+    )
+    try:
+        view.setup_game(plugin)
+        assert view.game_domain == "test_game"
+
+        view.confirm_delete_profile()
+        options = find_widgets(dialogs[0].get_extra_child(), Gtk.CheckButton)
+        options[0].set_active(True)
+        dialogs[0].emit("response", "continue")
+
+        assert len(dialogs) == 2
+        assert translate("ui.game_config.delete_staging") in dialogs[1].get_body()
+        assert dialogs[1].get_response_label("keep") == translate(
+            "ui.game_config.delete_database_keep"
+        )
+        assert dialogs[1].get_response_label("prune") == translate(
+            "ui.game_config.delete_database_prune"
+        )
+        dialogs[1].emit("response", "keep")
+
+        assert domains_at_cb == ["test_game"]
+        assert view.game_domain is None
+        assert view.removing_profile is False
+        assert view.save_btn.get_sensitive() is True
+        expected_msg = translate(
+            "ui.game_config.delete_cleanup_incomplete", name=plugin.display_name
+        )
+        assert toasts == [expected_msg]
+        window.start_batch_task.assert_called_once()
+        window.finish_batch_task.assert_called_once_with(
+            "remove-game:test_game", expected_msg, success=False
+        )
+    finally:
+        view.dispose()
+
+
+@pytest.mark.parametrize(
+    ("error_factory", "expected_key"),
+    [
+        (lambda: GameDownloadInProgressError("busy"), "ui.game_config.delete_downloads_busy"),
+        (lambda: OSError("disk error"), "ui.game_config.delete_failed_toast"),
+    ],
+)
+def test_delete_profile_error_recovers_ui_state_and_surfaces_toast(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_factory: Any,
+    expected_key: str,
+) -> None:
+    """Download-in-progress and generic removal errors restore controls and report toasts."""
+    plugin = _make_rich_plugin(tmp_path)
+    toasts: list[str] = []
+    window = MagicMock()
+    window.show_toast.side_effect = lambda msg: toasts.append(msg)
+
+    pending_jobs: list[tuple[Any, Any, Any]] = []
+
+    def _capture_bg(task: Any, on_success: Any, on_error: Any = None) -> None:
+        if task.__name__ == "_task" and getattr(view, "removing_profile", False):
+            pending_jobs.append((task, on_success, on_error))
+            return
+        run_in_background_sync(task, on_success, on_error)
+
+    monkeypatch.setattr(game_config_view, "run_in_background", _capture_bg)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+
+    manager = MagicMock()
+    manager.remove_game.side_effect = error_factory()
+    view = GameConfigView(window=window, manager=manager)
+    try:
+        view.setup_game(plugin)
+        view._execute_delete_profile(plugin, GameRemovalOptions())
+
+        assert view.removing_profile is True
+        assert view.save_btn.get_sensitive() is False
+        assert view._act_delete_profile.get_enabled() is False
+
+        task, on_success, on_error = pending_jobs.pop(0)
+        run_in_background_sync(task, on_success, on_error)
+
+        assert view.removing_profile is False
+        assert view.save_btn.get_sensitive() is True
+        assert view._act_delete_profile.get_enabled() is True
+        assert view.game_domain == "test_game"
+        expected_msg = translate(expected_key, name=plugin.display_name)
+        assert toasts == [expected_msg]
+        window.finish_batch_task.assert_called_once_with(
+            "remove-game:test_game", expected_msg, success=False
+        )
+    finally:
+        view.dispose()
+
+
+def test_delete_other_plugin_keeps_loaded_game_form_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleting a non-loaded plugin from the grid must not invalidate the open form."""
+    loaded_plugin = _make_rich_plugin(tmp_path)
+    other_plugin = BaseGamePlugin.generic("Other Game", "other_game")
+    deleted_domains: list[str] = []
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+    dialogs: list[Adw.AlertDialog] = []
+    real_new = Adw.AlertDialog.new
+    monkeypatch.setattr(
+        Adw.AlertDialog, "new", lambda h, b: dialogs.append(d := real_new(h, b)) or d
+    )
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda _self, _parent=None: None)
+
+    manager = MagicMock()
+    manager.remove_game.return_value = True
+    view = GameConfigView(
+        window=MagicMock(),
+        manager=manager,
+        on_deleted_cb=lambda d: deleted_domains.append(d),
+    )
+    try:
+        view.setup_game(loaded_plugin)
+        view.steam_id_row.set_text("888888")
+        gen_before = view._generation
+        assert view.is_dirty() is True
+
+        view.confirm_delete_profile(other_plugin)
+        dialogs[0].emit("response", "continue")
+        dialogs[1].emit("response", "keep")
+
+        assert deleted_domains == ["other_game"]
+        assert view.game_domain == "test_game"
+        assert view._generation == gen_before
+        assert view.is_dirty() is True
+    finally:
+        view.dispose()

@@ -1,0 +1,15 @@
+schema_version: 1
+
+tools:
+  - id: "scs_extractor"
+    name: "i18n:tools.presets.scs_extractor.name"
+    description: "i18n:tools.presets.scs_extractor.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://modding.scssoft.com/wiki/Documentation/Tools/Game_Archive_Extractor"
+    match:
+      exe_names:
+        - "scs_extractor.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+    auto_register: false

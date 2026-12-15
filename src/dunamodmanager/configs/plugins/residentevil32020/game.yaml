@@ -1,0 +1,184 @@
+schema_version: 1
+game_id: "Resident Evil 3 (2020)"
+domain_name: "residentevil32020"
+display_name: "Resident Evil 3 (2020)"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "re3.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "952060"
+deployment_rules:
+  # 1. REFramework scripts, plugins & configs
+  - pattern: "reframework/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dinput8.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. RE Engine loose asset overrides & sequential patch paks
+  - pattern: "natives/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "*.pak"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. ReShade root files
+  - pattern: "dxgi.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "ReShadePreset.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 4. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "modinfo.ini"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "CrashReport"
+  - "%LOCALAPPDATA%/CrashDumps"
+mod_log_dirs:
+  - "re2_framework_log.txt"
+  - "re2_framework_log.prev.txt"
+  - "reframework_crash.dmp"
+  - "reframework"
+  - "ReShade.log"
+deploy_order:
+  enabled: true
+  strategy: "sequential_index"
+  rule: "last_wins"
+  target_patterns:
+    - "*.pak"
+  sequence_format: "re_chunk_000.pak.patch_{index:03d}.pak"
+  auto_detect_base_index: true
+  default_start_index: 1
+  step_size: 1
+  companion_extensions: []
+proxy_overrides:
+  - id: "reframework"
+    name: "REFramework"
+    target_dll: "dinput8"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dinput8.dll"
+    description: "REFramework hooks dinput8.dll and requires a Proton WINEDLLOVERRIDES entry (dinput8=n,b)."
+    url: "https://github.com/praydog/REFramework/releases"
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+framework_onboarding:
+  enabled: true
+  rule_id: "reframework"
+  title: "REFramework Setup Required"
+  description: "Resident Evil 3 loose-file and script mods require REFramework (dinput8.dll) with a Proton DLL override (dinput8=n,b)."
+  docs_url: "https://github.com/praydog/REFramework/releases"
+archive_transforms:
+  - id: "re3_reframework_subfolder_routing"
+    name: "REFramework Subfolder Routing"
+    description: "Routes top-level autorun/, plugins/, data/, and fonts/ folders into reframework/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "autorun/**"
+        - "plugins/**"
+        - "data/**"
+        - "fonts/**"
+      missing_all:
+        - "reframework/**"
+    route:
+      - match: "autorun/**"
+        to: "reframework/autorun"
+      - match: "plugins/**"
+        to: "reframework/plugins"
+      - match: "data/**"
+        to: "reframework/data"
+      - match: "fonts/**"
+        to: "reframework/fonts"
+      - match: "x64/**"
+        to: "natives/x64"
+      - match: "STM/**"
+        to: "natives/STM"
+  - id: "re3_natives_subfolder_routing"
+    name: "RE Engine Natives Routing"
+    description: "Routes top-level x64/ or STM/ asset directories into natives/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "x64/**"
+        - "STM/**"
+      missing_all:
+        - "natives/**"
+    route:
+      - match: "x64/**"
+        to: "natives/x64"
+      - match: "STM/**"
+        to: "natives/STM"
+  - id: "re3_wrapped_pak_routing"
+    name: "RE Engine Wrapped PAK Routing"
+    description: "Flattens subfolder-wrapped .pak patches to game root."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "**/*.pak"
+      missing_all:
+        - "*.pak"
+        - "natives/**"
+        - "**/natives/**"
+        - "reframework/**"
+        - "**/reframework/**"
+        - "dinput8.dll"
+        - "**/dinput8.dll"
+    route:
+      - match: "**/*.pak"
+        to: "."
+internal_version: 1

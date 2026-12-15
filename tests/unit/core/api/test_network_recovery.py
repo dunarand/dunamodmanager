@@ -1,0 +1,453 @@
+"""Fault injection at the Nexus transport, credential, and requirement boundaries."""
+
+import json
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from email.utils import formatdate
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+from dunamodmanager.core.api import auth, oauth
+from dunamodmanager.core.api.client import NexusAPIClient
+from dunamodmanager.core.api.constants import V2_GRAPHQL_URL
+from dunamodmanager.core.api.transport import RateLimitError, TransportHandler
+from dunamodmanager.core.config import config
+from dunamodmanager.core.constants.network import (
+    DEFAULT_CONNECT_TIMEOUT_SEC,
+    DEFAULT_READ_TIMEOUT_SEC,
+)
+from dunamodmanager.core.models import ModSourceType, ProviderModReference
+from dunamodmanager.core.services.dependency.sync_service import RequirementsSyncService
+from dunamodmanager.core.services.nxm_service import NxmService
+from tests.integration.identity_helpers import local_mod_identity
+
+
+def response(status, payload=None, headers=None):
+    result = requests.Response()
+    result.status_code = status
+    result._content = json.dumps(payload).encode()
+    result._content_consumed = True
+    result.headers.update(headers or {})
+    return result
+
+
+@pytest.fixture
+def redirecting_adapter(monkeypatch):
+    def send(request, **_kwargs):
+        result = response(307, headers={"Location": "https://other-origin.invalid/"})
+        result.request = request
+        result.url = request.url
+        return result
+
+    adapter = Mock(side_effect=send)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", adapter)
+    return adapter
+
+
+def test_nexus_api_rejects_redirect_before_sending_key_to_another_origin(
+    monkeypatch, redirecting_adapter
+):
+    monkeypatch.setattr("dunamodmanager.core.api.get_api_key", lambda: "inert-api-key")
+    monkeypatch.setattr("dunamodmanager.core.api.get_oauth_tokens", lambda: None)
+    base_url = "https://127.0.0.1"
+
+    with NexusAPIClient() as client, pytest.raises(requests.HTTPError, match="redirect.*307"):
+        client._request_with_backoff("GET", "/example", base_url=base_url, allow_redirects=True)
+
+    redirecting_adapter.assert_called_once()
+    request = redirecting_adapter.call_args.args[0]
+    assert request.url == f"{base_url}/example"
+    assert request.headers["apikey"] == "inert-api-key"
+
+
+@pytest.mark.parametrize("grant", ["authorization_code", "refresh_token"])
+def test_oauth_rejects_redirect_without_replaying_token_request(
+    grant, redirecting_adapter, monkeypatch
+):
+    monkeypatch.setattr(oauth, "OAUTH_TOKEN_URL", "https://127.0.0.1/token")
+    service = oauth.NexusOAuthService(client_id="inert-client")
+    with pytest.raises(oauth.OAuthAuthenticationError, match="HTTP 307"):
+        if grant == "authorization_code":
+            service.exchange_code_for_tokens(
+                "inert-code", "inert-verifier", "http://127.0.0.1:28635/callback"
+            )
+        else:
+            service.refresh_access_token("inert-refresh-token")
+
+    redirecting_adapter.assert_called_once()
+    request = redirecting_adapter.call_args.args[0]
+    assert request.url == oauth.OAUTH_TOKEN_URL
+    assert request.method == "POST"
+    assert f"grant_type={grant}" in request.body
+    if grant == "authorization_code":
+        assert "code_verifier=inert-verifier" in request.body
+    else:
+        assert "refresh_token=inert-refresh-token" in request.body
+
+
+@pytest.fixture
+def keyring_store(monkeypatch):
+    store = {}
+
+    def set_password(_service, name, value):
+        store[name] = value
+
+    def delete_password(_service, name):
+        store.pop(name, None)
+
+    monkeypatch.setenv("DMM_DEV_PLAINTEXT_KEYRING", "0")
+    monkeypatch.setattr(auth.keyring, "get_password", lambda _service, name: store.get(name))
+    monkeypatch.setattr(auth.keyring, "set_password", set_password)
+    monkeypatch.setattr(auth.keyring, "delete_password", delete_password)
+    return store
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (response(429), RateLimitError),
+        (response(503), requests.HTTPError),
+        (requests.ConnectionError("offline"), requests.ConnectionError),
+    ],
+)
+def test_write_request_is_never_retried(monkeypatch, keyring_store, failure, expected):
+    auth.set_api_key("test-api-key")
+    send = Mock(side_effect=[failure])
+    delay = Mock()
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.sleep", delay)
+    with NexusAPIClient() as client:
+        monkeypatch.setattr(client.session, "request", send)
+        with pytest.raises(expected):
+            client._request_with_backoff("POST", "/example")
+    send.assert_called_once()
+    delay.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("method", "base_url", "status", "retry_after", "expected_delay"),
+    [
+        ("GET", None, 429, "999999", 60.0),
+        ("HEAD", None, 503, formatdate(1_700_000_010, usegmt=True), 10.0),
+        ("POST", V2_GRAPHQL_URL, 502, "0", 0.5),
+        ("GET", None, 504, formatdate(1_699_999_980, usegmt=True), 0.5),
+    ],
+)
+def test_read_requests_retry_with_bounded_delays(
+    monkeypatch, keyring_store, method, base_url, status, retry_after, expected_delay
+):
+    auth.set_api_key("test-api-key")
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.time", lambda: 1_700_000_000)
+    delay = Mock()
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.sleep", delay)
+    ok = response(200)
+    send = Mock(side_effect=[response(status, headers={"Retry-After": retry_after}), ok])
+    with NexusAPIClient() as client:
+        monkeypatch.setattr(client.session, "request", send)
+        options = {}
+        if base_url is not None:
+            options = {
+                "base_url": base_url,
+                "read_only_graphql": True,
+                "json": {"query": "query { example }"},
+            }
+        assert client._request_with_backoff(method, "/example", **options) is ok
+    assert send.call_count == 2
+    assert send.call_args.kwargs["timeout"] == (
+        DEFAULT_CONNECT_TIMEOUT_SEC,
+        DEFAULT_READ_TIMEOUT_SEC,
+    )
+    delay.assert_called_once_with(expected_delay)
+
+
+def test_graphql_mutation_is_never_retried(monkeypatch, keyring_store):
+    auth.set_api_key("test-api-key")
+    send = Mock(return_value=response(503))
+    with NexusAPIClient() as client:
+        monkeypatch.setattr(client.session, "request", send)
+        with pytest.raises(requests.HTTPError):
+            client._request_with_backoff(
+                "POST", "", base_url=V2_GRAPHQL_URL, json={"query": "mutation { example }"}
+            )
+    send.assert_called_once()
+
+
+def test_nxm_resumes_file_resolution_after_quota_reset(monkeypatch, keyring_store, isolated_db):
+    auth.set_api_key("test-api-key")
+    now = 1_700_000_000
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.time", lambda: now)
+    headers = {
+        "X-RL-Hourly-Remaining": "0",
+        "X-RL-Hourly-Reset": datetime.fromtimestamp(now + 10, timezone.utc).isoformat(),
+        "X-RL-Daily-Remaining": "0",
+        "X-RL-Daily-Reset": formatdate(now + 20, usegmt=True),
+    }
+    with NexusAPIClient() as client:
+        monkeypatch.setattr(
+            client.session, "request", Mock(return_value=response(200, headers=headers))
+        )
+        client._request_with_backoff("GET", "/example")
+        get_files = Mock(return_value={"files": []})
+        monkeypatch.setattr(client, "get_mod_files", get_files)
+        monkeypatch.setattr(client, "log_api_limits", Mock())
+        notify = Mock()
+        with closing(NxmService(isolated_db, api=client)) as nxm:
+            url = "nxm://test_game/mods/100/files/300"
+            for advance in (0, 10):
+                now += advance
+                nxm.handle_nxm_url(url, on_error=notify)
+                notify.assert_called_with("API rate limit exceeded.")
+            get_files.assert_not_called()
+
+            now += 10
+            nxm.handle_nxm_url(url, on_error=notify)
+            get_files.assert_called_once_with("test_game", "100")
+            assert "Could not find a file matching 300" in notify.call_args.args[0]
+
+
+def test_nxm_close_drains_requirements_and_ignores_late_download_callbacks(
+    monkeypatch, isolated_db
+):
+    monkeypatch.setattr(config, "auto_fetch_requirements_on_download", True)
+    api = SimpleNamespace(
+        get_mod_files=lambda *_: {"files": [{"file_id": 3, "file_name": "mod.zip"}]},
+        get_mod=lambda *_: {"name": "Test Mod", "version": "1"},
+        get_download_link=lambda *_, **__: [{"URI": "https://files.nexus-cdn.com/mod.zip"}],
+    )
+    queue = Mock()
+    fetch = Mock()
+    on_complete = Mock()
+    service = NxmService(isolated_db, api=api, downloader=queue, fetch_requirements_fn=fetch)
+
+    try:
+        service.handle_nxm_url("nxm://test_game/mods/100/files/3", on_complete=on_complete)
+        _, mod_uid, *_ = queue.queue_download.call_args.args
+        completed = queue.queue_download.call_args.kwargs["on_complete"]
+        job = SimpleNamespace(file_path=Path("mod.zip"))
+        completed(job)
+    finally:
+        service.close()
+
+    fetch.assert_called_once_with("test_game", mod_uid)
+    completed(job)
+    assert on_complete.call_count == 2
+    fetch.assert_called_once_with("test_game", mod_uid)
+
+
+def test_oauth_login_saves_expiry_and_replaces_previous_account(monkeypatch, keyring_store):
+    auth.set_oauth_tokens("old-access", "old-refresh")
+    tokens = {"access_token": "new-access", "expires_at": 1_800_000_000.0}
+    monkeypatch.setattr(oauth.NexusOAuthService, "login", Mock(return_value=tokens))
+    with NexusAPIClient() as client:
+        client.login_oauth(lambda _: None, client_id="test-client")
+    auth.clear_cached_credentials()
+    assert auth.get_oauth_tokens() == {**tokens, "client_id": "test-client", "refresh_token": ""}
+
+
+@pytest.mark.parametrize("trigger", ["expiry", "unauthorized"])
+@pytest.mark.parametrize("failure", [None, "network", "server"])
+def test_concurrent_oauth_requests_share_one_refresh(monkeypatch, keyring_store, trigger, failure):
+    expires_at = 1.0 if trigger == "expiry" else 4_000_000_000.0
+    auth.set_oauth_tokens(
+        "old-access", "old-refresh", expires_at=expires_at, client_id="test-client"
+    )
+    before = auth.get_oauth_tokens()
+    started, follower_waiting, release = threading.Event(), threading.Event(), threading.Event()
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            follower_waiting.set()
+            return super().result(timeout)
+
+    def post(*_args, **kwargs):
+        assert kwargs["data"] == {
+            "grant_type": "refresh_token",
+            "client_id": "test-client",
+            "refresh_token": "old-refresh",
+        }
+        started.set()
+        assert release.wait(5)
+        if failure == "network":
+            raise requests.ConnectionError("offline")
+        if failure == "server":
+            return response(503)
+        return response(200, {"access_token": "new-access", "expires_in": 3600})
+
+    def request(_method, _url, *, headers, **_kwargs):
+        if headers["Authorization"] == "Bearer old-access":
+            assert trigger == "unauthorized"
+            return response(401)
+        assert headers["Authorization"] == "Bearer new-access"
+        return response(200)
+
+    post_mock = Mock(side_effect=post)
+    monkeypatch.setattr(oauth, "Future", ObservedFuture)
+    monkeypatch.setattr(oauth.requests, "post", post_mock)
+    handlers = [TransportHandler(), TransportHandler()]
+    for handler in handlers:
+        monkeypatch.setattr(handler.session, "request", request)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(handlers[0]._request_with_backoff, "GET", "/one")
+            try:
+                assert started.wait(5)
+                second = workers.submit(handlers[1]._request_with_backoff, "GET", "/two")
+                assert follower_waiting.wait(5)
+            finally:
+                release.set()
+            for future in (first, second):
+                if failure:
+                    expected = (
+                        requests.ConnectionError
+                        if failure == "network"
+                        else oauth.OAuthAuthenticationError
+                    )
+                    with pytest.raises(expected):
+                        future.result(timeout=5)
+                else:
+                    assert future.result(timeout=5).status_code == 200
+    finally:
+        for handler in handlers:
+            handler.close()
+
+    post_mock.assert_called_once()
+    auth.clear_cached_credentials()
+    after = auth.get_oauth_tokens()
+    if failure:
+        assert after == before
+    else:
+        assert after["access_token"] == "new-access"
+        assert after["refresh_token"] == "old-refresh"
+        assert after["expires_at"] > oauth.time.time()
+        assert after["client_id"] == "test-client"
+
+
+def test_keyring_rolls_back_when_refresh_token_write_fails(monkeypatch, keyring_store):
+    auth.set_oauth_tokens("old-access", "old-refresh", expires_at=1.0)
+    before = auth.get_oauth_tokens()
+    write = auth.keyring.set_password
+
+    def fail_refresh(service, name, value):
+        if name == auth.KEYRING_OAUTH_REFRESH_TOKEN:
+            raise OSError("backend rejected write")
+        write(service, name, value)
+
+    monkeypatch.setattr(auth.keyring, "set_password", fail_refresh)
+    with pytest.raises(OSError):
+        auth.set_oauth_tokens("new-access", "new-refresh", expires_at=2.0)
+    auth.clear_cached_credentials()
+    assert auth.get_oauth_tokens() == before
+
+
+def test_missing_api_key_can_appear_after_first_lookup(keyring_store):
+    assert auth.get_api_key() is None
+    keyring_store[auth.KEYRING_USERNAME] = "added-by-keyring"
+    assert auth.get_api_key() == "added-by-keyring"
+
+
+@pytest.mark.parametrize("failure", ["permission", "malformed"])
+def test_dev_keyring_update_preserves_unreadable_contents(monkeypatch, failure):
+    monkeypatch.setenv("DMM_DEV_PLAINTEXT_KEYRING", "1")
+    target = auth._get_dev_keyring_file()
+    raw = b'{"github_token": "keep"}' if failure == "permission" else b'{"github_token": '
+    target.write_bytes(raw)
+    if failure == "permission":
+        read_text = type(target).read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path == target:
+                raise PermissionError("read denied")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(type(target), "read_text", unreadable)
+    expected = PermissionError if failure == "permission" else ValueError
+    with pytest.raises(expected):
+        auth.set_api_key("replacement")
+    assert target.read_bytes() == raw
+
+
+@pytest.mark.parametrize("failure", ["graphql", "legacy_http", "legacy_network", "v3_http"])
+def test_requirement_fetch_error_preserves_cached_requirements(isolated_db, monkeypatch, failure):
+    db = isolated_db
+    parent = db.identities.get_or_create(
+        ProviderModReference("test_game", ModSourceType.NEXUS, "100")
+    )
+    required = local_mod_identity(db, "test_game")
+    db.save_mod_requirements("test_game", parent.mod_uid, [{"req_mod_uid": required.mod_uid}])
+    with db.get_connection() as conn:
+        conn.execute("UPDATE mod_requirements_sync SET synced_timestamp = 1")
+
+    with NexusAPIClient() as client:
+        mod = {"legacyModRequirementsEnabled": True, "modRequirements": {}}
+        if failure == "graphql":
+            payload = {"errors": [{"message": "Try again later"}], "data": {"mod": None}}
+        else:
+            payload = {"data": {"mod": mod}}
+        request = Mock(side_effect=[response(200, payload), response(503)])
+        legacy = Mock(return_value=response(503))
+        if failure == "legacy_network":
+            legacy.side_effect = requests.ConnectionError("offline")
+        monkeypatch.setattr(client, "resolve_numeric_game_id", lambda _: "1")
+        monkeypatch.setattr(client, "_request_with_backoff", request)
+        monkeypatch.setattr(client.session, "get", legacy)
+        sync = RequirementsSyncService(db, client)
+        result = sync.fetch_and_store_mod_requirements(
+            "test_game", parent.mod_uid, allow_v3_fallback=failure == "v3_http"
+        )
+        assert result.get("error")
+        assert client.is_action_allowed(f"req_fetch:test_game:{parent.mod_uid}")
+
+    requirements = db.get_mod_requirements("test_game", parent.mod_uid)
+    assert [row["req_mod_uid"] for row in requirements] == [required.mod_uid]
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT synced_timestamp FROM mod_requirements_sync").fetchone()[0] == 1
+
+
+def test_quota_reset_accepts_utc_suffix_and_preserves_remaining_on_bad_reset(monkeypatch):
+    from dunamodmanager.core.api.transport import TransportHandler
+
+    handler = TransportHandler(session=Mock())
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.time", lambda: 1_700_000_000.0)
+    resp = response(
+        200,
+        headers={
+            "X-RL-Hourly-Remaining": " 0 ",
+            "X-RL-Hourly-Reset": " 2023-11-14 23:00:00 UTC ",
+            "X-RL-Daily-Remaining": "5",
+            "X-RL-Daily-Reset": "not-a-timestamp",
+        },
+    )
+    handler._update_quotas(resp)
+    assert handler.hourly_remaining == 0
+    assert handler.daily_remaining == 5
+
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.time", lambda: 1_700_006_000.0)
+    assert handler.hourly_remaining == -1
+
+
+def test_oauth_401_refresh_retries_mutating_post_once(monkeypatch):
+    from dunamodmanager.core.api.transport import TransportHandler
+
+    session = Mock()
+    session.headers = {}
+    session.request.side_effect = [response(401), response(200, {"ok": True})]
+    handler = TransportHandler(session=session)
+    monkeypatch.setattr("dunamodmanager.core.api.get_api_key", lambda: None)
+    monkeypatch.setattr(
+        "dunamodmanager.core.api.get_oauth_tokens",
+        lambda: {"access_token": "expired", "refresh_token": "rt"},
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.api.transport.refresh_oauth_tokens",
+        lambda _tokens: {"access_token": "fresh", "refresh_token": "rt"},
+    )
+
+    resp = handler._request_with_backoff("POST", "/endorse")
+    assert resp.status_code == 200
+    assert session.request.call_count == 2
+    assert session.request.call_args_list[1].kwargs["headers"]["Authorization"] == "Bearer fresh"

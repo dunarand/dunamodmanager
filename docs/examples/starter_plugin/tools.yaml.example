@@ -1,0 +1,27 @@
+# ==============================================================================
+# Third-Party Modding Tools Configuration Template (tools.yaml)
+# ==============================================================================
+schema_version: 1
+
+# Binaries ignored from being treated as standalone modding tools
+ignored:
+  mod_ids: []
+  exe_names:
+    - "dxsetup.exe"
+    - "vcredist_x64.exe"
+    - "crashreportclient.exe"
+
+# Pre-configured modding tools
+tools:
+  - id: "sample_tool"
+    name: "Sample Mod Tool"
+    # Match the entry point, not every executable shipped in its archive.
+    match:
+      exe_names: ["SampleTool.exe"]
+    description: "Sample configuration tool for mod setup"
+    config:
+      executable_path: "Tools/SampleTool.exe"
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "--configure"
+    auto_register: false

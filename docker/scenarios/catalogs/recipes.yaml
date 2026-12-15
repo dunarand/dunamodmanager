@@ -1,0 +1,530 @@
+scenario: recipes
+game_domain: cyberpunk2077
+mods:
+  # ---------------------------------------------------------------------------
+  # 1. Single Variant with Standard Deployable Dirs
+  # Layout: Color A (chosen), Color B, Color C, Color D (discarded) + loose docs
+  # ---------------------------------------------------------------------------
+  - mod_id: 900501
+    name: "REC01 · Single Variant with Deployable Dirs"
+    author: "Recipe Test Fixtures"
+    install: [5001]
+    recipe:
+      recipe_type: "file_filter"
+      root_subfolder: "Color A"
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Multi-file body refit with deployable subfolders. Color A chosen via root_subfolder elevation."
+        description: |
+          Setup: Contains Color A, B, C, D and loose root files.
+          Action: Elevate Color A.
+          Expected: Color A .archive and .xl files deployed; Color B, C, D and root docs discarded.
+        files:
+          - file_id: 5001
+            version: "1.0.0"
+            file_name: "REC01_Colors_Dirs_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "Color A/archive/pc/mod/color_a_base.archive": "<bytes:2048>"
+              "Color A/archive/pc/mod/color_a_textures.archive": "<bytes:4096>"
+              "Color A/archive/pc/mod/color_a_materials.archive": "<bytes:2048>"
+              "Color A/archive/pc/mod/color_a.xl": "Color A ArchiveXL declaration"
+              "Color A/archive/pc/mod/color_a_tweaks.xl": "Color A Tweaks XL"
+              "Color B/archive/pc/mod/color_b_base.archive": "<bytes:2048>"
+              "Color B/archive/pc/mod/color_b_textures.archive": "<bytes:4096>"
+              "Color B/archive/pc/mod/color_b.xl": "Color B ArchiveXL"
+              "Color C/archive/pc/mod/color_c_base.archive": "<bytes:2048>"
+              "Color C/archive/pc/mod/color_c_textures.archive": "<bytes:4096>"
+              "Color C/archive/pc/mod/color_c.xl": "Color C ArchiveXL"
+              "Color D/archive/pc/mod/color_d_base.archive": "<bytes:2048>"
+              "Color D/archive/pc/mod/color_d.xl": "Color D ArchiveXL"
+              "README.txt": "Documentation"
+              "CHANGELOG.md": "Version 1.0.0 release notes"
+              "preview_thumbnail.png": "<bytes:1024>"
+
+  # ---------------------------------------------------------------------------
+  # 2. Multi-Pack Variant with Standard Deployable Dirs
+  # Layout: Exterior (A, B), Interior (A, B), Roof (A, B), Wheels (A, B)
+  # Chosen: Exterior A, Interior B, Roof A, Wheels B
+  # ---------------------------------------------------------------------------
+  - mod_id: 900502
+    name: "REC02 · Multi-Pack with Deployable Dirs"
+    author: "Recipe Test Fixtures"
+    install: [5002]
+    recipe:
+      recipe_type: "folder_map"
+      folder_mappings:
+        "Exterior Color A/archive/pc/mod": "archive/pc/mod"
+        "Interior Color B/archive/pc/mod": "archive/pc/mod"
+        "Roof Color A/archive/pc/mod": "archive/pc/mod"
+        "Wheels Color B/archive/pc/mod": "archive/pc/mod"
+      excluded_patterns:
+        - "Exterior Color B*"
+        - "Interior Color A*"
+        - "Roof Color B*"
+        - "Wheels Color A*"
+        - "*.pdf"
+        - "*.txt"
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Multi-component vehicle overhaul deploying 4 packs and discarding unselected packs."
+        description: |
+          Setup: 8 pack folders (Exterior, Interior, Roof, Wheels) and documentation.
+          Action: Map selected 4 packs into archive/pc/mod, exclude unselected packs.
+          Expected: 6 deployable archives and 4 deployable xl files; remaining discarded.
+        files:
+          - file_id: 5002
+            version: "1.0.0"
+            file_name: "REC02_MultiPack_Dirs_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "Exterior Color A/archive/pc/mod/ext_a_body.archive": "<bytes:4096>"
+              "Exterior Color A/archive/pc/mod/ext_a_trim.archive": "<bytes:2048>"
+              "Exterior Color A/archive/pc/mod/ext_a.xl": "Exterior A XL"
+              "Exterior Color B/archive/pc/mod/ext_b_body.archive": "<bytes:4096>"
+              "Exterior Color B/archive/pc/mod/ext_b.xl": "Exterior B XL"
+              "Interior Color A/archive/pc/mod/int_a_seats.archive": "<bytes:2048>"
+              "Interior Color A/archive/pc/mod/int_a.xl": "Interior A XL"
+              "Interior Color B/archive/pc/mod/int_b_seats.archive": "<bytes:2048>"
+              "Interior Color B/archive/pc/mod/int_b_dash.archive": "<bytes:2048>"
+              "Interior Color B/archive/pc/mod/int_b.xl": "Interior B XL"
+              "Roof Color A/archive/pc/mod/roof_a.archive": "<bytes:2048>"
+              "Roof Color A/archive/pc/mod/roof_a.xl": "Roof A XL"
+              "Roof Color B/archive/pc/mod/roof_b.archive": "<bytes:2048>"
+              "Roof Color B/archive/pc/mod/roof_b.xl": "Roof B XL"
+              "Wheels Color A/archive/pc/mod/wheels_a.archive": "<bytes:2048>"
+              "Wheels Color A/archive/pc/mod/wheels_a.xl": "Wheels A XL"
+              "Wheels Color B/archive/pc/mod/wheels_b.archive": "<bytes:2048>"
+              "Wheels Color B/archive/pc/mod/wheels_b.xl": "Wheels B XL"
+              "Installation_Guide.pdf": "<bytes:512>"
+              "credits.txt": "Author acknowledgments"
+
+  # ---------------------------------------------------------------------------
+  # 3. Single Variant Flat (No Deployable Dirs)
+  # Layout: Color A (chosen, multiple archives + xl), Color B, C, D (discarded)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900503
+    name: "REC03 · Single Variant Flat (No Deployable Dirs)"
+    author: "Recipe Test Fixtures"
+    install: [5003]
+    recipe:
+      recipe_type: "folder_map"
+      folder_mappings:
+        "Color A": "archive/pc/mod"
+      excluded_patterns:
+        - "Color B*"
+        - "Color C*"
+        - "Color D*"
+        - "*.url"
+        - "*.txt"
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Flat variant folders mapped directly into destination game directory."
+        description: |
+          Setup: Flat directories Color A-D containing bare .archive and .xl files.
+          Action: Map Color A into archive/pc/mod, exclude Color B-D.
+          Expected: 3 .archive and 2 .xl files deployed; Color B-D discarded.
+        files:
+          - file_id: 5003
+            version: "1.0.0"
+            file_name: "REC03_Flat_Single_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "Color A/flat_a_mesh.archive": "<bytes:2048>"
+              "Color A/flat_a_textures.archive": "<bytes:4096>"
+              "Color A/flat_a_fx.archive": "<bytes:1024>"
+              "Color A/flat_a.xl": "Flat A XL"
+              "Color A/flat_a_items.xl": "Flat A Items XL"
+              "Color B/flat_b_mesh.archive": "<bytes:2048>"
+              "Color B/flat_b_textures.archive": "<bytes:4096>"
+              "Color B/flat_b.xl": "Flat B XL"
+              "Color C/flat_c_mesh.archive": "<bytes:2048>"
+              "Color C/flat_c.xl": "Flat C XL"
+              "Color D/flat_d_mesh.archive": "<bytes:2048>"
+              "Color D/flat_d.xl": "Flat D XL"
+              "NexusMods_Link.url": "http://nexusmods.com"
+              "notes.txt": "Installation notes"
+
+  # ---------------------------------------------------------------------------
+  # 4. Multi-Pack Flat (No Deployable Dirs)
+  # Layout: Flat options for Exterior, Interior, Engine
+  # Chosen: Exterior A, Interior B, Engine A
+  # ---------------------------------------------------------------------------
+  - mod_id: 900504
+    name: "REC04 · Multi-Pack Flat (No Deployable Dirs)"
+    author: "Recipe Test Fixtures"
+    install: [5004]
+    recipe:
+      recipe_type: "folder_map"
+      folder_mappings:
+        "Exterior Color A": "archive/pc/mod"
+        "Interior Color B": "archive/pc/mod"
+        "Engine Spec A": "archive/pc/mod"
+      excluded_patterns:
+        - "Exterior Color B*"
+        - "Interior Color A*"
+        - "Engine Spec B*"
+        - "*.nfo"
+        - "info.txt"
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Multi-pack flat directory mapping combining independent components."
+        description: |
+          Setup: Non-deployable flat subfolders for exterior, interior, and engine.
+          Action: Map Exterior A, Interior B, Engine A to archive/pc/mod.
+          Expected: 5 .archive and 3 .xl files deployed; remaining options discarded.
+        files:
+          - file_id: 5004
+            version: "1.0.0"
+            file_name: "REC04_Flat_MultiPack_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "Exterior Color A/flat_ext_a_body.archive": "<bytes:2048>"
+              "Exterior Color A/flat_ext_a_paint.archive": "<bytes:2048>"
+              "Exterior Color A/flat_ext_a.xl": "Flat Ext A XL"
+              "Exterior Color B/flat_ext_b_body.archive": "<bytes:2048>"
+              "Exterior Color B/flat_ext_b.xl": "Flat Ext B XL"
+              "Interior Color A/flat_int_a_seats.archive": "<bytes:1024>"
+              "Interior Color A/flat_int_a.xl": "Flat Int A XL"
+              "Interior Color B/flat_int_b_seats.archive": "<bytes:1024>"
+              "Interior Color B/flat_int_b_wheel.archive": "<bytes:1024>"
+              "Interior Color B/flat_int_b.xl": "Flat Int B XL"
+              "Engine Spec A/flat_engine_sound.archive": "<bytes:4096>"
+              "Engine Spec A/flat_engine.xl": "Flat Engine XL"
+              "Engine Spec B/flat_engine_sound.archive": "<bytes:4096>"
+              "Engine Spec B/flat_engine.xl": "Flat Engine B XL"
+              "release.nfo": "Release details"
+              "info.txt": "Mod information"
+
+  # ---------------------------------------------------------------------------
+  # 5. Core Base + Optional Addon Packs with Multiple Exclusions
+  # Layout: archive/pc/mod/core.* + Addons (Neon, Gold, Cyber, Chrome)
+  # Chosen: Neon Pack with decals, debug, and test patches excluded
+  # ---------------------------------------------------------------------------
+  - mod_id: 900505
+    name: "REC05 · Core Base with Addon Option and Exclusion"
+    author: "Recipe Test Fixtures"
+    install: [5005]
+    recipe:
+      recipe_type: "hybrid"
+      folder_mappings:
+        "Optional Addons/Neon Pack": "archive/pc/mod"
+      excluded_patterns:
+        - "*unwanted_decal*"
+        - "*debug*"
+        - "*test_patch*"
+        - "Optional Addons/Gold Pack*"
+        - "Optional Addons/Chrome Pack*"
+        - "Optional Addons/Cyber Pack*"
+        - "*.log"
+        - "Source_Code.zip"
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Base mod with multiple core files, addon option, and extensive exclusion filters."
+        description: |
+          Setup: Core files in archive/pc/mod plus multiple addon packs and debug junk.
+          Action: Map Neon Pack to archive/pc/mod; exclude Gold, Chrome, Cyber packs and debug files.
+          Expected: 4 core/neon archives and 2 xl files deployed; 7+ files discarded.
+        files:
+          - file_id: 5005
+            version: "1.0.0"
+            file_name: "REC05_Core_Addons_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/core_weapon_base.archive": "<bytes:4096>"
+              "archive/pc/mod/core_weapon_textures.archive": "<bytes:4096>"
+              "archive/pc/mod/core_weapon.xl": "Core Weapon XL"
+              "archive/pc/mod/core_weapon_slots.xl": "Core Weapon Slots XL"
+              "Optional Addons/Neon Pack/neon_glow.archive": "<bytes:2048>"
+              "Optional Addons/Neon Pack/neon_particles.archive": "<bytes:2048>"
+              "Optional Addons/Neon Pack/neon_unwanted_decal.archive": "<bytes:512>"
+              "Optional Addons/Neon Pack/neon_debug.archive": "<bytes:512>"
+              "Optional Addons/Neon Pack/neon_test_patch.archive": "<bytes:512>"
+              "Optional Addons/Gold Pack/gold.archive": "<bytes:2048>"
+              "Optional Addons/Chrome Pack/chrome.archive": "<bytes:2048>"
+              "Optional Addons/Cyber Pack/cyber.archive": "<bytes:2048>"
+              "build_log.log": "Log dump"
+              "Source_Code.zip": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 6. FOMOD Recipe - Same Structure on Update (Zero Drift)
+  # Multiple deployable files per chosen option
+  # ---------------------------------------------------------------------------
+  - mod_id: 900506
+    name: "REC06 · FOMOD Recipe Same Structure on Update"
+    author: "Recipe Test Fixtures"
+    install: [5006]
+    fomod:
+      module_name: "REC06 Armor Overhaul"
+      steps:
+        - name: "Step 1: Armor Style"
+          group: "Style"
+          type: "SelectExactlyOne"
+          plugins:
+            - name: "Tactical Matte"
+              source: "options/tactical"
+              destination: "archive/pc/mod"
+              files:
+                "armor_tactical_vest.archive": "<bytes:2048>"
+                "armor_tactical_helm.archive": "<bytes:2048>"
+                "armor_tactical.xl": "Armor Tactical XL"
+                "armor_tactical_stats.xl": "Armor Tactical Stats XL"
+            - name: "Cyber Sleek"
+              source: "options/sleek"
+              destination: "archive/pc/mod"
+              files:
+                "armor_sleek_vest.archive": "<bytes:2048>"
+                "armor_sleek_helm.archive": "<bytes:2048>"
+                "armor_sleek.xl": "Armor Sleek XL"
+    recipe:
+      recipe_type: "fomod"
+      fomod_selections:
+        "Step 1: Armor Style": ["Tactical Matte"]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "FOMOD installer selecting Tactical Matte with multiple files."
+        files:
+          - file_id: 5006
+            version: "1.0.0"
+            file_name: "REC06_FOMOD_v1.0.0.zip"
+            category: MAIN
+      published:
+        version: "1.1.0"
+        summary: "FOMOD update maintaining identical choices and structure."
+        files:
+          - file_id: 5006
+            version: "1.0.0"
+            file_name: "REC06_FOMOD_v1.0.0.zip"
+            category: OLD_VERSION
+          - file_id: 5007
+            version: "1.1.0"
+            file_name: "REC06_FOMOD_v1.1.0.zip"
+            category: MAIN
+        file_updates:
+          - old_file_id: 5006
+            new_file_id: 5007
+
+  # ---------------------------------------------------------------------------
+  # 7. FOMOD Recipe - Modified Structure on Update (Drift Detected)
+  # Multiple deployable files per chosen option
+  # ---------------------------------------------------------------------------
+  - mod_id: 900507
+    name: "REC07 · FOMOD Recipe Drift on Update"
+    author: "Recipe Test Fixtures"
+    install: [5008]
+    fomod:
+      module_name: "REC07 Cyberware Overhaul"
+      steps:
+        - name: "Step 1: Blade Style"
+          group: "Blades"
+          type: "SelectExactlyOne"
+          plugins:
+            - name: "Laser Red"
+              source: "payload/red"
+              destination: "archive/pc/mod"
+              files:
+                "mantis_red_blade.archive": "<bytes:1024>"
+                "mantis_red_fx.archive": "<bytes:1024>"
+                "mantis_red.xl": "Mantis Red XL"
+            - name: "Plasma Blue"
+              source: "payload/blue"
+              destination: "archive/pc/mod"
+              files:
+                "mantis_blue_blade.archive": "<bytes:1024>"
+                "mantis_blue_fx.archive": "<bytes:1024>"
+                "mantis_blue.xl": "Mantis Blue XL"
+    recipe:
+      recipe_type: "fomod"
+      fomod_selections:
+        "Step 1: Blade Style": ["Laser Red"]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "FOMOD installer selecting Laser Red option."
+        files:
+          - file_id: 5008
+            version: "1.0.0"
+            file_name: "REC07_FOMOD_v1.0.0.zip"
+            category: MAIN
+      published:
+        version: "2.0.0"
+        summary: "FOMOD update redesigning choices (Laser Red removed/renamed to Crimson Beam)."
+        fomod:
+          module_name: "REC07 Cyberware Overhaul Redux"
+          steps:
+            - name: "Step 1: Overhauled Blade Style"
+              group: "Overhauled Blades"
+              type: "SelectExactlyOne"
+              plugins:
+                - name: "Crimson Beam"
+                  source: "payload_new/crimson"
+                  destination: "archive/pc/mod"
+                  files:
+                    "mantis_crimson_blade.archive": "<bytes:1024>"
+                    "mantis_crimson_fx.archive": "<bytes:1024>"
+                    "mantis_crimson.xl": "Mantis Crimson XL"
+                - name: "Azure Plasma"
+                  source: "payload_new/azure"
+                  destination: "archive/pc/mod"
+                  files:
+                    "mantis_azure_blade.archive": "<bytes:1024>"
+                    "mantis_azure_fx.archive": "<bytes:1024>"
+                    "mantis_azure.xl": "Mantis Azure XL"
+        files:
+          - file_id: 5008
+            version: "1.0.0"
+            file_name: "REC07_FOMOD_v1.0.0.zip"
+            category: OLD_VERSION
+          - file_id: 5009
+            version: "2.0.0"
+            file_name: "REC07_FOMOD_v2.0.0.zip"
+            category: MAIN
+        file_updates:
+          - old_file_id: 5008
+            new_file_id: 5009
+
+  # ---------------------------------------------------------------------------
+  # 8. Root Subfolder Renaming on Update (Drift Detected)
+  # Multiple deployable files in variant
+  # ---------------------------------------------------------------------------
+  - mod_id: 900508
+    name: "REC08 · Variant Subfolder Renaming on Update"
+    author: "Recipe Test Fixtures"
+    install: [5010]
+    recipe:
+      recipe_type: "file_filter"
+      root_subfolder: "Variant_Classic"
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Variant subfolder referencing Variant_Classic."
+        files:
+          - file_id: 5010
+            version: "1.0.0"
+            file_name: "REC08_Subfolder_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "Variant_Classic/archive/pc/mod/classic_mesh.archive": "<bytes:2048>"
+              "Variant_Classic/archive/pc/mod/classic_textures.archive": "<bytes:2048>"
+              "Variant_Classic/archive/pc/mod/classic.xl": "Classic XL"
+              "Variant_Alt/archive/pc/mod/alt.archive": "<bytes:2048>"
+              "Variant_Alt/archive/pc/mod/alt.xl": "Alt XL"
+      published:
+        version: "1.1.0"
+        summary: "Upstream author renamed Variant_Classic to Legacy_Edition."
+        files:
+          - file_id: 5010
+            version: "1.0.0"
+            file_name: "REC08_Subfolder_v1.0.0.zip"
+            category: OLD_VERSION
+            layout:
+              "Variant_Classic/archive/pc/mod/classic_mesh.archive": "<bytes:2048>"
+              "Variant_Classic/archive/pc/mod/classic_textures.archive": "<bytes:2048>"
+              "Variant_Classic/archive/pc/mod/classic.xl": "Classic XL"
+              "Variant_Alt/archive/pc/mod/alt.archive": "<bytes:2048>"
+              "Variant_Alt/archive/pc/mod/alt.xl": "Alt XL"
+          - file_id: 5011
+            version: "1.1.0"
+            file_name: "REC08_Subfolder_v1.1.0.zip"
+            category: MAIN
+            layout:
+              "Legacy_Edition/archive/pc/mod/legacy_mesh.archive": "<bytes:2048>"
+              "Legacy_Edition/archive/pc/mod/legacy_textures.archive": "<bytes:2048>"
+              "Legacy_Edition/archive/pc/mod/legacy.xl": "Legacy XL"
+        file_updates:
+          - old_file_id: 5010
+            new_file_id: 5011
+  # ---------------------------------------------------------------------------
+  # 9. Multi-File Staging with Per-File Recipes & Automatic Variant Exclusion
+  # Multi-file package: File 5012 (Core Body) + File 5013 (Addon Blades)
+  # Independent per-file recipes with isolated keys ((mod_id, file_id))
+  # Automatic variant exclusion: unselected variants and patterns pruned
+  # Update drift/retention: File 5013 upgrades to 5014, File 5012 stays intact
+  # ---------------------------------------------------------------------------
+  - mod_id: 900509
+    name: "REC09 · Multi-File Staging with Per-File Recipes"
+    author: "Recipe Test Fixtures"
+    install: [5012, 5013]
+    recipes:
+      5012:
+        recipe_type: "file_filter"
+        root_subfolder: "Color_Matte_Black"
+        source_archive_name: "REC09_Core_Body_v1.0.0.zip"
+      5013:
+        recipe_type: "folder_map"
+        folder_mappings:
+          "Addon_Energy_Blades": "archive/pc/mod"
+        excluded_patterns:
+          - "Addon_Thermal_Blades*"
+          - "Addon_Kinetic_Blades*"
+          - "*.txt"
+        source_archive_name: "REC09_Addon_Blades_v1.0.0.zip"
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Multi-file staging with per-file recipes and variant exclusion."
+        description: |
+          Setup: File 5012 (Core Body: Matte Black, Gloss White) + File 5013 (Addon Blades: Energy, Thermal, Kinetic).
+          Action: File 5012 elevates Matte Black; File 5013 maps Energy Blades and excludes Thermal/Kinetic.
+          Expected: Gloss White and Thermal/Kinetic variants excluded automatically; distinct per-file recipes retained.
+        files:
+          - file_id: 5012
+            version: "1.0.0"
+            file_name: "REC09_Core_Body_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "Color_Matte_Black/archive/pc/mod/core_body_matte.archive": "<bytes:4096>"
+              "Color_Matte_Black/archive/pc/mod/core_body_matte.xl": "Core Body Matte XL"
+              "Color_Gloss_White/archive/pc/mod/core_body_gloss.archive": "<bytes:4096>"
+              "Color_Gloss_White/archive/pc/mod/core_body_gloss.xl": "Core Body Gloss XL"
+              "README.txt": "Core body instructions"
+          - file_id: 5013
+            version: "1.0.0"
+            file_name: "REC09_Addon_Blades_v1.0.0.zip"
+            category: OPTIONAL
+            layout:
+              "Addon_Energy_Blades/blades_energy.archive": "<bytes:2048>"
+              "Addon_Energy_Blades/blades_energy.xl": "Blades Energy XL"
+              "Addon_Thermal_Blades/blades_thermal.archive": "<bytes:2048>"
+              "Addon_Thermal_Blades/blades_thermal.xl": "Blades Thermal XL"
+              "Addon_Kinetic_Blades/blades_kinetic.archive": "<bytes:2048>"
+              "Addon_Kinetic_Blades/blades_kinetic.xl": "Blades Kinetic XL"
+              "addon_info.txt": "Addon documentation"
+      published:
+        version: "1.1.0"
+        summary: "Update published for Addon Blades (v1.1.0) while Core Body remains unchanged."
+        files:
+          - file_id: 5012
+            version: "1.0.0"
+            file_name: "REC09_Core_Body_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "Color_Matte_Black/archive/pc/mod/core_body_matte.archive": "<bytes:4096>"
+              "Color_Matte_Black/archive/pc/mod/core_body_matte.xl": "Core Body Matte XL"
+              "Color_Gloss_White/archive/pc/mod/core_body_gloss.archive": "<bytes:4096>"
+              "Color_Gloss_White/archive/pc/mod/core_body_gloss.xl": "Core Body Gloss XL"
+              "README.txt": "Core body instructions"
+          - file_id: 5013
+            version: "1.0.0"
+            file_name: "REC09_Addon_Blades_v1.0.0.zip"
+            category: OLD_VERSION
+          - file_id: 5014
+            version: "1.1.0"
+            file_name: "REC09_Addon_Blades_v1.1.0.zip"
+            category: OPTIONAL
+            layout:
+              "Addon_Energy_Blades/blades_energy.archive": "<bytes:3072>"
+              "Addon_Energy_Blades/blades_energy.xl": "Blades Energy XL v1.1"
+              "Addon_Thermal_Blades/blades_thermal.archive": "<bytes:3072>"
+              "Addon_Thermal_Blades/blades_thermal.xl": "Blades Thermal XL v1.1"
+              "Addon_Kinetic_Blades/blades_kinetic.archive": "<bytes:3072>"
+              "Addon_Kinetic_Blades/blades_kinetic.xl": "Blades Kinetic XL v1.1"
+        file_updates:
+          - old_file_id: 5013
+            new_file_id: 5014

@@ -1,0 +1,15 @@
+# Stardew Valley Ignored Framework & Game Binaries
+schema_version: 1
+
+ignored:
+  mod_ids:
+    - "2400"            # SMAPI (Stardew Modding API)
+  exe_names:
+    - "SMAPI.Installer.exe"
+    - "SMAPI.Installer"
+    - "StardewValley"
+    - "StardewModdingAPI"
+    - "Stardew Valley.exe"
+    - "StardewModdingAPI.exe"
+
+tools: []

@@ -1,0 +1,192 @@
+schema_version: 1
+game_id: "The Sims 4"
+domain_name: "thesims4"
+display_name: "The Sims 4"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "Game/Bin/TS4_x64.exe"
+  - "Game/Bin/TS4_DX9_x64.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "1222670"
+target_roots:
+  documents_mods:
+    label: "The Sims 4 Mods (Documents)"
+    path: "%USERPROFILE%/Documents/Electronic Arts/The Sims 4/Mods"
+  documents_tray:
+    label: "The Sims 4 Tray (Documents)"
+    path: "%USERPROFILE%/Documents/Electronic Arts/The Sims 4/Tray"
+deployment_rules:
+  # 1. Script mods (.ts4script) require copy fallback in Documents/.../Mods
+  - pattern: "**/*.ts4script"
+    target_root: "documents_mods"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Custom content and tuning packages (.package) in Documents/.../Mods
+  - pattern: "**/*.package"
+    target_root: "documents_mods"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Lot & Sim Tray files in Documents/.../Tray
+  - pattern: "**/*.trayitem"
+    target_root: "documents_tray"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "**/*.blueprint"
+    target_root: "documents_tray"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "**/*.bpi"
+    target_root: "documents_tray"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "**/*.householdbinary"
+    target_root: "documents_tray"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "**/*.sgi"
+    target_root: "documents_tray"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "**/*.hhi"
+    target_root: "documents_tray"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "**/*.rmi"
+    target_root: "documents_tray"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 4. ReShade in Game/Bin/ (DX11 dxgi.dll or DX9 d3d9.dll)
+  - pattern: "Game/Bin/dxgi.dll"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Game/Bin/d3d9.dll"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Game/Bin/reshade-shaders/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "Game/Bin/ReShade.ini"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 5. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/Documents/Electronic Arts/The Sims 4"
+mod_log_dirs:
+  - "%USERPROFILE%/Documents/Electronic Arts/The Sims 4/Mods"
+proxy_overrides:
+  - id: "reshade"
+    name: "ReShade (DX11)"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "Game/Bin/dxgi.dll"
+    description: "ReShade hooks DX11 DXGI via dxgi.dll in Game/Bin/ and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+  - id: "reshade_d3d9"
+    name: "ReShade (DirectX 9)"
+    target_dll: "d3d9"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "Game/Bin/d3d9.dll"
+    description: "ReShade hooks DirectX 9 (TS4_DX9_x64.exe) via d3d9.dll in Game/Bin/ and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+archive_transforms:
+  - id: "sims4_tray_flattening"
+    name: "The Sims 4 Tray File Flattening"
+    description: "Flattens nested Tray lot/household/sim files to root so they deploy flat into Documents/Electronic Arts/The Sims 4/Tray/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/*.trayitem"
+        - "*/*.blueprint"
+        - "*/*.bpi"
+        - "*/*.householdbinary"
+        - "*/*.sgi"
+        - "*/*.hhi"
+        - "*/*.rmi"
+        - "*/*/*.trayitem"
+        - "*/*/*.blueprint"
+        - "*/*/*.bpi"
+        - "*/*/*.householdbinary"
+        - "*/*/*.sgi"
+        - "*/*/*.hhi"
+        - "*/*/*.rmi"
+      missing_all:
+        - "Game/**"
+    route:
+      - match: "**/*.trayitem"
+        to: "."
+      - match: "**/*.blueprint"
+        to: "."
+      - match: "**/*.bpi"
+        to: "."
+      - match: "**/*.householdbinary"
+        to: "."
+      - match: "**/*.sgi"
+        to: "."
+      - match: "**/*.hhi"
+        to: "."
+      - match: "**/*.rmi"
+        to: "."
+  - id: "sims4_ts4script_depth_routing"
+    name: "The Sims 4 Script Subfolder Depth Routing"
+    description: "Lifts deeply nested .ts4script files into Mods/<ModTitle>/ so they stay within the 1-subfolder depth limit."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/*/*.ts4script"
+        - "*/*/*/*.ts4script"
+      missing_all:
+        - "Game/**"
+    route:
+      - match: "*/*/*.ts4script"
+        to: "{mod_title}"
+      - match: "*/*/*/*.ts4script"
+        to: "{mod_title}"
+internal_version: 1

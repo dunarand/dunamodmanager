@@ -1,0 +1,238 @@
+schema_version: 1
+game_id: "Fallout 3"
+domain_name: "fallout3"
+display_name: "Fallout 3"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "Fallout3.exe"
+  - "FalloutLauncher.exe"
+  - "fose_loader.exe"
+preferred_exe: "fose_loader.exe"
+launch_method: "proton"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "22370"
+launch_targets:
+  - id: "fose"
+    name: "Fallout 3 (FOSE)"
+    executable: "fose_loader.exe"
+    runner: "proton"
+    default: true
+    requires_steam: true
+    command_args: ""
+    working_dir: null
+  - id: "anniversary_direct"
+    name: "Fallout 3 (Anniversary-Patched / Autoload FOSE)"
+    executable: "Fallout3.exe"
+    runner: "proton"
+    requires_steam: true
+    command_args: ""
+    working_dir: null
+  - id: "vanilla"
+    name: "Fallout 3 (Vanilla)"
+    runner: "steam"
+    steam_app_id: "22370"
+deployment_rules:
+  # 1. FOSE plugins: Hardlink preferred, copy fallback for cross-device Proton compatibility
+  - pattern: "Data/FOSE/Plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Core Gamebryo Data directory
+  - pattern: "Data/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. FOSE root loader & runtime libraries
+  - pattern: "fose_loader.exe"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "fose_*.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 4. Root proxy loaders, GFWL fix, ENB & ReShade
+  - pattern: "xlive.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "d3d9.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "enbhost.exe"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "dinput8.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "dxgi.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "enbseries/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "enblocal.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "enbseries.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "ReShadePreset.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 5. Packaging, installers & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "src/**"
+    strategy: "ignore"
+  - pattern: "meta.ini"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/Documents/My Games/Fallout3"
+  - "%LOCALAPPDATA%/Fallout3"
+mod_log_dirs:
+  - "Data/FOSE/Plugins"
+  - "fose.log"
+  - "fose_loader.log"
+deploy_order:
+  enabled: true
+  strategy: "plugins_txt"
+  rule: "last_wins"
+  target_patterns:
+    - "Data/*.esm"
+    - "Data/*.esp"
+  step_size: 10
+  plugins_txt_path: "%LOCALAPPDATA%/Fallout3/plugins.txt"
+  loadorder_txt_path: "%LOCALAPPDATA%/Fallout3/loadorder.txt"
+  data_subdir: "Data"
+  prefix_active_asterisk: false
+  sync_file_timestamps: true
+  light_plugins_supported: false
+  medium_plugins_supported: false
+  full_plugin_limit: 255
+  hardcoded_masters:
+    - "Fallout3.esm"
+proxy_overrides:
+  - id: "d3d9_wrapper"
+    name: "Direct3D 9 Wrapper / ENB"
+    target_dll: "d3d9"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "d3d9.dll"
+    description: "Custom d3d9.dll wrappers require a Proton WINEDLLOVERRIDES entry."
+  - id: "dinput8_loader"
+    name: "dinput8 DLL Loader"
+    target_dll: "dinput8"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dinput8.dll"
+    description: "Native dinput8.dll loaders require a Proton WINEDLLOVERRIDES entry."
+  - id: "xlive_disabler"
+    name: "GFWL Disabler / xlive.dll Replacement"
+    target_dll: "xlive"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "xlive.dll"
+    description: "GFWL replacement xlive.dll hooks require a Proton WINEDLLOVERRIDES entry."
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+archive_transforms:
+  - id: "fallout3_data_elevation"
+    name: "Fallout 3 Data Folder Elevation"
+    description: "Routes flat Gamebryo plugins, BSAs, and asset folders into Data/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.esm"
+        - "*.esp"
+        - "*.bsa"
+        - "FOSE/**"
+        - "meshes/**"
+        - "textures/**"
+        - "menus/**"
+        - "sound/**"
+        - "music/**"
+        - "shaders/**"
+        - "LODSettings/**"
+        - "Video/**"
+      missing_all:
+        - "Data/**"
+        - "fose_loader.exe"
+        - "fose_*.dll"
+        - "xlive.dll"
+        - "d3d9.dll"
+        - "enbhost.exe"
+        - "dinput8.dll"
+        - "dxgi.dll"
+        - "enbseries/**"
+        - "enblocal.ini"
+        - "enbseries.ini"
+        - "reshade-shaders/**"
+        - "ReShade.ini"
+        - "ReShadePreset.ini"
+    route:
+      - match: "*"
+        to: "Data"
+        exclude:
+          - "fomod"
+          - "meta.ini"
+          - "manifest.json"
+          - "icon.png"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+          - "*.tar"
+          - "*.gz"
+internal_version: 1

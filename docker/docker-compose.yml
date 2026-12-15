@@ -1,0 +1,85 @@
+services:
+  dmm-broadway:
+    init: true
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        - DEV_UID=${DMM_UID:-1000}
+        - DEV_GID=${DMM_GID:-1000}
+    image: dunamodmanager-dev:latest
+    container_name: dmm-dev-broadway
+    restart: unless-stopped
+    user: "${DMM_UID:-1000}:${DMM_GID:-1000}"
+    ports:
+      - "${BROADWAY_HOST_IP:-127.0.0.1}:${BROADWAY_PORT:-8085}:8085"
+    environment:
+      - GDK_BACKEND=broadway
+      - BROADWAY_DISPLAY=:5
+      - DMM_DEV_CONTAINER=1
+      - DMM_DEV_PLAINTEXT_KEYRING=${DMM_DEV_PLAINTEXT_KEYRING:-1}
+      - DMM_DISABLE_WEBKIT_SANDBOX
+      - DMM_DEV_FAKE_API
+      - DMM_DEV_FAKE_ARCHIVES
+      - DMM_DEV_STRESS_MODS
+      - DMM_DEV_FAKE_CONFLICTS
+      - DMM_DEV_MOCK_PROTON
+      - DMM_DEV_FAKE_TROUBLESHOOT
+      - DMM_DEV_SLOW_IO_MS
+      - PYTHONPYCACHEPREFIX=/home/dev/.cache/pycache
+      - RUFF_CACHE_DIR=/home/dev/.cache/ruff
+      - DMM_QA_LOG_DIR=/home/dev/.cache/dmm_qa
+      - PYTEST_ADDOPTS=-o cache_dir=/home/dev/.cache/pytest
+    tmpfs:
+      - /tmp:exec,mode=1777,size=4G
+    volumes:
+      - ..:/workspace/dunamodmanager:${DMM_MOUNT_MODE:-ro}
+      - ../benchmarks:/workspace/dunamodmanager/benchmarks:rw
+      - dmm_dev_home:/home/dev
+      - dmm_dev_secondary:/mnt/secondary_drive
+    command: ["gui"]
+
+  dmm-native:
+    init: true
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        - DEV_UID=${DMM_UID:-1000}
+        - DEV_GID=${DMM_GID:-1000}
+    image: dunamodmanager-dev:latest
+    container_name: dmm-dev-native
+    user: "${DMM_UID:-1000}:${DMM_GID:-1000}"
+    environment:
+      - DISPLAY
+      - WAYLAND_DISPLAY
+      - XDG_RUNTIME_DIR
+      - XAUTHORITY=${XAUTHORITY:-${DMM_XAUTHORITY:-}}
+      - GDK_BACKEND
+      - DMM_DEV_CONTAINER=1
+      - DMM_DEV_PLAINTEXT_KEYRING=${DMM_DEV_PLAINTEXT_KEYRING:-1}
+      - DMM_DISABLE_WEBKIT_SANDBOX
+      - DMM_DEV_FAKE_API
+      - DMM_DEV_FAKE_ARCHIVES
+      - DMM_DEV_STRESS_MODS
+      - DMM_DEV_FAKE_CONFLICTS
+      - DMM_DEV_MOCK_PROTON
+      - DMM_DEV_FAKE_TROUBLESHOOT
+      - DMM_DEV_SLOW_IO_MS
+      - PYTHONPYCACHEPREFIX=/home/dev/.cache/pycache
+      - RUFF_CACHE_DIR=/home/dev/.cache/ruff
+      - DMM_QA_LOG_DIR=/home/dev/.cache/dmm_qa
+      - PYTEST_ADDOPTS=-o cache_dir=/home/dev/.cache/pytest
+    volumes:
+      - ..:/workspace/dunamodmanager:${DMM_MOUNT_MODE:-ro}
+      - ../benchmarks:/workspace/dunamodmanager/benchmarks:rw
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ${DMM_WAYLAND_SOCKET:-/dev/null}:${DMM_WAYLAND_SOCKET:-/dev/null}
+      - ${DMM_XAUTHORITY:-/dev/null}:${DMM_XAUTHORITY:-/dev/null}:ro
+      - dmm_dev_home:/home/dev
+      - dmm_dev_secondary:/mnt/secondary_drive
+    command: ["gui"]
+
+volumes:
+  dmm_dev_home:
+  dmm_dev_secondary:

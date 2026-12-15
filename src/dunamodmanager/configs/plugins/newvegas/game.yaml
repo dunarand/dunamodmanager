@@ -1,0 +1,241 @@
+schema_version: 1
+game_id: "Fallout: New Vegas"
+domain_name: "newvegas"
+display_name: "Fallout: New Vegas"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "FalloutNV.exe"
+  - "FalloutNVLauncher.exe"
+  - "nvse_loader.exe"
+preferred_exe: "nvse_loader.exe"
+launch_method: "proton"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "22380"
+launch_targets:
+  - id: "nvse"
+    name: "Fallout: New Vegas (xNVSE)"
+    executable: "nvse_loader.exe"
+    runner: "proton"
+    default: true
+    requires_steam: true
+    command_args: ""
+    working_dir: null
+  - id: "vanilla"
+    name: "Fallout: New Vegas (Vanilla)"
+    runner: "steam"
+    steam_app_id: "22380"
+deployment_rules:
+  # 1. xNVSE plugins: Hardlink preferred, copy fallback for cross-device Proton compatibility
+  - pattern: "Data/NVSE/Plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Core Gamebryo Data directory
+  - pattern: "Data/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. xNVSE root loader & runtime libraries
+  - pattern: "nvse_loader.exe"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "nvse_*.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "nvse_steam_loader.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 4. Root proxy loaders, NVHR, ENB & ReShade
+  - pattern: "d3dx9_38.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "d3d9.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "enbhost.exe"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "dinput8.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "dxgi.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "enbseries/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "enblocal.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "enbseries.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "ReShadePreset.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 5. Packaging, installers & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "src/**"
+    strategy: "ignore"
+  - pattern: "meta.ini"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/Documents/My Games/FalloutNV"
+  - "%LOCALAPPDATA%/FalloutNV"
+mod_log_dirs:
+  - "Data/NVSE/Plugins"
+  - "Crash Logs"
+  - "CrashLogger.log"
+  - "nvse.log"
+  - "nvse_loader.log"
+deploy_order:
+  enabled: true
+  strategy: "plugins_txt"
+  rule: "last_wins"
+  target_patterns:
+    - "Data/*.esm"
+    - "Data/*.esp"
+  step_size: 10
+  plugins_txt_path: "%LOCALAPPDATA%/FalloutNV/plugins.txt"
+  loadorder_txt_path: "%LOCALAPPDATA%/FalloutNV/loadorder.txt"
+  data_subdir: "Data"
+  prefix_active_asterisk: false
+  sync_file_timestamps: true
+  light_plugins_supported: false
+  medium_plugins_supported: false
+  full_plugin_limit: 255
+  hardcoded_masters:
+    - "FalloutNV.esm"
+proxy_overrides:
+  - id: "d3d9_wrapper"
+    name: "Direct3D 9 Wrapper / ENB"
+    target_dll: "d3d9"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "d3d9.dll"
+    description: "Custom d3d9.dll wrappers (ENB / DXVK / Reloaded) require a Proton WINEDLLOVERRIDES entry."
+  - id: "dinput8_loader"
+    name: "dinput8 DLL Loader"
+    target_dll: "dinput8"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dinput8.dll"
+    description: "Native dinput8.dll loaders require a Proton WINEDLLOVERRIDES entry."
+  - id: "nvhr"
+    name: "New Vegas Heap Replacer (d3dx9_38)"
+    target_dll: "d3dx9_38"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "d3dx9_38.dll"
+    description: "New Vegas Heap Replacer hooks d3dx9_38.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://www.nexusmods.com/newvegas/mods/69779"
+    mod_ids:
+      - "69779"
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+archive_transforms:
+  - id: "fnv_data_elevation"
+    name: "Fallout: New Vegas Data Folder Elevation"
+    description: "Routes flat Gamebryo plugins, BSAs, and asset folders into Data/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.esm"
+        - "*.esp"
+        - "*.bsa"
+        - "NVSE/**"
+        - "meshes/**"
+        - "textures/**"
+        - "menus/**"
+        - "sound/**"
+        - "music/**"
+        - "shaders/**"
+        - "config/**"
+        - "uio/**"
+        - "LODSettings/**"
+        - "Video/**"
+      missing_all:
+        - "Data/**"
+        - "nvse_loader.exe"
+        - "nvse_*.dll"
+        - "d3dx9_38.dll"
+        - "d3d9.dll"
+        - "enbhost.exe"
+        - "dinput8.dll"
+        - "dxgi.dll"
+        - "enbseries/**"
+        - "enblocal.ini"
+        - "enbseries.ini"
+        - "reshade-shaders/**"
+        - "ReShade.ini"
+        - "ReShadePreset.ini"
+    route:
+      - match: "*"
+        to: "Data"
+        exclude:
+          - "fomod"
+          - "meta.ini"
+          - "manifest.json"
+          - "icon.png"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+          - "*.tar"
+          - "*.gz"
+internal_version: 1

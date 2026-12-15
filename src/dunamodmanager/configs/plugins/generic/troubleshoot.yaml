@@ -1,0 +1,84 @@
+schema_version: 1
+game_id: "generic"
+
+preflight_checks:
+  - id: "staging_integrity"
+    tool: "verify_deployments"
+    label: "Verify Staged File Deployment Integrity"
+    description: "Scan deployed game directory for broken links, missing assets, or desynchronized files."
+  - id: "dependency_check"
+    tool: "check_dependencies"
+    label: "Check for Missing Mod Prerequisites"
+    description: "Verify all required framework libraries, core dependencies, and prerequisite mods are installed."
+  - id: "conflict_check"
+    tool: "check_conflicts"
+    label: "Check for File Collisions & Mod Conflicts"
+    description: "Scan active mods for unresolved file collisions and duplicate variants."
+
+entry_point: "select_symptom"
+
+steps:
+  select_symptom:
+    type: "question"
+    title: "What issue are you encountering?"
+    description: "Select the symptom that best describes your problem to begin diagnosis."
+    options:
+      - id: "crash_startup"
+        label: "Game crashes on startup or fails to launch"
+        icon: "dialog-error-symbolic"
+        next: "start_bisection"
+      - id: "crash_gameplay"
+        label: "Game crashes randomly during gameplay"
+        icon: "system-run-symbolic"
+        next: "start_bisection"
+      - id: "conflict_logic"
+        label: "Mods conflict with each other or game logic breaks"
+        icon: "emblem-synchronizing-symbolic"
+        next: "start_conflict_bisection"
+      - id: "missing_content"
+        label: "Mods do not appear or assets are missing in game"
+        icon: "view-refresh-symbolic"
+        next: "run_deployment_check"
+
+  run_deployment_check:
+    type: "action"
+    tool: "verify_deployments"
+    next: "show_deployment_resolution"
+
+  start_bisection:
+    type: "bisector"
+    capture_snapshot: true
+    mode: "culprit"
+    initial_conflict_check: true
+    exclude_tiers: ["core_engine"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  start_conflict_bisection:
+    type: "bisector"
+    capture_snapshot: true
+    mode: "conflict"
+    initial_conflict_check: false
+    exclude_tiers: ["core_engine"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  show_deployment_resolution:
+    type: "resolution"
+    title: "Deployment Integrity Verified"
+    severity: "INFO"
+    description: "Deployment integrity check completed. If any files were missing or desynchronized, they can be repaired."
+    actions:
+      - type: "navigate_view"
+        target: "list"
+        label: "Return to Mod List"
+
+  show_bisection_resolution:
+    type: "resolution"
+    title: "i18n:ui.troubleshooting.resolution.bisection_followup"
+    severity: "INFO"
+    description: "i18n:ui.troubleshooting.resolution.bisection_followup_description"
+    actions:
+      - type: "navigate_view"
+        target: "list"
+        label: "i18n:ui.troubleshooting.resolution.open_mod_list"

@@ -1,0 +1,142 @@
+# Creation Engine games using DMM's plugins.txt deployment strategy.
+schema_version: 1
+
+preflight_checks:
+  - id: staging_integrity
+    tool: verify_deployments
+    label: i18n:ui.troubleshooting.bundled.preflight_deployment
+    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+  - id: dependency_check
+    tool: check_dependencies
+    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
+    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+  - id: conflict_check
+    tool: check_conflicts
+    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
+    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+  - id: gamelogs_parser
+    tool: gamelogs_parser
+    label: i18n:ui.troubleshooting.bundled.preflight_logs
+    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+
+entry_point: select_symptom
+steps:
+
+  select_symptom:
+    type: question
+    title: i18n:ui.troubleshooting.creation_engine_plugins.select_symptom
+    options:
+      - id: missing_master
+        label: i18n:ui.troubleshooting.creation_engine_plugins.missing_master
+        next: verify_plugins
+      - id: startup
+        label: i18n:ui.troubleshooting.creation_engine_plugins.startup
+        next: scan_startup
+      - id: save_failure
+        label: i18n:ui.troubleshooting.creation_engine_plugins.save_failure
+        next: save_test
+      - id: conflict
+        label: i18n:ui.troubleshooting.creation_engine_plugins.conflict
+        next: bisect_conflicts
+
+  verify_plugins:
+    type: action
+    tool: verify_deployments
+    next: master_help
+
+  master_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.creation_engine_plugins.master_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.creation_engine_plugins.master_help_description
+    actions:
+      - type: navigate_view
+        target: deploy_order
+        label: i18n:ui.troubleshooting.creation_engine_plugins.open_order
+      - type: navigate_view
+        target: deployment_health
+        label: i18n:ui.troubleshooting.creation_engine_plugins.open_deployment
+
+  scan_startup:
+    type: action
+    tool: parse_game_logs
+    params:
+      force_refresh: true
+    next: startup_test
+
+  startup_test:
+    type: question
+    title: i18n:ui.troubleshooting.creation_engine_plugins.startup_test
+    description: i18n:ui.troubleshooting.creation_engine_plugins.startup_test_description
+    options:
+      - id: clean_pass
+        label: i18n:ui.troubleshooting.creation_engine_plugins.clean_pass
+        next: bisect_all
+      - id: clean_fail
+        label: i18n:ui.troubleshooting.creation_engine_plugins.clean_fail
+        next: clean_help
+
+  clean_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.creation_engine_plugins.clean_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.creation_engine_plugins.clean_help_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.creation_engine_plugins.open_logs
+
+  save_test:
+    type: question
+    title: i18n:ui.troubleshooting.creation_engine_plugins.save_test
+    description: i18n:ui.troubleshooting.creation_engine_plugins.save_test_description
+    options:
+      - id: new_game_starts
+        label: i18n:ui.troubleshooting.creation_engine_plugins.new_game_starts
+        next: save_help
+      - id: new_game_fails
+        label: i18n:ui.troubleshooting.creation_engine_plugins.new_game_fails
+        next: bisect_all
+
+  save_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.creation_engine_plugins.save_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.creation_engine_plugins.save_help_description
+    actions:
+      - type: navigate_view
+        target: deploy_order
+        label: i18n:ui.troubleshooting.creation_engine_plugins.open_order
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.creation_engine_plugins.open_logs
+
+  bisect_all:
+    type: bisector
+    capture_snapshot: true
+    mode: culprit
+    initial_conflict_check: true
+    exclude_tiers:
+      - core_engine
+    preserve_dependencies: true
+    on_complete: show_bisection_resolution
+
+  bisect_conflicts:
+    type: bisector
+    capture_snapshot: true
+    mode: conflict
+    initial_conflict_check: false
+    exclude_tiers:
+      - core_engine
+    preserve_dependencies: true
+    on_complete: show_bisection_resolution
+
+  show_bisection_resolution:
+    type: resolution
+    title: i18n:ui.troubleshooting.resolution.bisection_followup
+    severity: INFO
+    description: i18n:ui.troubleshooting.resolution.bisection_followup_description
+    actions:
+      - type: navigate_view
+        target: list
+        label: i18n:ui.troubleshooting.resolution.open_mod_list

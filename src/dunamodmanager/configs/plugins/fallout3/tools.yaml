@@ -1,0 +1,122 @@
+# Fallout 3 Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids:
+    - "8606"            # Fallout Script Extender (FOSE)
+  exe_names:
+    - "fose_loader.exe"
+    - "Fallout3.exe"
+    - "FalloutLauncher.exe"
+    - "Fallout3_backup.exe"
+    - "enbhost.exe"
+    - "LODGen.exe"
+    - "LODGenx64.exe"
+    - "BSArch.exe"
+    - "crashpad_handler.exe"
+    - "7z.exe"
+    - "7za.exe"
+
+tools:
+  - id: "fo3_anniversary_patcher"
+    name: "i18n:tools.presets.fo3_anniversary_patcher.name"
+    description: "i18n:tools.presets.fo3_anniversary_patcher.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://www.nexusmods.com/fallout3/mods/24913"
+    match:
+      mod_ids:
+        - "24913"
+      exe_names:
+        - "Patcher.exe"
+      archive_patterns:
+        - "*Anniversary*Patcher*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "fo3edit"
+    name: "i18n:tools.presets.fo3edit.name"
+    description: "i18n:tools.presets.fo3edit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/fallout3/mods/637"
+    match:
+      mod_ids:
+        - "637"
+      exe_names:
+        - "FO3Edit.exe"
+        - "FO3Edit64.exe"
+      archive_patterns:
+        - "*FO3Edit*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "wrye_flash"
+    name: "i18n:tools.presets.fallout3.wrye_flash.name"
+    description: "i18n:tools.presets.fallout3.wrye_flash.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/fallout3/mods/11336"
+    match:
+      mod_ids:
+        - "11336"
+      exe_names:
+        - "Wrye Flash.exe"
+        - "Wrye Bash.exe"
+      archive_patterns:
+        - "*Wrye*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "fo3lodgen"
+    name: "i18n:tools.presets.fo3lodgen.name"
+    description: "i18n:tools.presets.fo3lodgen.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://www.nexusmods.com/fallout3/mods/21174"
+    match:
+      mod_ids:
+        - "21174"
+      exe_names:
+        - "FO3LODGen.exe"
+        - "xLODGen.exe"
+        - "xLODGenx64.exe"
+      archive_patterns:
+        - "*FO3LODGen*"
+        - "*xLODGen*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-fo3"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "loot"
+    name: "i18n:tools.presets.fallout3.loot.name"
+    description: "i18n:tools.presets.fallout3.loot.description"
+    icon_name: "system-run-symbolic"
+    url: "https://github.com/loot/loot"
+    match:
+      exe_names:
+        - "LOOT.exe"
+      archive_patterns:
+        - "*LOOT*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

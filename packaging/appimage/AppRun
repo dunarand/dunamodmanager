@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+bundle=$(dirname -- "$(readlink -f -- "$0")")
+export GI_TYPELIB_PATH="$bundle/usr/lib/girepository-1.0"
+export GIO_MODULE_DIR="$bundle/usr/lib/gio/modules"
+export GSETTINGS_SCHEMA_DIR="$bundle/usr/share/glib-2.0/schemas"
+export XDG_DATA_DIRS="$bundle/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export PATH="$bundle/usr/bin:$PATH"
+# The Ubuntu OpenSSL default paths may not exist outside the build distro.
+if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ]; then
+    for certs in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+        if [ -r "$certs" ]; then
+            export SSL_CERT_FILE="$certs"
+            break
+        fi
+    done
+fi
+# The prototype's WebKit helpers and sandbox are still being packaged.
+export DMM_DISABLE_DEPENDENCY_GRAPH=1
+# The cache contains absolute loader paths. Keep the generated file private
+# and clean it up after the application exits.
+cache=$(mktemp)
+trap 'rm -f -- "$cache"' EXIT
+pixbuf="$bundle/usr/lib/gdk-pixbuf-2.0/2.10.0"
+escaped=$(printf '%s' "$pixbuf" | sed 's/[\\&|]/\\&/g')
+sed "s|@DMM_PIXBUF_DIR@|$escaped|g" "$pixbuf/loaders.cache.in" > "$cache"
+export GDK_PIXBUF_MODULE_FILE="$cache"
+"$bundle/usr/bin/python3.14" -I -m dunamodmanager.cli "$@"

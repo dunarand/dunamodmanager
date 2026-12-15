@@ -1,0 +1,585 @@
+"""Exercise protected-path detection and validation-before-publication wiring."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tarfile
+from datetime import datetime
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+GUARD = ROOT / "scripts/check_protected_paths.py"
+
+
+@pytest.fixture
+def release_workflow():
+    return yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+
+
+def test_only_release_publication_job_has_write_permissions(release_workflow):
+    assert release_workflow["permissions"] == {"contents": "read"}
+    jobs = release_workflow["jobs"]
+    publish = jobs["build-and-release"]
+    assert publish["permissions"] == {"contents": "write"}
+    for name, job in jobs.items():
+        if name != "build-and-release":
+            assert job.get("permissions", release_workflow["permissions"]) == {"contents": "read"}
+    assert not any(
+        step.get("uses", "").startswith("astral-sh/setup-uv@") for step in publish["steps"]
+    )
+
+
+@pytest.fixture
+def repository(tmp_path):
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        )
+
+    git("init", "--initial-branch=main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    (tmp_path / "file.txt").write_text("base")
+    git("add", "file.txt")
+    git("commit", "-m", "base")
+    return tmp_path, git, git("rev-parse", "HEAD").stdout.strip()
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        ("src/example.py", 0),
+        ("LICENSE", 1),
+        (".codex/config.toml", 1),
+        (".agents/name with spaces.md", 1),
+        (".agent/name\nwith-newline.md", 1),
+        ("src/dunamodmanager/gui/dependency_graph/graph_assets/example.min.js", 1),
+        ("src/dunamodmanager/gui/dependency_graph/graph_assets_extra/example.js", 0),
+        ("src/dunamodmanager/gui/static/example.js", 0),
+        (".github/workflows/example.yml", 1),
+        (".github/workflows-extra/example.yml", 0),
+    ],
+)
+def test_changed_paths_keep_whitespace_and_enforce_boundaries(repository, path, expected):
+    root, git, base = repository
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("change")
+    git("add", "--", path)
+    git("commit", "-m", "change")
+    result = subprocess.run(
+        [sys.executable, str(GUARD), "--base", base], cwd=root, capture_output=True, text=True
+    )
+    assert result.returncode == expected, result.stderr
+    if expected:
+        assert repr(path) in result.stderr
+
+
+def test_missing_history_is_not_a_success(repository):
+    root, _, _ = repository
+    result = subprocess.run(
+        [sys.executable, str(GUARD), "--base", "missing-ref"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "fetch base/head history" in result.stderr
+
+
+def test_release_waits_for_reusable_validation_of_event_revision():
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+    events = ci.get("on", ci.get(True))
+    assert "workflow_call" in events
+    validation = release["jobs"]["validate"]
+    assert validation["uses"] == "./.github/workflows/ci.yml"
+    assert set(release["jobs"]["build-and-release"]["needs"]) == {"validate", "validate-docker"}
+    assert release["jobs"]["validate-docker"]["uses"] == "./.github/workflows/docker.yml"
+    jobs = ci["jobs"]
+    assert jobs
+    for job in jobs.values():
+        checkouts = [
+            step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+        ]
+        assert checkouts
+        assert all(step["with"]["fetch-depth"] == 0 for step in checkouts)
+
+
+def test_tooling_workflow_is_scoped_and_not_called_by_regular_ci():
+    tooling = yaml.safe_load((ROOT / ".github/workflows/qa-tools.yml").read_text())
+    events = tooling.get("on", tooling.get(True))
+    assert "workflow_dispatch" in events
+    assert "workflow_call" not in events
+    for event in ("pull_request", "push"):
+        patterns = events[event]["paths"]
+        assert {
+            "scripts/**",
+            "Justfile",
+            "install.sh",
+            "uninstall.sh",
+            "share/**",
+            "src/dunamodmanager/core/services/dmm_update_service.py",
+        } <= set(patterns)
+        for contract in (
+            "core/plugins/models.py",
+            "core/models/tool_config.py",
+            "core/models/enums.py",
+            "core/troubleshooting/models.py",
+        ):
+            assert any(
+                fnmatchcase(f"src/dunamodmanager/{contract}", pattern) for pattern in patterns
+            )
+        for implementation in (
+            "core/plugins/base.py",
+            "core/plugins/registry.py",
+            "core/plugins/strategies.py",
+            "core/plugins/overlay.py",
+            "core/services/game_launcher_service.py",
+        ):
+            assert not any(
+                fnmatchcase(f"src/dunamodmanager/{implementation}", pattern) for pattern in patterns
+            )
+    for path in ("ci.yml", "release.yml"):
+        workflow = yaml.safe_load((ROOT / ".github/workflows" / path).read_text())
+        assert all(
+            job.get("uses") != "./.github/workflows/qa-tools.yml"
+            for job in workflow["jobs"].values()
+        )
+
+
+def apt_install_packages(steps):
+    packages = set()
+    for step in steps:
+        for line in step.get("run", "").replace("\\\n", " ").splitlines():
+            command = shlex.split(line)
+            if command[:3] == ["sudo", "apt-get", "install"]:
+                packages.update(arg for arg in command[3:] if not arg.startswith("-"))
+    return packages
+
+
+def test_tooling_workflow_provisions_just_and_runs_the_maintenance_recipe():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qa-tools.yml").read_text())
+    steps = workflow["jobs"]["tooling"]["steps"]
+    test_index = next(
+        index
+        for index, step in enumerate(steps)
+        if step.get("run", "").startswith("just test-scripts ")
+    )
+    assert {"just", "xvfb", "libgtk-4-bin"} <= apt_install_packages(steps[:test_index])
+    assert steps[test_index]["run"] == "just test-scripts --junitxml=tooling-results.xml"
+    upload = next(
+        step
+        for step in steps[test_index + 1 :]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert upload["if"] == "always()"
+    assert upload["with"]["path"] == "tooling-results.xml"
+
+
+def test_docker_workflow_provisions_host_tools_for_each_qa_lane():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/docker.yml").read_text())
+    jobs = workflow["jobs"]
+    environment = apt_install_packages(jobs["environment"]["steps"])
+    images = apt_install_packages(jobs["images"]["steps"])
+    python_build = {"gcc", "pkg-config", "python3-dev", "libcairo2-dev", "libgirepository-2.0-dev"}
+    assert python_build <= environment & images
+    assert {"gir1.2-gtk-4.0", "gir1.2-adw-1", "dbus-daemon", "shellcheck"} <= environment
+    assert "libgtk-4-bin" in environment & images
+    assert {"appstream", "desktop-file-utils"}.isdisjoint(environment | images)
+    assert "shellcheck" not in images
+
+
+def test_dependabot_updates_the_uv_project_at_the_repository_root():
+    config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())
+    ecosystems = {
+        item["package-ecosystem"] for item in config["updates"] if item["directory"] == "/"
+    }
+    assert "uv" in ecosystems
+    assert "pip" not in ecosystems
+
+
+@pytest.mark.parametrize(
+    "tag,latest,heading,error",
+    [
+        ("v9.9.9", "1.2.3", "[1.2.3] - 2026-01-02", "does not match project version"),
+        ("v1.2.3", "2.0.0", "[1.2.3] - 2026-01-02", "Latest AppStream release"),
+        ("v1.2.3", "1.2.3", "[1.2.3] - Unreleased", "requires a dated section"),
+        ("v1.2.3", "1.2.3", "[Unreleased]", "requires a dated section"),
+        ("v1.2.3", "1.2.3", "[1.2.3] - 2026-02-30", "Invalid CHANGELOG.md release date"),
+        ("v1.2.3", "1.2.3", "[1.2.3] - 2026-01-02", None),
+    ],
+)
+def test_release_metadata_requires_aligned_versions_and_a_dated_changelog(
+    tmp_path, release_workflow, tag, latest, heading, error
+):
+    result = extract_release_metadata(tmp_path, release_workflow, tag, latest, heading)
+    output = tmp_path / "output"
+    notes = tmp_path / "release_notes.md"
+    if error:
+        assert result.returncode != 0
+        assert error in result.stderr
+        assert not notes.exists()
+        assert not output.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert notes.read_text() == "### Added\n- Release note\n"
+        assert "version=1.2.3\ntag=v1.2.3\n" in output.read_text()
+
+
+def extract_release_metadata(
+    tmp_path,
+    workflow,
+    tag,
+    latest,
+    heading,
+    classifier="5 - Production/Stable",
+    release_type="stable",
+):
+    steps = workflow["jobs"]["build-and-release"]["steps"]
+    step = next(step for step in steps if step.get("id") == "release_meta")
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nversion = "1.2.3"\nclassifiers = ["Development Status :: {classifier}"]\n'
+    )
+    share = tmp_path / "share"
+    share.mkdir()
+    (share / "com.github.dunarand.dunamodmanager.metainfo.xml").write_text(
+        f'<component><releases><release version="{latest}" type="{release_type}"/>'
+        '<release version="1.2.3"/></releases></component>'
+    )
+    (tmp_path / "CHANGELOG.md").write_text(
+        f"# Changelog\n\n## {heading}\n\n### Added\n- Release note\n\n"
+        "## [1.2.2] - 2025-01-01\n\n- Older note\n"
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / step["env"]["PYTHONPATH"]),
+        "GITHUB_REF_NAME": tag,
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+    }
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+
+
+@pytest.mark.parametrize(
+    "classifier,release_type,stage,prerelease,latest",
+    [
+        ("3 - Alpha", "development", "alpha", "true", "false"),
+        ("4 - Beta", "development", "beta", "true", "false"),
+        ("5 - Production/Stable", "stable", "stable", "false", "true"),
+    ],
+)
+def test_release_stage_controls_publication(
+    tmp_path, release_workflow, classifier, release_type, stage, prerelease, latest
+):
+    result = extract_release_metadata(
+        tmp_path,
+        release_workflow,
+        "v1.2.3",
+        "1.2.3",
+        "[1.2.3] - 2026-01-02",
+        classifier,
+        release_type,
+    )
+    assert result.returncode == 0, result.stderr
+    metadata = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+    assert metadata == {
+        "version": "1.2.3",
+        "tag": "v1.2.3",
+        "stage": stage,
+        "prerelease": prerelease,
+        "latest": latest,
+    }
+
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    fake_gh.chmod(0o755)
+    steps = release_workflow["jobs"]["build-and-release"]["steps"]
+    publish = next(step for step in steps if step.get("name") == "Create GitHub Release")
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join((str(tmp_path), os.environ["PATH"])),
+        "GITHUB_TOKEN": "",
+        "GH_TOKEN": "",
+    }
+    env.update(
+        {
+            key: metadata[value.removeprefix("${{ steps.release_meta.outputs.").removesuffix(" }}")]
+            for key, value in publish["env"].items()
+            if key != "GITHUB_TOKEN"
+        }
+    )
+    result = subprocess.run(
+        ["bash", "-e", "-c", publish["run"]], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    arguments = result.stdout.splitlines()
+    assert arguments[:3] == ["release", "create", "v1.2.3"]
+    assert "--verify-tag" in arguments
+    assert f"--prerelease={prerelease}" in arguments
+    assert f"--latest={latest}" in arguments
+    assert f"Duna Mod Manager v1.2.3 ({stage})" in arguments
+    assert "dist/appimage/release/dunamodmanager-v1.2.3-x86_64.AppImage" in arguments
+    assert "dist/appimage/release/dunamodmanager-v1.2.3-x86_64.AppImage.sha256" in arguments
+
+
+@pytest.mark.parametrize("failure", ["build", "checksum", None])
+def test_release_appimage_build_checks_tools_and_stops_on_failure(
+    tmp_path, release_workflow, failure
+):
+    steps = release_workflow["jobs"]["build-and-release"]["steps"]
+    build_index = next(i for i, step in enumerate(steps) if "AppImage" in step.get("name", ""))
+    publish_index = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Create GitHub Release"
+    )
+    assert build_index < publish_index
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    script = (
+        f"#!{sys.executable}\n"
+        + """
+import hashlib, json, os, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with Path('calls.jsonl').open('a') as stream:
+    stream.write(json.dumps([name, *args]) + '\\n')
+if name == 'curl':
+    path = Path(args[args.index('-o') + 1])
+    path.write_text(path.name + ('bad' if os.environ['FAILURE'] == 'checksum' else ''))
+elif args[0] == 'build':
+    if os.environ['FAILURE'] == 'build':
+        raise SystemExit(19)
+elif args[0] == 'run':
+    image = Path('dist/appimage/release/dunamodmanager-v1.2.3-x86_64.AppImage')
+    image.write_text('#!/bin/sh\\nprintf "fixture version\\\\n"\\n')
+    image.chmod(0o755)
+    image.with_suffix('.AppImage.sha256').write_text(
+        hashlib.sha256(image.read_bytes()).hexdigest() + '  ' + image.name + '\\n'
+    )
+"""
+    )
+    for name in ("curl", "docker"):
+        command = tools / name
+        command.write_text(script)
+        command.chmod(0o755)
+    manifest = tmp_path / "packaging/appimage/tools.sha256"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "".join(
+            f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n"
+            for name in ("appimagetool", "runtime")
+        )
+    )
+    result = subprocess.run(
+        ["bash", "-eu", "-c", steps[build_index]["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "FAILURE": failure or ""},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    launches = [call for call in calls if call[:2] == ["docker", "run"]]
+    if failure:
+        assert result.returncode != 0
+        assert not launches
+        assert not (
+            tmp_path / "dist/appimage/release/dunamodmanager-v1.2.3-x86_64.AppImage"
+        ).exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert len(launches) == 1
+        assert launches[0][launches[0].index("--network") + 1] == "none"
+
+
+def test_release_rejects_appstream_stage_mismatch(tmp_path, release_workflow):
+    result = extract_release_metadata(
+        tmp_path,
+        release_workflow,
+        "v1.2.3",
+        "1.2.3",
+        "[1.2.3] - 2026-01-02",
+        classifier="3 - Alpha",
+    )
+    assert result.returncode != 0
+    assert "AppStream release type" in result.stderr
+    assert not (tmp_path / "output").exists()
+
+
+@pytest.fixture
+def release_tree(tmp_path):
+    for name in (
+        "src/example.py",
+        "share/example.xml",
+        "scripts/uninstall_data.py",
+        "scripts/qa.py",
+        "docker/Dockerfile",
+        "packaging/appimage/build.sh",
+        "tests/test_runtime.py",
+        ".vscode/settings.json",
+        ".idea/misc.xml",
+        ".git/config",
+        ".github/workflows/release.yml",
+        "install.sh",
+        "uninstall.sh",
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "LICENSE",
+        "THIRD_PARTY_LICENSES.md",
+        "CHANGELOG.md",
+        "docs/wiki/Home.md",
+        "docs/assets/dunamodmanager.png",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    return tmp_path
+
+
+def build_release_archive(workflow, root):
+    steps = workflow["jobs"]["build-and-release"]["steps"]
+    step = next(step for step in steps if step.get("name") == "Build Release Tarball")
+    values = {
+        "${{ steps.release_meta.outputs.version }}": "1.2.3",
+        "${{ steps.release_meta.outputs.tag }}": "v1.2.3",
+        "${{ steps.release_meta.outputs.stage }}": "beta",
+        "${{ github.repository }}": "fixture/project",
+    }
+    env = {**os.environ, **{key: values[value] for key, value in step["env"].items()}}
+    assert "${{" not in step["run"]
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=root, env=env, capture_output=True, text=True
+    )
+
+
+def test_release_archive_layout_and_update_manifest(release_workflow, release_tree):
+    result = build_release_archive(release_workflow, release_tree)
+    assert result.returncode == 0, result.stderr
+    prefix = "dunamodmanager-v1.2.3"
+    tarball = release_tree / f"{prefix}.tar.gz"
+    with tarfile.open(tarball) as archive:
+        members = set(archive.getnames())
+        assert {name.split("/")[0] for name in members} == {prefix}
+        assert archive.getmember(prefix).isdir()
+        assert {
+            f"{prefix}/install.sh",
+            f"{prefix}/uninstall.sh",
+            f"{prefix}/pyproject.toml",
+            f"{prefix}/share/example.xml",
+            f"{prefix}/src/example.py",
+            f"{prefix}/docs/wiki/Home.md",
+            f"{prefix}/docs/assets/dunamodmanager.png",
+        } <= members
+        assert not any(
+            {"docker", "packaging", "tests", ".vscode", ".idea", ".git", ".github"}.intersection(
+                name.split("/")
+            )
+            for name in members
+        )
+        assert {name for name in members if name.startswith(f"{prefix}/scripts/")} == {
+            f"{prefix}/scripts/uninstall_data.py"
+        }
+    digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    assert tarball.with_suffix(".gz.sha256").read_text() == f"{digest}  {tarball.name}\n"
+    manifest = json.loads((release_tree / "release-manifest.json").read_text())
+    assert datetime.fromisoformat(manifest.pop("release_date")).utcoffset().total_seconds() == 0
+    assert manifest == {
+        "version": "1.2.3",
+        "tag": "v1.2.3",
+        "stage": "beta",
+        "tarball_name": tarball.name,
+        "tarball_url": f"https://github.com/fixture/project/releases/download/v1.2.3/{tarball.name}",
+        "sha256": digest,
+    }
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    [
+        ".mcp.json",
+        "mcp_config.json",
+        ".envrc",
+        "test.docker.env",
+        "benchmarks/measurement.json",
+        "packaging/appimage/build.sh",
+    ],
+)
+def test_release_archive_rejects_private_files_inside_included_trees(
+    release_workflow, release_tree, relative_path
+):
+    private = release_tree / "src" / relative_path
+    private.parent.mkdir(parents=True, exist_ok=True)
+    private.touch()
+    result = build_release_archive(release_workflow, release_tree)
+    assert result.returncode != 0
+    assert "Unsafe/private release member" in result.stderr
+    assert relative_path.split("/")[0] in result.stderr
+    assert not (release_tree / "release-manifest.json").exists()
+
+
+def test_release_archive_rejects_linked_payload(release_workflow, release_tree):
+    link = release_tree / "src/linked.py"
+    link.symlink_to("example.py")
+
+    result = build_release_archive(release_workflow, release_tree)
+
+    assert result.returncode != 0
+    assert "linked.py" in result.stderr
+    assert not (release_tree / "release-manifest.json").exists()
+
+
+def test_appimage_build_uses_runtime_only_venv_and_blocks_dev_packages():
+    dockerfile = (ROOT / "docker/Dockerfile").read_text(encoding="utf-8")
+    build_script = (ROOT / "packaging/appimage/build.sh").read_text(encoding="utf-8")
+    assert "uv venv --python" in dockerfile and "/opt/runtime-venv" in dockerfile
+    assert "uv export --no-dev --no-emit-project --frozen" in dockerfile
+    assert "/opt/runtime-venv/lib/python3.14/site-packages" in build_script
+    assert "/opt/venv/lib/python3.14/site-packages" not in build_script
+    for package in ("pytest", "ruff", "pyright", "pygobject-stubs", "hatchling", "editables"):
+        assert package in build_script
+
+
+def test_docker_workflow_covers_all_merges_and_required_tag_images():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/docker.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    assert {"workflow_call", "workflow_dispatch", "push", "pull_request"} <= events.keys()
+    assert "paths" not in events["push"]
+    assert "tests/docker/**" in events["pull_request"]["paths"]
+    jobs = workflow["jobs"]
+    assert "if" not in jobs["environment"]
+    assert jobs["images"]["if"] == "github.event_name != 'pull_request'"
+    assert jobs["images"]["needs"] == "environment"
+    # Image setup can spend 32 minutes in bounded commands and image QA another 15.
+    assert jobs["images"]["timeout-minutes"] > 32 + 15
+    for job in jobs.values():
+        checkout = next(
+            step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+        )
+        assert checkout["with"]["ref"] == "${{ github.sha }}"
+    runs = [step["run"] for step in jobs["images"]["steps"] if "run" in step]
+    build = next(i for i, run in enumerate(runs) if "scripts/docker_build.py" in run)
+    tests = next(i for i, run in enumerate(runs) if "--profile docker-images" in run)
+    assert build < tests
+    assert not any("scripts/docker_integration.py" in run for run in runs)
+    assert "${{ github.sha }}" in jobs["images"]["env"]["DMM_DOCKER_IMAGE"]
+    release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+    for name in ("validate", "validate-docker"):
+        assert "if" not in release["jobs"][name]
+    for filename in ("ci.yml", "release.yml"):
+        data = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+        for job in data["jobs"].values():
+            for step in job.get("steps", []):
+                if step.get("uses", "").startswith("actions/checkout@"):
+                    assert step["with"]["ref"] == "${{ github.sha }}"

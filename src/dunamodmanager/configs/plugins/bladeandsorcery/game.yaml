@@ -1,0 +1,108 @@
+schema_version: 1
+game_id: "Blade & Sorcery"
+domain_name: "bladeandsorcery"
+display_name: "Blade & Sorcery"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "BladeAndSorcery.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "629730"
+deployment_rules:
+  # 1. Native StreamingAssets Mods
+  - pattern: "BladeAndSorcery_Data/StreamingAssets/Mods/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "BladeAndSorcery_Data/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/AppData/LocalLow/WarpFrog/BladeAndSorcery"
+mod_log_dirs:
+  - "BladeAndSorcery_Data/StreamingAssets/Mods"
+archive_transforms:
+  - id: "bas_mods_folder_routing"
+    name: "Blade & Sorcery Mod Folder Routing"
+    description: "Routes top-level mod folders containing manifest.json into BladeAndSorcery_Data/StreamingAssets/Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/manifest.json"
+      missing_all:
+        - "BladeAndSorcery_Data/**"
+    route:
+      - match: "*"
+        to: "BladeAndSorcery_Data/StreamingAssets/Mods"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+  - id: "bas_flat_mod_routing"
+    name: "Blade & Sorcery Flat Mod Routing"
+    description: "Routes bare manifest.json mod archives into BladeAndSorcery_Data/StreamingAssets/Mods/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "manifest.json"
+      missing_all:
+        - "BladeAndSorcery_Data/**"
+    route:
+      - match: "*"
+        to: "BladeAndSorcery_Data/StreamingAssets/Mods/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+internal_version: 1

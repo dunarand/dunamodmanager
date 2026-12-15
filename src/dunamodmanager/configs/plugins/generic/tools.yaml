@@ -1,0 +1,23 @@
+# Generic baseline tool configuration and universal ignored binaries
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "dxsetup.exe"
+    - "dxwebsetup.exe"
+    - "vcredist_x64.exe"
+    - "vcredist_x86.exe"
+    - "vc_redist.x64.exe"
+    - "vc_redist.x86.exe"
+    - "dotnet*.exe"
+    - "unins000.exe"
+    - "uninstall.exe"
+    - "crashreportclient.exe"
+    - "unitycrashhandler64.exe"
+    - "unitycrashhandler32.exe"
+    - "run_bepinex.sh"
+    - "start_game_bepinex.sh"
+    - "start_server_bepinex.sh"
+
+tools: []

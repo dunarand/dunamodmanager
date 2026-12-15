@@ -1,0 +1,278 @@
+scenario: dependencies
+game_domain: cyberpunk2077
+mods:
+  # ---------------------------------------------------------------------------
+  # 1. All Dependencies Satisfied
+  # ---------------------------------------------------------------------------
+  - mod_id: 900201
+    name: "D01 · All Dependencies Satisfied"
+    author: "Scenario Fixtures"
+    install: [2001]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Mod with all required upstream dependencies installed and active."
+        description: |
+          Setup: Requires Z11 and Z12, both of which are installed at baseline.
+          Action: Open Dependency Analyzer / Graph.
+          Expected: Status green / satisfied; no missing dependency issues or warnings.
+        requirements:
+          - mod_id: 900911
+            mod_name: "Z11 · Core Script Library (Helper)"
+            notes: "Core runtime REDscript dependency."
+          - mod_id: 900912
+            mod_name: "Z12 · CET Tweaks Engine (Helper)"
+            notes: "Core CET runtime engine."
+        files:
+          - file_id: 2001
+            version: "1.0.0"
+            file_name: "D01_Satisfied_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/d01_satisfied.archive": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 2. Missing Required Dependencies
+  # ---------------------------------------------------------------------------
+  - mod_id: 900202
+    name: "D02 · Missing Required Dependency"
+    author: "Scenario Fixtures"
+    install: [2002]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Mod requiring Z13 Phantom Framework, which is deliberately not installed."
+        description: |
+          Setup: Requires Z13, which exists on Nexus but is uninstalled.
+          Action: Open Dependency Analyzer / Graph.
+          Expected: Flagged with critical missing required dependency issue; blocks deployment.
+        requirements:
+          - mod_id: 900913
+            mod_name: "Z13 · Phantom Framework (Helper)"
+            notes: "Required missing framework."
+        files:
+          - file_id: 2002
+            version: "1.0.0"
+            file_name: "D02_Missing_Req_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/d02_missing_req.archive": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 3. Missing Optional Dependencies
+  # ---------------------------------------------------------------------------
+  - mod_id: 900203
+    name: "D03 · Missing Optional Dependency"
+    author: "Scenario Fixtures"
+    install: [2003]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Mod with optional requirement on Z14 (uninstalled); non-blocking."
+        description: |
+          Setup: Requires Z14, which is not installed, but marked optional via user override hook.
+          Action: Open Dependency Analyzer / Graph.
+          Expected: Marked as optional missing dependency; does not block deployment or show errors.
+        requirements:
+          - mod_id: 900914
+            mod_name: "Z14 · Audio Enhancer Lib (Helper)"
+            notes: "Optional audio enhancement."
+        files:
+          - file_id: 2003
+            version: "1.0.0"
+            file_name: "D03_Missing_Opt_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/d03_missing_opt.archive": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 4. Circular Dependencies (Alpha <-> Beta)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900204
+    name: "D04a · Circular Dependency Alpha"
+    author: "Scenario Fixtures"
+    install: [2004]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Part of a 2-node circular dependency loop (D04a <-> D04b)."
+        description: |
+          Setup: D04a requires D04b, and D04b requires D04a. Both installed.
+          Action: Open Dependency Analyzer / Graph.
+          Expected: Cycle detected and highlighted without infinite loops, crashes, or stack overflow.
+        requirements:
+          - mod_id: 900205
+            mod_name: "D04b · Circular Dependency Beta"
+            notes: "Mutual prerequisite."
+        files:
+          - file_id: 2004
+            version: "1.0.0"
+            file_name: "D04a_Alpha_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/d04a_alpha.archive": "<bytes:1024>"
+
+  - mod_id: 900205
+    name: "D04b · Circular Dependency Beta"
+    author: "Scenario Fixtures"
+    install: [2005]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Part of a 2-node circular dependency loop (D04b <-> D04a)."
+        description: |
+          Setup: D04b requires D04a, and D04a requires D04b. Both installed.
+          Action: Open Dependency Analyzer / Graph.
+          Expected: Cycle detected and highlighted without infinite loops, crashes, or stack overflow.
+        requirements:
+          - mod_id: 900204
+            mod_name: "D04a · Circular Dependency Alpha"
+            notes: "Mutual prerequisite."
+        files:
+          - file_id: 2005
+            version: "1.0.0"
+            file_name: "D04b_Beta_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/d04b_beta.archive": "<bytes:1024>"
+
+  # ---------------------------------------------------------------------------
+  # 5. Overwrite Dependency (Alias)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900206
+    name: "D05 · Dependency Satisfied By Alias"
+    author: "Scenario Fixtures"
+    install: [2006]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Requires Z15 (uninstalled); satisfied by installed replacement Z16 via alias hook."
+        description: |
+          Setup: Requires Z15 (uninstalled); Z16 is installed and aliased to satisfy Z15.
+          Action: Open Dependency Analyzer / Graph.
+          Expected: Marked satisfied via alias; shows target mod Z16 as fulfilling the requirement.
+        requirements:
+          - mod_id: 900915
+            mod_name: "Z15 · Legacy Input Engine (Helper)"
+            notes: "Prerequisite satisfied by Z16 fork."
+        files:
+          - file_id: 2006
+            version: "1.0.0"
+            file_name: "D05_Aliased_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/d05_aliased.archive": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 6. Helper & Framework Mods
+  # ---------------------------------------------------------------------------
+  - mod_id: 900911
+    name: "Z11 · Core Script Library (Helper)"
+    author: "Scenario Fixtures"
+    install: [2911]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Core REDscript library installed at baseline for D01."
+        files:
+          - file_id: 2911
+            version: "1.0.0"
+            file_name: "Z11_ScriptLib_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "r6/scripts/z11_core.reds": "public class CoreScriptLibrary {}"
+
+  - mod_id: 900912
+    name: "Z12 · CET Tweaks Engine (Helper)"
+    author: "Scenario Fixtures"
+    install: [2912]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "CET runtime engine installed at baseline for D01."
+        files:
+          - file_id: 2912
+            version: "1.0.0"
+            file_name: "Z12_CET_Engine_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/z12_engine/init.lua": 'print("Z12 Engine")'
+
+  - mod_id: 900913
+    name: "Z13 · Phantom Framework (Helper)"
+    author: "Scenario Fixtures"
+    install: []  # Deliberately not installed to test D02 missing requirement
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Framework mod available on Nexus but deliberately uninstalled."
+        files:
+          - file_id: 2913
+            version: "1.0.0"
+            file_name: "Z13_Phantom_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/z13_phantom.archive": "<bytes:1024>"
+
+  - mod_id: 900914
+    name: "Z14 · Audio Enhancer Lib (Helper)"
+    author: "Scenario Fixtures"
+    install: []  # Deliberately not installed to test D03 optional requirement
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Optional audio library available on Nexus but uninstalled."
+        files:
+          - file_id: 2914
+            version: "1.0.0"
+            file_name: "Z14_Audio_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/z14_audio.archive": "<bytes:1024>"
+
+  - mod_id: 900915
+    name: "Z15 · Legacy Input Engine (Helper)"
+    author: "Scenario Fixtures"
+    install: []  # Uninstalled legacy mod; replaced by Z16 fork via alias
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Legacy input mod replaced by Z16 fork via dependency alias."
+        files:
+          - file_id: 2915
+            version: "1.0.0"
+            file_name: "Z15_Legacy_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/z15_legacy.archive": "<bytes:1024>"
+
+  - mod_id: 900916
+    name: "Z16 · Modern Input Engine Fork (Helper)"
+    author: "Scenario Fixtures"
+    install: [2916]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Installed modern replacement fulfilling requirements for Z15 via alias."
+        files:
+          - file_id: 2916
+            version: "1.0.0"
+            file_name: "Z16_Modern_Fork_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/z16_modern_fork.archive": "<bytes:2048>"
+
+# -----------------------------------------------------------------------------
+# Post-Seed Hooks
+# -----------------------------------------------------------------------------
+hooks:
+  - type: optional_override
+    mod_id: 900203
+    req_mod_id: 900914
+
+  - type: dependency_alias
+    source_mod_id: 900915
+    target_mod_id: 900916
+    target_mod_name: "Z16 · Modern Input Engine Fork (Helper)"
+    is_global: true
+    notes: "Scenario seeded alias: Z16 fulfills Z15 for D05"

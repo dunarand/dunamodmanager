@@ -1,0 +1,48 @@
+# The Sims 4 Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "TS4_x64.exe"
+    - "TS4_DX9_x64.exe"
+    - "S4TI_unified_inst.exe"
+
+tools:
+  - id: "sims4studio"
+    name: "i18n:tools.presets.sims4studio.name"
+    description: "i18n:tools.presets.sims4studio.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://sims4studio.com/"
+    match:
+      exe_names:
+        - "S4Studio.exe"
+      archive_patterns:
+        - "*S4Studio*"
+        - "*Sims4Studio*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "sims4_tray_importer"
+    name: "i18n:tools.presets.sims4_tray_importer.name"
+    description: "i18n:tools.presets.sims4_tray_importer.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://luniversims.fr/files/file/73-sims-4-tray-importer/"
+    match:
+      exe_names:
+        - "S4TI.exe"
+      archive_patterns:
+        - "*TrayImporter*"
+        - "*S4TI*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

@@ -1,0 +1,186 @@
+# ==============================================================================
+# Unity (BepInEx & Thunderstore) Game Configuration Template (game.yaml)
+# ==============================================================================
+# Use this archetype for Unity games modded primarily via BepInEx 5 / BepInEx 6
+# and Doorstop. Use fallback: "copy" for BepInEx/config/** and doorstop_config.ini
+# so runtime writes and Doorstop parser behavior work reliably under Proton.
+
+schema_version: 1
+game_id: "Starward Drift"
+domain_name: "starwarddrift"
+display_name: "Starward Drift"
+deployment_root: null
+staging_root: null
+
+exe_names:
+  - "Starward Drift.exe"
+  - "Starward Drift.x86_64"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "999003"
+# Set to a valid Thunderstore community slug if hosted on thunderstore.io, else null
+thunderstore_community: "starward-drift"
+
+deployment_rules:
+  # 1. BepInEx configuration files (copy fallback for in-game/runtime edits)
+  - pattern: "BepInEx/config/**"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. BepInEx framework and plugin assemblies
+  - pattern: "BepInEx/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "winhttp.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "version.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "doorstop_config.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "doorstop_libs/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: ".doorstop_version"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: ".doorstop*"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "doorstop*"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "doorstop*/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "libdoorstop*"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "run_bepinex.sh"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "unstripped_corlib/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "start_game_bepinex.sh"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "start_server_bepinex.sh"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Thunderstore metadata, packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "manifest.json"
+    strategy: "ignore"
+  - pattern: "icon.png"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+
+allowed_custom_folders: []
+
+game_log_dirs:
+  - "%USERPROFILE%/AppData/LocalLow/Example Studio/Starward Drift"
+  - "$XDG_CONFIG_HOME/unity3d/Example Studio/Starward Drift"
+  - "Starward Drift_Data"
+mod_log_dirs:
+  - "BepInEx"
+  - "BepInEx/LogOutput.log"
+
+proxy_overrides:
+  - id: "bepinex"
+    name: "BepInEx"
+    target_dll: "winhttp"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "winhttp.dll"
+      - "BepInEx/core/BepInEx.dll"
+    description: "BepInEx proxy DLL loader requiring a Proton WINEDLLOVERRIDES entry."
+    url: "https://github.com/BepInEx/BepInEx/releases"
+
+framework_onboarding:
+  enabled: true
+  rule_id: "bepinex"
+  title: "BepInEx Setup Required"
+  description: "Mods require BepInEx and a Proton DLL override (winhttp=n,b) in Steam launch options."
+  # docs_url must match the referenced proxy_overrides rule's url
+  docs_url: "https://github.com/BepInEx/BepInEx/releases"
+
+archive_transforms:
+  - id: "unity_bepinex_subfolder_routing"
+    name: "BepInEx Subfolder Routing"
+    description: "Routes BepInEx subfolders (plugins, patchers, config, monomod) into BepInEx/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "plugins/**"
+        - "patchers/**"
+        - "config/**"
+        - "monomod/**"
+    route:
+      - match: "plugins/**"
+        to: "BepInEx/plugins"
+      - match: "patchers/**"
+        to: "BepInEx/patchers"
+      - match: "config/**"
+        to: "BepInEx/config"
+      - match: "monomod/**"
+        to: "BepInEx/monomod"
+
+  - id: "unity_bare_dll_routing"
+    name: "Bare DLL Routing"
+    description: "Routes root-level mod DLLs into BepInEx/plugins/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.dll"
+      missing_all:
+        - "BepInEx/**"
+        - "plugins/**"
+        - "patchers/**"
+        - "config/**"
+        - "monomod/**"
+        - "winhttp.dll"
+        - "doorstop_config.ini"
+        - ".doorstop_version"
+        - "Starward Drift_Data/**"
+    route:
+      - match: "*.dll"
+        to: "BepInEx/plugins"
+
+internal_version: 1

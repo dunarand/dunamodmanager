@@ -1,0 +1,142 @@
+# Fallout: New Vegas Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids:
+    - "67883"           # xNVSE (New Vegas Script Extender)
+  exe_names:
+    - "nvse_loader.exe"
+    - "FalloutNV.exe"
+    - "FalloutNVLauncher.exe"
+    - "FalloutNV_unpatched.exe"
+    - "enbhost.exe"
+    - "LODGen.exe"
+    - "LODGenx64.exe"
+    - "BSArch.exe"
+    - "Texconv.exe"
+    - "crashpad_handler.exe"
+    - "7z.exe"
+    - "7za.exe"
+
+tools:
+  - id: "fnv_4gb_patcher"
+    name: "i18n:tools.presets.fnv_4gb_patcher.name"
+    description: "i18n:tools.presets.fnv_4gb_patcher.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://www.nexusmods.com/newvegas/mods/62552"
+    match:
+      mod_ids:
+        - "62552"
+      exe_names:
+        - "FNVpatch.exe"
+      archive_patterns:
+        - "*4GB*Patch*"
+        - "*FNVpatch*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "fnvedit"
+    name: "i18n:tools.presets.fnvedit.name"
+    description: "i18n:tools.presets.fnvedit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/newvegas/mods/34703"
+    match:
+      mod_ids:
+        - "34703"
+      exe_names:
+        - "FNVEdit.exe"
+        - "FNVEdit64.exe"
+      archive_patterns:
+        - "*FNVEdit*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "fnvlodgen"
+    name: "i18n:tools.presets.fnvlodgen.name"
+    description: "i18n:tools.presets.fnvlodgen.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://www.nexusmods.com/newvegas/mods/58562"
+    match:
+      mod_ids:
+        - "58562"
+      exe_names:
+        - "FNVLODGen.exe"
+        - "xLODGen.exe"
+        - "xLODGenx64.exe"
+      archive_patterns:
+        - "*FNVLODGen*"
+        - "*xLODGen*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-fnv"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "wrye_flash"
+    name: "i18n:tools.presets.newvegas.wrye_flash.name"
+    description: "i18n:tools.presets.newvegas.wrye_flash.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/newvegas/mods/35003"
+    match:
+      mod_ids:
+        - "35003"
+      exe_names:
+        - "Wrye Flash.exe"
+        - "Wrye Bash.exe"
+      archive_patterns:
+        - "*Wrye*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "loot"
+    name: "i18n:tools.presets.newvegas.loot.name"
+    description: "i18n:tools.presets.newvegas.loot.description"
+    icon_name: "system-run-symbolic"
+    url: "https://github.com/loot/loot"
+    match:
+      exe_names:
+        - "LOOT.exe"
+      archive_patterns:
+        - "*LOOT*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "bethini_pie"
+    name: "i18n:tools.presets.newvegas.bethini_pie.name"
+    description: "i18n:tools.presets.newvegas.bethini_pie.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/site/mods/631"
+    match:
+      exe_names:
+        - "Bethini.exe"
+      archive_patterns:
+        - "*Bethini*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

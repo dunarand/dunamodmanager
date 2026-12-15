@@ -1,0 +1,50 @@
+schema_version: 1
+game_id: "Slay the Spire"
+domain_name: "slaythespire"
+display_name: "Slay the Spire"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "SlayTheSpire"
+  - "jre/bin/javaw.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "646570"
+deployment_rules:
+  - pattern: "mods/*.jar"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "mods/beta/*.jar"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "ModTheSpire.jar"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs: []
+mod_log_dirs: []
+archive_transforms:
+  - id: "slaythespire_jar_routing"
+    name: "ModTheSpire JAR Routing"
+    description: "Places mod JARs in mods/ and the standalone loader in the game root."
+    when:
+      has_any:
+        - "**/*.jar"
+    route:
+      - match: "**/ModTheSpire.jar"
+        to: "."
+      - match: "**/mods/beta/**"
+        to: "mods/beta"
+      - match: "**/*.jar"
+        to: "mods"
+        exclude:
+          - "**/desktop-1.0.jar"
+          - "**/desktop-1.0-patched.jar"
+          - "**/SlayTheSpire.jar"
+          - "**/mts-launcher.jar"
+internal_version: 1

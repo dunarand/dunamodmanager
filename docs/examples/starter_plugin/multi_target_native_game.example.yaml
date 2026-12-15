@@ -1,0 +1,144 @@
+# ==============================================================================
+# Multi-Target & Dual-Platform Native/Proton Template (game.yaml)
+# ==============================================================================
+# Use this archetype for games with both native Linux and Windows/Proton builds
+# where mods or configs deploy outside game_root into target_roots (Documents,
+# %LOCALAPPDATA%, $XDG_DATA_HOME, or $XDG_CONFIG_HOME).
+
+schema_version: 1
+game_id: "Horizon Hauler"
+domain_name: "horizonhauler"
+display_name: "Horizon Hauler"
+deployment_root: null
+staging_root: null
+
+# List native Linux executables alongside Windows binaries when both ship on Steam
+exe_names:
+  - "bin/linux_x64/horizonhauler"
+  - "bin/win_x64/horizonhauler.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "999007"
+
+target_roots:
+  user_mods:
+    label: "Horizon Hauler Mod Directory"
+    # Note: Users switching from native Linux to Proton should override this
+    # path in ~/.config/dunamodmanager/plugins/horizonhauler.yaml to "%USERPROFILE%/Documents/HorizonHauler/mod".
+    path: "$XDG_DATA_HOME/HorizonHauler/mod"
+  user_configs:
+    label: "Horizon Hauler Config Directory"
+    path: "$XDG_CONFIG_HOME/HorizonHauler/Config"
+
+deployment_rules:
+  # 1. Packaged mod archives routed to user_mods target root
+  - pattern: "*.pkg"
+    target_root: "user_mods"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Writable user config files routed to user_configs (always use copy fallback)
+  - pattern: "*.cfg"
+    target_root: "user_configs"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 3. Native & Windows SDK/telemetry plugins inside game_root
+  - pattern: "bin/linux_x64/plugins/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/win_x64/plugins/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 4. Proton-only ReShade binaries & presets
+  - pattern: "bin/win_x64/dxgi.dll"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/win_x64/ReShade.ini"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/win_x64/reshade-shaders/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 5. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+
+allowed_custom_folders: []
+
+# Include both native Linux XDG and Proton Documents log paths
+game_log_dirs:
+  - "$XDG_DATA_HOME/HorizonHauler"
+  - "$XDG_DATA_HOME/HorizonHauler/game.log.txt"
+  - "%USERPROFILE%/Documents/HorizonHauler"
+  - "%USERPROFILE%/Documents/HorizonHauler/game.log.txt"
+mod_log_dirs:
+  - "$XDG_DATA_HOME/HorizonHauler/mod"
+  - "%USERPROFILE%/Documents/HorizonHauler/mod"
+
+proxy_overrides:
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "bin/win_x64/dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll when running the Windows build via Proton."
+    url: "https://reshade.me/"
+
+archive_transforms:
+  - id: "multi_target_wrapped_pkg_routing"
+    name: "Wrapped Package Flattening"
+    description: "Flattens subfolder-wrapped .pkg mod files to root for user_mods deployment."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "**/*.pkg"
+      missing_all:
+        - "*.pkg"
+        - "bin/**"
+    route:
+      - match: "**/*.pkg"
+        to: "."
+
+internal_version: 1

@@ -1,0 +1,89 @@
+# Elden Ring Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids:
+    - "510"             # Seamless Co-op
+  exe_names:
+    - "modengine2_launcher.exe"
+    - "ersc_launcher.exe"
+    - "eldenring.exe"
+    - "start_protected_game.exe"
+
+tools:
+  - id: "smithbox"
+    name: "i18n:tools.presets.eldenring.smithbox.name"
+    description: "i18n:tools.presets.eldenring.smithbox.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/vawser/Smithbox"
+    match:
+      exe_names:
+        - "Smithbox.Vulkan.exe"
+        - "Smithbox.OpenGL.exe"
+        - "Smithbox.exe"
+      archive_patterns:
+        - "*Smithbox*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "uxm_selective_unpacker"
+    name: "i18n:tools.presets.eldenring.uxm_selective_unpacker.name"
+    description: "i18n:tools.presets.eldenring.uxm_selective_unpacker.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://github.com/Nordgaren/UXM-Selective-Unpack"
+    match:
+      exe_names:
+        - "UXM Selective Unpacker.exe"
+        - "UXM.exe"
+      archive_patterns:
+        - "*UXM*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "witchybnd"
+    name: "i18n:tools.presets.eldenring.witchybnd.name"
+    description: "i18n:tools.presets.eldenring.witchybnd.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://github.com/ividyon/WitchyBND"
+    match:
+      exe_names:
+        - "WitchyBND.exe"
+      archive_patterns:
+        - "*WitchyBND*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "elden_ring_save_copier"
+    name: "i18n:tools.presets.elden_ring_save_copier.name"
+    description: "i18n:tools.presets.elden_ring_save_copier.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://www.nexusmods.com/eldenring/mods/3657"
+    match:
+      mod_ids:
+        - "3657"
+      exe_names:
+        - "EldenRingSaveCopy.exe"
+      archive_patterns:
+        - "*Save*Cop*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true

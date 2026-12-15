@@ -1,0 +1,80 @@
+name: Continuous Integration
+
+on:
+  push:
+    branches: ["master", "main"]
+  pull_request:
+    branches: ["master", "main"]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: QA (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14", "3.15"]
+    steps:
+      - name: Checkout exact event revision with comparison history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Protected files guard
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python scripts/check_protected_paths.py --base "$PR_BASE" --head "$PR_HEAD"
+
+      - name: Install native build, GUI, and metadata prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
+            libgirepository-2.0-dev libgtk-4-dev libadwaita-1-dev \
+            libwebkitgtk-6.0-dev gobject-introspection gir1.2-gtk-4.0 \
+            gir1.2-adw-1 gir1.2-webkit-6.0 libgtk-4-bin p7zip-full \
+            shellcheck appstream desktop-file-utils
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+
+      - name: Verify lockfile and install locked dependencies
+        run: |
+          uv lock --check
+          uv sync --frozen --extra dev --python "${{ matrix.python-version }}"
+
+      - name: Run shared read-only CI profile
+        run: |
+          uv run --frozen --python "${{ matrix.python-version }}" python scripts/qa.py --compact --keep-going \
+            --profile ci --timeout 900 --log-dir .pytest_cache/qa/ci -- \
+            --cov=dunamodmanager --cov-report=xml --cov-report=term
+
+      - name: Retain coverage and complete QA logs on success or failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qa-python-${{ matrix.python-version }}
+          path: |
+            coverage.xml
+            .pytest_cache/qa/ci/
+          include-hidden-files: true
+          if-no-files-found: ignore

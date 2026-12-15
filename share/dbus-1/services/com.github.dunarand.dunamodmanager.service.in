@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=com.github.dunarand.dunamodmanager
+Exec=@VENV_PYTHON@ -m dunamodmanager.cli --gapplication-service

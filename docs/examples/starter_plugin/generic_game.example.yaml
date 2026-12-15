@@ -1,0 +1,72 @@
+# ==============================================================================
+# Generic / Universal Game Configuration Template (game.yaml)
+# ==============================================================================
+# Use this template when a game has no dedicated framework or loader and mods
+# extract directly relative to the game root directory.
+
+schema_version: 1
+game_id: "Example Game"
+domain_name: "examplegame"
+display_name: "Example Game"
+deployment_root: null
+staging_root: null
+
+exe_names:
+  - "ExampleGame.exe"
+  - "ExampleGame.x86_64"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "999001"
+thunderstore_community: null
+
+deployment_rules:
+  # 1. Skip installer/packaging metadata, loose archives, and documentation
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "__MACOSX/**"
+    strategy: "ignore"
+
+  # 2. Deploy all remaining mod files preserving their directory layout
+  - pattern: "**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+allowed_custom_folders: []
+
+game_log_dirs:
+  - "%LOCALAPPDATA%/ExampleGame/Logs"
+  - "$XDG_DATA_HOME/ExampleGame/Logs"
+mod_log_dirs: []
+
+internal_version: 1

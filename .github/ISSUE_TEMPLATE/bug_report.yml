@@ -1,0 +1,120 @@
+name: Bug Report
+description: Report an issue, crash, or unexpected behavior in dunamodmanager
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! Please check existing issues to ensure this bug has not already been reported.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight Checks
+      options:
+        - label: I have searched existing issues to ensure this is not a duplicate.
+          required: true
+        - label: I reproduced this on the latest release or the current development checkout.
+          required: true
+
+  - type: dropdown
+    id: distro
+    attributes:
+      label: Linux Distribution
+      description: Select the Linux distribution where the issue occurred.
+      options:
+        - Arch Linux / CachyOS / Manjaro
+        - Fedora / Nobara
+        - Ubuntu / Debian / Linux Mint / Pop!_OS
+        - SteamOS (Steam Deck)
+        - openSUSE (Tumbleweed / Leap)
+        - Other (please specify in description)
+    validations:
+      required: true
+
+  - type: input
+    id: desktop_environment
+    attributes:
+      label: Desktop Environment & Display Server
+      description: "e.g., GNOME 47 (Wayland), KDE Plasma 6 (Wayland), Hyprland (Wayland), XFCE (X11)"
+      placeholder: "e.g., GNOME 47 on Wayland"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation Method
+      description: How did you install dunamodmanager?
+      options:
+        - Remote installer (curl)
+        - Git clone + local installer (install.sh)
+        - Git clone + manual virtual environment (.venv)
+        - Docker development environment
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Software Versions
+      description: "Output of `dmm --version` and `python3 --version`"
+      placeholder: "e.g., dmm 0.1.0, Python 3.14.10, AppImage or source installation"
+    validations:
+      required: true
+
+  - type: input
+    id: active_game
+    attributes:
+      label: Active Game
+      description: If the bug is specific to a game, enter the game name (e.g., Cyberpunk 2077, Starfield). Leave blank if it's general.
+      placeholder: "e.g., Cyberpunk 2077"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction_steps
+    attributes:
+      label: Steps to Reproduce
+      description: Step-by-step instructions to reproduce the issue.
+      placeholder: |
+        1. Launch dunamodmanager
+        2. Click on '...'
+        3. Observe crash / error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: Expected vs Actual Behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log Output & Terminal Traceback
+      description: "Paste relevant excerpts from `~/.local/share/dunamodmanager/logs/dmm_*.log` or the terminal. For a diagnostic export, run `dmm log export --out dmm-diagnostics.json` and review the output before sharing."
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: Additional Context & Screenshots
+      description: Add any other context, system specs, or drag and drop screenshots here.
+    validations:
+      required: false

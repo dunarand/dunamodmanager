@@ -1,0 +1,134 @@
+schema_version: 1
+game_id: "RimWorld"
+domain_name: "rimworld"
+display_name: "RimWorld"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "RimWorldLinux"
+  - "RimWorldWin64.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "294100"
+steam_native_depot: "294103"
+deployment_rules:
+  # 1. RimWorld Mods directory (C# mod assemblies use copy fallback for Proton)
+  - pattern: "Mods/**/Assemblies/*.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Mods/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "$XDG_CONFIG_HOME/unity3d/Ludeon Studios/RimWorld by Ludeon Studios"
+  - "%USERPROFILE%/AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios"
+mod_log_dirs:
+  - "$XDG_CONFIG_HOME/unity3d/Ludeon Studios/RimWorld by Ludeon Studios/Player.log"
+  - "$XDG_CONFIG_HOME/unity3d/Ludeon Studios/RimWorld by Ludeon Studios/Config"
+  - "%USERPROFILE%/AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios/Player.log"
+  - "%USERPROFILE%/AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios/Config"
+deploy_order:
+  enabled: true
+  strategy: "xml_manifest"
+  rule: "last_wins"
+  target_patterns:
+    - "Mods/**"
+  step_size: 1
+  native_output_file: "$XDG_CONFIG_HOME/unity3d/Ludeon Studios/RimWorld by Ludeon Studios/Config/ModsConfig.xml"
+  proton_output_file: "%USERPROFILE%/AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios/Config/ModsConfig.xml"
+  backup_retention: 5
+  hardcoded_masters:
+    - "ludeon.rimworld"
+  entry_mapping:
+    root_tag: "ModsConfigData"
+    container_tag: "activeMods"
+    item_tag: "li"
+    id_field: "package_id"
+archive_transforms:
+  - id: "rimworld_mod_folder_routing"
+    name: "RimWorld Mod Folder Routing"
+    description: "Routes top-level mod folders containing About/About.xml into Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/About/About.xml"
+      missing_all:
+        - "Mods/**"
+    route:
+      - match: "*"
+        to: "Mods"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+  - id: "rimworld_flat_mod_routing"
+    name: "RimWorld Flat Mod Routing"
+    description: "Routes bare About/About.xml archives into Mods/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "About/About.xml"
+      missing_all:
+        - "Mods/**"
+    route:
+      - match: "*"
+        to: "Mods/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+internal_version: 1

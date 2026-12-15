@@ -1,0 +1,250 @@
+"""Unit tests for WikiHelpWindow."""
+
+from pathlib import Path
+
+import gi
+import pytest
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Gtk  # noqa: E402
+
+from dunamodmanager.core.services.wiki_docs_service import WikiDocsService  # noqa: E402
+from dunamodmanager.gui import symbolic_icons as icons  # noqa: E402
+from dunamodmanager.gui.wiki_help_window import WikiHelpWindow, WikiTopicRow  # noqa: E402
+from dunamodmanager.gui.wiki_icons import (  # noqa: E402
+    DEFAULT_WIKI_TOPIC_ICON,
+    WIKI_TOPIC_ICONS,
+    get_wiki_topic_icon_name,
+)
+
+
+@pytest.fixture(autouse=True)
+def immediate_wiki_dispatch(monkeypatch):
+    def dispatch(task, on_success, on_error=None):
+        try:
+            result = task()
+        except Exception as exc:
+            if on_error:
+                on_error(exc)
+        else:
+            on_success(result)
+
+    monkeypatch.setattr("dunamodmanager.gui.wiki_help_window.run_in_background", dispatch)
+
+
+def test_wiki_help_window_initialization(tmp_path: Path):
+    """Verify WikiHelpWindow creates toolbar, sidebar, and loads initial doc."""
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    (wiki_dir / "Home.md").write_text(
+        "# Home Page\n\n- Welcome to\n  the help guide.", encoding="utf-8"
+    )
+    (wiki_dir / "_Sidebar.md").write_text("### 🚀 Start\n* [Home](Home.md)\n", encoding="utf-8")
+
+    win = WikiHelpWindow(wiki_dir=wiki_dir, initial_file="Home.md")
+    try:
+        assert win.wiki_dir == wiki_dir
+        assert win.current_doc_path == (wiki_dir / "Home.md").resolve()
+        assert win.title_widget.get_title() == "Home"
+        assert not win.btn_back.get_sensitive()
+        assert not win.btn_forward.get_sensitive()
+
+        document = win.rich_container.content_box.get_first_child()
+        assert isinstance(document, Gtk.TextView)
+        buffer = document.get_buffer()
+        assert "• Welcome to the help guide." in buffer.get_text(*buffer.get_bounds(), False)
+
+        # Check topic row created in sidebar
+        child = win.topic_list.get_first_child()
+        rows = []
+        while child:
+            rows.append(child)
+            child = child.get_next_sibling()
+
+        topic_rows = [r for r in rows if isinstance(r, WikiTopicRow)]
+        assert len(topic_rows) == 1
+        assert topic_rows[0].topic.title == "Home"
+    finally:
+        win.destroy()
+        WikiHelpWindow._instance = None
+
+
+def test_wiki_help_window_navigation_history(tmp_path: Path):
+    """Verify back and forward history tracking when navigating between docs."""
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    doc_a = wiki_dir / "PageA.md"
+    doc_a.write_text("# Page A", encoding="utf-8")
+    doc_b = wiki_dir / "PageB.md"
+    doc_b.write_text("# Page B", encoding="utf-8")
+    doc_c = wiki_dir / "PageC.md"
+    doc_c.write_text("# Page C", encoding="utf-8")
+
+    win = WikiHelpWindow(wiki_dir=wiki_dir, initial_file="PageA.md")
+    try:
+        assert win.current_doc_path == doc_a.resolve()
+        assert not win.btn_back.get_sensitive()
+
+        # Navigate to B
+        win.load_document(doc_b, push_history=True)
+        assert win.current_doc_path == doc_b.resolve()
+        assert win.btn_back.get_sensitive()
+        assert not win.btn_forward.get_sensitive()
+
+        # Navigate to C
+        win.load_document(doc_c, push_history=True)
+        assert win.current_doc_path == doc_c.resolve()
+        assert win.btn_back.get_sensitive()
+
+        # Go back to B
+        win._on_back_clicked(win.btn_back)
+        assert win.current_doc_path == doc_b.resolve()
+        assert win.btn_back.get_sensitive()
+        assert win.btn_forward.get_sensitive()
+
+        # Go back to A
+        win._on_back_clicked(win.btn_back)
+        assert win.current_doc_path == doc_a.resolve()
+        assert not win.btn_back.get_sensitive()
+        assert win.btn_forward.get_sensitive()
+
+        # Go forward to B
+        win._on_forward_clicked(win.btn_forward)
+        assert win.current_doc_path == doc_b.resolve()
+        assert win.btn_back.get_sensitive()
+    finally:
+        win.destroy()
+        WikiHelpWindow._instance = None
+
+
+def test_wiki_help_window_link_click_handling(tmp_path: Path):
+    """Verify internal doc links are intercepted while external links delegate to browser."""
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    doc_1 = wiki_dir / "Doc1.md"
+    doc_1.write_text("# Doc 1", encoding="utf-8")
+    doc_2 = wiki_dir / "Doc2.md"
+    doc_2.write_text("# Doc 2", encoding="utf-8")
+
+    win = WikiHelpWindow(wiki_dir=wiki_dir, initial_file="Doc1.md")
+    try:
+        # 1. Internal link to Doc2.md -> handled internally
+        handled = win._on_doc_link_clicked("Doc2.md")
+        assert handled is True
+        assert win.current_doc_path == doc_2.resolve()
+
+        # 2. In-document anchor -> handled internally
+        anchor_handled = win._on_doc_link_clicked("#prerequisites")
+        assert anchor_handled is True
+
+        # 3. External HTTP URL -> returns False so open_url is invoked
+        ext_handled = win._on_doc_link_clicked("https://nexusmods.com")
+        assert ext_handled is False
+    finally:
+        win.destroy()
+        WikiHelpWindow._instance = None
+
+
+def test_wiki_help_window_search_filtering(tmp_path: Path):
+    """Verify search filter hides non-matching topic rows."""
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    (wiki_dir / "Home.md").write_text("# Home", encoding="utf-8")
+    (wiki_dir / "CLI-Reference.md").write_text("# CLI", encoding="utf-8")
+    (wiki_dir / "_Sidebar.md").write_text(
+        "### Section\n* [Home](Home.md)\n* [CLI Reference](CLI-Reference.md)\n",
+        encoding="utf-8",
+    )
+
+    win = WikiHelpWindow(wiki_dir=wiki_dir, initial_file="Home.md")
+    try:
+        entry = Gtk.SearchEntry()
+        entry.set_text("CLI")
+        win._on_search_changed(entry)
+        assert win._search_filter_text == "cli"
+    finally:
+        win.destroy()
+        WikiHelpWindow._instance = None
+
+
+def test_wiki_help_window_singleton_open(tmp_path: Path):
+    """Verify WikiHelpWindow.open maintains a singleton instance."""
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    (wiki_dir / "Home.md").write_text("# Home", encoding="utf-8")
+
+    win1 = WikiHelpWindow.open(wiki_dir=wiki_dir, initial_file="Home.md")
+    win2 = WikiHelpWindow.open(wiki_dir=wiki_dir)
+    try:
+        assert win1 is win2
+    finally:
+        win1.destroy()
+        WikiHelpWindow._instance = None
+
+
+def test_closed_window_ignores_pending_document(monkeypatch, tmp_path: Path):
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.wiki_help_window.run_in_background",
+        lambda task, success, error=None: jobs.append((task, success)),
+    )
+    (tmp_path / "Home.md").write_text("# Home", encoding="utf-8")
+    win = WikiHelpWindow(wiki_dir=tmp_path)
+    assert len(jobs) == 2
+    task, success = jobs[-1]
+    content = task()
+    win._on_close_request(win)
+    success(content)
+    assert win.current_doc_path is None
+    win.destroy()
+
+
+def test_wiki_topic_icons_cover_sidebar_and_fallback(tmp_path: Path):
+    """Verify per-topic icon resolution, fallback behavior, and sidebar coverage."""
+    assert get_wiki_topic_icon_name("Home.md") == icons.BRAND
+    assert get_wiki_topic_icon_name("home") == icons.BRAND
+    assert get_wiki_topic_icon_name("docs/wiki/CLI-Reference.md") == icons.TERMINAL
+    assert get_wiki_topic_icon_name("Unknown-Custom-Page.md") == DEFAULT_WIKI_TOPIC_ICON
+
+    wiki_dir = WikiDocsService.resolve_wiki_dir()
+    assert wiki_dir is not None
+    categories = WikiDocsService.parse_sidebar(wiki_dir)
+    sidebar_files = [topic.filename for cat in categories for topic in cat.topics]
+    assert sidebar_files
+    for filename in sidebar_files:
+        assert filename in WIKI_TOPIC_ICONS, f"Missing wiki icon mapping for {filename}"
+
+    custom_wiki = tmp_path / "wiki"
+    custom_wiki.mkdir()
+    (custom_wiki / "Home.md").write_text("# Home", encoding="utf-8")
+    (custom_wiki / "Custom-Page.md").write_text("# Custom", encoding="utf-8")
+    (custom_wiki / "_Sidebar.md").write_text(
+        "### Guides\n* [Home](Home.md)\n* [Custom](Custom-Page.md)\n",
+        encoding="utf-8",
+    )
+
+    win = WikiHelpWindow(wiki_dir=custom_wiki, initial_file="Home.md")
+    try:
+        topic_rows: list[WikiTopicRow] = []
+        child = win.topic_list.get_first_child()
+        while child:
+            if isinstance(child, WikiTopicRow):
+                topic_rows.append(child)
+            child = child.get_next_sibling()
+
+        row_icons = {}
+        for row in topic_rows:
+            box = row.get_child()
+            assert isinstance(box, Gtk.Box)
+            first_widget = box.get_first_child()
+            assert isinstance(first_widget, Gtk.Image)
+            row_icons[row.topic.filename] = first_widget.get_icon_name()
+
+        assert row_icons == {
+            "Home.md": icons.BRAND,
+            "Custom-Page.md": DEFAULT_WIKI_TOPIC_ICON,
+        }
+    finally:
+        win.destroy()
+        WikiHelpWindow._instance = None

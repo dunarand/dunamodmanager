@@ -1,0 +1,1172 @@
+"""Filesystem containment, backups, and recovery journals shared by relink operations."""
+
+import errno
+import json
+import logging
+import os
+import shutil
+import stat
+import time
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from dunamodmanager.core.plugins.registry import plugin_registry
+from dunamodmanager.core.staging import build_staging_index
+from dunamodmanager.core.utils.atomic_io import atomic_write_json
+
+logger = logging.getLogger(__name__)
+
+HARDLINK_FALLBACK_ERRNOS = frozenset({errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK})
+RELINK_TXN_PREFIX = ".dmm_relink_txn_"
+RELINK_RECOVERY_PREFIX = ".dmm_relink_recovery_"
+
+
+@dataclass(slots=True)
+class CompoundRelinkTxnContext:
+    """Coordinates pre-persisted SQLite state with filesystem relink journal recovery."""
+
+    op_id: str
+    txn_path: Path
+    db_rollback: dict[str, Any]
+    anchor_dir_resolved: Path
+    entered_executor: bool = False
+    retain_txn_journal: bool = False
+
+    def remove_journal(self) -> None:
+        verify_journal_parent(self.txn_path, self.anchor_dir_resolved)
+        self.txn_path.unlink(missing_ok=True)
+
+
+def create_compound_txn_context(
+    game_name: str,
+    game_domain: str,
+    db_rollback: dict[str, Any],
+    *,
+    preferred_dirs: Sequence[Path] | None = None,
+) -> CompoundRelinkTxnContext | None:
+    """Write an initial relink txn journal capturing prior DB state before SQLite mutation."""
+    plugin = plugin_registry.find_plugin(game_name) or plugin_registry.find_plugin(game_domain)
+    if not plugin or not plugin.deployment_root or not plugin.deployment_root.exists():
+        return None
+    if not getattr(plugin.deploy_order, "enabled", False):
+        return None
+
+    anchor_dir: Path | None = None
+    for cand in preferred_dirs or ():
+        if cand is not None and cand.exists() and cand.is_dir() and not cand.is_symlink():
+            anchor_dir = cand
+            break
+    if anchor_dir is None:
+        try:
+            staging_idx = build_staging_index(game_domain)
+            for cand in staging_idx.all_dirs:
+                if cand.exists() and cand.is_dir() and not cand.is_symlink():
+                    anchor_dir = cand
+                    break
+        except Exception as err:
+            logger.debug("Failed resolving staging index for compound txn journal: %s", err)
+
+    if anchor_dir is None:
+        return None
+
+    anchor_dir_resolved = anchor_dir.resolve()
+    op_id = uuid.uuid4().hex[:12]
+    txn_path = anchor_dir / f"{RELINK_TXN_PREFIX}{op_id}.json"
+    initial_payload = build_relink_journal_payload(
+        op_id=op_id,
+        staging_dirs=[anchor_dir],
+        db_rollback=db_rollback,
+    )
+    verify_journal_parent(txn_path, anchor_dir_resolved)
+    atomic_write_json(txn_path, initial_payload, indent=2)
+    return CompoundRelinkTxnContext(
+        op_id=op_id,
+        txn_path=txn_path,
+        db_rollback=db_rollback,
+        anchor_dir_resolved=anchor_dir_resolved,
+    )
+
+
+def build_relink_journal_payload(
+    *,
+    op_id: str,
+    staging_dirs: Sequence[Path | str],
+    target_roots: Sequence[tuple[Path, Path]] | None = None,
+    temp_files: Sequence[Path | str] = (),
+    entry_backups: Sequence[tuple[Path | str, Path | str]] = (),
+    new_only_targets: Sequence[Path | str] = (),
+    manifest_backups: Sequence[dict[str, Any]] = (),
+    created_dirs: Sequence[Path | str] = (),
+    db_rollback: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the canonical v1 .dmm_relink_txn_*.json journal payload."""
+    payload: dict[str, Any] = {
+        "version": 1,
+        "op_id": op_id,
+        "recorded_at": time.time(),
+        "staging_dirs": [str(sd) for sd in staging_dirs],
+    }
+    if target_roots is not None:
+        payload["target_roots"] = [
+            {"root": str(root), "resolved": str(resolved)} for root, resolved in target_roots
+        ]
+    payload["temp_files"] = [str(p) for p in temp_files]
+    payload["entry_backups"] = [
+        {"target_path": str(target), "backup_path": str(backup)} for target, backup in entry_backups
+    ]
+    payload["new_only_targets"] = [str(p) for p in new_only_targets]
+    payload["manifest_backups"] = list(manifest_backups)
+    payload["created_dirs"] = [str(d) for d in created_dirs]
+    if db_rollback:
+        payload["db_rollback"] = db_rollback
+    return payload
+
+
+def relink_sibling_temp_path(target_path: Path, op_id: str, index: int, suffix: str) -> Path:
+    """Build a bounded-length hidden sibling path in target_path.parent."""
+    prefix = f".dmm_relink_{op_id}_{index:04d}_"
+    max_base_bytes = max(16, 240 - len(prefix.encode("utf-8")) - len(suffix.encode("utf-8")))
+    raw_base = target_path.name.encode("utf-8")
+    if len(raw_base) > max_base_bytes:
+        safe_base = raw_base[:max_base_bytes].decode("utf-8", errors="ignore")
+    else:
+        safe_base = target_path.name
+    return target_path.parent / f"{prefix}{safe_base}{suffix}"
+
+
+def create_entry_backup(live_path: Path, backup_path: Path) -> None:
+    """Snapshot live_path to sibling backup_path without removing live_path."""
+    backup_path.unlink(missing_ok=True)
+    st = os.lstat(live_path)
+    if stat.S_ISLNK(st.st_mode):
+        os.symlink(os.readlink(live_path), backup_path)
+        return
+    if stat.S_ISREG(st.st_mode):
+        try:
+            os.link(live_path, backup_path)
+        except OSError as e:
+            if e.errno not in HARDLINK_FALLBACK_ERRNOS:
+                raise
+            copy_complete = False
+            try:
+                shutil.copy2(live_path, backup_path)
+                copy_complete = True
+            finally:
+                if not copy_complete:
+                    backup_path.unlink(missing_ok=True)
+        return
+    raise IsADirectoryError(f"Cannot back up non-file entry '{live_path}'")
+
+
+def replace_entry_handling_same_inode(source_path: Path, target_path: Path) -> None:
+    """Replace target_path with source_path, unlinking source_path for same-inode hardlinks.
+
+    On POSIX, rename(old, new) is a kernel no-op without unlinking old when both
+    paths are hardlinks to the same inode. When both non-symlink entries already
+    reference the exact same (st_dev, st_ino), unlinking source_path completes
+    replacement without leaving a stale sibling link behind.
+    """
+    s_st = os.lstat(source_path)
+    if not stat.S_ISLNK(s_st.st_mode):
+        try:
+            t_st = os.lstat(target_path)
+        except FileNotFoundError:
+            t_st = None
+        if (
+            t_st is not None
+            and not stat.S_ISLNK(t_st.st_mode)
+            and s_st.st_dev == t_st.st_dev
+            and s_st.st_ino == t_st.st_ino
+        ):
+            source_path.unlink()
+            return
+    os.replace(source_path, target_path)
+
+
+def restore_backup_entry(backup_path: Path, target_path: Path) -> None:
+    """Restore sibling backup_path onto target_path, handling POSIX same-inode links."""
+    replace_entry_handling_same_inode(backup_path, target_path)
+
+
+def verify_contained_parent_chain(
+    dest_parent: Path,
+    root_dir: Path,
+    root_resolved: Path,
+    *,
+    kind: str = "Destination",
+    root_label: str = "target root",
+    allow_missing: bool = False,
+    created_dirs: list[Path] | None = None,
+    verified_live_cache: dict[tuple[Path, str], tuple[tuple[int, ...], Path]] | None = None,
+) -> Path:
+    """Verify parent directories under root_dir live via lstat, creating missing ones."""
+    sep = os.sep
+    root_str = os.fspath(root_dir).rstrip(sep) or sep
+    parent_str = os.fspath(dest_parent).rstrip(sep) or sep
+    rel_parts: tuple[str, ...] | None = None
+    if parent_str == root_str:
+        rel_parts = ()
+    elif root_str == sep and parent_str.startswith(sep):
+        tail_parts = parent_str[1:].split(sep) if len(parent_str) > 1 else []
+        if "." not in tail_parts and ".." not in tail_parts and "" not in tail_parts:
+            rel_parts = tuple(tail_parts)
+    elif parent_str.startswith(root_str + sep):
+        tail_parts = parent_str[len(root_str) + 1 :].split(sep)
+        if "." not in tail_parts and ".." not in tail_parts and "" not in tail_parts:
+            rel_parts = tuple(tail_parts)
+    if rel_parts is None:
+        try:
+            rel_parts = dest_parent.relative_to(root_dir).parts
+        except ValueError:
+            raise ValueError(
+                f"{kind} parent '{dest_parent}' escapes {root_label} '{root_dir}'"
+            ) from None
+
+    if ".." in rel_parts:
+        raise ValueError(f"{kind} parent '{dest_parent}' escapes {root_label} '{root_dir}'")
+
+    try:
+        root_st = os.lstat(root_str)
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            f"Missing {root_label} directory '{root_dir}' for {kind.lower()}"
+        ) from None
+    if root_label == "staging directory":
+        if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
+            raise ValueError(f"Staging directory '{root_dir}' is not a real directory")
+    elif not stat.S_ISDIR(root_st.st_mode) and not stat.S_ISLNK(root_st.st_mode):
+        raise ValueError(f"{root_label.capitalize()} '{root_dir}' is not a directory")
+    sig_parts: list[int] = [root_st.st_mode, root_st.st_dev, root_st.st_ino]
+
+    missing_chain: list[Path] = []
+    missing_start_idx = len(rel_parts)
+    missing_seen = False
+    base_prefix = "" if root_str == sep else root_str
+    curr_str = root_str
+    deepest_str = root_str
+    for idx, part in enumerate(rel_parts):
+        curr_str = f"{base_prefix}{sep}{part}" if idx == 0 else f"{curr_str}{sep}{part}"
+        try:
+            st = os.lstat(curr_str)
+        except FileNotFoundError:
+            if not allow_missing:
+                raise FileNotFoundError(
+                    f"Missing {kind.lower()} parent directory '{curr_str}' "
+                    f"under {root_label} '{root_dir}'"
+                ) from None
+            if not missing_seen:
+                missing_seen = True
+                missing_start_idx = idx
+            missing_chain.append(Path(curr_str))
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(
+                f"{kind} parent '{curr_str}' under {root_label} '{root_dir}' must not be a symlink"
+            )
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(
+                f"{kind} parent '{curr_str}' under {root_label} '{root_dir}' is not a directory"
+            )
+        if missing_seen:
+            raise ValueError(
+                f"{kind} parent '{dest_parent}' changed concurrently under "
+                f"{root_label} '{root_dir}'"
+            )
+        deepest_str = curr_str
+        sig_parts.extend((st.st_mode, st.st_dev, st.st_ino))
+
+    chain_sig = tuple(sig_parts)
+    root_resolved_str = os.fspath(root_resolved)
+    if os.path.realpath(root_str) != root_resolved_str:
+        raise ValueError(f"{kind} parent '{dest_parent}' escapes {root_label} '{root_dir}'")
+    cache_key = (root_resolved, deepest_str)
+    resolved_existing: Path | None = None
+    if verified_live_cache is not None:
+        cached = verified_live_cache.get(cache_key)
+        if cached is not None and cached[0] == chain_sig:
+            resolved_existing = cached[1]
+    if resolved_existing is None:
+        resolved_existing = Path(deepest_str).resolve()
+        if not resolved_existing.is_relative_to(root_resolved):
+            raise ValueError(f"{kind} parent '{dest_parent}' escapes {root_label} '{root_dir}'")
+        if verified_live_cache is not None:
+            verified_live_cache[cache_key] = (chain_sig, resolved_existing)
+
+    if not missing_chain:
+        return resolved_existing
+    if created_dirs is None:
+        return resolved_existing.joinpath(*rel_parts[missing_start_idx:])
+
+    new_sig_parts = list(chain_sig)
+    for d in missing_chain:
+        if d.is_symlink():
+            raise ValueError(
+                f"{kind} parent '{d}' under {root_label} '{root_dir}' must not be a symlink"
+            )
+        try:
+            d.mkdir(exist_ok=False)
+            created_dirs.append(d)
+            st_new = os.lstat(d)
+        except FileExistsError:
+            st_new = os.lstat(d)
+            if stat.S_ISLNK(st_new.st_mode) or not stat.S_ISDIR(st_new.st_mode):
+                raise ValueError(
+                    f"{kind} parent '{d}' under {root_label} '{root_dir}' is not a real directory"
+                ) from None
+        new_sig_parts.extend((st_new.st_mode, st_new.st_dev, st_new.st_ino))
+    if os.path.realpath(root_str) != root_resolved_str:
+        raise ValueError(f"{kind} parent '{dest_parent}' escapes {root_label} '{root_dir}'")
+    resolved_parent = dest_parent.resolve()
+    if not resolved_parent.is_relative_to(root_resolved):
+        raise ValueError(f"{kind} parent '{dest_parent}' escapes {root_label} '{root_dir}'")
+    if verified_live_cache is not None:
+        verified_live_cache[(root_resolved, parent_str)] = (
+            tuple(new_sig_parts),
+            resolved_parent,
+        )
+    return resolved_parent
+
+
+def persist_recovery_ledger(
+    recovery_path: Path,
+    payload: dict[str, Any],
+) -> bool:
+    """Write failed-restoration recovery metadata via atomic write or direct fallback."""
+    try:
+        atomic_write_json(recovery_path, payload, indent=2)
+        return True
+    except OSError as atomic_err:
+        logger.error(
+            "Atomic write failed for relink recovery ledger %s, attempting direct write: %s",
+            recovery_path,
+            atomic_err,
+        )
+    try:
+        with open(recovery_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        return True
+    except OSError as direct_err:
+        logger.error(
+            "Direct write also failed for relink recovery ledger %s: %s",
+            recovery_path,
+            direct_err,
+        )
+        return False
+
+
+def match_contained_root(
+    path: Path,
+    roots: Sequence[tuple[Path, Path]],
+) -> tuple[Path, Path] | None:
+    """Return the deepest (root_dir, root_resolved) lexically containing path."""
+    for root_dir, root_resolved in roots:
+        if path == root_dir or path.is_relative_to(root_dir):
+            return root_dir, root_resolved
+    return None
+
+
+def lexical_path_key(path: Path, resolved_parents: dict[Path, Path] | None = None) -> Path:
+    """Normalize parent symlinks without following a leaf symlink at path."""
+    parent = path.parent
+    if resolved_parents is not None:
+        cached_parent = resolved_parents.get(parent)
+        if cached_parent is not None:
+            return cached_parent / path.name
+    try:
+        resolved_parent = parent.resolve()
+    except OSError as e:
+        logger.debug("Failed resolving parent of %s: %s", path, e)
+        return path
+    if resolved_parents is not None:
+        resolved_parents[parent] = resolved_parent
+    return resolved_parent / path.name
+
+
+def validate_staging_dir(staging_dir: Path) -> Path:
+    """Ensure staging_dir is a real directory and its manifest is not a symlink."""
+    if not staging_dir.exists() or not staging_dir.is_dir() or staging_dir.is_symlink():
+        raise ValueError(f"Staging directory '{staging_dir}' is invalid or a symlink")
+    manifest_path = staging_dir / ".dmm_manifest.json"
+    if manifest_path.is_symlink():
+        raise ValueError(f"Deployment manifest '{manifest_path}' must not be a symlink")
+    return staging_dir.resolve()
+
+
+@dataclass(slots=True)
+class RollbackTempEntry:
+    """Prepared temporary file to remove during filesystem rollback."""
+
+    parent_dir: Path
+    root_dir: Path | None
+    root_resolved: Path | None
+    temp_path: Path
+
+
+@dataclass(slots=True)
+class RollbackTargetEntry:
+    """Newly created deployment path (with no prior occupant) to remove on rollback."""
+
+    root_dir: Path | None
+    root_resolved: Path | None
+    target_path: Path
+
+
+@dataclass(slots=True)
+class RollbackBackupEntry:
+    """Sibling backup entry to restore (if mutated) or discard (if untouched) on rollback."""
+
+    root_dir: Path | None
+    root_resolved: Path | None
+    target_path: Path
+    backup_path: Path
+    was_mutated: bool
+
+
+@dataclass(slots=True)
+class RollbackManifestEntry:
+    """Manifest snapshot to restore (if touched) or discard (if untouched) on rollback."""
+
+    staging_dir: Path
+    staging_dir_resolved: Path | None
+    manifest_path: Path
+    backup_path: Path | None
+    prior_existed: bool
+    was_touched: bool
+
+
+@dataclass(slots=True)
+class RelinkRollbackOutcome:
+    """Summary of a unified journaled filesystem rollback."""
+
+    restoration_errors: list[str] = field(default_factory=list)
+    retained_backups: list[dict[str, str]] = field(default_factory=list)
+    primary_staging_safe: bool = True
+    primary_staging_error: Exception | None = None
+    wrote_ledger: bool = False
+    ledger_path: Path | None = None
+    retain_txn_journal: bool = False
+
+
+def _verify_rollback_target_parent(
+    parent_dir: Path,
+    root_dir: Path | None,
+    root_resolved: Path | None,
+    *,
+    subject_path: Path,
+    live_cache: dict[tuple[Path, str], tuple[tuple[int, ...], Path]],
+) -> None:
+    if root_dir is None or root_resolved is None or ".." in subject_path.parts:
+        raise ValueError(f"Deployment path '{subject_path}' escapes recorded target roots")
+    verify_contained_parent_chain(
+        parent_dir,
+        root_dir,
+        root_resolved,
+        kind="Destination",
+        root_label="target root",
+        allow_missing=True,
+        verified_live_cache=live_cache,
+    )
+
+
+def rollback_filesystem_transaction(
+    *,
+    op_id: str,
+    original_error: BaseException,
+    primary_staging_dir: Path | None,
+    primary_staging_expected: Path | None,
+    txn_path: Path | None,
+    txn_written: bool,
+    temp_entries: Sequence[RollbackTempEntry] = (),
+    new_only_entries: Sequence[RollbackTargetEntry] = (),
+    backup_entries: Sequence[RollbackBackupEntry] = (),
+    manifest_entries: Sequence[RollbackManifestEntry] = (),
+    created_dirs: Sequence[RollbackTargetEntry] = (),
+    live_mutated: bool = True,
+    extra_errors: Sequence[str] = (),
+    db_rollback: dict[str, Any] | None = None,
+    narrow_db_rollback_on_clean_fs: bool = False,
+    staging_dirs_for_narrow: Sequence[Path | str] = (),
+) -> RelinkRollbackOutcome:
+    """Roll back filesystem changes under live containment verification and manage journals."""
+    restoration_errors = list(extra_errors)
+    retained_backups: list[dict[str, str]] = []
+    rollback_live_root_cache: dict[tuple[Path, str], tuple[tuple[int, ...], Path]] = {}
+
+    # 1. Remove any unplaced prepared temp files
+    for temp_entry in temp_entries:
+        try:
+            _verify_rollback_target_parent(
+                temp_entry.parent_dir,
+                temp_entry.root_dir,
+                temp_entry.root_resolved,
+                subject_path=temp_entry.temp_path,
+                live_cache=rollback_live_root_cache,
+            )
+        except (OSError, ValueError) as verify_err:
+            restoration_errors.append(f"verify temp parent '{temp_entry.temp_path}': {verify_err}")
+            continue
+        if os.path.lexists(temp_entry.temp_path):
+            try:
+                temp_entry.temp_path.unlink()
+            except OSError as cleanup_err:
+                logger.warning(
+                    "Failed cleaning up prepared relink temp %s: %s",
+                    temp_entry.temp_path,
+                    cleanup_err,
+                )
+
+    # 2. Remove newly placed destinations that had no prior occupant
+    for new_entry in new_only_entries:
+        try:
+            _verify_rollback_target_parent(
+                new_entry.target_path.parent,
+                new_entry.root_dir,
+                new_entry.root_resolved,
+                subject_path=new_entry.target_path,
+                live_cache=rollback_live_root_cache,
+            )
+            if os.path.lexists(new_entry.target_path):
+                new_entry.target_path.unlink()
+        except (OSError, ValueError) as restore_err:
+            restoration_errors.append(
+                f"unlink newly placed '{new_entry.target_path}': {restore_err}"
+            )
+
+    # 3. Restore mutated backed-up entries; unlink untouched backups
+    for entry in backup_entries:
+        try:
+            _verify_rollback_target_parent(
+                entry.target_path.parent,
+                entry.root_dir,
+                entry.root_resolved,
+                subject_path=entry.target_path,
+                live_cache=rollback_live_root_cache,
+            )
+        except (OSError, ValueError) as verify_err:
+            restoration_errors.append(f"verify backup parent '{entry.target_path}': {verify_err}")
+            if entry.was_mutated or os.path.lexists(entry.backup_path):
+                retained_backups.append(
+                    {"target_path": str(entry.target_path), "backup_path": str(entry.backup_path)}
+                )
+            continue
+        if entry.was_mutated:
+            if os.path.lexists(entry.backup_path):
+                try:
+                    restore_backup_entry(entry.backup_path, entry.target_path)
+                except OSError as restore_err:
+                    restoration_errors.append(
+                        f"restore '{entry.backup_path}' -> '{entry.target_path}': {restore_err}"
+                    )
+                    retained_backups.append(
+                        {
+                            "target_path": str(entry.target_path),
+                            "backup_path": str(entry.backup_path),
+                        }
+                    )
+            else:
+                restoration_errors.append(
+                    f"missing backup '{entry.backup_path}' for mutated '{entry.target_path}'"
+                )
+        elif os.path.lexists(entry.backup_path):
+            try:
+                entry.backup_path.unlink()
+            except OSError as cleanup_err:
+                logger.warning(
+                    "Failed cleaning up unused relink backup %s: %s",
+                    entry.backup_path,
+                    cleanup_err,
+                )
+                if live_mutated:
+                    retained_backups.append(
+                        {
+                            "target_path": str(entry.target_path),
+                            "backup_path": str(entry.backup_path),
+                        }
+                    )
+
+    # 4. Restore touched manifests; clean up untouched manifest backups
+    for m_entry in manifest_entries:
+        try:
+            if m_entry.staging_dir_resolved is not None:
+                verify_contained_parent_chain(
+                    m_entry.staging_dir,
+                    m_entry.staging_dir,
+                    m_entry.staging_dir_resolved,
+                    kind="Staging",
+                    root_label="staging directory",
+                    allow_missing=False,
+                    verified_live_cache=rollback_live_root_cache,
+                )
+            elif m_entry.staging_dir.is_symlink() or not m_entry.staging_dir.is_dir():
+                raise ValueError(
+                    f"Staging directory '{m_entry.staging_dir}' is invalid or a symlink"
+                )
+            if (
+                m_entry.manifest_path.parent != m_entry.staging_dir
+                or m_entry.manifest_path.is_symlink()
+            ):
+                raise ValueError(
+                    f"Deployment manifest '{m_entry.manifest_path}' must not be a symlink"
+                )
+        except (OSError, ValueError) as verify_err:
+            restoration_errors.append(f"verify manifest '{m_entry.manifest_path}': {verify_err}")
+            if (
+                m_entry.backup_path is not None
+                and not m_entry.backup_path.is_symlink()
+                and os.path.lexists(m_entry.backup_path)
+            ):
+                retained_backups.append(
+                    {
+                        "target_path": str(m_entry.manifest_path),
+                        "backup_path": str(m_entry.backup_path),
+                    }
+                )
+            continue
+        if m_entry.was_touched:
+            if m_entry.prior_existed and m_entry.backup_path is not None:
+                if (
+                    m_entry.backup_path.parent != m_entry.staging_dir
+                    or m_entry.backup_path.is_symlink()
+                ):
+                    restoration_errors.append(
+                        f"unsafe manifest backup '{m_entry.backup_path}' "
+                        f"for '{m_entry.manifest_path}'"
+                    )
+                    retained_backups.append(
+                        {
+                            "target_path": str(m_entry.manifest_path),
+                            "backup_path": str(m_entry.backup_path),
+                        }
+                    )
+                elif os.path.lexists(m_entry.backup_path):
+                    try:
+                        restore_backup_entry(m_entry.backup_path, m_entry.manifest_path)
+                    except OSError as restore_err:
+                        restoration_errors.append(
+                            f"restore manifest '{m_entry.backup_path}' -> "
+                            f"'{m_entry.manifest_path}': {restore_err}"
+                        )
+                        retained_backups.append(
+                            {
+                                "target_path": str(m_entry.manifest_path),
+                                "backup_path": str(m_entry.backup_path),
+                            }
+                        )
+                else:
+                    restoration_errors.append(
+                        f"missing manifest backup '{m_entry.backup_path}' "
+                        f"for '{m_entry.manifest_path}'"
+                    )
+            elif not m_entry.prior_existed and os.path.lexists(m_entry.manifest_path):
+                try:
+                    m_entry.manifest_path.unlink()
+                except OSError as restore_err:
+                    restoration_errors.append(
+                        f"unlink created manifest '{m_entry.manifest_path}': {restore_err}"
+                    )
+        elif (
+            m_entry.backup_path is not None
+            and m_entry.backup_path.parent == m_entry.staging_dir
+            and not m_entry.backup_path.is_symlink()
+            and os.path.lexists(m_entry.backup_path)
+        ):
+            try:
+                m_entry.backup_path.unlink()
+            except OSError as cleanup_err:
+                logger.warning(
+                    "Failed cleaning up unused manifest backup %s: %s",
+                    m_entry.backup_path,
+                    cleanup_err,
+                )
+
+    # 5. Prune newly created empty directories (non-empty rmdir is non-fatal)
+    for dir_entry in reversed(created_dirs):
+        created_dir = dir_entry.target_path
+        try:
+            _verify_rollback_target_parent(
+                created_dir.parent,
+                dir_entry.root_dir,
+                dir_entry.root_resolved,
+                subject_path=created_dir,
+                live_cache=rollback_live_root_cache,
+            )
+        except (OSError, ValueError) as verify_err:
+            restoration_errors.append(f"verify created dir '{created_dir}': {verify_err}")
+            continue
+        if created_dir.exists() and created_dir.is_dir() and not created_dir.is_symlink():
+            try:
+                created_dir.rmdir()
+            except OSError as dir_err:
+                logger.debug(
+                    "Skipping non-empty created dir %s during rollback: %s",
+                    created_dir,
+                    dir_err,
+                )
+
+    # 6. Verify primary staging directory live before touching journals/ledgers
+    primary_staging_safe = True
+    primary_staging_error: Exception | None = None
+    if primary_staging_dir is not None and primary_staging_expected is not None:
+        try:
+            verify_contained_parent_chain(
+                primary_staging_dir,
+                primary_staging_dir,
+                primary_staging_expected,
+                kind="Staging",
+                root_label="staging directory",
+                allow_missing=False,
+                verified_live_cache=rollback_live_root_cache,
+            )
+        except (OSError, ValueError) as sdir_err:
+            primary_staging_safe = False
+            primary_staging_error = sdir_err
+            restoration_errors.append(
+                f"verify recovery staging directory '{primary_staging_dir}': {sdir_err}"
+            )
+
+    wrote_ledger = False
+    ledger_path: Path | None = None
+    retain_txn_journal = False
+
+    if restoration_errors and primary_staging_dir is not None:
+        recovery_path = primary_staging_dir / f"{RELINK_RECOVERY_PREFIX}{op_id}.json"
+        recovery_payload: dict[str, Any] = {
+            "version": 1,
+            "op_id": op_id,
+            "recorded_at": time.time(),
+            "original_error": repr(original_error),
+            "restoration_errors": restoration_errors,
+            "retained_backups": retained_backups,
+        }
+        if db_rollback:
+            recovery_payload["db_rollback"] = db_rollback
+        if primary_staging_safe:
+            wrote_ledger = persist_recovery_ledger(recovery_path, recovery_payload)
+        if wrote_ledger:
+            ledger_path = recovery_path
+            if txn_path is not None and txn_written:
+                try:
+                    txn_path.unlink(missing_ok=True)
+                except OSError as txn_err:
+                    logger.warning(
+                        "Failed removing txn journal %s after writing recovery ledger: %s",
+                        txn_path,
+                        txn_err,
+                    )
+        else:
+            retain_txn_journal = True
+            ledger_path = txn_path
+    elif txn_path is not None and txn_written:
+        if narrow_db_rollback_on_clean_fs and db_rollback:
+            try:
+                atomic_write_json(
+                    txn_path,
+                    build_relink_journal_payload(
+                        op_id=op_id,
+                        staging_dirs=staging_dirs_for_narrow or [txn_path.parent],
+                        db_rollback=db_rollback,
+                    ),
+                    indent=2,
+                )
+            except OSError as txn_err:
+                logger.warning(
+                    "Failed narrowing txn journal %s to db_rollback after fs rollback: %s",
+                    txn_path,
+                    txn_err,
+                )
+        else:
+            try:
+                txn_path.unlink(missing_ok=True)
+            except OSError as txn_err:
+                logger.warning("Failed removing rolled-back txn journal %s: %s", txn_path, txn_err)
+
+    return RelinkRollbackOutcome(
+        restoration_errors=restoration_errors,
+        retained_backups=retained_backups,
+        primary_staging_safe=primary_staging_safe,
+        primary_staging_error=primary_staging_error,
+        wrote_ledger=wrote_ledger,
+        ledger_path=ledger_path,
+        retain_txn_journal=retain_txn_journal,
+    )
+
+
+def cleanup_committed_backups(
+    *,
+    entry_backups: Sequence[tuple[Path | None, Path | None, Path]],
+    manifest_backups: Sequence[tuple[Path, Path | None, Path | None]],
+    verify_containment: bool = False,
+) -> None:
+    """Remove sibling target and manifest backups after a transaction commits."""
+    live_cache: dict[tuple[Path, str], tuple[tuple[int, ...], Path]] = {}
+    for root_dir, root_resolved, bak_path in entry_backups:
+        try:
+            if verify_containment:
+                _verify_rollback_target_parent(
+                    bak_path.parent,
+                    root_dir,
+                    root_resolved,
+                    subject_path=bak_path,
+                    live_cache=live_cache,
+                )
+            bak_path.unlink(missing_ok=True)
+        except (ValueError, OSError) as cleanup_err:
+            logger.warning("Failed cleaning up committed backup %s: %s", bak_path, cleanup_err)
+
+    for staging_dir, staging_resolved, m_bak in manifest_backups:
+        if m_bak is None:
+            continue
+        try:
+            if verify_containment:
+                if staging_resolved is None:
+                    raise ValueError(f"Missing resolved staging root for manifest backup '{m_bak}'")
+                verify_contained_parent_chain(
+                    staging_dir,
+                    staging_dir,
+                    staging_resolved,
+                    kind="Staging",
+                    root_label="staging directory",
+                    allow_missing=False,
+                    verified_live_cache=live_cache,
+                )
+                if m_bak.parent != staging_dir or m_bak.is_symlink():
+                    raise ValueError(
+                        f"Manifest backup '{m_bak}' escapes staging directory '{staging_dir}'"
+                    )
+            m_bak.unlink(missing_ok=True)
+        except (ValueError, OSError) as cleanup_err:
+            logger.warning(
+                "Failed cleaning up committed manifest backup %s: %s", m_bak, cleanup_err
+            )
+
+
+def verify_journal_parent(txn_path: Path, expected_resolved: Path) -> None:
+    """Verify the journal anchor without depending on its deployment manifest."""
+    verify_contained_parent_chain(
+        txn_path.parent,
+        txn_path.parent,
+        expected_resolved,
+        kind="Staging",
+        root_label="staging directory",
+        allow_missing=False,
+    )
+
+
+def replay_interrupted_relink_journals(
+    staging_dirs: Iterable[Path],
+    *,
+    db: Any | None = None,
+    conflict_service: Any | None = None,
+    exclude_txn_paths: set[Path] | None = None,
+) -> int:
+    """Replay any leftover .dmm_relink_txn_*.json commit journals idempotently.
+
+    Restores pre-operation deployed files, .dmm_manifest.json files, and any
+    journaled SQLite order/overwrite snapshots when a previous operation terminated
+    during commit. Retains a .dmm_relink_recovery_*.json ledger and sibling .dmm_bak
+    files if restoration encounters an error.
+    """
+    excluded_resolved: set[Path] = set()
+    for ex_p in exclude_txn_paths or ():
+        try:
+            excluded_resolved.add(ex_p.resolve())
+        except OSError:
+            excluded_resolved.add(ex_p)
+
+    candidate_dirs: set[Path] = set()
+    scanned_parents: set[Path] = set()
+    for sdir in staging_dirs:
+        if sdir.exists() and sdir.is_dir() and not sdir.is_symlink():
+            candidate_dirs.add(sdir.resolve())
+        parent = sdir.parent
+        if (
+            parent not in scanned_parents
+            and parent.exists()
+            and parent.is_dir()
+            and not parent.is_symlink()
+        ):
+            try:
+                for entry in parent.iterdir():
+                    if entry.is_dir() and not entry.is_symlink():
+                        candidate_dirs.add(entry.resolve())
+                scanned_parents.add(parent)
+            except OSError as e:
+                logger.debug("Failed scanning sibling staging dirs for relink journals: %s", e)
+
+    txn_paths: list[Path] = []
+    for cdir in sorted(candidate_dirs):
+        try:
+            for entry in sorted(cdir.iterdir()):
+                if (
+                    entry.name.startswith(RELINK_TXN_PREFIX)
+                    and entry.name.endswith(".json")
+                    and entry.is_file()
+                    and not entry.is_symlink()
+                ):
+                    try:
+                        entry_resolved = entry.resolve()
+                    except OSError:
+                        entry_resolved = entry
+                    if entry_resolved not in excluded_resolved:
+                        txn_paths.append(entry)
+        except OSError as e:
+            logger.debug("Failed listing staging dir %s for relink journals: %s", cdir, e)
+
+    recovered_count = 0
+    replay_errors: list[str] = []
+    recovery_paths: list[Path] = []
+    for txn_path in txn_paths:
+        # Candidate directories were resolved when discovered.
+        txn_parent_resolved = txn_path.parent
+        verify_journal_parent(txn_path, txn_parent_resolved)
+        try:
+            data = json.loads(txn_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            logger.error("Failed reading interrupted relink journal %s: %s", txn_path, e)
+            continue
+        if not isinstance(data, dict):
+            logger.error("Malformed interrupted relink journal %s", txn_path)
+            continue
+
+        op_id = str(data.get("op_id") or txn_path.stem.removeprefix(RELINK_TXN_PREFIX))
+        restoration_errors: list[str] = []
+        retained_backups: list[dict[str, str]] = []
+        replay_live_cache: dict[tuple[Path, str], tuple[tuple[int, ...], Path]] = {}
+
+        raw_target_roots = data.get("target_roots")
+        has_explicit_roots = isinstance(raw_target_roots, list)
+        valid_target_roots: list[tuple[Path, Path]] = []
+        if has_explicit_roots:
+            for root_entry in raw_target_roots:
+                if isinstance(root_entry, dict):
+                    r_raw = root_entry.get("root")
+                    rr_raw = root_entry.get("resolved")
+                    if not r_raw or not rr_raw:
+                        continue
+                    r_path = Path(str(r_raw))
+                    rr_path = Path(str(rr_raw))
+                else:
+                    r_path = Path(str(root_entry))
+                    try:
+                        rr_path = r_path.resolve()
+                    except OSError:
+                        continue
+                valid_target_roots.append((r_path, rr_path))
+            valid_target_roots.sort(key=lambda pair: len(os.fspath(pair[0])), reverse=True)
+
+        def _verify_replay_parent(raw_path: object) -> Path:
+            if not isinstance(raw_path, str) or not raw_path:
+                raise ValueError("Recovery path is empty or invalid")
+            path = Path(raw_path)
+            if not path.parts or ".." in path.parts:
+                raise ValueError(f"Invalid recovery path '{path}'")
+            if has_explicit_roots:
+                matched_root = match_contained_root(path.parent, valid_target_roots)
+                if matched_root is None:
+                    raise ValueError(f"Recovery path '{path}' escapes recorded target roots")
+                verify_contained_parent_chain(
+                    path.parent,
+                    matched_root[0],
+                    matched_root[1],
+                    allow_missing=True,
+                    verified_live_cache=replay_live_cache,
+                )
+            else:
+                for parent in path.parents:
+                    if parent.is_symlink():
+                        raise ValueError(f"Recovery parent '{parent}' must not be a symlink")
+            return path
+
+        for tmp_str in data.get("temp_files", []):
+            try:
+                tmp_p = _verify_replay_parent(tmp_str)
+            except (OSError, ValueError) as e:
+                logger.warning("Skipping unsafe leftover temp path %s: %s", tmp_str, e)
+                restoration_errors.append(f"verify temp parent '{tmp_str}': {e}")
+                continue
+            if os.path.lexists(tmp_p):
+                try:
+                    tmp_p.unlink()
+                except OSError as e:
+                    logger.warning("Failed unlinking leftover temp file %s: %s", tmp_p, e)
+
+        for new_only_str in data.get("new_only_targets", []):
+            try:
+                new_p = _verify_replay_parent(new_only_str)
+                if os.path.lexists(new_p):
+                    new_p.unlink()
+            except (OSError, ValueError) as e:
+                restoration_errors.append(f"unlink new target '{new_only_str}': {e}")
+
+        for eb in data.get("entry_backups", []):
+            if not isinstance(eb, dict):
+                continue
+            target_raw = eb.get("target_path", "")
+            backup_raw = eb.get("backup_path", "")
+            try:
+                target_p = _verify_replay_parent(target_raw)
+                backup_p = _verify_replay_parent(backup_raw)
+                if backup_p.parent != target_p.parent:
+                    raise ValueError(
+                        f"Backup '{backup_p}' is outside target parent '{target_p.parent}'"
+                    )
+                if os.path.lexists(backup_p):
+                    restore_backup_entry(backup_p, target_p)
+            except (OSError, ValueError) as e:
+                restoration_errors.append(f"restore '{backup_raw}' -> '{target_raw}': {e}")
+                retained_backups.append(
+                    {"target_path": str(target_raw), "backup_path": str(backup_raw)}
+                )
+
+        for mb in data.get("manifest_backups", []):
+            if not isinstance(mb, dict):
+                continue
+            manifest_p = Path(str(mb.get("manifest_path", "")))
+            staging_raw = mb.get("staging_dir")
+            m_sdir = Path(str(staging_raw)) if staging_raw else manifest_p.parent
+            staging_resolved_raw = mb.get("staging_dir_resolved")
+            backup_str = mb.get("backup_path")
+            prior_existed = bool(mb.get("prior_existed", True))
+            try:
+                if staging_resolved_raw:
+                    verify_contained_parent_chain(
+                        m_sdir,
+                        m_sdir,
+                        Path(str(staging_resolved_raw)),
+                        kind="Staging",
+                        root_label="staging directory",
+                        allow_missing=False,
+                        verified_live_cache=replay_live_cache,
+                    )
+                elif m_sdir.is_symlink() or not m_sdir.is_dir():
+                    raise ValueError(f"Staging directory '{m_sdir}' is invalid or a symlink")
+                if manifest_p.parent != m_sdir or manifest_p.is_symlink():
+                    raise ValueError(f"Deployment manifest '{manifest_p}' must not be a symlink")
+            except (OSError, ValueError) as e:
+                restoration_errors.append(f"verify manifest '{manifest_p}': {e}")
+                if backup_str:
+                    retained_backups.append(
+                        {"target_path": str(manifest_p), "backup_path": str(backup_str)}
+                    )
+                continue
+            if prior_existed and backup_str:
+                backup_p = Path(str(backup_str))
+                if backup_p.parent != m_sdir or backup_p.is_symlink():
+                    restoration_errors.append(
+                        f"Unsafe manifest backup '{backup_p}' for '{manifest_p}'"
+                    )
+                    retained_backups.append(
+                        {"target_path": str(manifest_p), "backup_path": str(backup_p)}
+                    )
+                elif os.path.lexists(backup_p):
+                    try:
+                        restore_backup_entry(backup_p, manifest_p)
+                    except OSError as e:
+                        restoration_errors.append(
+                            f"restore manifest '{backup_p}' -> '{manifest_p}': {e}"
+                        )
+                        retained_backups.append(
+                            {"target_path": str(manifest_p), "backup_path": str(backup_p)}
+                        )
+            elif not prior_existed and os.path.lexists(manifest_p):
+                try:
+                    manifest_p.unlink()
+                except OSError as e:
+                    restoration_errors.append(f"unlink created manifest '{manifest_p}': {e}")
+
+        for dir_str in reversed(data.get("created_dirs", [])):
+            try:
+                dir_p = _verify_replay_parent(dir_str)
+            except (OSError, ValueError) as e:
+                restoration_errors.append(f"verify created dir '{dir_str}': {e}")
+                continue
+            if dir_p.exists() and dir_p.is_dir() and not dir_p.is_symlink():
+                try:
+                    dir_p.rmdir()
+                except OSError as e:
+                    logger.debug("Skipping non-empty created dir %s during replay: %s", dir_p, e)
+
+        db_rollback = data.get("db_rollback")
+        retain_journal = False
+        if isinstance(db_rollback, dict):
+            rb_game = str(db_rollback.get("game_id") or "")
+            rb_prof = str(db_rollback.get("profile_id") or "")
+            if rb_game and rb_prof:
+                rb_orders = db_rollback.get("deploy_orders")
+                rb_overwrites = db_rollback.get("overwrites")
+                snapshots = []
+                if isinstance(rb_orders, dict):
+                    order_repo = getattr(db, "deploy_order", None)
+                    snapshots.append(
+                        (
+                            "deploy_orders",
+                            rb_orders,
+                            getattr(order_repo, "restore_profile_orders", None),
+                        )
+                    )
+                if isinstance(rb_overwrites, list):
+                    overwrite_repo = getattr(db, "overwrites", None)
+                    snapshots.append(
+                        (
+                            "overwrites",
+                            rb_overwrites,
+                            getattr(overwrite_repo, "restore_profile_overwrites", None),
+                        )
+                    )
+                for name, snapshot, restore in snapshots:
+                    operation = f"restore db {name} ({rb_game}/{rb_prof})"
+                    if not callable(restore):
+                        restoration_errors.append(f"{operation}: restoration unavailable")
+                        retain_journal = True
+                        continue
+                    try:
+                        restore(rb_game, rb_prof, snapshot)
+                    except Exception as db_err:
+                        logger.error("Failed to %s during replay: %s", operation, db_err)
+                        restoration_errors.append(f"{operation}: {db_err}")
+        if conflict_service is not None and hasattr(conflict_service, "clear_cache"):
+            try:
+                conflict_service.clear_cache(clear_manifests=True)
+            except Exception as cache_err:
+                logger.debug("Failed clearing conflict cache on replay: %s", cache_err)
+
+        verify_journal_parent(txn_path, txn_parent_resolved)
+        if restoration_errors:
+            recovery_path = txn_path.parent / f"{RELINK_RECOVERY_PREFIX}{op_id}.json"
+            payload: dict[str, Any] = {
+                "version": 1,
+                "op_id": op_id,
+                "recorded_at": time.time(),
+                "source": "interrupted_journal_replay",
+                "restoration_errors": restoration_errors,
+                "retained_backups": retained_backups,
+                "journal_path": str(txn_path),
+            }
+            if isinstance(db_rollback, dict):
+                payload["db_rollback"] = db_rollback
+            ledger_written = persist_recovery_ledger(recovery_path, payload)
+            if ledger_written:
+                recovery_paths.append(recovery_path)
+            if ledger_written and not retain_journal:
+                try:
+                    verify_journal_parent(txn_path, txn_parent_resolved)
+                    txn_path.unlink()
+                except (OSError, ValueError) as e:
+                    logger.warning("Failed removing replayed txn journal %s: %s", txn_path, e)
+            replay_errors.append(f"operation '{op_id}': {'; '.join(restoration_errors)}")
+            continue
+
+        txn_path.unlink()
+        recovered_count += 1
+
+    if replay_errors:
+        err = RuntimeError(f"Interrupted relink recovery failed for {'; '.join(replay_errors)}")
+        for recovery_path in recovery_paths:
+            err.add_note(f"Recovery ledger: {recovery_path}")
+        raise err
+    return recovered_count

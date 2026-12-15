@@ -1,0 +1,13 @@
+schema_version: 1
+tools:
+  - id: "modimporter"
+    name: "i18n:tools.presets.modimporter.name"
+    description: "i18n:tools.presets.modimporter.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://github.com/SGG-Modding/ModImporter/releases"
+    config:
+      executable_path: "Content/modimporter"
+      runner_type: "native"
+      deployment_strategy: "game_directory"
+      command_args: "--game Hades --no-input"
+    auto_register: false

@@ -1,0 +1,171 @@
+schema_version: 1
+game_id: "Monster Hunter: World"
+domain_name: "monsterhunterworld"
+display_name: "Monster Hunter: World"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "MonsterHunterWorld.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "582010"
+deployment_rules:
+  # 1. Stracker's Loader C++ plugins under nativePC/plugins/
+  - pattern: "nativePC/plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Core MT Framework nativePC/ loose mod overrides
+  - pattern: "nativePC/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Stracker's Loader & Performance Booster root files
+  - pattern: "dinput8.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "hid.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "loader.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "loader-config.json"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dtdata.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 4. ReShade root files
+  - pattern: "dxgi.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 5. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "CrashReport"
+mod_log_dirs:
+  - "loader.log"
+  - "nativePC/plugins"
+proxy_overrides:
+  - id: "strackers_loader"
+    name: "Stracker's Loader"
+    target_dll: "dinput8"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dinput8.dll"
+    description: "Stracker's Loader hooks dinput8.dll and requires a Proton WINEDLLOVERRIDES entry (dinput8=n,b)."
+    url: "https://www.nexusmods.com/monsterhunterworld/mods/1982"
+    mod_ids:
+      - "1982"
+  - id: "strackers_loader_hid"
+    name: "Stracker's Loader (hid.dll)"
+    target_dll: "hid"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "hid.dll"
+    description: "Stracker's Loader alternative hid.dll hook requiring a Proton WINEDLLOVERRIDES entry (hid=n,b)."
+    url: "https://www.nexusmods.com/monsterhunterworld/mods/1982"
+    mod_ids:
+      - "1982"
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+framework_onboarding:
+  enabled: true
+  rule_id: "strackers_loader"
+  title: "Stracker's Loader Setup Required"
+  description: "Monster Hunter: World mods require Stracker's Loader (dinput8.dll) and a Proton DLL override (dinput8=n,b)."
+  docs_url: "https://www.nexusmods.com/monsterhunterworld/mods/1982"
+archive_transforms:
+  - id: "mhw_nativepc_elevation"
+    name: "MHW nativePC Subfolder Routing"
+    description: "Routes top-level MT Framework asset folders into nativePC/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "pl/**"
+        - "wp/**"
+        - "em/**"
+        - "ui/**"
+        - "common/**"
+        - "stage/**"
+        - "quest/**"
+        - "sound/**"
+        - "vfx/**"
+        - "hm/**"
+        - "npc/**"
+        - "stm/**"
+        - "obj/**"
+        - "plugins/**"
+      missing_all:
+        - "nativePC/**"
+        - "dinput8.dll"
+        - "hid.dll"
+        - "dtdata.dll"
+        - "loader-config.json"
+        - "loader.dll"
+    route:
+      - match: "*"
+        to: "nativePC"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+internal_version: 1

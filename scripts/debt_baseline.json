@@ -1,0 +1,9 @@
+{
+  "max_best_effort_tags": 0,
+  "swallowed_exceptions": [],
+  "production_shims": [],
+  "xdg_open_calls": [],
+  "duplicate_helpers": [],
+  "zero_assert_tests": [],
+  "sys_modules_lookups": []
+}

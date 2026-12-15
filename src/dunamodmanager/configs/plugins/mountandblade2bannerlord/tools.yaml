@@ -1,0 +1,15 @@
+# Mount & Blade II: Bannerlord Ignored Framework & Game Binaries
+schema_version: 1
+
+ignored:
+  mod_ids:
+    - "2513"            # Bannerlord Software Extender (BLSE / BUTRLoader)
+  exe_names:
+    - "Bannerlord.BLSE.LauncherEx.exe"
+    - "Bannerlord.BLSE.Launcher.exe"
+    - "Bannerlord.BLSE.Standalone.exe"
+    - "Bannerlord.exe"
+    - "Bannerlord.Native.exe"
+    - "TaleWorlds.MountAndBlade.Launcher.exe"
+
+tools: []

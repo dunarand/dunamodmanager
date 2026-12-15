@@ -1,0 +1,125 @@
+# Starfield Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids:
+    - "106"             # Starfield Script Extender (SFSE)
+  exe_names:
+    - "sfse_loader.exe"
+    - "Starfield.exe"
+    - "CreationKit.exe"
+    - "Archive2.exe"
+    - "BSArch.exe"
+    - "BSArch64.exe"
+    - "crashpad_handler.exe"
+    - "7z.exe"
+    - "7za.exe"
+
+tools:
+  - id: "sf1edit"
+    name: "i18n:tools.presets.sf1edit.name"
+    description: "i18n:tools.presets.sf1edit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/TES5Edit/TES5Edit"
+    match:
+      exe_names:
+        - "SF1Edit.exe"
+        - "SF1Edit64.exe"
+        - "xEdit64.exe"
+      archive_patterns:
+        - "*SF1Edit*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-sf1"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "loot"
+    name: "i18n:tools.presets.starfield.loot.name"
+    description: "i18n:tools.presets.starfield.loot.description"
+    icon_name: "system-run-symbolic"
+    url: "https://github.com/loot/loot"
+    match:
+      exe_names:
+        - "LOOT.exe"
+      archive_patterns:
+        - "*LOOT*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "wrye_bash"
+    name: "i18n:tools.presets.starfield.wrye_bash.name"
+    description: "i18n:tools.presets.starfield.wrye_bash.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/site/mods/591"
+    match:
+      exe_names:
+        - "Wrye Bash.exe"
+      archive_patterns:
+        - "*Wrye*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "bethini_pie"
+    name: "i18n:tools.presets.starfield.bethini_pie.name"
+    description: "i18n:tools.presets.starfield.bethini_pie.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/site/mods/631"
+    match:
+      exe_names:
+        - "Bethini.exe"
+      archive_patterns:
+        - "*Bethini*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "synthesis"
+    name: "i18n:tools.presets.starfield.synthesis.name"
+    description: "i18n:tools.presets.starfield.synthesis.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/Mutagen-Modding/Synthesis"
+    match:
+      exe_names:
+        - "Synthesis.exe"
+      archive_patterns:
+        - "*Synthesis*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "creation_kit"
+    name: "i18n:tools.presets.starfield.creation_kit.name"
+    description: "i18n:tools.presets.starfield.creation_kit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://store.steampowered.com/app/2722710/"
+    match:
+      exe_names:
+        - "CreationKit.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

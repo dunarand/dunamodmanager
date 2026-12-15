@@ -1,0 +1,161 @@
+"""Game row context menu for Dunamodmanager sidebar."""
+
+import logging
+from typing import Any
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk
+
+from dunamodmanager.core.i18n import translate
+from dunamodmanager.gui.menus.wrapping import (
+    COMPACT_MENU_CLASS,
+    append_wrapping_menu_item,
+    install_wrapping_menu_rows,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def build_game_context_menu(
+    window: Any,
+    game_id: str,
+    coords: tuple[float, float] | None = None,
+    parent_widget: Any | None = None,
+    *,
+    relative_to: Any | None = None,
+    favorite_item: Gio.MenuItem | None = None,
+) -> Gtk.PopoverMenu:
+    """Build the actions popover shared by game rows and cards."""
+    menu = Gio.Menu.new()
+    gid_variant = GLib.Variant.new_string(game_id)
+
+    # 1. Primary Game Actions Section (Play & Maintenance)
+    actions_sec = Gio.Menu.new()
+    i_launch = Gio.MenuItem.new(translate("ui.menus.game.launch_game"), "win.launch_game_target")
+    i_launch.set_action_and_target_value("win.launch_game_target", gid_variant)
+    actions_sec.append_item(i_launch)
+
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    plugin = plugin_registry.find_plugin(game_id)
+    targets = plugin.get_effective_launch_targets() if plugin else []
+    launch_with_menu = Gio.Menu.new()
+    if plugin and len(targets) > 1:
+        for target in targets:
+            append_wrapping_menu_item(
+                launch_with_menu,
+                target.name,
+                "win.launch_game_with_target",
+                GLib.Variant("(ss)", (plugin.domain_name or plugin.game_id, target.id)),
+            )
+    launch_with_index = actions_sec.get_n_items()
+    actions_sec.append_submenu(translate("ui.menus.game.launch_with"), launch_with_menu)
+
+    i_update = Gio.MenuItem.new(
+        translate("ui.menus.game.check_updates"), "win.check_game_updates_target"
+    )
+    i_update.set_action_and_target_value("win.check_game_updates_target", gid_variant)
+    actions_sec.append_item(i_update)
+
+    i_verify = Gio.MenuItem.new(
+        translate("ui.menus.game.verify_deployment"), "win.verify_game_target"
+    )
+    i_verify.set_action_and_target_value("win.verify_game_target", gid_variant)
+    actions_sec.append_item(i_verify)
+    menu.append_section(None, actions_sec)
+
+    # 2. Configuration & Profiles Section
+    config_sec = Gio.Menu.new()
+    i_profiles = Gio.MenuItem.new(translate("ui.menus.game.mod_profiles"), None)
+    i_profiles.set_action_and_target_value("win.manage_game_profiles", gid_variant)
+    config_sec.append_item(i_profiles)
+
+    i_pref = Gio.MenuItem.new(
+        translate("ui.menus.game.game_preferences"), "win.game_preferences_target"
+    )
+    i_pref.set_action_and_target_value("win.game_preferences_target", gid_variant)
+    config_sec.append_item(i_pref)
+    if favorite_item is not None:
+        config_sec.append_item(favorite_item)
+
+    menu.append_section(None, config_sec)
+
+    # 3. File System Directories Submenu
+    dirs_menu = Gio.Menu.new()
+    i_browse_game = Gio.MenuItem.new(translate("ui.menus.game.game_dir"), "win.browse_game_dir")
+    i_browse_game.set_action_and_target_value("win.browse_game_dir", gid_variant)
+    dirs_menu.append_item(i_browse_game)
+
+    i_browse_staging = Gio.MenuItem.new(
+        translate("ui.menus.game.staging_dir"), "win.browse_game_staging"
+    )
+    i_browse_staging.set_action_and_target_value("win.browse_game_staging", gid_variant)
+    dirs_menu.append_item(i_browse_staging)
+
+    i_browse_dl = Gio.MenuItem.new(
+        translate("ui.menus.game.downloads_dir"), "win.browse_game_downloads"
+    )
+    i_browse_dl.set_action_and_target_value("win.browse_game_downloads", gid_variant)
+    dirs_menu.append_item(i_browse_dl)
+
+    # 4. Diagnostics & External Links Section
+    diag_sec = Gio.Menu.new()
+    diag_sec.append_submenu(translate("ui.menus.game.open_directories"), dirs_menu)
+
+    i_logs = Gio.MenuItem.new(translate("ui.menus.game.open_game_logs"), "win.open_game_logs")
+    i_logs.set_action_and_target_value("win.open_game_logs", gid_variant)
+    diag_sec.append_item(i_logs)
+
+    i_nexus = Gio.MenuItem.new(translate("ui.menus.game.open_on_nexus"), "win.open_game_nexus")
+    i_nexus.set_action_and_target_value("win.open_game_nexus", gid_variant)
+    diag_sec.append_item(i_nexus)
+    menu.append_section(None, diag_sec)
+
+    removal_sec = Gio.Menu.new()
+    i_delete = Gio.MenuItem.new(translate("ui.game_config.menu.delete_profile"), None)
+    i_delete.set_action_and_target_value("win.delete_game_profile_target", gid_variant)
+    removal_sec.append_item(i_delete)
+    menu.append_section(None, removal_sec)
+
+    popover = Gtk.PopoverMenu.new_from_model(menu)
+    popover.set_has_arrow(False)
+    popover.add_css_class(COMPACT_MENU_CLASS)
+
+    if coords:
+        rect = Gdk.Rectangle()
+        rect.x = int(coords[0])
+        rect.y = int(coords[1])
+        rect.width = 1
+        rect.height = 1
+        popover.set_pointing_to(rect)
+
+    def _on_closed(p: Gtk.PopoverMenu) -> None:
+        def _do_unparent() -> bool:
+            try:
+                if p.get_parent():
+                    p.unparent()
+            except Exception as e:
+                logger.debug("Failed unparenting popover: %s", e)
+            return False
+
+        GLib.timeout_add(200, _do_unparent)
+
+    popover.connect("closed", _on_closed)
+
+    target_parent = parent_widget if parent_widget is not None else relative_to
+    if target_parent is not None:
+        popover.set_parent(target_parent)
+
+    if launch_with_menu.get_n_items():
+        install_wrapping_menu_rows(popover)
+    else:
+        # Include the translated submenu title in the width even for single-target games.
+        content = popover.get_child()
+        width = content.measure(Gtk.Orientation.HORIZONTAL, -1)[1] if content else 0
+        actions_sec.remove(launch_with_index)
+        if content and width > content.measure(Gtk.Orientation.HORIZONTAL, -1)[1]:
+            content.set_size_request(width, -1)
+
+    return popover

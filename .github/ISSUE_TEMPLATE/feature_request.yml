@@ -1,0 +1,64 @@
+name: Feature Request
+description: Suggest an idea or enhancement for dunamodmanager
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting a feature! Please check existing issues and discussions before submitting to avoid duplicates.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight Checks
+      options:
+        - label: I have searched existing issues and discussions to confirm this has not already been requested.
+          required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Subsystem Scope
+      description: Which part of the application does this feature request target?
+      options:
+        - "GUI (Libadwaita / GTK4 Interface)"
+        - "CLI (dmm terminal command)"
+        - "Core Engine & Mod Staging / Deployment"
+        - "Nexus Mods Integration & Download Handler"
+        - "Tools & Diagnostics"
+        - "Other / General"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement / Motivation
+      description: Is your feature request related to a specific problem or friction point? (e.g., "I'm always frustrated when...")
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_solution
+    attributes:
+      label: Proposed Solution & Desired Behavior
+      description: Describe the solution you'd like to see, including how it should work or look.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternative Solutions Considered
+      description: Describe any alternative solutions or workarounds you have considered.
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: Additional Context, Sketches or Mockups
+      description: Add any other context, reference screenshots, or UI mockups here.
+    validations:
+      required: false

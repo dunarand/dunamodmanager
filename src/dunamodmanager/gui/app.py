@@ -1,0 +1,480 @@
+import logging
+import os
+import sys
+import threading
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
+
+logger = logging.getLogger(__name__)
+
+# Let GTK select its renderer for the installed toolkit and display backend.
+# In GTK 4.18+, "gl" no longer selects the legacy renderer. Explicit
+# GSK_RENDERER overrides remain available for driver troubleshooting.
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk
+
+from dunamodmanager.core.constants.app import APP_DISPLAY_NAME, APP_ID
+
+if TYPE_CHECKING:
+    from dunamodmanager.core.db import DatabaseManager
+    from dunamodmanager.gui.appearance import AppearanceController
+    from dunamodmanager.gui.main_window import MainWindow
+from dunamodmanager.gui.styles import apply_app_css
+from dunamodmanager.gui.symbolic_icons import register_symbolic_icons
+
+
+class DunaModManagerApp(Adw.Application):
+    """Main application class for dunamodmanager."""
+
+    def __init__(
+        self, *, gapplication_service: bool = False, verbose: bool = False, **kwargs
+    ) -> None:
+        if GLib.get_prgname() != APP_ID:
+            GLib.set_prgname(APP_ID)
+        if GLib.get_application_name() != APP_DISPLAY_NAME:
+            GLib.set_application_name(APP_DISPLAY_NAME)
+        flags = Gio.ApplicationFlags.HANDLES_COMMAND_LINE | Gio.ApplicationFlags.HANDLES_OPEN
+        if gapplication_service:
+            flags |= Gio.ApplicationFlags.IS_SERVICE
+        super().__init__(
+            application_id=APP_ID,
+            flags=flags,
+            **kwargs,
+        )
+        self.win: MainWindow | None = None
+        self.appearance: AppearanceController | None = None
+        self.exit_code: int = 0
+        self._scenario_init_error: Exception | None = None
+        self._gapplication_service: bool = gapplication_service
+        self._verbose = verbose
+        self.startup_ready = False
+        self._runtime_started = False
+        self._runtime_stopped = False
+        self._restart_requested = False
+        self._abort_source = 0
+        self._cleanup_stop = threading.Event()
+        self._cleanup_done = threading.Event()
+        self._cleanup_thread: threading.Thread | None = None
+        self._cleanup_db: DatabaseManager | None = None
+        self._ipc_sources: set[int] = set()
+        self._scenario_callback_lock = threading.Lock()
+        self._scenario_sources: set[int] = set()
+
+    def _dispatch_scenario_result(self, error: Exception | None = None) -> None:
+        """Marshal harness callbacks to GTK and retain sources until teardown."""
+        with self._scenario_callback_lock:
+            # Preserve errors before stop_scenario_runtime clears harness state,
+            # even if shutdown overtakes the queued main-loop notification.
+            if error is not None:
+                self._scenario_init_error = error
+            if self._runtime_stopped:
+                return
+
+            def settled() -> bool:
+                with self._scenario_callback_lock:
+                    self._scenario_sources.discard(source)
+                return self._scenario_settled(error)
+
+            source = GLib.idle_add(settled)
+            self._scenario_sources.add(source)
+
+    def run(self, argv: list[str] | None = None) -> int:
+        """Preserve late failures and release resources even if Gio skips shutdown."""
+        try:
+            status = Adw.Application.run(self, argv)
+        finally:
+            if self._runtime_started:
+                self._teardown_runtime()
+        if self._restart_requested and not status and not self.exit_code:
+            try:
+                os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+            except OSError:
+                logger.exception("Failed to restart application automatically")
+                self.exit_code = 1
+        return status or self.exit_code
+
+    def request_restart(self) -> None:
+        """Leave the GTK loop so the runtime can be drained before process replacement."""
+        if self.win is not None:
+            self.win._capture_window_state()
+        self._restart_requested = True
+        self.quit()
+
+    def _schedule_abort(self) -> None:
+        # register() emits startup before run(). Calling quit() here would poison
+        # Gio's must_quit_now flag. An idle also terminates IS_SERVICE lifetimes.
+        if not self._runtime_stopped and not self._abort_source:
+            self._abort_source = GLib.idle_add(self._abort_runtime)
+
+    def _abort_runtime(self) -> bool:
+        self._abort_source = 0
+        if not self._runtime_stopped:
+            self.quit()
+        return GLib.SOURCE_REMOVE
+
+    def _scenario_settled(self, error: Exception | None = None) -> bool:
+        if self._runtime_stopped:
+            return GLib.SOURCE_REMOVE
+        if error is not None:
+            self._scenario_init_error = error
+            self.exit_code = 1
+            logger.critical("Scenario runtime initialization error: %s", error)
+            self._schedule_abort()
+        elif not self.exit_code:
+            self.startup_ready = True
+        return GLib.SOURCE_REMOVE
+
+    def _dispatch_ipc(self, win: "MainWindow", callback: Callable[[], object]) -> None:
+        if self._runtime_stopped or getattr(win, "_subscriptions_cleaned", False):
+            return
+
+        def _apply() -> bool:
+            self._ipc_sources.discard(source)
+            if (
+                not self._runtime_stopped
+                and self.win is win
+                and not getattr(win, "_subscriptions_cleaned", False)
+            ):
+                callback()
+            return GLib.SOURCE_REMOVE
+
+        source = GLib.idle_add(_apply)
+        self._ipc_sources.add(source)
+
+    def do_command_line(self, command_line: Gio.ApplicationCommandLine) -> int:
+        """Called when the application receives a command line argument."""
+        if self.exit_code != 0:
+            return self.exit_code
+
+        args = command_line.get_arguments()
+
+        self.hold()  # Keep app alive while processing
+        try:
+            # Check if a focus command was passed
+            if len(args) > 1 and (args[1].startswith("focus:") or args[1] in ("focus", "--focus")):
+                target = (
+                    args[1].split(":", 1)[1]
+                    if args[1].startswith("focus:")
+                    else (args[2] if len(args) > 2 else "")
+                )
+                if target and self.win:
+                    from dunamodmanager.core.config import get_active_game_id
+
+                    game_name = get_active_game_id()
+                    win = self.win
+                    self._dispatch_ipc(win, lambda: win.switch_to_mods_list(game_name, target))
+                    self._dispatch_ipc(win, win.present)
+
+            # Check if an NXM or ROR2MM URL was passed as an argument
+            elif any(arg.startswith(("nxm://", "ror2mm://")) for arg in args[1:]):
+                url = next(arg for arg in args[1:] if arg.startswith(("nxm://", "ror2mm://")))
+
+                from dunamodmanager.core.services.logging.sanitizing import sanitize_text
+
+                logger.info("Primary GUI instance received URL via IPC: %s", sanitize_text(url))
+
+                self.activate()
+                win = self.win
+                if win:
+                    self._dispatch_ipc(win, lambda: win.handle_protocol_url(url))
+
+            self.activate()  # Ensure the window is focused
+        finally:
+            self.release()
+
+        if self.exit_code != 0:
+            return self.exit_code
+        if not self.win and not self._gapplication_service:
+            logger.critical("Application activated without an initialized main window")
+            self.exit_code = 1
+            return 1
+        return 0
+
+    def do_open(self, files: Sequence[Gio.File], n_files: int, hint: str) -> None:
+        """Handle protocol URLs delivered by a D-Bus desktop launcher."""
+        self.activate()
+        if self.win and not getattr(self.win, "_subscriptions_cleaned", False):
+            for file in files:
+                self.win.handle_protocol_url(file.get_uri())
+
+    def do_startup(self) -> None:
+        """Called once at application startup before any window is shown."""
+        from dunamodmanager.core.logger import setup_logging
+
+        setup_logging(self._verbose, file_logging=True)
+        self._runtime_started = True
+        Adw.Application.do_startup(self)
+        register_symbolic_icons()
+        Gtk.Window.set_default_icon_name(APP_ID)
+        try:
+            apply_app_css()
+        except Exception as e:
+            logger.critical("Failed to apply application CSS: %s", e)
+            self.exit_code = 1
+            self._schedule_abort()
+            return
+
+        # Enforce libadwaita color scheme management
+        style_mgr = Adw.StyleManager.get_default()
+        if style_mgr:
+            style_mgr.set_color_scheme(Adw.ColorScheme.DEFAULT)
+
+        # Ensure scenario runtime is active if a scenario state is configured
+        try:
+            from dunamodmanager.core.dev import dev_harness
+
+            self._scenario_init_error = None
+            dev_harness.setup_scenario_runtime_async(
+                on_ready=self._dispatch_scenario_result,
+                on_error=self._dispatch_scenario_result,
+            )
+            # Outside the dev environment the harness returns without callbacks.
+            if not dev_harness.is_scenario_initializing:
+                self._scenario_settled(dev_harness.scenario_init_error)
+        except Exception as e:
+            logger.critical("Failed initializing scenario runtime during startup: %s", e)
+            self.exit_code = 1
+            self._schedule_abort()
+            return
+
+        # Register post-launch cleanup sequence without blocking window presentation
+        try:
+            from dunamodmanager.core.cleanup import register_post_launch_cleanup
+            from dunamodmanager.core.config import config
+            from dunamodmanager.core.db import DatabaseManager
+
+            self._cleanup_db = DatabaseManager(config.db_path)
+            self._cleanup_thread = register_post_launch_cleanup(
+                self._cleanup_db,
+                delay_seconds=2.0,
+                stop_event=self._cleanup_stop,
+                done_event=self._cleanup_done,
+            )
+        except Exception as e:
+            logger.critical("Startup database initialization failed: %s", e)
+            self.exit_code = 1
+            self._schedule_abort()
+            return
+
+    def do_activate(self) -> None:
+        """Called when the application is activated."""
+        if self._runtime_stopped:
+            return
+        if self.exit_code != 0:
+            self._schedule_abort()
+            return
+
+        if not self.win:
+            from dunamodmanager.core.config import config
+            from dunamodmanager.core.watcher import DirectoryWatcher
+            from dunamodmanager.gui.appearance import AppearanceController
+            from dunamodmanager.gui.main_window import MainWindow
+
+            try:
+                config.enable_background_persistence()
+                self.appearance = AppearanceController(config)
+                self.win = MainWindow(application=self, appearance=self.appearance)
+            except Exception as e:
+                logger.critical("Failed to create main window: %s", e)
+                self.exit_code = 1
+                self.win = None
+                self.quit()
+                return
+
+            try:
+
+                def _on_watcher_changed():
+                    if self.win and not self.win._subscriptions_cleaned:
+                        self.win.load_mods_from_db()
+
+                mgr = self.win.manager
+                self.watcher = DirectoryWatcher(mgr.db, on_changed=_on_watcher_changed, manager=mgr)
+                self.watcher.start()
+            except Exception as e:
+                logger.critical("Failed to initialize directory watcher: %s", e)
+                self.exit_code = 1
+                self.quit()
+                return
+
+        if not self.win._subscriptions_cleaned:
+            self.win.present()
+
+    def do_shutdown(self) -> None:
+        """Called when the application shuts down."""
+        try:
+            self._teardown_runtime()
+        except Exception:
+            logger.exception("Failed releasing application runtime")
+            self.exit_code = 1
+        finally:
+            Adw.Application.do_shutdown(self)
+
+    def _teardown_runtime(self) -> None:
+        """Release primary-instance resources once, including partial startup."""
+        if self._runtime_stopped:
+            return
+        with self._scenario_callback_lock:
+            self._runtime_stopped = True
+            for source in self._scenario_sources:
+                GLib.source_remove(source)
+            self._scenario_sources.clear()
+        self.startup_ready = False
+        if self._abort_source:
+            GLib.source_remove(self._abort_source)
+            self._abort_source = 0
+        for source in self._ipc_sources:
+            GLib.source_remove(source)
+        self._ipc_sources.clear()
+        self._cleanup_stop.set()
+        cleanup_drained = True
+        if self._cleanup_thread is not None:
+            self._cleanup_thread.join(timeout=1.0)
+            cleanup_drained = not self._cleanup_thread.is_alive()
+            if not cleanup_drained:
+                logger.error("Startup cleanup worker is still running")
+        from dunamodmanager.core.api import nexus_client
+        from dunamodmanager.core.config import config
+        from dunamodmanager.core.dev import dev_harness
+        from dunamodmanager.core.downloader import downloader
+        from dunamodmanager.core.image_cache import shutdown_cover_executor
+        from dunamodmanager.core.logger import delete_logs_if_requested
+        from dunamodmanager.gui.utils.async_helpers import shutdown_background_tasks
+
+        def _shutdown_step(label: str, action: Callable[[], object]) -> bool:
+            try:
+                if action() is not False:
+                    return True
+                logger.error("%s did not finish before the shutdown deadline", label)
+            except Exception:
+                logger.exception("%s failed during shutdown", label)
+            self.exit_code = 1
+            return False
+
+        # Keep the main window even when GTK has removed it from get_windows().
+        window = self.win
+        manager = window.manager if window is not None else None
+        if window is not None:
+            _shutdown_step("Window subscriptions", window._cleanup_subscriptions)
+            _shutdown_step("Window sources", window._cleanup_sources)
+        if self.appearance is not None:
+            _shutdown_step("Appearance", self.appearance.close)
+            self.appearance = None
+        watcher_drained = not hasattr(self, "watcher") or _shutdown_step(
+            "Directory watcher", self.watcher.stop
+        )
+        scheduler_drained = True
+        if manager is not None:
+            scheduler = manager.post_download_scheduler
+            _shutdown_step("Post-download scheduler shutdown", scheduler.shutdown)
+            scheduler_drained = _shutdown_step("Post-download scheduler drain", scheduler.stop)
+            if scheduler._worker_thread.is_alive():
+                logger.error("Post-download scheduler worker is still running")
+                scheduler_drained = False
+        tasks_drained = _shutdown_step("GUI background tasks", shutdown_background_tasks)
+
+        def _stop_downloader() -> bool:
+            downloader.stop()
+            # The stop API has bounded joins and does not report a timeout.
+            with downloader._lock:
+                return not (downloader._worker_thread.is_alive() or downloader._workers)
+
+        downloads_drained = _shutdown_step("Downloader", _stop_downloader)
+        covers_drained = _shutdown_step("Cover executor", shutdown_cover_executor)
+        if cleanup_drained and self._cleanup_db is not None:
+            _shutdown_step("Startup cleanup database", self._cleanup_db.close)
+            self._cleanup_db = None
+        drained = (
+            cleanup_drained
+            and watcher_drained
+            and scheduler_drained
+            and tasks_drained
+            and downloads_drained
+            and covers_drained
+        )
+        if not drained:
+            self.exit_code = 1
+
+        if drained and window is not None:
+            _shutdown_step("Troubleshooting session", window._flush_troubleshooting_session)
+        _shutdown_step("Background persistence", config.flush_background_persistence)
+
+        if self._scenario_init_error is not None or dev_harness.scenario_init_error is not None:
+            self.exit_code = 1
+        if not config.read_only:
+            if window is not None:
+                _shutdown_step("Window state", config.save_ui_state)
+            if not self.exit_code:
+                _shutdown_step("Settings", config.save_settings)
+
+        _shutdown_step("Scenario runtime", dev_harness.stop_scenario_runtime)
+        if self._scenario_init_error is not None:
+            self.exit_code = 1
+        for open_window in list(self.get_windows()):
+            _shutdown_step("Window destruction", open_window.destroy)
+        self.win = None
+        _shutdown_step("Log cleanup", delete_logs_if_requested)
+        if drained:
+            if manager is not None:
+                _shutdown_step("Mod manager", manager.close)
+            _shutdown_step("Nexus client", nexus_client.close)
+
+
+def main(
+    protocol_url: str | None = None,
+    verbose: bool = False,
+    gapplication_service: bool = False,
+) -> int:
+    """Initialize and run the GTK application."""
+    import logging
+    import sys
+
+    from dunamodmanager.core.config import config
+    from dunamodmanager.core.logger import setup_logging
+    from dunamodmanager.core.services.game_removal import recover_game_removal_on_startup
+    from dunamodmanager.core.utils.process_identity import (
+        register_application_scope,
+        set_gui_process_identity,
+    )
+
+    set_gui_process_identity()
+    register_application_scope()
+
+    setup_logging(verbose, file_logging=False)
+    recover_game_removal_on_startup()
+    app = DunaModManagerApp(gapplication_service=gapplication_service, verbose=verbose)
+    try:
+        app.register(None)
+    except Exception:
+        if app._runtime_started:
+            app._teardown_runtime()
+        raise
+
+    is_remote = app.get_is_remote()
+
+    # Only primary instance writes to session log file.
+    # Secondary forwarding processes only write to stderr/console if verbose.
+
+    if not is_remote:
+        logger = logging.getLogger("dunamodmanager")
+        logger.debug("Using config dir: %s", config.config_dir)
+        logger.debug("Using data dir: %s", config.data_dir)
+        if protocol_url:
+            from dunamodmanager.core.services.logging.sanitizing import sanitize_text
+
+            logger.info("Received protocol URL: %s", sanitize_text(protocol_url))
+        logger.info("Starting dunamodmanager GUI...")
+
+    # Pass arguments down to GTK so it can route them to the primary instance
+    argv = [sys.argv[0]]
+    if protocol_url and not gapplication_service:
+        argv.append(protocol_url)
+
+    exit_code = app.run(argv)
+    app_exit_code = getattr(app, "exit_code", 0)
+    if exit_code == 0 and isinstance(app_exit_code, int) and app_exit_code != 0:
+        exit_code = app_exit_code
+    return exit_code

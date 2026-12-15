@@ -1,0 +1,219 @@
+# ==============================================================================
+# Unity (MelonLoader / Unity Mod Manager) Game Configuration Template (game.yaml)
+# ==============================================================================
+# Use this archetype for IL2CPP Unity games on MelonLoader (version.dll +
+# dobby.dll + Mods/Plugins/UserLibs/UserData) or games using Unity Mod Manager
+# (Info.json + doorstop_config.ini + winhttp.dll).
+# Note: Glob matching is case-insensitive, so guard transforms carefully so
+# MelonLoader Plugins/ and UMM Info.json packages do not route into BepInEx.
+
+schema_version: 1
+game_id: "Frontier Outpost"
+domain_name: "frontieroutpost"
+display_name: "Frontier Outpost"
+deployment_root: null
+staging_root: null
+
+exe_names:
+  - "FrontierOutpost.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "999004"
+thunderstore_community: null
+
+deployment_rules:
+  # 1. MelonLoader runtime & mod directories (copy fallback prevents Wine/IL2CPP symlink issues)
+  - pattern: "Mods/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "UserLibs/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "UserData/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "MelonLoader/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "version.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dobby.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Unity Mod Manager & Doorstop alternative loader files
+  - pattern: "FrontierOutpost_Data/Managed/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "winhttp.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "doorstop_config.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "doorstop_libs/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: ".doorstop_version"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+
+allowed_custom_folders: []
+
+game_log_dirs:
+  - "%USERPROFILE%/AppData/LocalLow/Example Studio/Frontier Outpost"
+mod_log_dirs:
+  - "MelonLoader"
+  - "MelonLoader/Latest.log"
+  - "%USERPROFILE%/AppData/LocalLow/Example Studio/Frontier Outpost/UnityModManager"
+  - "Mods"
+
+proxy_overrides:
+  - id: "melonloader"
+    name: "MelonLoader"
+    target_dll: "version"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "version.dll"
+      - "MelonLoader/net6/MelonLoader.dll"
+    description: "MelonLoader hooks version.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://melonwiki.xyz/#/"
+  - id: "umm"
+    name: "Unity Mod Manager (Doorstop)"
+    target_dll: "winhttp"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+    description: "Unity Mod Manager Doorstop proxy DLL loader requiring a Proton WINEDLLOVERRIDES entry."
+    url: "https://www.nexusmods.com/site/mods/21"
+
+framework_onboarding:
+  enabled: true
+  rule_id: "melonloader"
+  title: "MelonLoader Setup Required"
+  description: "Mods require MelonLoader (version=n,b) or Unity Mod Manager (winhttp=n,b) in Proton WINEDLLOVERRIDES."
+  docs_url: "https://melonwiki.xyz/#/"
+
+archive_transforms:
+  - id: "umm_folder_routing"
+    name: "UMM Mod Folder Routing"
+    description: "Routes top-level Unity Mod Manager folders containing Info.json into Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/Info.json"
+        - "*/info.json"
+      missing_all:
+        - "Mods/**"
+        - "FrontierOutpost_Data/**"
+    route:
+      - match: "*"
+        to: "Mods"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+
+  - id: "umm_flat_routing"
+    name: "UMM Flat Mod Routing"
+    description: "Routes bare Info.json UMM archives into Mods/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "Info.json"
+        - "info.json"
+      missing_all:
+        - "Mods/**"
+        - "FrontierOutpost_Data/**"
+    route:
+      - match: "*"
+        to: "Mods/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+
+  - id: "bare_dll_routing"
+    name: "Bare DLL Routing"
+    description: "Routes root-level mod DLLs into Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.dll"
+      missing_all:
+        - "Mods/**"
+        - "Plugins/**"
+        - "UserLibs/**"
+        - "UserData/**"
+        - "MelonLoader/**"
+        - "winhttp.dll"
+        - "version.dll"
+        - "dobby.dll"
+        - "doorstop_config.ini"
+        - ".doorstop_version"
+        - "Info.json"
+        - "*/Info.json"
+        - "FrontierOutpost_Data/**"
+    route:
+      - match: "*.dll"
+        to: "Mods"
+
+internal_version: 1

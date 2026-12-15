@@ -1,0 +1,208 @@
+# The Windows and Steam Deck native builds use different user data roots.
+schema_version: 1
+game_id: baldursgate3
+
+preflight_checks:
+  - id: staging_integrity
+    tool: verify_deployments
+    label: i18n:ui.troubleshooting.bundled.preflight_deployment
+    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+  - id: dependency_check
+    tool: check_dependencies
+    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
+    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+  - id: conflict_check
+    tool: check_conflicts
+    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
+    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+  - id: gamelogs_parser
+    tool: gamelogs_parser
+    label: i18n:ui.troubleshooting.bundled.preflight_logs
+    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+
+entry_point: select_symptom
+steps:
+  select_symptom:
+    type: question
+    title: i18n:ui.troubleshooting.bg3.select_symptom
+    options:
+      - id: pak_missing
+        label: i18n:ui.troubleshooting.bg3.pak_missing
+        next: pak_runtime
+      - id: extender_missing
+        label: i18n:ui.troubleshooting.bg3.extender_missing
+        next: extender_runtime
+      - id: startup
+        label: i18n:ui.troubleshooting.bg3.startup
+        next: scan_startup
+      - id: save_or_multiplayer
+        label: i18n:ui.troubleshooting.bg3.save_or_multiplayer
+        next: sync_help
+
+  pak_runtime:
+    type: question
+    title: i18n:ui.troubleshooting.bg3.pak_runtime
+    description: i18n:ui.troubleshooting.bg3.pak_runtime_description
+    options:
+      - id: pak_proton
+        label: i18n:ui.troubleshooting.bg3.pak_proton
+        next: verify_paks
+      - id: pak_native
+        label: i18n:ui.troubleshooting.bg3.pak_native
+        next: native_paks
+      - id: pak_unsure
+        label: i18n:ui.troubleshooting.bg3.pak_unsure
+        next: runtime_help
+
+  verify_paks:
+    type: action
+    tool: verify_deployments
+    next: proton_paks
+
+  proton_paks:
+    type: resolution
+    title: i18n:ui.troubleshooting.bg3.proton_paks
+    severity: INFO
+    description: i18n:ui.troubleshooting.bg3.proton_paks_description
+    actions:
+      - type: navigate_view
+        target: deployment_health
+        label: i18n:ui.troubleshooting.bg3.open_deployment
+      - type: navigate_view
+        target: deploy_order
+        label: i18n:ui.troubleshooting.bg3.open_order
+      - type: navigate_view
+        target: dependency_analyzer
+        label: i18n:ui.troubleshooting.bg3.open_dependencies
+
+  native_paks:
+    type: resolution
+    title: i18n:ui.troubleshooting.bg3.native_paks
+    severity: INFO
+    description: i18n:ui.troubleshooting.bg3.native_paks_description
+    actions:
+      - type: open_url
+        url: https://larian.com/support/faqs/steam-deck-native-version_121
+        label: i18n:ui.troubleshooting.bg3.native_docs
+
+  runtime_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.bg3.runtime_help
+    severity: INFO
+    description: i18n:ui.troubleshooting.bg3.runtime_help_description
+    actions:
+      - type: open_url
+        url: https://larian.com/support/faqs/steam-deck-native-version_121
+        label: i18n:ui.troubleshooting.bg3.native_docs
+
+  extender_runtime:
+    type: question
+    title: i18n:ui.troubleshooting.bg3.extender_runtime
+    options:
+      - id: extender_proton
+        label: i18n:ui.troubleshooting.bg3.extender_proton
+        next: scan_extender
+      - id: extender_native
+        label: i18n:ui.troubleshooting.bg3.extender_native
+        next: native_extender
+      - id: extender_unsure
+        label: i18n:ui.troubleshooting.bg3.extender_unsure
+        next: runtime_help
+
+  scan_extender:
+    type: action
+    tool: parse_game_logs
+    params:
+      force_refresh: true
+    next: proton_extender
+
+  proton_extender:
+    type: resolution
+    title: i18n:ui.troubleshooting.bg3.proton_extender
+    severity: WARNING
+    description: i18n:ui.troubleshooting.bg3.proton_extender_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.bg3.open_logs
+      - type: open_url
+        url: https://github.com/Norbyte/bg3se
+        label: i18n:ui.troubleshooting.bg3.extender_docs
+
+  native_extender:
+    type: resolution
+    title: i18n:ui.troubleshooting.bg3.native_extender
+    severity: WARNING
+    description: i18n:ui.troubleshooting.bg3.native_extender_description
+    actions:
+      - type: open_url
+        url: https://larian.com/support/faqs/steam-deck-native-version_121
+        label: i18n:ui.troubleshooting.bg3.native_docs
+      - type: open_url
+        url: https://github.com/Norbyte/bg3se
+        label: i18n:ui.troubleshooting.bg3.extender_docs
+
+  scan_startup:
+    type: action
+    tool: parse_game_logs
+    params:
+      force_refresh: true
+    next: clean_test
+
+  clean_test:
+    type: question
+    title: i18n:ui.troubleshooting.bg3.clean_test
+    description: i18n:ui.troubleshooting.bg3.clean_test_description
+    options:
+      - id: clean_pass
+        label: i18n:ui.troubleshooting.bg3.clean_pass
+        next: bisect_all
+      - id: clean_fail
+        label: i18n:ui.troubleshooting.bg3.clean_fail
+        next: startup_help
+
+  startup_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.bg3.startup_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.bg3.startup_help_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.bg3.open_logs
+      - type: open_url
+        url: https://larian.com/support/faqs/mod-issues_112
+        label: i18n:ui.troubleshooting.bg3.larian_mod_issues
+
+  sync_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.bg3.sync_help
+    severity: INFO
+    description: i18n:ui.troubleshooting.bg3.sync_help_description
+    actions:
+      - type: navigate_view
+        target: deploy_order
+        label: i18n:ui.troubleshooting.bg3.open_order
+      - type: open_url
+        url: https://larian.com/support/faqs/synchronising-mods_116
+        label: i18n:ui.troubleshooting.bg3.larian_sync
+
+  bisect_all:
+    type: bisector
+    capture_snapshot: true
+    mode: culprit
+    initial_conflict_check: true
+    exclude_tiers:
+      - core_engine
+    preserve_dependencies: true
+    on_complete: show_bisection_resolution
+
+  show_bisection_resolution:
+    type: resolution
+    title: i18n:ui.troubleshooting.resolution.bisection_followup
+    severity: INFO
+    description: i18n:ui.troubleshooting.resolution.bisection_followup_description
+    actions:
+      - type: navigate_view
+        target: list
+        label: i18n:ui.troubleshooting.resolution.open_mod_list

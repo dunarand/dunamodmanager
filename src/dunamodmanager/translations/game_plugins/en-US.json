@@ -1,0 +1,914 @@
+{
+  "ui": {
+    "troubleshooting": {
+      "bundled": {
+        "preflight_deployment": "Check deployed files",
+        "preflight_deployment_description": "Look for broken links, missing files, and files out of sync with staging.",
+        "preflight_dependencies": "Check mod requirements",
+        "preflight_dependencies_description": "Look for missing requirements known to the mod manager.",
+        "preflight_conflicts": "Check file conflicts",
+        "preflight_conflicts_description": "Look for unresolved file collisions among enabled mods.",
+        "preflight_logs": "Analyze recent game and framework logs",
+        "preflight_logs_description": "Look for crash signatures and errors in the most recent session."
+      },
+      "cyberpunk": {
+        "select_symptom": "When does the problem happen?",
+        "startup": "The game fails to launch or crashes before the main menu",
+        "load_save": "The game crashes while loading a save",
+        "gameplay": "The game crashes during gameplay",
+        "mods_broken": "The game runs, but mods are missing or behave incorrectly",
+        "startup_error": "What does the startup error say?",
+        "redscript_error": "Redscript failed to compile scripts",
+        "missing_scripts": "Game scripts or game data are missing or corrupted",
+        "missing_archives": "Archives are missing or corrupted",
+        "red4ext_incompatible": "RED4ext reports an unsupported game patch",
+        "startup_other": "The game flatlined, gave a different error, or closed silently",
+        "scanning_logs": "Checking recent crash and framework logs",
+        "startup_baseline": "Does the game reach the menu without mods?",
+        "startup_baseline_description": "If the game recently updated, check that CET, RED4ext, redscript, and their dependents support your game version. For a clean launch test, disable managed mods and temporarily move manually installed mod files and injectors such as ReShade out of the game folder. Keep a backup and restore your original mod selection before starting bisection.",
+        "baseline_pass": "Yes, it reaches the menu without mods",
+        "baseline_fail": "It still crashes, or I need help testing a clean launch",
+        "redscript_triage": "Check why scripts failed to compile",
+        "redscript_triage_description": "Start with the first compiler error in r6/logs/redscript_rCURRENT.log. Check the named script's mod and its requirements for compatible versions. A script listed in the error can depend on a different mod that is missing or outdated.",
+        "review_redscript": "Review the compiler log and suggested fixes",
+        "bisect_redscript": "The error persists after checking requirements",
+        "redscript_help": "Find the first redscript error",
+        "redscript_help_description": "Reproduce the error once, then refresh Game Logs and look for redscript errors from that launch. Update or reinstall the relevant script mod and its requirements together. If no fresh compiler log appears, check the RED4ext log and confirm redscript ran during that launch.",
+        "redscript_docs": "Open redscript troubleshooting",
+        "verify_game": "Verify the game installation",
+        "verify_game_description": "Close the game, disable managed mods, and set aside backed-up manual mod files. Verify the game files through your storefront, then try a clean launch. If it reaches the menu, re-enable compatible frameworks first, then restore the rest of the mod list in groups.",
+        "archive_triage": "Does the game reach the menu with mods disabled?",
+        "archive_triage_description": "Disable managed mods and set aside backed-up manual archives for a clean launch test. If the game launches, restore your original mod selection before using the assistant to isolate archive mods.",
+        "red4ext_help": "Match RED4ext to your game version",
+        "red4ext_help_description": "Read the RED4ext log from the failed launch and check which game patch the installed RED4ext release supports. Install a compatible RED4ext release and check its plugins for matching updates. If you still have cybercmd alongside modern RED4ext, disable cybercmd and retry.",
+        "open_update_guide": "Open troubleshooting after a game update",
+        "clean_launch": "Test a clean launch and check the base game",
+        "clean_launch_description": "Temporarily set aside manual mods and injectors as well as disabling managed mods. If a clean launch still fails, verify the game files through your storefront and try again. If it succeeds, restore your original mod selection and choose the successful clean-launch answer to isolate the cause.",
+        "save_test": "Does a new game start with your current mods?",
+        "save_test_description": "Back up your saves, then try starting a new game before changing your mod list.",
+        "new_game_starts": "Yes, the crash only happens when loading existing saves",
+        "new_game_crashes": "No, starting a new game also crashes",
+        "save_specific": "Check the affected save's mod requirements",
+        "save_specific_description": "Restore the mod versions and requirements that were active when the affected save last worked, especially mods that store progression or world state. Retest using a backup or a separate save slot.",
+        "save_general": "Can you reproduce the crash reliably on a new game or test save?",
+        "save_general_description": "If you test an existing playthrough, use a backup and pin the mods and dependencies it needs before isolating other mods.",
+        "save_bisect": "I can reproduce the crash on a test save",
+        "gameplay_test": "Can you reproduce the crash consistently?",
+        "gameplay_test_description": "Try the same action or location on a test save. If the crash began after a game or mod update, check framework and mod compatibility first.",
+        "reproducible": "Yes, the same action or location triggers it",
+        "intermittent": "No, I can’t reproduce it reliably",
+        "collect_logs": "Collect logs after the next crash",
+        "collect_logs_description": "After the next crash, refresh Game Logs. Record the action or location, game version, and recent mod changes. Try temporarily turning off overlays, ReShade, or frame-generation injectors one at a time. Start mod bisection once you have a repeatable test.",
+        "mod_symptom": "Which kind of mod problem do you see?",
+        "cet_missing": "The CET overlay or CET mods do not load",
+        "redmod_missing": "Mods installed as REDmods do not appear",
+        "content_missing": "Other mods or assets do not appear",
+        "mod_interaction": "Mods work alone, but break when enabled together",
+        "mod_glitch": "Something breaks in-game and I can reproduce it",
+        "cet_help": "Check whether Cyber Engine Tweaks loaded",
+        "cet_help_description": "Check for a fresh cyber_engine_tweaks.log after launch. If CET did not initialize, check its compatibility with the game version and confirm Proton loads version.dll. If CET initialized, check the overlay binding and the individual mod's log and requirements.",
+        "cet_docs": "Open CET installation and Proton instructions",
+        "redmod_help": "Check REDmod deployment and launch settings",
+        "redmod_help_description": "Confirm the REDmod add-on is installed, deploy the REDmods with the REDmod tool, and launch with REDmod enabled (-modded). Check that each REDmod has its own folder under mods/. Legacy archive mods normally belong in archive/pc/mod/.",
+        "redmod_docs": "Open REDmod usage guide",
+        "deployment_help": "Check deployment and mod requirements",
+        "deployment_help_description": "Confirm the mod is enabled for the active game and open Deployment Health to check its files. Compare its install instructions with the deployed layout, check required frameworks and DLC, and review any file conflicts.",
+        "open_deployment": "Open Deployment Health",
+        "open_logs": "Open Game Logs",
+        "open_guide": "Open the Red Modding troubleshooting guide",
+        "bisection_complete": "Follow up on your bisection results",
+        "bisection_complete_description": "If the results name a mod, check that mod and its requirements for compatible updates. Keep the logs from the last test if you need to ask for help.",
+        "open_reporting_guide": "Read the mod bug-reporting guide",
+        "proton_docs": "Open the Cyberpunk modding guide for Linux",
+        "loader_title": "Proton loader settings need attention",
+        "loader_description": "These deployed loaders have no matching override in the Wine prefix or Steam launch options:\n\n{loaders}\n\nReview the DLL overrides for your actual launch method, then launch the game again and check for new framework logs."
+      },
+      "skyrimse": {
+        "open_logs": "Open Game Logs",
+        "open_order": "Open Deploy Order",
+        "open_deployment": "Open Deployment Health",
+        "skse_docs": "Open SKSE downloads and compatibility notes",
+        "select_symptom": "When does the problem happen?",
+        "startup": "The game fails to launch or crashes before the main menu",
+        "save_failure": "The game crashes while loading a save",
+        "gameplay": "The game crashes during gameplay",
+        "mods_broken": "The game starts, but mods are missing or broken",
+        "startup_symptom": "What do you see at startup?",
+        "loader_error": "SKSE reports an unsupported game version, DLL, or Address Library error",
+        "missing_master": "The game or a tool reports a missing master or disabled plugin",
+        "preloader_error": "SSE Engine Fixes or its preloader reports an error",
+        "silent_crash": "The game closes or shows a different crash error",
+        "clean_launch_test": "Does a clean Skyrim launch reach the main menu?",
+        "clean_launch_test_description": "Disable managed mods and set aside backed-up manual mods and root injectors. Use the Vanilla launch target, then stop at the menu. Restore your original mod selection and files before starting bisection.",
+        "clean_pass": "Yes, the clean game reaches the menu",
+        "clean_fail": "No, or I still need to test a clean launch",
+        "save_test": "Does a new game start with the same mod list?",
+        "save_test_description": "Back up the affected save and start a new game with the same deployment.",
+        "new_game_starts": "Yes, the crash is specific to the existing save",
+        "new_game_crashes": "No, a new game also crashes",
+        "reproduce": "Can you reproduce the crash on a disposable test save?",
+        "reproduce_description": "Try the same action or location and keep the affected playthrough backed up.",
+        "repeatable": "Yes, I can reproduce it consistently on a test save",
+        "intermittent": "No, the crash is intermittent",
+        "mod_symptom": "Which kind of mod fails?",
+        "skse_missing": "SKSE features or a DLL plugin never load",
+        "plugin_missing": "An ESP, ESM, or ESL is missing in game",
+        "animation_broken": "Actors are stuck in a T-pose or modded animations are missing",
+        "assets_missing": "Meshes, textures, or other assets are missing",
+        "dll_repeatable": "A reproducible problem is limited to SKSE DLL plugins",
+        "interaction": "Two or more mods work separately but fail together",
+        "dll_scope": "Have the SKSE runtime and DLL requirements been checked?",
+        "dll_scope_description": "Use a disposable test save. Match SKSE, its DLL plugins, and any required Address Library files to the installed game runtime first.",
+        "requirements_checked": "Yes, isolate the deployed SKSE DLL mods",
+        "requirements_unchecked": "I need to check SKSE and its requirements",
+        "skse_help": "Check the SKSE runtime and launch target",
+        "skse_help_description": "Match the installed SkyrimSE.exe version and storefront to the SKSE build and each DLL plugin's compatibility notes. Install the matching Address Library files if required. Keep skse64_loader.exe and its runtime DLL beside SkyrimSE.exe, and check that plugin DLLs land in Data/SKSE/Plugins. Launch through DMM's SKSE64 target and check for fresh skse64_loader.log and skse64.log under Documents/My Games/Skyrim Special Edition/SKSE in the game's Proton prefix.",
+        "dll_log_help": "Review the missing-module error",
+        "dll_log_help_description": "Open the most recent startup log and check which module failed to load. A DLL can be present and still fail because one of its dependencies is missing or incompatible. Check the named mod's requirements and ensure the DLL build supports this game runtime.",
+        "engine_fixes_docs": "Open the SSE Engine Fixes project",
+        "preloader_help": "Check the SSE Engine Fixes preloader",
+        "preloader_help_description": "Check SSE Engine Fixes' instructions for your exact game runtime. If your release uses the d3dx9_42.dll preloader, confirm it is beside SkyrimSE.exe and that Proton's d3dx9_42 override is active for the launch you use. Check the preloader and plugin logs after retrying.",
+        "open_dependencies": "Open Dependency Analyzer",
+        "master_help": "Check required masters and plugin deployment",
+        "master_help_description": "Open Deploy Order and review missing, disabled, or out-of-order masters and plugin limits. Install or enable the required version of each master, including required DLC or Creations, then apply the order so DMM writes plugins.txt. If you used an external sorter, import the intended order into DMM before applying it.",
+        "open_tools": "Open Modding Tools",
+        "pandora_docs": "Open the Pandora behavior engine guide",
+        "animation_help": "Rebuild animation behavior output",
+        "animation_help_description": "Check that your animation mods support the same behavior generator. Run the generator required by those mods from Modding Tools, use its documented patch choices, and deploy its generated output for the active mod list. If switching generators, set aside stale generated output first.",
+        "asset_help": "Check the deployed asset layout",
+        "asset_help_description": "Check Deployment Health for missing files and confirm the mod's files are under Data in the expected folders. Check conflicts for the same asset. For BSA mods that rely on an associated plugin, confirm its filename matches the archive's naming requirements and the plugin is active.",
+        "save_help": "Restore the working mod list for this save",
+        "save_help_description": "Restore the plugin names, required masters, and mod versions present when the save last worked. Retest a backup. Avoid overwriting the original save while its required mods are missing.",
+        "proton_docs": "Open Valve's Proton logging reference",
+        "clean_launch_help": "Check the unmodded game first",
+        "clean_launch_help_description": "With managed mods disabled and backed-up manual files and injectors set aside, verify the game files in Steam and retry the Vanilla target. Review the game's Proton log if it still fails. Check the SKSE build against the installed runtime after verification, which can update game files.",
+        "collect_logs": "Collect a fresh crash log",
+        "collect_logs_description": "If you use a crash logger compatible with your runtime, look for a new crash log in its documented folder after the next crash. Record the action or location and recent mod changes. A module named in the stack is a lead. Use a repeatable test before starting bisection."
+      },
+      "stardew": {
+        "open_logs": "Open Game Logs",
+        "log_docs": "Open the SMAPI log guide",
+        "install_docs": "Open SMAPI installation for Linux and Proton",
+        "compatibility": "Check the SMAPI mod compatibility list",
+        "select_symptom": "What happens when you play with SMAPI?",
+        "no_loader": "The game or SMAPI fails to start, or it starts without SMAPI",
+        "skipped_mods": "SMAPI starts, but it skips mods or content packs",
+        "save_problem": "A save fails to load or breaks after changing mods",
+        "mod_problem": "A mod causes a repeatable problem during play",
+        "startup_help": "Check which executable Steam launches",
+        "startup_help_description": "Check the SMAPI install steps for the game build you actually run. A native Linux game needs the Linux SMAPI setup. If you forced Proton, use the Windows SMAPI setup inside that game's Proton prefix. Reproduce once and check for a fresh SMAPI-crash.txt or SMAPI-latest.txt in StardewValley/ErrorLogs under the Linux config directory or the game's Proton AppData. If the game starts without a fresh SMAPI log, check Steam's launch options against the installation guide.",
+        "open_deployment": "Open Deployment Health",
+        "skipped_help": "Read SMAPI's skipped-mod reasons",
+        "skipped_help_description": "Check the skipped-mod section of the latest SMAPI log. Confirm each SMAPI mod or content pack has its own folder with manifest.json under Mods. Compare the skipped entries with the compatibility list and check their required mods or content-pack framework. Remove duplicate installations through your mod manager before retrying.",
+        "save_test": "Does a new test farm work with the same mods?",
+        "save_test_description": "Back up the affected farm first, then start a separate test farm with the same deployment.",
+        "new_game_starts": "Yes, the problem only affects my existing farm",
+        "new_game_fails": "No, the same problem affects the test farm",
+        "save_help": "Restore the working setup for your farm",
+        "save_help_description": "Restore the versions of mods and content packs used when the farm last worked, especially ones that add locations, items, or characters. Retest a backed-up copy before saving again.",
+        "reproduce": "Can you reproduce the problem on a disposable test farm?",
+        "reproduce_description": "Try the same action or location. Keep your original farm backed up.",
+        "repeatable": "Yes, it happens consistently on the test farm",
+        "intermittent": "No, I need to collect more evidence",
+        "collect_logs": "Collect the log from the failing session",
+        "collect_logs_description": "Open Game Logs after the next failure and note the action that triggered it and any recent changes. Check the first related SMAPI error, then start bisection when the problem is repeatable."
+      },
+      "unreal_ue4ss": {
+        "open_logs": "Open Game Logs",
+        "open_deployment": "Open Deployment Health",
+        "open_order": "Open Deploy Order",
+        "ue4ss_docs": "Open the UE4SS installation guide",
+        "select_symptom": "Which Unreal mod problem do you see?",
+        "startup": "The game exits before the main menu",
+        "pak_missing": "A pak or packaged asset mod is missing or overridden",
+        "loader_problem": "A UE4SS script or plugin fails to load",
+        "gameplay": "A crash or mod conflict happens after startup",
+        "clean_test": "Does the game reach the menu with mods disabled?",
+        "clean_test_description": "Disable managed mods and set aside backed-up manual files and loaders. Stop at the menu. Restore your usual loadout before starting bisection.",
+        "clean_pass": "Yes, the game works with mods disabled",
+        "clean_fail": "No, or I need to test a clean launch",
+        "clean_help": "Check the base game and recent logs",
+        "clean_help_description": "Verify the game files and try a clean launch before changing mod order. Check Game Logs for files from that launch. Some Unreal shipping builds do not write an engine log. If the Windows build still fails through Steam, a Proton log can show where startup stopped.",
+        "pak_help": "Check the mounted package and its companions",
+        "pak_help_description": "Compare the deployed package path and filename with the mod author's instructions. Keep any supplied .utoc, .ucas, or .sig companions together with the package and preserve their matching names. Check whether another mod overrides the same assets and whether the package supports the installed game build.",
+        "loader_test": "Did UE4SS write a fresh UE4SS.log?",
+        "loader_test_description": "Check for UE4SS.log next to UE4SS.dll in the installation used by this launch.",
+        "loader_started": "Yes, UE4SS starts but a mod fails to load",
+        "loader_missing": "No, or UE4SS failed to initialize",
+        "loader_help": "Check UE4SS installation and the Proton override",
+        "loader_help_description": "Use the UE4SS build and any game-specific configuration recommended for the installed game patch. Check that the loader proxy sits next to the shipping executable and that Proton's DLL override matches the proxy shipped with your build. For example, dwmapi.dll needs the dwmapi override. Relaunch and check for a fresh UE4SS.log.",
+        "script_help": "Check the UE4SS mod's startup entry",
+        "script_help_description": "Read UE4SS.log for the named script, plugin, or failed signature. Check the mod's requirements, the UE4SS version and game patch it supports, and whether it is enabled in the configured mod directory using the loader version's enablement rules.",
+        "reproduce": "Can you reproduce the issue on a test save?",
+        "repeatable": "Yes, a packaged asset mod is involved",
+        "interaction": "Yes, mods fail only when used together",
+        "other_repeatable": "Yes, but I don't know which kind of mod is involved",
+        "intermittent": "No, the issue is intermittent",
+        "collect_logs": "Collect logs from the failing session",
+        "collect_logs_description": "Record the action or location and recent game or mod updates. Review fresh engine and loader logs if available. Use a backed-up test save and a repeatable symptom before starting bisection."
+      },
+      "unity_bepinex_mono_proton": {
+        "open_logs": "Open Game Logs",
+        "open_deployment": "Open Deployment Health",
+        "bepinex_docs": "Open the BepInEx Steam and Proton guide",
+        "select_symptom": "What happens when you start the modded game?",
+        "no_loader": "The game exits early or BepInEx never seems to start",
+        "plugin_missing": "BepInEx starts, but one or more plugins do not load",
+        "gameplay": "The problem appears during gameplay",
+        "loader_test": "Is there a fresh BepInEx log or console output?",
+        "loader_started": "Yes, BepInEx started and logged errors",
+        "loader_missing": "No, BepInEx did not initialize",
+        "vanilla_fail": "The game also fails with the loader and mods disabled",
+        "loader_help": "Check the BepInEx pack and winhttp override",
+        "loader_help_description": "Use the Windows Mono BepInEx pack for this game and match the executable architecture. Check that winhttp.dll and the Doorstop configuration are beside the game executable, with BepInEx in the same directory. Confirm that Steam or the game's Proton prefix applies the winhttp native override. Launch again and look for a fresh BepInEx/LogOutput.log.",
+        "base_game_help": "Check the base game without BepInEx",
+        "base_game_help_description": "With managed mods disabled and backed-up manual mod files set aside, verify the game files and test the base game. If it reaches the menu, restore the original loadout and check the loader before starting mod isolation.",
+        "open_dependencies": "Open Dependency Analyzer",
+        "plugin_help": "Read the BepInEx chainloader messages",
+        "plugin_help_description": "Find the first plugin error in BepInEx/LogOutput.log. Check whether the named plugin and its dependencies are deployed under BepInEx/plugins and support the current game and BepInEx versions. Follow the mod's instructions for patchers that belong under BepInEx/patchers. Check for duplicate installs or a plugin meant for a different game build.",
+        "reproduce": "Can you reproduce the problem consistently?",
+        "reproduce_description": "Use a test save or test session. For a multiplayer issue, confirm the mod's requirements for the host and each player before isolating mods.",
+        "repeatable": "Yes, the same action or location triggers the problem",
+        "interaction": "Yes, the problem appears only with certain mods together",
+        "intermittent": "No, it happens intermittently",
+        "collect_logs": "Collect the BepInEx log from the failing session",
+        "collect_logs_description": "Refresh Game Logs after the next failure. Record the first error, recent mod changes, and the action that triggered it. Start bisection when you have a test you can repeat."
+      },
+      "creation_engine_plugins": {
+        "open_order": "Open Deploy Order",
+        "open_logs": "Open Game Logs",
+        "select_symptom": "Which Creation Engine mod problem do you see?",
+        "missing_master": "The game reports a missing master or a plugin is missing",
+        "startup": "The game crashes before the menu",
+        "save_failure": "An existing save fails to load",
+        "conflict": "Mods work alone but fail when enabled together",
+        "open_deployment": "Open Deployment Health",
+        "master_help": "Review plugin and master status in Deploy Order",
+        "master_help_description": "Look for missing, disabled, or out-of-order masters and plugin limit warnings. Restore the required versions of dependencies and apply the intended order in DMM to update plugins.txt. Confirm any manually installed DLC or Creations in the deployment used by this profile.",
+        "startup_test": "Does a clean launch reach the main menu?",
+        "startup_test_description": "Use the Vanilla launch target if available. Disable managed mods and set aside backed-up manual mods and injectors. Stop at the menu and restore the original loadout before bisection.",
+        "clean_pass": "Yes, the clean game reaches the menu",
+        "clean_fail": "No, or the clean launch still needs testing",
+        "clean_help": "Check a clean launch and the base game",
+        "clean_help_description": "Verify the game files through the storefront if a clean launch fails. If the game recently updated, compare any script extender, its installed DLL plugins, and their requirements with the installed runtime before restoring mods.",
+        "save_test": "Does a new game start with the same set of mods?",
+        "save_test_description": "Back up the affected save before testing on a separate playthrough.",
+        "new_game_starts": "Yes, only the existing save fails",
+        "new_game_fails": "No, a new game fails consistently as well",
+        "save_help": "Restore the mod setup the save expects",
+        "save_help_description": "Confirm the affected save's plugins and master files. Restore the known working versions and make sure DMM has applied the intended order for this profile. Retest a copy of the save."
+      },
+      "bg3": {
+        "open_logs": "Open Game Logs",
+        "open_deployment": "Open Deployment Health",
+        "open_order": "Open Deploy Order",
+        "open_dependencies": "Open Dependency Analyzer",
+        "native_docs": "Open Larian’s Steam Deck guide",
+        "extender_docs": "Open Script Extender documentation",
+        "select_symptom": "What problem do you see in Baldur’s Gate 3?",
+        "pak_missing": "A .pak mod is missing, disabled, or disappears after launch",
+        "extender_missing": "A mod that requires Script Extender does not work",
+        "startup": "The game crashes before the main menu or reports a data mismatch",
+        "save_or_multiplayer": "A save or multiplayer lobby asks me to change mods",
+        "pak_runtime": "Which game build did you launch?",
+        "pak_runtime_description": "Check Steam’s Compatibility tab. Direct DX11 and direct Vulkan in DMM launch the Windows build through Proton.",
+        "pak_proton": "The Windows build through Proton",
+        "pak_native": "The native Steam Deck build",
+        "pak_unsure": "I’m unsure which build launched",
+        "proton_paks": "Check the mod files and active profile in the Proton prefix",
+        "proton_paks_description": "Check Deployment Health, then confirm the .pak files are under Local AppData/Larian Studios/Baldur’s Gate 3/Mods inside the prefix used to launch the game. Apply the intended order in DMM’s Deploy Order and check PlayerProfiles/Public/modsettings.lsx in that same prefix. If the game changes the list on startup, compare it with your enabled mods and check the first missing prerequisite or duplicate mod before applying it again.",
+        "native_paks": "Check the native Mods folder and profile",
+        "native_paks_description": "The native Steam Deck build uses Larian Studios/Baldur’s Gate 3 under your Linux data directory (normally ~/.local/share). Check Mods and PlayerProfiles/Public/modsettings.lsx there. The bundled DMM deployment and manifest targets use Proton AppData. For native play, check the list in the in-game manager and follow Larian’s instructions to bring over compatible mods from Proton.",
+        "runtime_help": "Identify the game build before checking mod paths",
+        "runtime_help_description": "Check Steam’s Compatibility tab for Linux Runtime or a Proton version. Both locations may exist after switching builds. Check the profile and Mods folder for the build you actually started.",
+        "extender_runtime": "Which build is running the Script Extender mod?",
+        "extender_proton": "The Windows build through Proton",
+        "extender_native": "The native Steam Deck build",
+        "extender_unsure": "I’m unsure which build launched",
+        "proton_extender": "Check whether Script Extender initialized under Proton",
+        "proton_extender_description": "Check that DWrite.dll is beside the Windows executable in bin/ and that Proton’s dwrite override applies to the launch method you use. Check that Script Extender and the mod support the installed game patch. Launch once and review the extender output. If you need a runtime log, enable LogRuntime in ScriptExtenderSettings.json as documented by Norbyte and relaunch.",
+        "native_extender": "Check the mod’s runtime requirements",
+        "native_extender_description": "Norbyte’s DWrite.dll loader is for the Windows build. If the mod requires that loader, select the Windows build in Steam and use the Proton setup, or use a mod release that explicitly supports your native build.",
+        "clean_test": "Does the game reach the menu with mods disabled?",
+        "clean_test_description": "Back up the profile and saves. Disable DMM-managed and in-game mods for the test and set aside backed-up manual Data overrides and injectors. Stop at the menu and restore your usual loadout before bisection.",
+        "clean_pass": "Yes, the game reaches the menu after disabling mods",
+        "clean_fail": "No, or the clean launch still needs testing",
+        "larian_mod_issues": "Open Larian’s mod troubleshooting guide",
+        "startup_help": "Check the base game and the launcher mismatch report",
+        "startup_help_description": "If the launcher reports a data mismatch, check its altered-files report for leftover manually installed files. Verify the base game through your storefront and retry with a clean profile. Open Game Logs for the failing launch if it still exits.",
+        "larian_sync": "Open Larian’s mod synchronization guide",
+        "sync_help": "Match the mod versions the save or lobby expects",
+        "sync_help_description": "Use the game’s Verification Window to compare enabled mods and versions. For multiplayer, compare with the host, including any third-party mods that the in-game browser cannot supply. Back up an affected save before reopening it with a changed mod list."
+      },
+      "witcher3": {
+        "open_logs": "Open Game Logs",
+        "open_deployment": "Open Deployment Health",
+        "open_dependencies": "Open Dependency Analyzer",
+        "open_tools": "Open Modding Tools",
+        "launch_script_merger": "Open Script Merger",
+        "launch_menu_filelist_updater": "Open Menu Filelist Updater",
+        "select_symptom": "What problem do you see in The Witcher 3?",
+        "script_error": "The game reports a script compilation error",
+        "menu_missing": "A mod works but its configuration menu is missing",
+        "content_missing": "A mod or its add-on content is missing in game",
+        "startup": "The game closes on launch without a script error",
+        "gameplay": "Mods break during gameplay or conflict with each other",
+        "script_test": "Have you checked game-version support and rebuilt your merges?",
+        "script_test_description": "Read the first error in the compilation dialog. Check the mod’s requirements and that the files match your Classic or Next-Gen game build. After changing scripts, back up the old merge output before rebuilding.",
+        "needs_merge": "I need to check compatibility or rebuild script merges",
+        "still_fails": "The error persists and I can test with the old merge output set aside",
+        "merge_help": "Review script conflicts and rebuild affected merges",
+        "merge_help_description": "Use Script Merger on the currently deployed loadout. Review conflicts that require a manual choice and keep a backup of existing merge output. A missing function can also indicate an incompatible mod or missing dependency. Check those requirements before rebuilding.",
+        "menu_help": "Check the menu XML and the renderer’s file list",
+        "menu_help_description": "Confirm the mod’s menu XML is deployed and follow its instructions for adding it to the Next-Gen DX11 or DX12 menu file list. Review existing file-list overrides before running the updater. For Classic, follow the mod’s Classic-specific installation steps.",
+        "content_help": "Check the mod and add-on folders",
+        "content_help_description": "Confirm the mod’s mod folder is deployed under mods/ and any bundled add-on under dlc/. Check Deployment Health for missing files and review conflicts between mods that replace the same resource.",
+        "renderer_test": "Does the problem only occur with one DirectX launch target?",
+        "renderer_test_description": "Compare the DirectX 11 and DirectX 12 targets if both are available for your installed build. Keep mods and other settings the same between tests.",
+        "renderer_only": "Yes, one renderer fails but the other reaches the menu",
+        "all_renderers": "No, or only one renderer is available",
+        "renderer_help": "Check the failing renderer’s injectors and settings",
+        "renderer_help_description": "Set aside backed-up ReShade or other renderer-specific files for the failing executable. Review the renderer’s log and its matching settings file, then retry the same target.",
+        "clean_test": "Does a clean launch reach the main menu?",
+        "clean_test_description": "Disable managed mods and set aside backed-up manual mods, generated merges, and injectors. Stop at the menu and restore your normal loadout before bisection.",
+        "clean_pass": "Yes, the clean launch works",
+        "clean_fail": "No, or I still need to test a clean launch",
+        "clean_help": "Check the base installation and collect a startup log",
+        "clean_help_description": "Verify files through your storefront and retry a clean launch. If startup still fails, open the logs from that exact attempt.",
+        "reproduce": "Can you reproduce the problem on a test save?",
+        "repeatable": "Yes, a consistent action triggers the problem",
+        "interaction": "Yes, the problem appears only with certain mods together",
+        "intermittent": "No, I need to collect more evidence",
+        "collect_logs": "Collect logs from the failing session",
+        "collect_logs_description": "Record the renderer, action or location, and recent mod or merge changes. Review fresh logs and use a backed-up test save when the problem becomes repeatable."
+      },
+      "palworld": {
+        "open_logs": "Open Game Logs",
+        "open_deployment": "Open Deployment Health",
+        "open_order": "Open Deploy Order",
+        "open_dependencies": "Open Dependency Analyzer",
+        "workshop_docs": "Open Pocketpair’s official mod loader guide",
+        "ue4ss_docs": "Open UE4SS installation and log documentation",
+        "select_symptom": "Where did the affected Palworld mods come from?",
+        "workshop": "Steam Workshop or the in-game Mod Management menu",
+        "managed": "DMM or a direct install to the game folder",
+        "mixed": "I use both installation methods or the game stopped starting",
+        "workshop_symptom": "What happens to the Workshop mod?",
+        "workshop_missing": "The installed mod does not appear or stays disabled",
+        "workshop_loader": "A Workshop Lua or UE4SS mod fails to load",
+        "workshop_help": "Check the official loader’s enabled mod list",
+        "workshop_help_description": "Confirm Steam finished downloading the item, then open Mod Management and enable mods globally and for that package. Restart the game so the loader can install the enabled package. Workshop paks use Pal/Content/Paks/~WorkshopMods. See Pocketpair’s guide for dedicated server setup.",
+        "workshop_loader_help": "Check the Workshop copy of UE4SS",
+        "workshop_loader_help_description": "If the mod requires UE4SS, check that its Workshop package is enabled. Look for a fresh UE4SS.log under Mods/NativeMods/UE4SS. Confirm any other package requirements and check for a second copy of the same mod or loader in the manual install.",
+        "managed_symptom": "What kind of directly installed mod fails?",
+        "pak_missing": "A pak or its assets are missing in game",
+        "loader_missing": "A UE4SS script or loader mod fails to start",
+        "repeatable": "A DMM-managed mod causes a repeatable issue",
+        "pak_help": "Check the deployed pak and its companions",
+        "pak_help_description": "For a mod that uses the direct pak layout, check Pal/Content/Paks/~mods and keep the supplied .utoc, .ucas, or .sig files beside the pak. Use the author’s instructions for a mod designed for LogicMods. Check Deploy Order for which DMM-managed package wins.",
+        "managed_loader_help": "Check the direct UE4SS installation used by this launch",
+        "managed_loader_help_description": "Check Pal/Binaries/Win64 for the loader compatible with your game build. On Proton, check the DLL override for the proxy actually shipped by that loader. Look for a fresh UE4SS.log next to its main DLL, then check if the mod is enabled and its dependencies are installed.",
+        "mixed_help": "Test one source of the mod or loader at a time",
+        "mixed_help_description": "Check both the in-game Mod Management list and DMM’s enabled mods. Look for a Workshop UE4SS under Mods/NativeMods/UE4SS and a manual loader under Pal/Binaries/Win64. Back up manual files and temporarily disable one copy through its installer before retesting. Keep a copy of any affected save.",
+        "bisect_test": "Can you reproduce it with a DMM-managed test loadout?",
+        "bisect_test_description": "Back up the affected save and use a disposable test world. Disable interfering Workshop mods and set aside backed-up manual mods so DMM controls the mods you are testing.",
+        "managed_test_ready": "Yes, I can reproduce it with the DMM-managed mods",
+        "managed_test_blocked": "I still have to check Workshop or manual installs"
+      },
+      "bannerlord": {
+        "open_logs": "Open Game Logs",
+        "open_deployment": "Open Deployment Health",
+        "open_dependencies": "Open Dependency Analyzer",
+        "blse_docs": "Open the BLSE project and setup guide",
+        "select_symptom": "What problem do you see in Bannerlord?",
+        "launcher": "The launcher fails or the game closes before the menu",
+        "module": "A module is missing, disabled, or reports a dependency error",
+        "save": "The game reaches the menu but a campaign fails to load",
+        "gameplay": "Modules conflict or the game crashes during play",
+        "launcher_test": "Does the Steam launcher work with modules disabled?",
+        "launcher_test_description": "Use DMM’s Steam launch target and disable optional modules in the launcher for the test. Back up and set aside manual injectors if needed. Stop at the menu.",
+        "steam_works": "Yes, only the BLSE launch fails",
+        "mods_trigger": "Yes, but the crash returns when I enable mods",
+        "steam_fails": "No, or the base launch still needs testing",
+        "blse_help": "Check the BLSE launcher installation",
+        "blse_help_description": "Confirm the BLSE release supports your installed game build. Check that the BLSE LauncherEx files are deployed to bin/Win64_Shipping_Client and that DMM is using its BLSE launch target through Proton. Review the current crash or launcher log for a loader or module error.",
+        "vanilla_help": "Check the base launch and crash reports",
+        "vanilla_help_description": "With optional modules disabled, verify the game files in Steam and retry the Steam launch target. Review the Bannerlord logs and crash reports from this launch if the game still closes.",
+        "metadata_docs": "Open the BLSE dependency metadata guide",
+        "module_help": "Review module deployment, requirements, and order",
+        "module_help_description": "Confirm each module’s SubModule.xml is directly inside its own folder under Modules/. Compare each missing or disabled module’s required modules and versions with the launcher’s dependency hints. If you use BLSE LauncherEx, review its proposed order and enable the required modules before starting the game.",
+        "save_test": "Does a fresh test campaign start with the same modules?",
+        "save_test_description": "Back up your campaign before opening it with a changed module list.",
+        "fresh_works": "Yes, only the existing campaign fails",
+        "fresh_fails": "No, a test campaign has the same problem",
+        "save_help": "Restore the module list the campaign used",
+        "save_help_description": "Use the module list and versions from when the save last loaded. BLSE LauncherEx can show the load order associated with a save. Restore the needed versions and order, then retest a backup of the campaign.",
+        "reproduce": "Can you reproduce the issue on a disposable test campaign?",
+        "reproduce_description": "Restore the full module selection before starting isolation. Keep dependencies enabled and use a separate campaign or backup for testing.",
+        "repeatable": "Yes, I can reproduce it consistently",
+        "interaction": "Yes, certain modules only fail together",
+        "intermittent": "No, I need to collect more evidence",
+        "collect_logs": "Collect a new log or BLSE crash report",
+        "collect_logs_description": "Note the action and modules in use, then refresh Game Logs after the next failure. When BLSE names a module or missing dependency, check its version and requirements before changing the module list."
+      },
+      "reframework_proton": {
+        "open_logs": "Open Game Logs",
+        "open_deployment": "Open Deployment Health",
+        "open_order": "Open Deploy Order",
+        "open_dependencies": "Open Dependency Analyzer",
+        "reframework_docs": "Open the REFramework project and release guide",
+        "select_symptom": "What problem do you see with your RE Engine mods?",
+        "loader": "REFramework does not start or its menu is missing",
+        "plugin": "REFramework starts, but a Lua script, DLL, or loose mod fails",
+        "pak": "A numbered pak is missing or overridden",
+        "startup": "The game crashes before the menu",
+        "gameplay": "The game crashes or mods conflict during gameplay",
+        "loader_help": "Check the game-specific REFramework build and DLL override",
+        "loader_help_description": "Install the REFramework build recommended for your game and patch. Check that dinput8.dll is beside the game executable and that Proton’s dinput8 override applies to this launch. Relaunch and check the timestamp on re2_framework_log.txt in the game folder.",
+        "plugin_help": "Check the first script or plugin error",
+        "plugin_help_description": "Read the first relevant error in the new framework log. Check requirements and the install layout from the mod author. Lua autorun scripts usually go in reframework/autorun and native framework plugins in reframework/plugins. Check the game update and loader version before reinstalling a mod.",
+        "pak_help": "Check the numbered pak sequence",
+        "pak_help_description": "Open Deploy Order to review the DMM-managed pak order. Check Deployment Health and compare manually copied paks with the stock patch files and the managed sequence. Let DMM assign the managed indices. Keep any game files and document manually installed packages before changing them.",
+        "clean_test": "Does the game reach the menu with mods and REFramework disabled?",
+        "clean_test_description": "Disable managed mods and set aside backed-up manual paks, loaders, and other injectors. Stop at the menu and restore the managed loadout before isolation.",
+        "clean_pass": "Yes, the clean game starts",
+        "clean_fail": "No, or I still need to test a clean launch",
+        "base_game_help": "Check the clean install and startup logs",
+        "base_game_help_description": "Verify the game files through Steam and test with manually installed loaders and mods set aside. Check the game and Proton logs if the clean launch still fails.",
+        "reproduce": "Can you reproduce the problem with a test save or session?",
+        "pak_repeatable": "Yes, the issue is limited to pak mods",
+        "other_repeatable": "Yes, the issue can involve any mod type",
+        "interaction": "Yes, mods fail only when enabled together",
+        "intermittent": "No, the problem is intermittent",
+        "collect_logs": "Collect logs from a failing launch or session",
+        "collect_logs_description": "Compare fresh game and REFramework logs with the recent game, loader, or mod changes. Record an action that reproduces the problem before bisecting."
+      }
+    }
+  },
+  "tools": {
+    "presets": {
+      "archive_conflict": {
+        "name": "Archive Conflict Checker",
+        "description": "A conflict-checker and load-order management app for Cyberpunk 2077 mods (archives)."
+      },
+      "baldursgate3": {
+        "lslib_converter": {
+          "name": "LSLib ConverterApp",
+          "description": "Norbyte's LSLib GUI for extracting, converting, and repacking BG3 .pak archives"
+        },
+        "lslib_divine": {
+          "name": "LSLib Divine CLI",
+          "description": "Command-line PAK, LSX, LSB, and GR2 asset processing utility from LSLib"
+        }
+      },
+      "bg3_modders_multitool": {
+        "name": "BG3 Modder's Multitool",
+        "description": "Game asset unpacker, indexing tool, and UUID/PAK packaging suite for Baldur's Gate 3"
+      },
+      "bg3_toolkit": {
+        "name": "Baldur's Gate 3 Toolkit",
+        "description": "Official Larian Studios editor and modding toolchain for Baldur's Gate 3"
+      },
+      "boss": {
+        "name": "BOSS (Better Oblivion Sorting Software)",
+        "description": "Legacy automated plugin load-order sorter used by older Oblivion setups"
+      },
+      "chargenmorph_compiler": {
+        "name": "CharGenMorph Compiler",
+        "description": "Merges conflicting chargenmorphcfg.xml definitions across character creation mods"
+      },
+      "cm_toolkit": {
+        "name": "Collective Modding Toolkit",
+        "description": "Diagnostic and BA2/F4SE setup checker for Fallout 4 installations"
+      },
+      "cybercat": {
+        "name": "CyberCAT - Save Editor",
+        "description": "Cyberpunk 2077 Save Editor & Appearance Tool (SimpleGUI)"
+      },
+      "cyberpunk2077": {
+        "wolvenkit": {
+          "name": "WolvenKit",
+          "description": "The community modding and asset editing toolsuite for Cyberpunk 2077"
+        }
+      },
+      "darksouls3": {
+        "smithbox": {
+          "name": "Smithbox",
+          "description": "Parameter, map, text, and asset modding studio for FromSoftware games"
+        },
+        "uxm_selective_unpacker": {
+          "name": "UXM Selective Unpacker",
+          "description": "Extracts Dark Souls III Data*.bdt archives for loose asset editing"
+        },
+        "witchybnd": {
+          "name": "WitchyBND",
+          "description": "Unpacks and repacks BND, DCX, FMG, and Param files for Soulsborne titles"
+        }
+      },
+      "daupdater": {
+        "name": "DAUpdater",
+        "description": "Official BioWare .dazip AddIn package installer in bin_ship/"
+      },
+      "elden_ring_save_copier": {
+        "name": "Elden Ring Save Copier",
+        "description": "Copies character slots between vanilla saves and Seamless Co-op or modded save files"
+      },
+      "eldenring": {
+        "smithbox": {
+          "name": "Smithbox",
+          "description": "Regulation parameter, map, text, and model modding studio for FromSoftware titles"
+        },
+        "uxm_selective_unpacker": {
+          "name": "UXM Selective Unpacker",
+          "description": "Extracts and patches BDT game archives for loose-file Elden Ring modding"
+        },
+        "witchybnd": {
+          "name": "WitchyBND",
+          "description": "Formats BND, DCX, Regulation, FMG, and Param files into XML/JSON and repacks them"
+        }
+      },
+      "enderalseedit": {
+        "name": "EnderalSEEdit (xEdit)",
+        "description": "xEdit conflict detector, record editor, and plugin cleaner for Enderal SE"
+      },
+      "enderalspecialedition": {
+        "bethini_pie": {
+          "name": "Bethini Pie",
+          "description": "Performance and visual INI configurator for Creation Engine titles"
+        },
+        "bodyslide": {
+          "name": "BodySlide and Outfit Studio",
+          "description": "Mesh and body morph builder for Enderal SE outfits and character bodies"
+        },
+        "cao": {
+          "name": "Cathedral Assets Optimizer",
+          "description": "Batch optimizer for NIF meshes, BSA archives, and textures"
+        },
+        "dyndolod": {
+          "name": "DynDOLOD",
+          "description": "Dynamic distant object LOD generator targeting Enderal SE"
+        },
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated plugin load-order sorter and masterlist metadata advisor"
+        },
+        "texgen": {
+          "name": "TexGen (DynDOLOD)",
+          "description": "Distant LOD billboard and object texture generator companion to DynDOLOD"
+        },
+        "wrye_bash": {
+          "name": "Wrye Bash",
+          "description": "Bashed Patch generator and plugin conflict utility for Enderal SE"
+        },
+        "xlodgen": {
+          "name": "xLODGen",
+          "description": "Terrain and object LOD mesh/texture generator targeting Enderal SE"
+        }
+      },
+      "fallout3": {
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated plugin load-order sorter and masterlist metadata advisor"
+        },
+        "wrye_flash": {
+          "name": "Wrye Flash",
+          "description": "Bashed Patch generator and plugin conflict manager for Fallout 3"
+        }
+      },
+      "fallout4": {
+        "bethini": {
+          "name": "BethINI",
+          "description": "INI configuration tuner and preset utility for Fallout 4"
+        },
+        "bethini_pie": {
+          "name": "Bethini Pie",
+          "description": "Modern cross-title INI configurator for Bethesda Creation Engine games"
+        },
+        "bodyslide": {
+          "name": "BodySlide and Outfit Studio",
+          "description": "Body mesh customizer and outfit conversion studio for Fallout 4"
+        },
+        "creation_kit": {
+          "name": "Creation Kit",
+          "description": "Official Bethesda editor for creating and modifying Fallout 4 plugins"
+        },
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated load-order sorter and compatibility advisor"
+        },
+        "outfit_studio": {
+          "name": "Outfit Studio",
+          "description": "Standalone Outfit Studio mesh and weight-painting editor"
+        },
+        "synthesis": {
+          "name": "Synthesis",
+          "description": "Automated Mutagen-based C# framework for dynamic Fallout 4 patching"
+        },
+        "wrye_bash": {
+          "name": "Wrye Bash",
+          "description": "Bashed Patch generator and plugin conflict manager for Fallout 4"
+        },
+        "xlodgen": {
+          "name": "xLODGen / FO4LODGen",
+          "description": "Terrain, tree, and object LOD generator for Fallout 4"
+        }
+      },
+      "fallrimtools_resaver": {
+        "name": "FallrimTools (ReSaver)",
+        "description": "Save game editor and script cleaner for removing orphaned Papyrus scripts"
+      },
+      "fnis": {
+        "name": "FNIS (GenerateFNISforUsers)",
+        "description": "Fores New Idles in Skyrim behavior patch generator for user installations"
+      },
+      "fnv_4gb_patcher": {
+        "name": "FNV 4GB Patcher",
+        "description": "Makes FalloutNV.exe Large Address Aware and enables automatic xNVSE loading"
+      },
+      "fnvedit": {
+        "name": "FNVEdit",
+        "description": "xEdit conflict resolver, plugin editor, and record cleaner for Fallout: New Vegas"
+      },
+      "fnvlodgen": {
+        "name": "FNVLODGen",
+        "description": "Object and terrain LOD mesh/texture generator for Fallout: New Vegas"
+      },
+      "fo3_anniversary_patcher": {
+        "name": "Fallout Anniversary Patcher",
+        "description": "Downgrades Fallout 3 to 1.7.0.4, enables 4GB Large Address Aware, and autoloads FOSE"
+      },
+      "fo3edit": {
+        "name": "FO3Edit",
+        "description": "xEdit conflict detector, record editor, and plugin cleaner for Fallout 3"
+      },
+      "fo3lodgen": {
+        "name": "FO3LODGen",
+        "description": "Distant object and terrain LOD generator for Fallout 3"
+      },
+      "fo4edit": {
+        "name": "FO4Edit",
+        "description": "xEdit conflict detector, record editor, and plugin cleaner for Fallout 4"
+      },
+      "lml_mod_manager_ui": {
+        "name": "Lenny's Mod Loader UI",
+        "description": "Official LML UI companion for configuring mods.xml load priorities and VFS options"
+      },
+      "lslib_converter": {
+        "name": "LSLib ConverterApp",
+        "description": "Inspect and convert Divinity: Original Sin 2 Definitive Edition assets with Norbyte’s GUI. Requires the Windows x64 .NET 8 Desktop runtime in the game’s Proton prefix."
+      },
+      "lslib_divine": {
+        "name": "LSLib Divine CLI",
+        "description": "Inspect and convert PAK, LSX, LSB, and GR2 files from the command line. Requires the Windows x64 .NET 8 runtime in the game’s Proton prefix."
+      },
+      "magicloader2": {
+        "name": "MagicLoader 2",
+        "description": "String and cell data patch builder for Oblivion Remastered mods"
+      },
+      "menu_filelist_updater": {
+        "name": "Menu Filelist Updater",
+        "description": "Registers custom mod menu XML entries into Next-Gen DX11/DX12 menu filelists"
+      },
+      "nemesis": {
+        "name": "Nemesis Unlimited Behavior Engine",
+        "description": "Animation behavior engine patcher for Skyrim Special Edition combat and movement mods"
+      },
+      "newvegas": {
+        "bethini_pie": {
+          "name": "Bethini Pie",
+          "description": "Performance and visual INI configurator for Bethesda titles"
+        },
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated plugin load-order sorter and masterlist metadata advisor"
+        },
+        "wrye_flash": {
+          "name": "Wrye Flash NV",
+          "description": "Bashed Patch generator and plugin conflict utility for Fallout: New Vegas"
+        }
+      },
+      "oblivion": {
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated plugin load-order sorter and masterlist metadata advisor"
+        },
+        "wrye_bash": {
+          "name": "Wrye Bash",
+          "description": "Essential BAIN package manager and Bashed Patch builder for Oblivion"
+        }
+      },
+      "oblivion_4gb_patch": {
+        "name": "4GB Patch (NTCore)",
+        "description": "Patches Oblivion.exe for Large Address Aware 4GB virtual memory support"
+      },
+      "oblivionremastered": {
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated Plugins.txt load-order sorter for Oblivion Remastered"
+        },
+        "wrye_bash": {
+          "name": "Wrye Bash",
+          "description": "Plugin management and Bashed Patch utility for Bethesda titles"
+        }
+      },
+      "modimporter": {
+        "name": "Mod Importer (Linux)",
+        "description": "Apply the current set of Mod Importer mods to the game scripts. Run this again after enabling or disabling mods, changing profiles, or updating the game."
+      },
+      "pandora": {
+        "name": "Pandora Behaviour Engine+",
+        "description": "High-speed animation and behavior patcher compatible with Nemesis and FNIS mods"
+      },
+      "pgpatcher": {
+        "name": "PGPatcher (ParallaxGen)",
+        "description": "Mesh and Complex Material / Parallax shader patcher for Skyrim Special Edition"
+      },
+      "rdr2_save_editor": {
+        "name": "Red Dead Redemption 2 Save Editor",
+        "description": "Standalone save-game editor for Red Dead Redemption 2"
+      },
+      "redmod": {
+        "name": "REDmod CLI",
+        "description": "Official CD PROJEKT RED modding toolchain for Cyberpunk 2077"
+      },
+      "retool": {
+        "name": "REtool",
+        "description": "Inspect or extract an RE Engine pak using the file list for the installed game build. Set the command arguments and use a working directory outside the game install."
+      },
+      "rimsort_linux": {
+        "name": "RimSort (Linux Native)",
+        "description": "Open-source RimWorld load-order sorter with community rule databases and Workshop metadata sync"
+      },
+      "rimsort_windows": {
+        "name": "RimSort (Proton)",
+        "description": "Windows build of RimSort for Proton-based RimWorld setups"
+      },
+      "script_merger": {
+        "name": "Script Merger",
+        "description": "Detects and merges conflicting WitcherScript (.ws) and XML bundle files across mods"
+      },
+      "scs_extractor": {
+        "name": "SCS Game Archive Extractor",
+        "description": "Extract an .scs archive. In Command Arguments, enter the archive and a separate output directory outside the game install."
+      },
+      "sekiro": {
+        "smithbox": {
+          "name": "Smithbox",
+          "description": "Parameter, map, text, and asset modding studio for FromSoftware titles"
+        },
+        "witchybnd": {
+          "name": "WitchyBND",
+          "description": "Unpacks and repacks BND, DCX, FMG, and Param files for Sekiro modding"
+        }
+      },
+      "sf1edit": {
+        "name": "SF1Edit (xEdit)",
+        "description": "xEdit ESM/ESP record inspector, editor, and conflict resolution tool for Starfield"
+      },
+      "sims4_tray_importer": {
+        "name": "Sims 4 Tray Importer",
+        "description": "Inspects Tray builds/households, identifies missing CC packages, and exports Tray archives"
+      },
+      "sims4studio": {
+        "name": "Sims 4 Studio",
+        "description": "Custom content creator, .package browser/editor, and automated batch-fix suite"
+      },
+      "skyrim": {
+        "bethini": {
+          "name": "BethINI",
+          "description": "INI configuration tuner and preset utility for Classic Skyrim"
+        },
+        "bodyslide": {
+          "name": "BodySlide and Outfit Studio",
+          "description": "Mesh and body morph builder for Classic Skyrim outfits and character bodies"
+        },
+        "dyndolod": {
+          "name": "DynDOLOD",
+          "description": "Dynamic distant object LOD generator for Classic Skyrim"
+        },
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated plugin load-order sorter and masterlist metadata advisor"
+        },
+        "outfit_studio": {
+          "name": "Outfit Studio",
+          "description": "Standalone Outfit Studio mesh and weight-painting editor"
+        },
+        "texgen": {
+          "name": "TexGen (DynDOLOD)",
+          "description": "Distant LOD billboard and texture generator companion to DynDOLOD"
+        },
+        "wrye_bash": {
+          "name": "Wrye Bash",
+          "description": "Bashed Patch generator and BAIN package utility for Classic Skyrim"
+        }
+      },
+      "skyrimspecialedition": {
+        "bethini_pie": {
+          "name": "Bethini Pie",
+          "description": "Performance and visual INI configurator for Bethesda Creation Engine titles"
+        },
+        "bodyslide": {
+          "name": "BodySlide and Outfit Studio",
+          "description": "Mesh and body morph builder for Skyrim Special Edition outfits and character bodies"
+        },
+        "cao": {
+          "name": "Cathedral Assets Optimizer",
+          "description": "Batch optimizer for NIF meshes, BSA archives, textures, and animations"
+        },
+        "creation_kit": {
+          "name": "Creation Kit",
+          "description": "Official Bethesda editor for creating and porting Skyrim Special Edition plugins"
+        },
+        "dyndolod": {
+          "name": "DynDOLOD",
+          "description": "Dynamic distant object LOD generator for Skyrim Special Edition"
+        },
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated plugin load-order sorter and masterlist metadata advisor"
+        },
+        "outfit_studio": {
+          "name": "Outfit Studio",
+          "description": "Weight painting, mesh conversion, and outfit sculpting companion to BodySlide"
+        },
+        "synthesis": {
+          "name": "Synthesis",
+          "description": "Automated Mutagen-based C# framework for building dynamic load-order patches"
+        },
+        "texgen": {
+          "name": "TexGen (DynDOLOD)",
+          "description": "Distant LOD billboard and object texture generator companion to DynDOLOD"
+        },
+        "wrye_bash": {
+          "name": "Wrye Bash",
+          "description": "Mod management utility focused on Bashed Patch record merging and BAIN packages"
+        },
+        "xlodgen": {
+          "name": "xLODGen",
+          "description": "Terrain, occlusion, and object LOD mesh/texture generator"
+        }
+      },
+      "sseedit": {
+        "name": "SSEEdit",
+        "description": "xEdit conflict detector, plugin editor, and record cleaner for Skyrim Special Edition"
+      },
+      "sseedit_qac": {
+        "name": "SSEEdit Quick Auto Clean",
+        "description": "Automated ITM and deleted navmesh plugin cleaning mode for SSEEdit"
+      },
+      "starfield": {
+        "bethini_pie": {
+          "name": "Bethini Pie",
+          "description": "Performance and visual INI configurator for Bethesda titles"
+        },
+        "creation_kit": {
+          "name": "Creation Kit",
+          "description": "Official Bethesda editor for creating and modifying Starfield plugins"
+        },
+        "loot": {
+          "name": "LOOT (Load Order Optimisation Tool)",
+          "description": "Automated plugin load-order sorter and masterlist metadata advisor"
+        },
+        "synthesis": {
+          "name": "Synthesis",
+          "description": "Automated Mutagen-based C# framework for building dynamic load-order patches"
+        },
+        "wrye_bash": {
+          "name": "Wrye Bash",
+          "description": "Mod management utility and plugin conflict tool for Creation Engine games"
+        }
+      },
+      "tes4edit": {
+        "name": "TES4Edit",
+        "description": "xEdit conflict detector, record editor, and plugin cleaner for Oblivion"
+      },
+      "tes4lodgen": {
+        "name": "TES4LODGen",
+        "description": "Distant view LOD mesh generator for Oblivion worldspaces"
+      },
+      "tes4redit": {
+        "name": "TES4REdit (xEdit)",
+        "description": "xEdit ESP/ESM record editor and conflict analyzer for Oblivion Remastered"
+      },
+      "tes5edit": {
+        "name": "TES5Edit",
+        "description": "xEdit conflict detector, record editor, and plugin cleaner for Classic Skyrim"
+      },
+      "uxm": {
+        "name": "UXM / UXM Selective Unpacker",
+        "description": "Unpacks Sekiro BDT archives and patches the game for loose mods/"
+      },
+      "witcher3": {
+        "wolvenkit": {
+          "name": "WolvenKit",
+          "description": "REDengine asset authoring, bundling, and mod project editor for The Witcher 3"
+        }
+      },
+      "wolvenkit_cli": {
+        "name": "WolvenKit Console (CLI)",
+        "description": "Command-line asset packing, unbundling, and uncooking utility for Cyberpunk 2077"
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+schema_version: 1
+game_id: "Hades"
+domain_name: "hades"
+display_name: "Hades"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "x64/Hades.exe"
+  - "x64Vk/Hades.exe"
+  - "x86/Hades.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "1145360"
+deployment_rules:
+  - pattern: "Content/Mods/**"
+    strategy: "copy"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/Documents/Saved Games/Hades/Hades.log"
+mod_log_dirs:
+  - "Content/modimporter.log.txt"
+archive_transforms:
+  - id: "hades_mods_directory"
+    name: "Mod Importer Mods Directory"
+    when:
+      has_any: ["Content/Mods/*/modfile.txt", "Mods/*/modfile.txt"]
+    route:
+      - { match: "Content/Mods/**", to: "Content/Mods" }
+      - { match: "Mods/**", to: "Content/Mods" }
+  - id: "hades_flat_mod"
+    name: "Flat Mod Importer Package"
+    when:
+      has_any: ["modfile.txt"]
+    route:
+      - match: "*"
+        to: "Content/Mods/{mod_title}"
+        exclude: ["README*", "*.zip", "*.7z", "*.rar"]
+  - id: "hades_named_mods"
+    name: "Named Mod Importer Folders"
+    when:
+      has_any: ["*/modfile.txt"]
+      missing_all: ["Content/**"]
+    route:
+      - match: "*"
+        to: "Content/Mods"
+        exclude: ["README*", "*.txt", "*.md", "*.pdf", "*.url", "*.zip", "*.7z", "*.rar"]
+internal_version: 1

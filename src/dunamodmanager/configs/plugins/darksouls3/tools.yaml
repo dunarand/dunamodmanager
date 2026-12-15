@@ -1,0 +1,67 @@
+# Dark Souls III Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "modengine2_launcher.exe"
+    - "DarkSoulsIII.exe"
+    - "ds3sc_launcher.exe"
+
+tools:
+  - id: "smithbox"
+    name: "i18n:tools.presets.darksouls3.smithbox.name"
+    description: "i18n:tools.presets.darksouls3.smithbox.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/vawser/Smithbox"
+    match:
+      exe_names:
+        - "Smithbox.Vulkan.exe"
+        - "Smithbox.OpenGL.exe"
+        - "Smithbox.exe"
+      archive_patterns:
+        - "*Smithbox*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "uxm_selective_unpacker"
+    name: "i18n:tools.presets.darksouls3.uxm_selective_unpacker.name"
+    description: "i18n:tools.presets.darksouls3.uxm_selective_unpacker.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://github.com/Nordgaren/UXM-Selective-Unpack"
+    match:
+      exe_names:
+        - "UXM Selective Unpacker.exe"
+        - "UXM.exe"
+      archive_patterns:
+        - "*UXM*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "witchybnd"
+    name: "i18n:tools.presets.darksouls3.witchybnd.name"
+    description: "i18n:tools.presets.darksouls3.witchybnd.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://github.com/ividyon/WitchyBND"
+    match:
+      exe_names:
+        - "WitchyBND.exe"
+      archive_patterns:
+        - "*WitchyBND*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

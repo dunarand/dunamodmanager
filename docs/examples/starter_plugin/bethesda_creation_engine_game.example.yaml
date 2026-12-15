@@ -1,0 +1,218 @@
+# ==============================================================================
+# Bethesda Creation Engine / Gamebryo Game Configuration Template (game.yaml)
+# ==============================================================================
+# Pair this archetype with a tools.yaml listing xEdit, BodySlide, LOOT, Wrye
+# Bash, and LOD generators while ignoring script extender loader binaries.
+
+schema_version: 1
+game_id: "Iron Bastion"
+domain_name: "ironbastion"
+display_name: "Iron Bastion"
+deployment_root: null
+staging_root: null
+
+exe_names:
+  - "IronBastion.exe"
+  - "ibse_loader.exe"
+  - "IronBastionLauncher.exe"
+preferred_exe: "ibse_loader.exe"
+launch_method: "proton"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "999005"
+
+launch_targets:
+  - id: "ibse"
+    name: "Iron Bastion (IBSE Script Extender)"
+    executable: "ibse_loader.exe"
+    runner: "proton"
+    default: true
+    requires_steam: true
+  - id: "vanilla"
+    name: "Iron Bastion (Steam Vanilla)"
+    runner: "steam"
+    steam_app_id: "999005"
+
+deployment_rules:
+  # 1. Script Extender plugins and INI configs in Data/ (copy fallback ensures reliable Wine file I/O)
+  - pattern: "Data/IBSE/Plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Data/*.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Data/*.toml"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 2. Core Data/ assets (.esp/.esm/.esl, .bsa/.ba2, meshes, textures, scripts)
+  - pattern: "Data/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Root-level Script Extender, Engine Fixes, ENB, and ReShade binaries
+  - pattern: "ibse_loader.exe"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ibse_*.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bink2w64.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bink2w64_.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dxgi.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "d3d11.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "d3dcompiler_46e.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "enblocal.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "enbseries.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "enbseries/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 4. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+
+allowed_custom_folders: []
+
+game_log_dirs:
+  - "%USERPROFILE%/Documents/My Games/IronBastion"
+  - "%USERPROFILE%/Documents/My Games/IronBastion/Logs/Script"
+mod_log_dirs:
+  - "%USERPROFILE%/Documents/My Games/IronBastion/IBSE"
+  - "%LOCALAPPDATA%/IronBastion"
+
+deploy_order:
+  enabled: true
+  strategy: "plugins_txt"
+  rule: "last_wins"
+  target_patterns:
+    - "Data/*.esm"
+    - "Data/*.esp"
+    - "Data/*.esl"
+  step_size: 10
+  plugins_txt_path: "%LOCALAPPDATA%/IronBastion/plugins.txt"
+  loadorder_txt_path: "%LOCALAPPDATA%/IronBastion/loadorder.txt"
+  ccc_file_path: "IronBastion.ccc"
+  data_subdir: "Data"
+  prefix_active_asterisk: true
+  sync_file_timestamps: false
+  light_plugins_supported: true
+  medium_plugins_supported: false
+  full_plugin_limit: 254
+  light_plugin_limit: 4096
+  hardcoded_masters:
+    - "IronBastion.esm"
+
+proxy_overrides:
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+  - id: "enb"
+    name: "ENB Series"
+    target_dll: "d3d11"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "d3d11.dll"
+      - "enblocal.ini"
+    description: "ENB Series hooks Direct3D 11 via d3d11.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "http://enbdev.com/"
+
+archive_transforms:
+  - id: "creation_engine_data_routing"
+    name: "Data/ Folder & Asset Routing"
+    description: "Routes loose asset folders and plugins (.esp/.esm/.esl/.bsa) into Data/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "meshes/**"
+        - "textures/**"
+        - "interface/**"
+        - "scripts/**"
+        - "sound/**"
+        - "seq/**"
+        - "SKSE/**"
+        - "IBSE/**"
+        - "*.esp"
+        - "*.esm"
+        - "*.esl"
+        - "*.bsa"
+      missing_all:
+        - "Data/**"
+    route:
+      - match: "*"
+        to: "Data"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+          - "ibse_*"
+          - "enb*"
+          - "d3d11.dll"
+          - "dxgi.dll"
+          - "ReShade.ini"
+
+internal_version: 1

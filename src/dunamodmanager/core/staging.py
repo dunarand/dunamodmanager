@@ -1,0 +1,3378 @@
+import errno
+import logging
+import os
+import re
+import shutil
+import stat
+import threading
+import uuid
+from collections import defaultdict
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from dunamodmanager.core.archive import extract_archive
+from dunamodmanager.core.config import config
+from dunamodmanager.core.db.repositories.overwrite_repo import OverwriteAncestry
+from dunamodmanager.core.models.mod_identity import normalize_mod_uid
+from dunamodmanager.core.plugins.base import BaseGamePlugin
+from dunamodmanager.core.plugins.models import (
+    DeploymentManifest,
+    DeploymentRecord,
+)
+from dunamodmanager.core.plugins.registry import plugin_registry
+from dunamodmanager.core.plugins.strategies import (
+    CopyStrategy,
+    DeploymentStrategy,
+    HardlinkStrategy,
+    IgnoreStrategy,
+    SymlinkStrategy,
+)
+from dunamodmanager.core.utils.atomic_io import atomic_write_text
+from dunamodmanager.core.utils.fs import compute_file_sha256, is_same_device, safe_rmtree
+from dunamodmanager.core.utils.strings import extract_mod_uid_from_staging_dir_name
+from dunamodmanager.core.utils.timing import timed
+
+logger = logging.getLogger(__name__)
+
+_HARDLINK_FALLBACK_ERRNOS: frozenset[int] = frozenset(
+    {errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK}
+)
+
+
+_MAX_PINNED_PARENT_FDS_PER_TX = 64
+_MAX_PINNED_PARENT_FDS_GLOBAL = 256
+_MAX_BACKUP_SEARCH_ENTRIES = 5000
+_pinned_parent_fds_lock = threading.Lock()
+_global_pinned_parent_fds = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _DirIdentity:
+    path: Path
+    path_str: str
+    mode_type: int
+    dev: int
+    ino: int
+    is_symlink: bool = False
+    target_dev: int | None = None
+    target_ino: int | None = None
+    resolved: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _PathBoundary:
+    root: Path
+    root_resolved: Path
+    root_resolved_str: str
+    ancestors: tuple[_DirIdentity, ...]
+    missing_ancestors: tuple[Path, ...] = ()
+
+
+@dataclass
+class _PreservedPath:
+    path: Path
+    backup: Path | None
+    directory: bool
+    inode: tuple[int, int] | None = None
+    content_backup: Path | None = None
+    dest_boundary: _PathBoundary | None = None
+    backup_boundary: _PathBoundary | None = None
+    backup_inode: tuple[int, int] | None = None
+    backup_mode_type: int | None = None
+    backup_parent_key: tuple[int, int] | None = None
+    content_backup_boundary: _PathBoundary | None = None
+    content_backup_inode: tuple[int, int] | None = None
+    content_backup_parent_key: tuple[int, int] | None = None
+    renamed_dir_backup: bool = False
+    restored_dir_inode: tuple[int, int] | None = None
+
+
+class DeploymentTransaction:
+    """Restore touched paths if a compound deployment operation fails or is interrupted.
+
+    The caller owns the game deployment lock. Backups remain on the same
+    filesystem as each original and are retained if restoration fails. This
+    handles in-process failures and interruptions rather than durable crash
+    replay after abrupt process termination.
+    """
+
+    def __init__(self) -> None:
+        self._paths: dict[Path, _PreservedPath] = {}
+        self._new_parents: set[Path] = set()
+        self._new_parent_boundaries: dict[Path, _PathBoundary] = {}
+        self._observed_new_parent_identities: dict[Path, _DirIdentity] = {}
+        self._cleanup_parents: set[tuple[Path, Path]] = set()
+        self._cleanup_parent_boundaries: dict[tuple[str, str], _PathBoundary] = {}
+        self._parent_boundaries: dict[tuple[str, str], _PathBoundary] = {}
+        self._conflict_services: list[Any] = []
+        self._rollback_only = False
+        self.cleanup_complete = True
+        self._tree_sources: dict[tuple[int, int], tuple[Path, Path | None]] = {}
+        self._current_copy_tree_root: Path | None = None
+        self._preserved_dirs: set[Path] = set()
+        self._root_resolved_cache: dict[str, tuple[tuple[int, int, int], Path]] = {}
+        self._tracked_verified_dirs: list[set[Path]] = []
+        self._rollback_callbacks: list[Callable[[], None]] = []
+        self._parent_fds: dict[tuple[int, int], int] = {}
+
+    def __del__(self) -> None:
+        self._close_parent_fds()
+
+    def _close_parent_fds(self) -> None:
+        global _global_pinned_parent_fds
+        parent_fds = getattr(self, "_parent_fds", None)
+        if not parent_fds:
+            return
+        fds_to_close = list(parent_fds.values())
+        parent_fds.clear()
+        for fd in fds_to_close:
+            try:
+                os.close(fd)
+            except OSError as err:
+                logger.debug("Failed closing pinned transaction directory fd %d: %s", fd, err)
+        if _pinned_parent_fds_lock is not None:
+            with _pinned_parent_fds_lock:
+                _global_pinned_parent_fds = max(0, _global_pinned_parent_fds - len(fds_to_close))
+
+    def add_rollback_callback(self, callback: Callable[[], None]) -> None:
+        """Register an in-memory reconciliation callback invoked if this transaction rolls back."""
+        self._rollback_callbacks.append(callback)
+
+    def _pin_parent_dir(self, boundary: _PathBoundary | None) -> tuple[int, int] | None:
+        """Pin an open directory descriptor for the backup parent to track relocations."""
+        global _global_pinned_parent_fds
+        if boundary is None or not boundary.ancestors:
+            return None
+        parent_ident = boundary.ancestors[-1]
+        if parent_ident.is_symlink:
+            if (
+                parent_ident.target_dev is None
+                or parent_ident.target_ino is None
+                or parent_ident.resolved is None
+            ):
+                return None
+            parent_key = (parent_ident.target_dev, parent_ident.target_ino)
+            open_target = parent_ident.resolved
+        else:
+            if parent_ident.mode_type != stat.S_IFDIR:
+                return None
+            parent_key = (parent_ident.dev, parent_ident.ino)
+            open_target = parent_ident.path
+        if parent_key in self._parent_fds or len(self._parent_fds) >= _MAX_PINNED_PARENT_FDS_PER_TX:
+            return parent_key
+        with _pinned_parent_fds_lock:
+            if _global_pinned_parent_fds >= _MAX_PINNED_PARENT_FDS_GLOBAL:
+                return parent_key
+            _global_pinned_parent_fds += 1
+        reserved_slot = True
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        try:
+            fd = os.open(open_target, flags)
+        except OSError:
+            with _pinned_parent_fds_lock:
+                _global_pinned_parent_fds = max(0, _global_pinned_parent_fds - 1)
+            return parent_key
+        try:
+            fd_st = os.fstat(fd)
+            if (fd_st.st_dev, fd_st.st_ino) == parent_key:
+                self._parent_fds[parent_key] = fd
+                reserved_slot = False
+            else:
+                os.close(fd)
+        except OSError as err:
+            logger.debug(
+                "Failed inspecting pinned transaction directory fd %d for %s: %s",
+                fd,
+                open_target,
+                err,
+            )
+            try:
+                os.close(fd)
+            except OSError as close_err:
+                logger.debug("Failed closing unverified directory fd %d: %s", fd, close_err)
+        finally:
+            if reserved_slot:
+                with _pinned_parent_fds_lock:
+                    _global_pinned_parent_fds = max(0, _global_pinned_parent_fds - 1)
+        return parent_key
+
+    def _record_missing_parents(
+        self,
+        root_path: Path,
+        root_res_path: Path,
+        ancestors: tuple[_DirIdentity, ...],
+        missing: list[Path],
+    ) -> None:
+        prefix: list[Path] = []
+        for missing_path in missing:
+            prefix.append(missing_path)
+            self._new_parents.add(missing_path)
+            self._new_parent_boundaries.setdefault(
+                missing_path,
+                _PathBoundary(
+                    root=root_path,
+                    root_resolved=root_res_path,
+                    root_resolved_str=str(root_res_path),
+                    ancestors=ancestors,
+                    missing_ancestors=tuple(prefix),
+                ),
+            )
+
+    def _capture_anchor_for_missing(self, start: Path) -> tuple[_DirIdentity, Path, list[Path]]:
+        """Walk up from a missing path to its deepest existing ancestor directory."""
+        missing_rev: list[Path] = []
+        curr = start
+        while True:
+            try:
+                st = os.lstat(curr)
+                break
+            except FileNotFoundError:
+                missing_rev.append(curr)
+                parent = curr.parent
+                if parent == curr:
+                    raise
+                curr = parent
+        curr_str = str(curr)
+        anchor_res = Path(os.path.realpath(curr_str))
+        if stat.S_ISLNK(st.st_mode):
+            target_st = os.stat(curr_str)
+            if not stat.S_ISDIR(target_st.st_mode):
+                raise ValueError(f"Destination ancestor {curr} is not a directory")
+            ident = _DirIdentity(
+                path=curr,
+                path_str=curr_str,
+                mode_type=stat.S_IFLNK,
+                dev=st.st_dev,
+                ino=st.st_ino,
+                is_symlink=True,
+                target_dev=target_st.st_dev,
+                target_ino=target_st.st_ino,
+                resolved=anchor_res,
+            )
+        else:
+            ident = _DirIdentity(
+                path=curr,
+                path_str=curr_str,
+                mode_type=stat.S_IFMT(st.st_mode),
+                dev=st.st_dev,
+                ino=st.st_ino,
+            )
+        missing_rev.reverse()
+        return ident, anchor_res, missing_rev
+
+    def _capture_boundary(
+        self,
+        path: Path,
+        path_str: str,
+        root: Path | None,
+        *,
+        record_new_parents: bool = True,
+    ) -> tuple[_PathBoundary, bool]:
+        """Verify live parent-chain containment and snapshot ancestor identities.
+
+        Returns (boundary, parent_exists) where parent_exists is True if path.parent
+        currently exists as a directory (or symlink to an in-root directory).
+        """
+        if root is None:
+            ident, anchor_res, missing = self._capture_anchor_for_missing(path.parent)
+            if ident.mode_type == stat.S_IFDIR and ident.path in self._new_parents:
+                self._observed_new_parent_identities.setdefault(ident.path, ident)
+            ancestors = (ident,)
+            anchor_res_str = str(anchor_res)
+            if missing:
+                if record_new_parents:
+                    self._record_missing_parents(ident.path, anchor_res, ancestors, missing)
+                return (
+                    _PathBoundary(
+                        root=ident.path,
+                        root_resolved=anchor_res,
+                        root_resolved_str=anchor_res_str,
+                        ancestors=ancestors,
+                        missing_ancestors=tuple(missing),
+                    ),
+                    False,
+                )
+            parent_exists = ident.mode_type == stat.S_IFDIR or (
+                ident.is_symlink and ident.target_ino is not None
+            )
+            return (
+                _PathBoundary(
+                    root=ident.path,
+                    root_resolved=anchor_res,
+                    root_resolved_str=anchor_res_str,
+                    ancestors=ancestors,
+                ),
+                parent_exists,
+            )
+
+        root_str = os.path.abspath(root)
+        sep = os.sep
+        if path_str != root_str:
+            slash_pos = path_str.rfind(sep)
+            parent_str = sep if slash_pos == 0 else path_str[:slash_pos]
+            cached_boundary = self._parent_boundaries.get((parent_str, root_str))
+            if cached_boundary is not None:
+                all_match = True
+                for anc in cached_boundary.ancestors:
+                    if anc.is_symlink:
+                        all_match = False
+                        break
+                    try:
+                        st = os.lstat(anc.path_str)
+                    except OSError:
+                        all_match = False
+                        break
+                    if stat.S_IFMT(st.st_mode) != anc.mode_type or (st.st_dev, st.st_ino) != (
+                        anc.dev,
+                        anc.ino,
+                    ):
+                        all_match = False
+                        break
+                if all_match:
+                    return cached_boundary, True
+
+        root_path = Path(root_str)
+        if path_str == root_str:
+            if not path.parent.resolve().is_relative_to(root_path.resolve()):
+                raise ValueError(f"Destination {path} is outside root {root_path}")
+            ident, anchor_res, missing = self._capture_anchor_for_missing(path.parent)
+            ancestors = (ident,)
+            if missing and record_new_parents:
+                self._record_missing_parents(ident.path, anchor_res, ancestors, missing)
+            return (
+                _PathBoundary(
+                    root=ident.path,
+                    root_resolved=anchor_res,
+                    root_resolved_str=str(anchor_res),
+                    ancestors=ancestors,
+                    missing_ancestors=tuple(missing),
+                ),
+                not missing,
+            )
+
+        if root_str == sep:
+            if not path_str.startswith(sep):
+                raise ValueError(f"Destination {path} is outside root {root_path}")
+            rel_tail = path_str[1:]
+        elif path_str.startswith(root_str + sep):
+            rel_tail = path_str[len(root_str) + 1 :]
+        else:
+            raise ValueError(f"Destination {path} is outside root {root_path}")
+
+        try:
+            root_st = os.lstat(root_str)
+        except FileNotFoundError:
+            if not path.parent.resolve().is_relative_to(root_path.resolve()):
+                raise ValueError(f"Destination {path} is outside root {root_path}")
+            anchor_ident, anchor_res, missing = self._capture_anchor_for_missing(path.parent)
+            ancestors = (anchor_ident,)
+            if missing and record_new_parents:
+                self._record_missing_parents(anchor_ident.path, anchor_res, ancestors, missing)
+            return (
+                _PathBoundary(
+                    root=anchor_ident.path,
+                    root_resolved=anchor_res,
+                    root_resolved_str=str(anchor_res),
+                    ancestors=ancestors,
+                    missing_ancestors=tuple(missing),
+                ),
+                False,
+            )
+
+        if stat.S_ISLNK(root_st.st_mode):
+            root_target_st = os.stat(root_str)
+            if not stat.S_ISDIR(root_target_st.st_mode):
+                raise ValueError(f"Destination root {root_path} is not a directory")
+            root_res_str = os.path.realpath(root_str)
+            root_res_path = Path(root_res_str)
+            root_ident = _DirIdentity(
+                path=root_path,
+                path_str=root_str,
+                mode_type=stat.S_IFLNK,
+                dev=root_st.st_dev,
+                ino=root_st.st_ino,
+                is_symlink=True,
+                target_dev=root_target_st.st_dev,
+                target_ino=root_target_st.st_ino,
+                resolved=root_res_path,
+            )
+        else:
+            if not stat.S_ISDIR(root_st.st_mode):
+                raise ValueError(f"Destination root {root_path} is not a directory")
+            root_sig = (root_st.st_mode, root_st.st_dev, root_st.st_ino)
+            cached = self._root_resolved_cache.get(root_str)
+            if cached is not None and cached[0] == root_sig:
+                root_res_path = cached[1]
+                root_res_str = str(root_res_path)
+            else:
+                root_res_str = os.path.realpath(root_str)
+                root_res_path = Path(root_res_str)
+                self._root_resolved_cache[root_str] = (root_sig, root_res_path)
+            root_ident = _DirIdentity(
+                path=root_path,
+                path_str=root_str,
+                mode_type=stat.S_IFDIR,
+                dev=root_st.st_dev,
+                ino=root_st.st_ino,
+            )
+
+        slash_idx = rel_tail.rfind(sep)
+        if slash_idx == -1:
+            boundary = _PathBoundary(
+                root=root_path,
+                root_resolved=root_res_path,
+                root_resolved_str=root_res_str,
+                ancestors=(root_ident,),
+            )
+            self._parent_boundaries[(root_str, root_str)] = boundary
+            return boundary, True
+
+        parent_rel_parts = rel_tail[:slash_idx].split(sep)
+        base_prefix = "" if root_str == sep else root_str
+        curr_str = root_str
+        ancestors_list: list[_DirIdentity] = [root_ident]
+        for idx, part in enumerate(parent_rel_parts):
+            curr_str = f"{base_prefix}{sep}{part}" if idx == 0 else f"{curr_str}{sep}{part}"
+            curr_path = Path(curr_str)
+            try:
+                st = os.lstat(curr_str)
+            except FileNotFoundError:
+                missing_list = [curr_path]
+                missing_str = curr_str
+                for rem_part in parent_rel_parts[idx + 1 :]:
+                    missing_str = f"{missing_str}{sep}{rem_part}"
+                    missing_list.append(Path(missing_str))
+                ancestors_tuple = tuple(ancestors_list)
+                if record_new_parents:
+                    self._record_missing_parents(
+                        root_path, root_res_path, ancestors_tuple, missing_list
+                    )
+                return (
+                    _PathBoundary(
+                        root=root_path,
+                        root_resolved=root_res_path,
+                        root_resolved_str=root_res_str,
+                        ancestors=ancestors_tuple,
+                        missing_ancestors=tuple(missing_list),
+                    ),
+                    False,
+                )
+            if stat.S_ISLNK(st.st_mode):
+                if not path.parent.resolve().is_relative_to(root_res_path):
+                    raise ValueError(f"Destination {path} is outside root {root_path}")
+                curr_res = Path(os.path.realpath(curr_str))
+                if not curr_res.is_relative_to(root_res_path):
+                    raise ValueError(f"Destination {path} is outside root {root_path}")
+                try:
+                    target_st = os.stat(curr_str)
+                except FileNotFoundError:
+                    ancestors_list.append(
+                        _DirIdentity(
+                            path=curr_path,
+                            path_str=curr_str,
+                            mode_type=stat.S_IFLNK,
+                            dev=st.st_dev,
+                            ino=st.st_ino,
+                            is_symlink=True,
+                            resolved=curr_res,
+                        )
+                    )
+                    missing_list = []
+                    missing_str = curr_str
+                    for rem_part in parent_rel_parts[idx + 1 :]:
+                        missing_str = f"{missing_str}{sep}{rem_part}"
+                        missing_list.append(Path(missing_str))
+                    ancestors_tuple = tuple(ancestors_list)
+                    if missing_list and record_new_parents:
+                        self._record_missing_parents(
+                            root_path, root_res_path, ancestors_tuple, missing_list
+                        )
+                    return (
+                        _PathBoundary(
+                            root=root_path,
+                            root_resolved=root_res_path,
+                            root_resolved_str=root_res_str,
+                            ancestors=ancestors_tuple,
+                            missing_ancestors=tuple(missing_list),
+                        ),
+                        False,
+                    )
+                ancestors_list.append(
+                    _DirIdentity(
+                        path=curr_path,
+                        path_str=curr_str,
+                        mode_type=stat.S_IFLNK,
+                        dev=st.st_dev,
+                        ino=st.st_ino,
+                        is_symlink=True,
+                        target_dev=target_st.st_dev,
+                        target_ino=target_st.st_ino,
+                        resolved=curr_res,
+                    )
+                )
+                if not stat.S_ISDIR(target_st.st_mode):
+                    return (
+                        _PathBoundary(
+                            root=root_path,
+                            root_resolved=root_res_path,
+                            root_resolved_str=root_res_str,
+                            ancestors=tuple(ancestors_list),
+                        ),
+                        False,
+                    )
+                continue
+            if not stat.S_ISDIR(st.st_mode):
+                ancestors_list.append(
+                    _DirIdentity(
+                        path=curr_path,
+                        path_str=curr_str,
+                        mode_type=stat.S_IFMT(st.st_mode),
+                        dev=st.st_dev,
+                        ino=st.st_ino,
+                    )
+                )
+                return (
+                    _PathBoundary(
+                        root=root_path,
+                        root_resolved=root_res_path,
+                        root_resolved_str=root_res_str,
+                        ancestors=tuple(ancestors_list),
+                    ),
+                    False,
+                )
+            dir_ident = _DirIdentity(
+                path=curr_path,
+                path_str=curr_str,
+                mode_type=stat.S_IFDIR,
+                dev=st.st_dev,
+                ino=st.st_ino,
+            )
+            if curr_path in self._new_parents:
+                self._observed_new_parent_identities.setdefault(curr_path, dir_ident)
+            ancestors_list.append(dir_ident)
+
+        boundary = _PathBoundary(
+            root=root_path,
+            root_resolved=root_res_path,
+            root_resolved_str=root_res_str,
+            ancestors=tuple(ancestors_list),
+        )
+        self._parent_boundaries[(curr_str, root_str)] = boundary
+        return boundary, True
+
+    @staticmethod
+    def _verify_dir_identity(
+        ident: _DirIdentity,
+        root_resolved: Path,
+        *,
+        is_root: bool,
+        root_resolved_str: str | None = None,
+        verified_roots: set[tuple[str, int, int, int, str]] | None = None,
+    ) -> str | None:
+        label = "root" if is_root else "ancestor directory"
+        try:
+            st = os.lstat(ident.path_str)
+        except OSError as err:
+            return f"{label} {ident.path} is missing or relocated ({err})"
+        mode_type = stat.S_IFMT(st.st_mode)
+        if mode_type != ident.mode_type or (st.st_dev, st.st_ino) != (
+            ident.dev,
+            ident.ino,
+        ):
+            return f"{label} {ident.path} was replaced or relocated"
+        if ident.is_symlink:
+            try:
+                cur_res = Path(os.path.realpath(ident.path_str))
+            except OSError as err:
+                return f"{label} symlink {ident.path} could not be resolved ({err})"
+            if ident.resolved is not None and cur_res != ident.resolved:
+                return f"{label} symlink {ident.path} was retargeted to {cur_res}"
+            if not is_root and not cur_res.is_relative_to(root_resolved):
+                return f"{label} symlink {ident.path} escapes root"
+            if ident.target_dev is None or ident.target_ino is None:
+                try:
+                    target_st = os.stat(ident.path_str)
+                except FileNotFoundError:
+                    target_st = None
+                except OSError as err:
+                    return f"{label} symlink {ident.path} target is inaccessible ({err})"
+                if target_st is not None and not stat.S_ISDIR(target_st.st_mode):
+                    return f"{label} symlink {ident.path} target is not a directory"
+            else:
+                try:
+                    target_st = os.stat(ident.path_str)
+                except OSError as err:
+                    return f"{label} symlink {ident.path} target is inaccessible ({err})"
+                if not stat.S_ISDIR(target_st.st_mode) or (
+                    target_st.st_dev,
+                    target_st.st_ino,
+                ) != (ident.target_dev, ident.target_ino):
+                    return f"{label} symlink {ident.path} target was replaced"
+        if is_root:
+            expected_str = (
+                root_resolved_str if root_resolved_str is not None else str(root_resolved)
+            )
+            root_key = (ident.path_str, mode_type, st.st_dev, st.st_ino, expected_str)
+            if verified_roots is None or root_key not in verified_roots:
+                try:
+                    cur_root_res_str = os.path.realpath(ident.path_str)
+                except OSError as err:
+                    return f"root {ident.path} could not be resolved ({err})"
+                if cur_root_res_str != expected_str:
+                    return (
+                        f"root {ident.path} was relocated "
+                        f"(resolved to {cur_root_res_str}, expected {expected_str})"
+                    )
+                if verified_roots is not None:
+                    verified_roots.add(root_key)
+        return None
+
+    def _verify_boundary(
+        self,
+        boundary: _PathBoundary,
+        *,
+        verified_roots: set[tuple[str, int, int, int, str]] | None = None,
+    ) -> str | None:
+        """Verify root, recorded ancestors, and any newly created parents live."""
+        if not boundary.ancestors:
+            return f"missing boundary metadata for root {boundary.root}"
+        root_err = self._verify_dir_identity(
+            boundary.ancestors[0],
+            boundary.root_resolved,
+            is_root=True,
+            root_resolved_str=boundary.root_resolved_str,
+            verified_roots=verified_roots,
+        )
+        if root_err is not None:
+            return root_err
+        for ident in boundary.ancestors[1:]:
+            anc_err = self._verify_dir_identity(ident, boundary.root_resolved, is_root=False)
+            if anc_err is not None:
+                return anc_err
+        for missing_path in boundary.missing_ancestors:
+            try:
+                st = os.lstat(missing_path)
+            except FileNotFoundError:
+                break
+            except OSError as err:
+                return f"created directory {missing_path} is inaccessible ({err})"
+            if stat.S_ISLNK(st.st_mode):
+                return f"created directory {missing_path} was replaced by a symlink"
+            if not stat.S_ISDIR(st.st_mode):
+                return f"created path {missing_path} is not a directory"
+            observed = self._observed_new_parent_identities.get(missing_path)
+            if observed is not None and (
+                stat.S_IFMT(st.st_mode) != observed.mode_type
+                or (st.st_dev, st.st_ino) != (observed.dev, observed.ino)
+            ):
+                return f"created directory {missing_path} was replaced or relocated"
+            try:
+                resolved_missing = Path(os.path.realpath(missing_path))
+            except OSError as err:
+                return f"created directory {missing_path} could not be resolved ({err})"
+            if not resolved_missing.is_relative_to(boundary.root_resolved):
+                return f"created directory {missing_path} resolves outside root {boundary.root}"
+        return None
+
+    def _verify_saved_backup(
+        self,
+        saved_path: Path,
+        expected_inode: tuple[int, int] | None,
+        expected_mode_type: int | None,
+        boundary: _PathBoundary | None,
+        *,
+        verified_roots: set[tuple[str, int, int, int, str]] | None = None,
+    ) -> tuple[os.stat_result | None, str | None]:
+        if boundary is not None:
+            boundary_err = self._verify_boundary(boundary, verified_roots=verified_roots)
+            if boundary_err is not None:
+                return None, boundary_err
+        try:
+            st = os.lstat(saved_path)
+        except OSError as err:
+            return None, f"backup {saved_path} is missing or inaccessible ({err})"
+        if expected_mode_type is not None and stat.S_IFMT(st.st_mode) != expected_mode_type:
+            return None, f"backup {saved_path} type changed"
+        if expected_inode is not None and (st.st_dev, st.st_ino) != expected_inode:
+            return None, f"backup {saved_path} was replaced"
+        return st, None
+
+    def _locate_retained_backup(
+        self,
+        saved_path: Path,
+        expected_inode: tuple[int, int] | None,
+        parent_key: tuple[int, int] | None,
+        boundary: _PathBoundary | None,
+    ) -> Path | None:
+        """Discover the actual current filesystem location of a retained backup."""
+        if parent_key is not None and parent_key in self._parent_fds:
+            fd = self._parent_fds[parent_key]
+            try:
+                current_parent = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:
+                current_parent = ""
+            if current_parent and not current_parent.endswith(" (deleted)"):
+                candidate = Path(current_parent) / saved_path.name
+                try:
+                    st = os.lstat(candidate)
+                    if expected_inode is None or (st.st_dev, st.st_ino) == expected_inode:
+                        return candidate
+                except OSError as err:
+                    logger.debug(
+                        "Pinned backup candidate %s could not be inspected: %s", candidate, err
+                    )
+        try:
+            st = os.lstat(saved_path)
+            if expected_inode is None or (st.st_dev, st.st_ino) == expected_inode:
+                return saved_path
+        except OSError as err:
+            logger.debug("Recorded backup path %s could not be inspected: %s", saved_path, err)
+        if boundary is not None and expected_inode is not None:
+            search_roots: list[Path] = [boundary.root]
+            if boundary.root.parent != boundary.root:
+                search_roots.append(boundary.root.parent)
+            visited = 0
+            for search_root in search_roots:
+                try:
+                    root_st = os.lstat(search_root)
+                    if not stat.S_ISDIR(root_st.st_mode):
+                        continue
+                except OSError:
+                    continue
+                for dirpath, dirnames, filenames in os.walk(search_root, followlinks=False):
+                    visited += 1
+                    if visited > _MAX_BACKUP_SEARCH_ENTRIES:
+                        break
+                    if (
+                        search_root == boundary.root.parent
+                        and Path(dirpath) == boundary.root.parent
+                        and boundary.root.name in dirnames
+                    ):
+                        dirnames.remove(boundary.root.name)
+                    if saved_path.name in filenames or saved_path.name in dirnames:
+                        candidate = Path(dirpath) / saved_path.name
+                        try:
+                            st = os.lstat(candidate)
+                            if (st.st_dev, st.st_ino) == expected_inode:
+                                return candidate
+                        except OSError as err:
+                            logger.debug(
+                                "Retained backup candidate %s could not be inspected: %s",
+                                candidate,
+                                err,
+                            )
+                    visited += len(filenames)
+                    if visited > _MAX_BACKUP_SEARCH_ENTRIES:
+                        break
+        return None
+
+    def _format_entry_backups(self, entry: _PreservedPath) -> str:
+        locations: list[str] = []
+        if entry.backup is not None:
+            actual = self._locate_retained_backup(
+                entry.backup,
+                entry.backup_inode,
+                entry.backup_parent_key,
+                entry.backup_boundary,
+            )
+            locations.append(str(actual if actual is not None else entry.backup))
+        if entry.content_backup is not None:
+            actual_cb = self._locate_retained_backup(
+                entry.content_backup,
+                entry.content_backup_inode,
+                entry.content_backup_parent_key,
+                entry.content_backup_boundary,
+            )
+            locations.append(str(actual_cb if actual_cb is not None else entry.content_backup))
+        if not locations:
+            return "no backup"
+        return "backup " + ", ".join(locations)
+
+    @staticmethod
+    def _refresh_boundary_under_dir(
+        boundary: _PathBoundary, restored_dir: Path
+    ) -> _PathBoundary | None:
+        if not boundary.ancestors or not any(
+            anc.path == restored_dir or anc.path.is_relative_to(restored_dir)
+            for anc in boundary.ancestors
+        ):
+            return None
+        updated_ancestors: list[_DirIdentity] = []
+        for anc in boundary.ancestors:
+            if anc.path == restored_dir or anc.path.is_relative_to(restored_dir):
+                try:
+                    st = os.lstat(anc.path)
+                except OSError:
+                    return None
+                if stat.S_IFMT(st.st_mode) != anc.mode_type:
+                    return None
+                if anc.is_symlink:
+                    try:
+                        target_st = os.stat(anc.path)
+                        cur_res = Path(os.path.realpath(anc.path))
+                    except OSError:
+                        return None
+                    if not stat.S_ISDIR(target_st.st_mode) or not cur_res.is_relative_to(
+                        boundary.root_resolved
+                    ):
+                        return None
+                    updated_ancestors.append(
+                        _DirIdentity(
+                            path=anc.path,
+                            path_str=anc.path_str,
+                            mode_type=stat.S_IFLNK,
+                            dev=st.st_dev,
+                            ino=st.st_ino,
+                            is_symlink=True,
+                            target_dev=target_st.st_dev,
+                            target_ino=target_st.st_ino,
+                            resolved=cur_res,
+                        )
+                    )
+                else:
+                    updated_ancestors.append(
+                        _DirIdentity(
+                            path=anc.path,
+                            path_str=anc.path_str,
+                            mode_type=stat.S_IFMT(st.st_mode),
+                            dev=st.st_dev,
+                            ino=st.st_ino,
+                        )
+                    )
+            else:
+                updated_ancestors.append(anc)
+        return _PathBoundary(
+            root=boundary.root,
+            root_resolved=boundary.root_resolved,
+            root_resolved_str=boundary.root_resolved_str,
+            ancestors=tuple(updated_ancestors),
+            missing_ancestors=boundary.missing_ancestors,
+        )
+
+    def _refresh_descendant_boundaries_after_dir_restore(
+        self, restored_dir: Path, restored_inode: tuple[int, int] | None
+    ) -> None:
+        """Update expected ancestor identities under a directory restored from a copy backup."""
+        try:
+            restored_st = os.lstat(restored_dir)
+        except OSError:
+            return
+        if not stat.S_ISDIR(restored_st.st_mode):
+            return
+        if (
+            restored_inode is not None
+            and (
+                restored_st.st_dev,
+                restored_st.st_ino,
+            )
+            != restored_inode
+        ):
+            return
+        for other in self._paths.values():
+            boundary = other.dest_boundary
+            if boundary is None:
+                continue
+            refreshed = self._refresh_boundary_under_dir(boundary, restored_dir)
+            if refreshed is not None:
+                other.dest_boundary = refreshed
+        for parent_path, new_boundary in list(self._new_parent_boundaries.items()):
+            refreshed = self._refresh_boundary_under_dir(new_boundary, restored_dir)
+            if refreshed is not None:
+                self._new_parent_boundaries[parent_path] = refreshed
+        for obs_path in list(self._observed_new_parent_identities):
+            if obs_path == restored_dir or obs_path.is_relative_to(restored_dir):
+                try:
+                    obs_st = os.lstat(obs_path)
+                except FileNotFoundError:
+                    self._observed_new_parent_identities.pop(obs_path, None)
+                    continue
+                except OSError:
+                    continue
+                if stat.S_ISDIR(obs_st.st_mode):
+                    self._observed_new_parent_identities[obs_path] = _DirIdentity(
+                        path=obs_path,
+                        path_str=str(obs_path),
+                        mode_type=stat.S_IFDIR,
+                        dev=obs_st.st_dev,
+                        ino=obs_st.st_ino,
+                    )
+
+    def _prune_new_parents_under_removed_dir(self, removed_dir: Path) -> None:
+        """Drop recorded new-parent entries already removed as part of a rolled-back directory."""
+        for parent_path in list(self._new_parents):
+            if parent_path == removed_dir or parent_path.is_relative_to(removed_dir):
+                self._new_parents.discard(parent_path)
+                self._new_parent_boundaries.pop(parent_path, None)
+                self._observed_new_parent_identities.pop(parent_path, None)
+                for tracked_dirs in self._tracked_verified_dirs:
+                    tracked_dirs.discard(parent_path)
+
+    def record_cleanup_parents(self, parents_to_clean: set[tuple[Path, Path]]) -> None:
+        """Register empty parent directories for verified cleanup on transaction commit."""
+        for parent_dir, root_dir in parents_to_clean:
+            parent_str = os.path.abspath(parent_dir)
+            root_str = os.path.abspath(root_dir)
+            parent_abs = Path(parent_str)
+            root_abs = Path(root_str)
+            self._cleanup_parents.add((parent_abs, root_abs))
+            str_key = (parent_str, root_str)
+            if str_key not in self._cleanup_parent_boundaries:
+                existing = self._parent_boundaries.get(str_key)
+                if existing is not None:
+                    self._cleanup_parent_boundaries[str_key] = existing
+                else:
+                    probe = parent_abs / ".dmm_cleanup_probe"
+                    boundary, _ = self._capture_boundary(
+                        probe, str(probe), root_abs, record_new_parents=False
+                    )
+                    self._cleanup_parent_boundaries[str_key] = boundary
+
+    def _relocate_descendant_backups(
+        self, directory_path: Path, target_parent: Path, target_boundary: _PathBoundary
+    ) -> None:
+        """Verify descendants and move earlier rollback backups inside directory_path."""
+        target_err = self._verify_boundary(target_boundary)
+        if target_err is not None:
+            raise RuntimeError(f"Cannot relocate backups into {target_parent}: {target_err}")
+        for entry in self._paths.values():
+            if entry.path.is_relative_to(directory_path) and entry.dest_boundary is not None:
+                dest_err = self._verify_boundary(entry.dest_boundary)
+                if dest_err is not None:
+                    raise RuntimeError(
+                        f"Cannot snapshot directory {directory_path}: descendant {entry.path} "
+                        f"({self._format_entry_backups(entry)}): {dest_err}"
+                    )
+        target_parent_key = self._pin_parent_dir(target_boundary)
+        for entry in self._paths.values():
+            if entry.backup is not None and entry.backup.is_relative_to(directory_path):
+                _, err = self._verify_saved_backup(
+                    entry.backup,
+                    entry.backup_inode,
+                    entry.backup_mode_type,
+                    entry.backup_boundary,
+                )
+                if err is not None:
+                    actual = self._locate_retained_backup(
+                        entry.backup,
+                        entry.backup_inode,
+                        entry.backup_parent_key,
+                        entry.backup_boundary,
+                    )
+                    raise RuntimeError(
+                        f"Cannot relocate backup for {entry.path} "
+                        f"(retained backup {actual or entry.backup}): {err}"
+                    )
+                relocated = target_parent / f".dmm_rollback_{uuid.uuid4().hex}"
+                entry.backup.rename(relocated)
+                entry.backup = relocated
+                entry.backup_boundary = target_boundary
+                entry.backup_parent_key = target_parent_key
+            if entry.content_backup is not None and entry.content_backup.is_relative_to(
+                directory_path
+            ):
+                _, err = self._verify_saved_backup(
+                    entry.content_backup,
+                    entry.content_backup_inode,
+                    stat.S_IFREG,
+                    entry.content_backup_boundary,
+                )
+                if err is not None:
+                    actual_cb = self._locate_retained_backup(
+                        entry.content_backup,
+                        entry.content_backup_inode,
+                        entry.content_backup_parent_key,
+                        entry.content_backup_boundary,
+                    )
+                    raise RuntimeError(
+                        f"Cannot relocate content backup for {entry.path} "
+                        f"(retained backup {actual_cb or entry.content_backup}): {err}"
+                    )
+                relocated_cb = target_parent / f".dmm_rollback_{uuid.uuid4().hex}"
+                entry.content_backup.rename(relocated_cb)
+                entry.content_backup = relocated_cb
+                entry.content_backup_boundary = target_boundary
+                entry.content_backup_parent_key = target_parent_key
+
+    def preserve(
+        self,
+        path: Path,
+        root: Path | None = None,
+        *,
+        unlink_only: bool = False,
+        verified_dirs: set[Path] | None = None,
+    ) -> None:
+        """Snapshot a path once, validating a supplied destination boundary."""
+        path_str = os.path.abspath(path)
+        path = Path(path_str)
+        if verified_dirs is not None and all(
+            tracked is not verified_dirs for tracked in self._tracked_verified_dirs
+        ):
+            self._tracked_verified_dirs.append(verified_dirs)
+        under_preserved_dir = bool(
+            self._preserved_dirs and any(parent in self._preserved_dirs for parent in path.parents)
+        )
+        dest_boundary, parent_exists = self._capture_boundary(
+            path,
+            path_str,
+            root,
+            record_new_parents=not under_preserved_dir,
+        )
+        if root is not None and not parent_exists and verified_dirs is not None:
+            verified_dirs.discard(path.parent)
+        if path in self._paths:
+            entry = self._paths[path]
+            if (
+                not unlink_only
+                and entry.inode is not None
+                and entry.content_backup is None
+                and entry.backup is not None
+            ):
+                _, backup_err = self._verify_saved_backup(
+                    entry.backup,
+                    entry.backup_inode,
+                    entry.backup_mode_type,
+                    entry.backup_boundary,
+                )
+                if backup_err is not None:
+                    actual = self._locate_retained_backup(
+                        entry.backup,
+                        entry.backup_inode,
+                        entry.backup_parent_key,
+                        entry.backup_boundary,
+                    )
+                    raise RuntimeError(
+                        f"Cannot upgrade snapshot for {entry.path} "
+                        f"(retained backup {actual or entry.backup}): {backup_err}"
+                    )
+                content_backup = entry.backup.with_name(f".dmm_rollback_{uuid.uuid4().hex}")
+                upgraded = False
+                try:
+                    shutil.copy2(entry.backup, content_backup)
+                    cb_st = os.lstat(content_backup)
+                    entry.content_backup = content_backup
+                    entry.content_backup_inode = (cb_st.st_dev, cb_st.st_ino)
+                    entry.content_backup_boundary = entry.backup_boundary
+                    entry.content_backup_parent_key = entry.backup_parent_key
+                    upgraded = True
+                finally:
+                    if not upgraded and (
+                        entry.backup_boundary is None
+                        or self._verify_boundary(entry.backup_boundary) is None
+                    ):
+                        content_backup.unlink(missing_ok=True)
+            return
+        if under_preserved_dir:
+            return
+
+        if not parent_exists:
+            self._paths[path] = _PreservedPath(
+                path, None, False, None, None, dest_boundary=dest_boundary
+            )
+            return
+
+        try:
+            info = os.lstat(path_str)
+        except FileNotFoundError:
+            self._paths[path] = _PreservedPath(
+                path, None, False, None, None, dest_boundary=dest_boundary
+            )
+            return
+
+        parent = path.parent
+        backup: Path | None = None
+        content_backup: Path | None = None
+        inode: tuple[int, int] | None = None
+        backup_inode: tuple[int, int] | None = None
+        backup_mode_type: int | None = None
+        content_backup_inode: tuple[int, int] | None = None
+        is_symlink = stat.S_ISLNK(info.st_mode)
+        directory = stat.S_ISDIR(info.st_mode)
+
+        if directory:
+            # A later tree snapshot must not absorb older descendant backups.
+            self._relocate_descendant_backups(path, parent, dest_boundary)
+        backup = parent / f".dmm_rollback_{uuid.uuid4().hex}"
+        preserved = False
+        try:
+            if is_symlink:
+                backup.symlink_to(os.readlink(path_str))
+                backup_st = os.lstat(backup)
+                backup_inode = (backup_st.st_dev, backup_st.st_ino)
+                backup_mode_type = stat.S_IFMT(backup_st.st_mode)
+                preserved = True
+            elif directory:
+                self._current_copy_tree_root = path
+                try:
+                    shutil.copytree(path, backup, symlinks=True, copy_function=self._copy_tree_file)
+                finally:
+                    self._current_copy_tree_root = None
+                backup_st = os.lstat(backup)
+                backup_inode = (backup_st.st_dev, backup_st.st_ino)
+                backup_mode_type = stat.S_IFMT(backup_st.st_mode)
+                preserved = True
+            else:
+                try:
+                    if info.st_nlink > 1 or unlink_only:
+                        # Retain the original inode; only copy pristine bytes when
+                        # callers may edit the target file in place.
+                        if not unlink_only:
+                            content_backup = parent / f".dmm_rollback_{uuid.uuid4().hex}"
+                            shutil.copy2(path, content_backup)
+                            cb_st = os.lstat(content_backup)
+                            content_backup_inode = (cb_st.st_dev, cb_st.st_ino)
+                        try:
+                            os.link(path, backup)
+                            inode = (info.st_dev, info.st_ino)
+                            backup_inode = (info.st_dev, info.st_ino)
+                            backup_mode_type = stat.S_IFMT(info.st_mode)
+                        except OSError as link_err:
+                            if link_err.errno not in _HARDLINK_FALLBACK_ERRNOS:
+                                raise
+                            if content_backup is not None:
+                                content_backup.rename(backup)
+                                backup_inode = content_backup_inode
+                                backup_mode_type = stat.S_IFREG
+                                content_backup = None
+                                content_backup_inode = None
+                            else:
+                                shutil.copy2(path, backup)
+                                backup_st = os.lstat(backup)
+                                backup_inode = (backup_st.st_dev, backup_st.st_ino)
+                                backup_mode_type = stat.S_IFMT(backup_st.st_mode)
+                    else:
+                        shutil.copy2(path, backup)
+                        backup_st = os.lstat(backup)
+                        backup_inode = (backup_st.st_dev, backup_st.st_ino)
+                        backup_mode_type = stat.S_IFMT(backup_st.st_mode)
+                    preserved = True
+                except FileNotFoundError:
+                    # Entry was absent or unlinked concurrently before snapshot
+                    if content_backup is not None and self._verify_boundary(dest_boundary) is None:
+                        self._remove(content_backup)
+                    backup = None
+                    content_backup = None
+                    backup_inode = None
+                    backup_mode_type = None
+                    content_backup_inode = None
+                    preserved = True
+        finally:
+            if not preserved and self._verify_boundary(dest_boundary) is None:
+                self._remove(backup)
+                if content_backup is not None:
+                    self._remove(content_backup)
+        parent_key = (
+            self._pin_parent_dir(dest_boundary)
+            if backup is not None or content_backup is not None
+            else None
+        )
+        self._paths[path] = _PreservedPath(
+            path,
+            backup,
+            directory,
+            inode,
+            content_backup,
+            dest_boundary=dest_boundary,
+            backup_boundary=dest_boundary if backup is not None else None,
+            backup_inode=backup_inode,
+            backup_mode_type=backup_mode_type,
+            backup_parent_key=parent_key if backup is not None else None,
+            content_backup_boundary=dest_boundary if content_backup is not None else None,
+            content_backup_inode=content_backup_inode,
+            content_backup_parent_key=parent_key if content_backup is not None else None,
+            renamed_dir_backup=False,
+        )
+        if directory:
+            self._preserved_dirs.add(path)
+
+    def preserve_replace_dir(self, path: Path, root: Path | None = None) -> bool:
+        """Atomically rename an existing directory into a deferred rollback backup.
+
+        Returns True if this call moved path out of place into a transaction backup
+        (deferred deletion on commit; O(1) rename-back on rollback). Returns False
+        if path was absent, already preserved earlier in this transaction, or not a
+        regular directory.
+        """
+        path_str = os.path.abspath(path)
+        path = Path(path_str)
+        under_preserved_dir = bool(
+            self._preserved_dirs and any(parent in self._preserved_dirs for parent in path.parents)
+        )
+        dest_boundary, parent_exists = self._capture_boundary(
+            path,
+            path_str,
+            root,
+            record_new_parents=not under_preserved_dir,
+        )
+        if path in self._paths or under_preserved_dir:
+            return False
+
+        if not parent_exists:
+            self._paths[path] = _PreservedPath(
+                path, None, True, None, None, dest_boundary=dest_boundary
+            )
+            self._preserved_dirs.add(path)
+            return False
+
+        try:
+            info = os.lstat(path_str)
+        except FileNotFoundError:
+            self._paths[path] = _PreservedPath(
+                path, None, True, None, None, dest_boundary=dest_boundary
+            )
+            self._preserved_dirs.add(path)
+            return False
+
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            self.preserve(path, root, unlink_only=True)
+            return False
+
+        parent = path.parent
+        self._relocate_descendant_backups(path, parent, dest_boundary)
+        backup = parent / f".dmm_rollback_{uuid.uuid4().hex}"
+        path.rename(backup)
+        parent_key = self._pin_parent_dir(dest_boundary)
+        self._paths[path] = _PreservedPath(
+            path,
+            backup,
+            True,
+            None,
+            None,
+            dest_boundary=dest_boundary,
+            backup_boundary=dest_boundary,
+            backup_inode=(info.st_dev, info.st_ino),
+            backup_mode_type=stat.S_IFDIR,
+            backup_parent_key=parent_key,
+            renamed_dir_backup=True,
+        )
+        self._preserved_dirs.add(path)
+        return True
+
+    def _copy_tree_file(self, source: str, destination: str) -> str:
+        info = os.stat(source)
+        self._tree_sources.setdefault(
+            (info.st_dev, info.st_ino), (Path(source), self._current_copy_tree_root)
+        )
+        return shutil.copy2(source, destination)
+
+    @staticmethod
+    def _remove(path: Path | None) -> None:
+        if path is None:
+            return
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return
+        if stat.S_ISDIR(st.st_mode):
+            safe_rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+
+    def _verify_tree_source(self, source: Path, tree_root: Path | None) -> tuple[bool, str | None]:
+        if tree_root is not None and tree_root in self._paths:
+            tree_entry = self._paths[tree_root]
+            if tree_entry.dest_boundary is not None:
+                tree_err = self._verify_boundary(tree_entry.dest_boundary)
+                if tree_err is not None:
+                    return False, tree_err
+            try:
+                tree_st = os.lstat(tree_root)
+            except OSError as err:
+                return False, f"preserved directory {tree_root} is inaccessible ({err})"
+            if stat.S_ISLNK(tree_st.st_mode) or not stat.S_ISDIR(tree_st.st_mode):
+                return False, f"preserved directory {tree_root} was replaced by symlink or file"
+            if (
+                tree_entry.restored_dir_inode is not None
+                and (
+                    tree_st.st_dev,
+                    tree_st.st_ino,
+                )
+                != tree_entry.restored_dir_inode
+            ):
+                return False, f"preserved directory {tree_root} was replaced or relocated"
+            if tree_entry.dest_boundary is not None:
+                try:
+                    tree_res = Path(os.path.realpath(tree_root))
+                except OSError as err:
+                    return False, f"preserved directory {tree_root} could not be resolved ({err})"
+                if not tree_res.is_relative_to(tree_entry.dest_boundary.root_resolved):
+                    return (
+                        False,
+                        f"preserved directory {tree_root} escapes root "
+                        f"{tree_entry.dest_boundary.root}",
+                    )
+            try:
+                rel = source.relative_to(tree_root)
+            except ValueError:
+                return False, f"tree source {source} is outside preserved directory {tree_root}"
+            curr = tree_root
+            for part in rel.parts[:-1]:
+                curr = curr / part
+                try:
+                    st = os.lstat(curr)
+                except OSError as err:
+                    return False, f"tree source parent {curr} is inaccessible ({err})"
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                    return (
+                        False,
+                        f"tree source parent {curr} was replaced by symlink or non-directory",
+                    )
+        try:
+            src_st = os.lstat(source)
+        except FileNotFoundError:
+            return False, None
+        except OSError as err:
+            return False, f"tree source {source} is inaccessible ({err})"
+        if not stat.S_ISREG(src_st.st_mode):
+            return False, f"tree source {source} is not a regular file"
+        return True, None
+
+    def _cleanup_transaction_parents(
+        self,
+        errors: list[str],
+        verified_roots: set[tuple[str, int, int, int, str]] | None = None,
+    ) -> set[Path]:
+        """Remove recorded empty parent directories after verifying root and ancestor identities."""
+        removed: set[Path] = set()
+        if not self._cleanup_parents:
+            return removed
+        unsafe_stopped: set[Path] = set()
+        ordered_parents = sorted(
+            self._cleanup_parents, key=lambda pair: len(pair[0].parts), reverse=True
+        )
+        for parent_dir, root_dir in ordered_parents:
+            parent_str = os.path.abspath(parent_dir)
+            root_str = os.path.abspath(root_dir)
+            str_key = (parent_str, root_str)
+            boundary = self._cleanup_parent_boundaries.get(str_key)
+            if boundary is None:
+                boundary = self._parent_boundaries.get(str_key)
+            if boundary is None or not boundary.ancestors:
+                errors.append(f"cleanup parent {parent_str}: missing verified root boundary")
+                continue
+            root_err = self._verify_dir_identity(
+                boundary.ancestors[0],
+                boundary.root_resolved,
+                is_root=True,
+                root_resolved_str=boundary.root_resolved_str,
+                verified_roots=verified_roots,
+            )
+            if root_err is not None:
+                errors.append(f"cleanup parent {parent_str}: {root_err}")
+                continue
+            for idx in range(len(boundary.ancestors) - 1, 0, -1):
+                curr_ident = boundary.ancestors[idx]
+                curr = curr_ident.path
+                if curr in removed:
+                    continue
+                if curr in unsafe_stopped:
+                    break
+                ancestor_failed = False
+                ancestor_already_removed = False
+                for anc_ident in boundary.ancestors[1:idx]:
+                    if anc_ident.path in removed:
+                        ancestor_already_removed = True
+                        break
+                    try:
+                        os.lstat(anc_ident.path_str)
+                    except FileNotFoundError:
+                        # A concurrent sibling worker already pruned this empty ancestor.
+                        removed.add(anc_ident.path)
+                        removed.add(curr)
+                        ancestor_already_removed = True
+                        break
+                    except OSError as err:
+                        errors.append(f"cleanup parent {curr}: {err}")
+                        unsafe_stopped.add(curr)
+                        ancestor_failed = True
+                        break
+                    anc_err = self._verify_dir_identity(
+                        anc_ident, boundary.root_resolved, is_root=False
+                    )
+                    if anc_err is not None:
+                        try:
+                            os.lstat(anc_ident.path_str)
+                        except FileNotFoundError:
+                            # A sibling can prune between the presence and identity
+                            # checks. Skip this subtree without removing anything.
+                            removed.add(anc_ident.path)
+                            removed.add(curr)
+                            ancestor_already_removed = True
+                            break
+                        except OSError as err:
+                            anc_err = f"{anc_err}; ancestor recheck failed ({err})"
+                        errors.append(f"cleanup parent {curr}: {anc_err}")
+                        unsafe_stopped.add(curr)
+                        ancestor_failed = True
+                        break
+                if ancestor_failed or ancestor_already_removed:
+                    break
+                if curr_ident.is_symlink:
+                    sym_err = self._verify_dir_identity(
+                        curr_ident, boundary.root_resolved, is_root=False
+                    )
+                    if sym_err is not None:
+                        errors.append(f"cleanup parent {curr}: {sym_err}")
+                        unsafe_stopped.add(curr)
+                    break
+                try:
+                    st = os.lstat(curr_ident.path_str)
+                except FileNotFoundError:
+                    removed.add(curr)
+                    continue
+                except OSError as err:
+                    errors.append(f"cleanup parent {curr}: {err}")
+                    unsafe_stopped.add(curr)
+                    break
+                if (
+                    stat.S_ISLNK(st.st_mode)
+                    or not stat.S_ISDIR(st.st_mode)
+                    or (st.st_dev, st.st_ino) != (curr_ident.dev, curr_ident.ino)
+                ):
+                    errors.append(f"cleanup parent {curr}: directory was replaced or relocated")
+                    unsafe_stopped.add(curr)
+                    break
+                try:
+                    curr.rmdir()
+                    removed.add(curr)
+                except FileNotFoundError:
+                    removed.add(curr)
+                except OSError:
+                    break
+        return removed
+
+    def _finish(self, rollback: bool) -> None:
+        try:
+            errors: list[str] = []
+            failed_boundary_paths: set[Path] = set()
+            verified_roots: set[tuple[str, int, int, int, str]] = set()
+            if rollback:
+                for entry in reversed(list(self._paths.values())):
+                    try:
+                        if entry.dest_boundary is not None:
+                            dest_err = self._verify_boundary(
+                                entry.dest_boundary, verified_roots=verified_roots
+                            )
+                            if dest_err is not None:
+                                failed_boundary_paths.add(entry.path.parent)
+                                errors.append(
+                                    f"{entry.path} ({self._format_entry_backups(entry)}): "
+                                    f"{dest_err}"
+                                )
+                                continue
+                        if entry.backup is not None:
+                            _, backup_err = self._verify_saved_backup(
+                                entry.backup,
+                                entry.backup_inode,
+                                entry.backup_mode_type,
+                                entry.backup_boundary,
+                                verified_roots=verified_roots,
+                            )
+                            if backup_err is not None:
+                                failed_boundary_paths.add(entry.path.parent)
+                                errors.append(
+                                    f"{entry.path} ({self._format_entry_backups(entry)}): "
+                                    f"{backup_err}"
+                                )
+                                continue
+                        if entry.content_backup is not None:
+                            _, cb_err = self._verify_saved_backup(
+                                entry.content_backup,
+                                entry.content_backup_inode,
+                                stat.S_IFREG,
+                                entry.content_backup_boundary,
+                                verified_roots=verified_roots,
+                            )
+                            if cb_err is not None:
+                                failed_boundary_paths.add(entry.path.parent)
+                                errors.append(
+                                    f"{entry.path} ({self._format_entry_backups(entry)}): {cb_err}"
+                                )
+                                continue
+                        if entry.content_backup is not None and entry.backup is not None:
+                            if compute_file_sha256(entry.backup) != compute_file_sha256(
+                                entry.content_backup
+                            ):
+                                shutil.copy2(entry.content_backup, entry.backup)
+                        if entry.backup is None:
+                            if entry.path.parent.exists():
+                                self._remove(entry.path)
+                                if entry.directory:
+                                    self._prune_new_parents_under_removed_dir(entry.path)
+                        else:
+                            unchanged = False
+                            try:
+                                self._remove(entry.path)
+                            except PermissionError:
+                                if entry.directory or entry.backup_inode is None:
+                                    raise
+                                live = os.lstat(entry.path)
+                                if (live.st_dev, live.st_ino) != entry.backup_inode:
+                                    raise
+                                unchanged = True
+                            if not unchanged:
+                                restored_inode = entry.backup_inode
+                                entry.backup.rename(entry.path)
+                                entry.backup = None
+                                entry.backup_inode = None
+                                if entry.directory:
+                                    entry.restored_dir_inode = restored_inode
+                                    if not entry.renamed_dir_backup:
+                                        self._refresh_descendant_boundaries_after_dir_restore(
+                                            entry.path, restored_inode
+                                        )
+                    except OSError as err:
+                        errors.append(f"{entry.path} ({self._format_entry_backups(entry)}): {err}")
+                if not errors:
+                    for entry in self._paths.values():
+                        source_info = self._tree_sources.get(entry.inode) if entry.inode else None
+                        if source_info is None:
+                            continue
+                        source, tree_root = source_info
+                        if source == entry.path:
+                            continue
+                        if entry.dest_boundary is not None:
+                            dest_err = self._verify_boundary(entry.dest_boundary)
+                            if dest_err is not None:
+                                errors.append(
+                                    f"Hardlink restoration {entry.path} from {source}: {dest_err}"
+                                )
+                                continue
+                        source_exists, src_err = self._verify_tree_source(source, tree_root)
+                        if src_err is not None:
+                            errors.append(
+                                f"Hardlink restoration {entry.path} from {source}: {src_err}"
+                            )
+                            continue
+                        if not source_exists:
+                            continue
+                        if entry.content_backup is not None:
+                            _, cb_err = self._verify_saved_backup(
+                                entry.content_backup,
+                                entry.content_backup_inode,
+                                stat.S_IFREG,
+                                entry.content_backup_boundary,
+                            )
+                            if cb_err is not None:
+                                errors.append(
+                                    f"Hardlink restoration {entry.path} "
+                                    f"({self._format_entry_backups(entry)}): {cb_err}"
+                                )
+                                continue
+                        replacement = entry.path.with_name(f".dmm_rollback_{uuid.uuid4().hex}")
+                        try:
+                            if entry.content_backup is not None:
+                                shutil.copy2(entry.content_backup, source)
+                            os.link(source, replacement)
+                            replacement.replace(entry.path)
+                        except OSError as err:
+                            errors.append(f"Hardlink restoration {entry.path} from {source}: {err}")
+                        finally:
+                            if (
+                                entry.dest_boundary is None
+                                or self._verify_boundary(entry.dest_boundary) is None
+                            ):
+                                replacement.unlink(missing_ok=True)
+                for service in self._conflict_services:
+                    try:
+                        service.clear_cache(clear_manifests=True)
+                    except Exception as err:
+                        logger.warning(
+                            "Conflict cache invalidation failed during rollback: %s", err
+                        )
+                        errors.append(f"Conflict cache invalidation: {err}")
+                for parent in sorted(self._new_parents, key=lambda p: len(p.parts), reverse=True):
+                    if any(
+                        failed == parent
+                        or failed.is_relative_to(parent)
+                        or parent.is_relative_to(failed)
+                        for failed in failed_boundary_paths
+                    ):
+                        continue
+                    new_boundary = self._new_parent_boundaries.get(parent)
+                    if new_boundary is not None:
+                        new_err = self._verify_boundary(new_boundary)
+                        if new_err is not None:
+                            errors.append(f"New directory cleanup {parent}: {new_err}")
+                            continue
+                    try:
+                        parent_st = os.lstat(parent)
+                    except FileNotFoundError:
+                        for tracked_dirs in self._tracked_verified_dirs:
+                            tracked_dirs.discard(parent)
+                        logger.debug("Transaction-created directory already absent: %s", parent)
+                        continue
+                    except OSError as err:
+                        logger.debug(
+                            "Could not inspect transaction-created directory %s: %s", parent, err
+                        )
+                        continue
+                    if stat.S_ISLNK(parent_st.st_mode) or not stat.S_ISDIR(parent_st.st_mode):
+                        errors.append(
+                            f"New directory cleanup {parent}: path was replaced or relocated"
+                        )
+                        continue
+                    try:
+                        parent.rmdir()
+                        for tracked_dirs in self._tracked_verified_dirs:
+                            tracked_dirs.discard(parent)
+                    except FileNotFoundError:
+                        for tracked_dirs in self._tracked_verified_dirs:
+                            tracked_dirs.discard(parent)
+                        logger.debug("Transaction-created directory already absent: %s", parent)
+                    except OSError as err:
+                        logger.debug(
+                            "Could not remove transaction-created directory %s: %s", parent, err
+                        )
+                if not errors:
+                    for callback in reversed(self._rollback_callbacks):
+                        try:
+                            callback()
+                        except Exception as cb_err:
+                            logger.warning("Transaction rollback callback failed: %s", cb_err)
+            if errors:
+                raise RuntimeError(
+                    "Deployment restoration failed; retained backups: " + "; ".join(errors)
+                )
+
+            cleanup_errors: list[str] = []
+            for entry in self._paths.values():
+                saved_items = (
+                    (
+                        entry.backup,
+                        entry.backup_inode,
+                        entry.backup_mode_type,
+                        entry.backup_boundary,
+                        entry.backup_parent_key,
+                    ),
+                    (
+                        entry.content_backup,
+                        entry.content_backup_inode,
+                        stat.S_IFREG if entry.content_backup is not None else None,
+                        entry.content_backup_boundary,
+                        entry.content_backup_parent_key,
+                    ),
+                )
+                for (
+                    saved_path,
+                    saved_inode,
+                    saved_mode_type,
+                    saved_boundary,
+                    saved_parent_key,
+                ) in saved_items:
+                    if saved_path is None:
+                        continue
+                    saved_st, verify_err = self._verify_saved_backup(
+                        saved_path,
+                        saved_inode,
+                        saved_mode_type,
+                        saved_boundary,
+                        verified_roots=verified_roots,
+                    )
+                    if verify_err is not None or saved_st is None:
+                        actual = self._locate_retained_backup(
+                            saved_path, saved_inode, saved_parent_key, saved_boundary
+                        )
+                        location = str(actual if actual is not None else saved_path)
+                        cleanup_errors.append(f"{entry.path} (backup {location}): {verify_err}")
+                        continue
+                    try:
+                        if stat.S_ISDIR(saved_st.st_mode):
+                            safe_rmtree(saved_path)
+                        else:
+                            saved_path.unlink(missing_ok=True)
+                    except OSError as err:
+                        self.cleanup_complete = False
+                        logger.warning("Failed removing deployment backup %s: %s", saved_path, err)
+            if not rollback and self._cleanup_parents:
+                removed_dirs = self._cleanup_transaction_parents(
+                    cleanup_errors, verified_roots=verified_roots
+                )
+                if removed_dirs and self._tracked_verified_dirs:
+                    for tracked_dirs in self._tracked_verified_dirs:
+                        tracked_dirs.difference_update(removed_dirs)
+            if cleanup_errors:
+                phase = "restoration cleanup" if rollback else "commit cleanup"
+                raise RuntimeError(
+                    f"Deployment {phase} failed; retained backups: " + "; ".join(cleanup_errors)
+                )
+        finally:
+            self._close_parent_fds()
+
+
+_deployment_transaction: ContextVar[DeploymentTransaction | None] = ContextVar(
+    "deployment_transaction", default=None
+)
+
+
+@contextmanager
+def deployment_transaction() -> Generator[DeploymentTransaction, None, None]:
+    """Share a filesystem rollback journal across nested lifecycle operations."""
+    current = _deployment_transaction.get()
+    if current is not None:
+        succeeded = False
+        try:
+            yield current
+            succeeded = True
+        finally:
+            if not succeeded:
+                current._rollback_only = True
+        return
+    journal = DeploymentTransaction()
+    token = _deployment_transaction.set(journal)
+    succeeded = False
+    try:
+        yield journal
+        if journal._rollback_only:
+            raise RuntimeError("A nested deployment operation failed")
+        succeeded = True
+    finally:
+        try:
+            journal._finish(rollback=not succeeded)
+        finally:
+            _deployment_transaction.reset(token)
+
+
+def preserve_deployment_path(
+    path: Path,
+    root: Path,
+    *,
+    unlink_only: bool = False,
+    verified_dirs: set[Path] | None = None,
+) -> None:
+    """Preserve a deployment destination before modifying it."""
+    journal = _deployment_transaction.get()
+    if journal is None:
+        raise RuntimeError("Deployment mutation requires a transaction")
+    journal.preserve(path, root, unlink_only=unlink_only, verified_dirs=verified_dirs)
+
+
+class _StagingLockManager:
+    """Thread-safe staging directory locking manager to serialize concurrent extractions."""
+
+    def __init__(self) -> None:
+        self._locks: dict[str, threading.Lock] = {}
+        self._mutex = threading.Lock()
+
+    @contextmanager
+    def lock(self, path: Path) -> Generator[None, None, None]:
+        try:
+            key = str(path.resolve())
+        except (OSError, RuntimeError) as err:
+            logger.debug("Failed resolving staging path %s, using raw string: %s", path, err)
+            key = str(path)
+        with self._mutex:
+            lock = self._locks.setdefault(key, threading.Lock())
+        with lock:
+            yield
+
+
+_staging_locks = _StagingLockManager()
+
+
+def _undeploy_record(
+    record: DeploymentRecord,
+    mod_uid: str,
+    mod_dir_name: str,
+    resolved_target_roots: dict[str, Path],
+    plugin: BaseGamePlugin | None = None,
+    conflict_service: Any | None = None,
+    game_id: str | None = None,
+    resolved_profile_id: str = "default",
+    redeploy_fallbacks: bool = True,
+    parents_to_clean: set[tuple[Path, Path]] | None = None,
+    sym_strat: SymlinkStrategy | None = None,
+    resolved_target_root_paths: dict[str, Path] | None = None,
+    staging_index: "StagingIndex | None" = None,
+) -> bool:
+    """
+    Undeploy a single recorded file, falling back to lower-priority active providers
+    if available, or removing the destination file.
+    Returns True if successfully handled, False if skipped.
+    """
+    target_root_id = getattr(record, "target_root", None) or "game_root"
+    if record.strategy == "superseded":
+        return False
+    if target_root_id not in resolved_target_roots:
+        raise ValueError(
+            f"Cannot resolve deployment target {target_root_id!r} for {record.rel_path}"
+        )
+
+    target_root_dir = resolved_target_roots[target_root_id]
+    target_root_resolved = (
+        resolved_target_root_paths[target_root_id]
+        if resolved_target_root_paths is not None and target_root_id in resolved_target_root_paths
+        else target_root_dir.resolve()
+    )
+    destination = target_root_dir / record.rel_path
+    # Both undeploy (unlink) and fallback deploy (temp + os.replace) only unlink or
+    # replace directory entries and never modify an existing inode in place.
+    preserve_deployment_path(
+        destination,
+        target_root_dir,
+        unlink_only=True,
+    )
+    if sym_strat is None:
+        sym_strat = SymlinkStrategy()
+
+    fell_back = False
+    if redeploy_fallbacks and conflict_service and game_id:
+        provider_kwargs: dict[str, Any] = {
+            "exclude_mod_uid": mod_uid,
+            "exclude_source_folder": mod_dir_name,
+            "target_root": target_root_id,
+            "profile_id": resolved_profile_id,
+        }
+        if staging_index is not None:
+            provider_kwargs["staging_index"] = staging_index
+        active_providers = conflict_service.get_active_providers_for_path(
+            game_id,
+            record.rel_path,
+            **provider_kwargs,
+        )
+        if active_providers:
+            remaining_providers = list(active_providers)
+            while remaining_providers:
+                winning_id = conflict_service.resolve_winner(
+                    remaining_providers, game_id, resolved_profile_id
+                )
+                winning_provider = next(
+                    (p for p in remaining_providers if p["id"] == winning_id),
+                    remaining_providers[0],
+                )
+                remaining_providers.remove(winning_provider)
+
+                stage_dir: Path = winning_provider["staging_dir"]
+                src_rel = winning_provider.get("source_rel_path") or record.rel_path
+                src_file = stage_dir / src_rel
+                try:
+                    if not src_file.resolve().is_relative_to(stage_dir.resolve()):
+                        logger.warning(
+                            "Fallback source %s is outside staging %s, skipping",
+                            src_file,
+                            stage_dir,
+                        )
+                        continue
+                except OSError, RuntimeError:
+                    continue
+
+                if not src_file.is_file():
+                    logger.debug(
+                        "Fallback provider %s file is missing on disk: %s", winning_id, src_file
+                    )
+                    continue
+
+                can_hardlink = is_same_device(stage_dir, target_root_dir)
+                if plugin:
+                    strat = plugin.get_deployment_strategy(Path(src_rel), can_hardlink=can_hardlink)
+                else:
+                    strat = sym_strat
+                if isinstance(strat, IgnoreStrategy):
+                    continue
+
+                try:
+                    strat.deploy(
+                        src_file,
+                        destination,
+                        target_root_dir,
+                        deployment_root_resolved=target_root_resolved,
+                    )
+                except OSError as err:
+                    if (
+                        not plugin
+                        or not isinstance(strat, HardlinkStrategy)
+                        or err.errno not in _HARDLINK_FALLBACK_ERRNOS
+                    ):
+                        raise
+                    strat = plugin.get_deployment_strategy(Path(src_rel), can_hardlink=False)
+                    strat.deploy(
+                        src_file,
+                        destination,
+                        target_root_dir,
+                        deployment_root_resolved=target_root_resolved,
+                    )
+                provider_manifest_path = stage_dir / ".dmm_manifest.json"
+                get_manifest = getattr(conflict_service, "get_manifest", DeploymentManifest.load)
+                provider_manifest: DeploymentManifest | None = get_manifest(provider_manifest_path)
+                if provider_manifest is not None:
+                    for index, provider_record in enumerate(provider_manifest.deployed_files):
+                        if (
+                            (provider_record.target_root or "game_root") == target_root_id
+                            and provider_record.rel_path.casefold() == record.rel_path.casefold()
+                            and (
+                                provider_record.source_rel_path or provider_record.rel_path
+                            ).casefold()
+                            == str(src_rel).casefold()
+                        ):
+                            strategy_name = (
+                                "copy"
+                                if isinstance(strat, CopyStrategy)
+                                else "hardlink"
+                                if isinstance(strat, HardlinkStrategy)
+                                else "symlink"
+                            )
+                            sha = compute_file_sha256(src_file) if strategy_name == "copy" else None
+                            if (
+                                provider_record.strategy == strategy_name
+                                and provider_record.sha256 == sha
+                                and provider_record.overridden_by is None
+                            ):
+                                break
+                            # Do not mutate a manifest object held by the conflict cache.
+                            records = list(provider_manifest.deployed_files)
+                            records[index] = replace(
+                                provider_record,
+                                strategy=strategy_name,
+                                sha256=sha,
+                                overridden_by=None,
+                            )
+                            updated_manifest = replace(provider_manifest, deployed_files=records)
+                            preserve_deployment_path(
+                                provider_manifest_path, stage_dir, unlink_only=True
+                            )
+                            updated_manifest.save(provider_manifest_path)
+                            journal = _deployment_transaction.get()
+                            if (
+                                journal is not None
+                                and conflict_service not in journal._conflict_services
+                            ):
+                                journal._conflict_services.append(conflict_service)
+                            if hasattr(conflict_service, "invalidate_manifest"):
+                                conflict_service.invalidate_manifest(provider_manifest_path)
+                            break
+                fell_back = True
+                logger.info(
+                    "Fallback redeployed %s to provider mod %s", record.rel_path, winning_id
+                )
+                break
+
+    if not fell_back:
+        if record.strategy == "copy":
+            strategy: DeploymentStrategy = CopyStrategy()
+        elif record.strategy == "hardlink":
+            strategy = HardlinkStrategy()
+        else:
+            strategy = sym_strat
+        strategy.undeploy(destination, target_root_dir, cleanup_parents=False)
+        if os.path.lexists(destination):
+            raise OSError(f"Deployment destination could not be removed: {destination}")
+        if parents_to_clean is not None:
+            parents_to_clean.add((destination.parent, target_root_dir))
+
+    return True
+
+
+def get_sequential_stem_indices(
+    mod_dir: Path, plugin: BaseGamePlugin, order_index: int | None
+) -> dict[tuple[str, str], int]:
+    """Assign one sequential position per orderable stem within each directory."""
+    if order_index is None or not getattr(plugin.deploy_order, "is_sequential_strategy", False):
+        return {}
+
+    stems: set[tuple[str, str]] = set()
+    for root, _, files in os.walk(mod_dir):
+        rel_dir = Path(root).relative_to(mod_dir)
+        for name in files:
+            if name.startswith(".dmm_"):
+                continue
+            rel_path = rel_dir / name
+            if plugin.deploy_order.is_orderable_path(rel_path):
+                stems.add((rel_path.parent.as_posix(), rel_path.stem))
+    return {stem: order_index + index for index, stem in enumerate(sorted(stems))}
+
+
+def get_deployed_rel_path(
+    rel_path: Path,
+    plugin: BaseGamePlugin,
+    order_index: int | None,
+    tier: str | None,
+    sequential_stem_indices: Mapping[tuple[str, str], int],
+) -> Path:
+    """Return the physical relative path for a source at the given deploy order."""
+    order = getattr(plugin, "deploy_order", None)
+    if (
+        order_index is None
+        or not order
+        or not order.enabled
+        or not order.is_orderable_path(rel_path)
+    ):
+        return rel_path
+
+    if order.uses_prefix_rename:
+        prefix = (
+            order.format_tier_prefix(tier, order_index)
+            if hasattr(order, "format_tier_prefix")
+            else order.format_prefix(order_index)
+        )
+        if prefix:
+            return rel_path.with_name(f"{prefix}{rel_path.name}")
+    elif order.is_sequential_strategy:
+        stem = (rel_path.parent.as_posix(), rel_path.stem)
+        index = sequential_stem_indices.get(stem, order_index)
+        return rel_path.with_name(order.format_sequential_name(index, extension=rel_path.suffix))
+    return rel_path
+
+
+def _owns_deployed_file(record: DeploymentRecord, destination: Path, source: Path) -> bool:
+    if record.strategy == "superseded":
+        return False
+    if record.strategy == "copy":
+        return (
+            not destination.is_symlink()
+            and destination.is_file()
+            and compute_file_sha256(destination) == record.sha256
+        )
+    try:
+        return os.path.samefile(destination, source)
+    except FileNotFoundError:
+        # A managed symlink can still point to its staged path after the source is removed.
+        return destination.is_symlink() and destination.resolve() == source.resolve()
+
+
+def _retire_single_deployment(
+    record: DeploymentRecord,
+    root: Path,
+    mod_dir: Path,
+    mod_dir_resolved: Path,
+    *,
+    remove_deployed: bool,
+    retire_path: Callable[[Path, Path, Path | None], None],
+    require_source_containment: bool = True,
+) -> bool:
+    """Validate containment and retire one deployed file record; return True if retired."""
+    root_resolved = root.resolve()
+    destination = root / record.rel_path
+    source = mod_dir / (record.source_rel_path or record.rel_path)
+    parent = destination.parent.resolve()
+    if (
+        destination.name in ("", ".", "..")
+        or not parent.is_relative_to(root_resolved)
+        or not (parent / destination.name).is_relative_to(root_resolved)
+        or parent.is_relative_to(mod_dir_resolved)
+    ):
+        raise ValueError(f"Deployment destination is outside its target: {destination}")
+    if not source.resolve().is_relative_to(mod_dir_resolved):
+        if require_source_containment or os.path.lexists(destination):
+            raise ValueError(f"Deployment source is outside staging: {source}")
+        return False
+    symlink = destination.is_symlink()
+    if not remove_deployed and (not symlink or not source.is_file()):
+        return False
+    owned = (
+        record.strategy != "copy" and destination.resolve() == source.resolve()
+        if symlink
+        else _owns_deployed_file(record, destination, source)
+    )
+    if not owned:
+        return False
+
+    retire_path(parent / destination.name, root, None if remove_deployed else source)
+    return True
+
+
+def _legacy_candidate_target_roots(
+    rel_path: Path,
+    target_roots: dict[str, Path],
+    plugin: BaseGamePlugin | None,
+    runtime_targets: dict[str, str],
+) -> list[str]:
+    ordered: list[str] = []
+    preferred: str | None = None
+    if plugin is not None:
+        get_target_root_id = getattr(plugin, "get_target_root_id", None)
+        if callable(get_target_root_id):
+            candidate = get_target_root_id(rel_path)
+            if isinstance(candidate, str) and candidate:
+                preferred = candidate
+        if preferred is None and hasattr(plugin, "get_deployment_rule"):
+            rule = plugin.get_deployment_rule(rel_path)
+            if rule and isinstance(getattr(rule, "target_root", None), str):
+                preferred = rule.target_root
+        if preferred is not None:
+            preferred = runtime_targets.get(preferred, preferred)
+
+    for root_id in (preferred, "game_root", *target_roots.keys()):
+        if root_id and root_id in target_roots and root_id not in ordered:
+            ordered.append(root_id)
+    return ordered
+
+
+def _find_legacy_renamed_rel_path(
+    source: Path,
+    rel_path: Path,
+    root: Path,
+    root_resolved: Path,
+    mod_dir_resolved: Path,
+    plugin: BaseGamePlugin | None,
+) -> Path | None:
+    if (
+        plugin is None
+        or not plugin.deploy_order.enabled
+        or not plugin.deploy_order.renames_deployed_files
+        or not plugin.deploy_order.is_orderable_path(rel_path)
+    ):
+        return None
+    dest_parent = (root / rel_path).parent
+    if not dest_parent.is_dir():
+        return None
+    parent_resolved = dest_parent.resolve()
+    if not parent_resolved.is_relative_to(root_resolved) or parent_resolved.is_relative_to(
+        mod_dir_resolved
+    ):
+        return None
+    try:
+        source_resolved = source.resolve()
+        for cand in sorted(dest_parent.iterdir(), key=lambda p: p.name):
+            if cand.name.startswith(".dmm_"):
+                continue
+            if cand.suffix.lower() != rel_path.suffix.lower():
+                continue
+            try:
+                if (cand.is_symlink() and cand.resolve() == source_resolved) or (
+                    not cand.is_symlink() and cand.is_file() and os.path.samefile(cand, source)
+                ):
+                    return cand.relative_to(root)
+            except OSError:
+                continue
+    except OSError as err:
+        logger.debug(
+            "Failed scanning %s for legacy renamed deployment of %s: %s",
+            dest_parent,
+            source,
+            err,
+        )
+    return None
+
+
+def retire_mod_deployment(
+    mod_dir: Path,
+    target_roots: dict[str, Path],
+    *,
+    remove_deployed: bool,
+    retire_path: Callable[[Path, Path, Path | None], None],
+    known_target_roots: set[str] | None = None,
+    plugin: BaseGamePlugin | None = None,
+) -> None:
+    """Remove owned deployment files or keep deployed symlinks as standalone copies."""
+    mod_dir_resolved = mod_dir.resolve()
+    manifest_path = mod_dir / ".dmm_manifest.json"
+    try:
+        manifest_mode = manifest_path.lstat().st_mode
+    except FileNotFoundError:
+        manifest_mode = None
+
+    if manifest_mode is not None:
+        if not stat.S_ISREG(manifest_mode):
+            raise ValueError(f"Deployment manifest must be a regular file: {manifest_path}")
+        records = DeploymentManifest.from_json(manifest_path.read_text(encoding="utf-8"))
+        for record in records.deployed_files:
+            if record.strategy == "superseded":
+                continue
+            root = target_roots.get(record.target_root)
+            if root is None:
+                if known_target_roots is not None and record.target_root in known_target_roots:
+                    continue
+                raise ValueError(f"Cannot resolve deployment target {record.target_root!r}")
+            _retire_single_deployment(
+                record,
+                root,
+                mod_dir,
+                mod_dir_resolved,
+                remove_deployed=remove_deployed,
+                retire_path=retire_path,
+                require_source_containment=True,
+            )
+        if remove_deployed:
+            retire_path(manifest_path, mod_dir, None)
+        return
+
+    # Legacy deployments without a manifest can be proven by their staging link or inode.
+    runtime_targets = (
+        plugin.get_runtime_target_ids(target_roots.get("game_root"))
+        if plugin is not None and getattr(plugin, "has_runtime_targets", False)
+        else {}
+    )
+    for path in sorted(mod_dir.rglob("*")):
+        if path.name.startswith(".dmm_") or not path.is_file():
+            continue
+        rel_path = path.relative_to(mod_dir)
+        rel_str = rel_path.as_posix()
+        candidate_roots = _legacy_candidate_target_roots(
+            rel_path, target_roots, plugin, runtime_targets
+        )
+        for root_id in candidate_roots:
+            root = target_roots[root_id]
+            record = DeploymentRecord(rel_str, "legacy", target_root=root_id)
+            if _retire_single_deployment(
+                record,
+                root,
+                mod_dir,
+                mod_dir_resolved,
+                remove_deployed=remove_deployed,
+                retire_path=retire_path,
+                require_source_containment=False,
+            ):
+                break
+            if not path.resolve().is_relative_to(mod_dir_resolved):
+                continue
+            renamed_rel = _find_legacy_renamed_rel_path(
+                path,
+                rel_path,
+                root,
+                root.resolve(),
+                mod_dir_resolved,
+                plugin,
+            )
+            if renamed_rel is not None:
+                renamed_record = DeploymentRecord(
+                    renamed_rel.as_posix(),
+                    "legacy",
+                    source_rel_path=rel_str,
+                    target_root=root_id,
+                )
+                if _retire_single_deployment(
+                    renamed_record,
+                    root,
+                    mod_dir,
+                    mod_dir_resolved,
+                    remove_deployed=remove_deployed,
+                    retire_path=retire_path,
+                    require_source_containment=False,
+                ):
+                    break
+
+
+def _cleanup_parent_directories(parents_to_clean: set[tuple[Path, Path]]) -> set[Path]:
+    """Clean up empty parent directories up to their respective target roots."""
+    removed: set[Path] = set()
+    if not parents_to_clean:
+        return removed
+    root_res_cache: dict[Path, Path] = {}
+    stopped: set[Path] = set()
+    ordered_parents = sorted(parents_to_clean, key=lambda pair: len(pair[0].parts), reverse=True)
+    for parent_dir, root_dir in ordered_parents:
+        try:
+            root_res = root_res_cache.get(root_dir)
+            if root_res is None:
+                root_res = root_dir.resolve()
+                root_res_cache[root_dir] = root_res
+            curr = parent_dir
+            while curr not in stopped:
+                if curr.is_symlink():
+                    stopped.add(curr)
+                    break
+                curr_res = curr.resolve()
+                if curr_res == root_res or not curr_res.is_relative_to(root_res):
+                    stopped.add(curr)
+                    break
+                try:
+                    curr.rmdir()
+                    removed.add(curr)
+                    curr = curr.parent
+                except FileNotFoundError:
+                    removed.add(curr)
+                    curr = curr.parent
+                except OSError:
+                    stopped.add(curr)
+                    break
+        except OSError as e:
+            logger.debug("Failed cleaning parent directory %s: %s", parent_dir, e)
+    return removed
+
+
+@dataclass
+class RuntimeDeploymentSwitch:
+    """Target selection and files already moved during one manifest sync."""
+
+    target_ids: dict[str, str]
+    deployed_paths: set[Path] = field(default_factory=set)
+
+    def destination_id(self, plugin: BaseGamePlugin, record: DeploymentRecord) -> str:
+        if not self.target_ids:
+            return record.target_root
+        # A runtime-specific rule can also replace a legacy install-relative destination.
+        rule = plugin.get_deployment_rule(Path(record.source_rel_path or record.rel_path))
+        return (
+            self.target_ids.get(rule.target_root, record.target_root)
+            if rule
+            else record.target_root
+        )
+
+    def needs_move(self, plugin: BaseGamePlugin, manifest: DeploymentManifest) -> bool:
+        return any(
+            self.destination_id(plugin, record) != record.target_root
+            for record in manifest.deployed_files
+        )
+
+    def move(self, staging_dirs: Iterable[Path], plugin: BaseGamePlugin) -> None:
+        root = plugin.deployment_root
+        if root is None:
+            raise ValueError("Runtime deployment requires a configured game directory")
+
+        with deployment_transaction():
+            for staging_dir in staging_dirs:
+                stage_mod(staging_dir, root, plugin, runtime_switch=self)
+
+
+@deployment_transaction()
+@timed("fs")
+def stage_mod(
+    mod_dir: Path,
+    deployment_root: Path,
+    plugin: BaseGamePlugin | None = None,
+    is_isolated_tool: bool = False,
+    order_index: int | None = None,
+    conflict_service: Any | None = None,
+    game_id: str | None = None,
+    profile_id: str | None = None,
+    preserve_superseded: bool = False,
+    clear_conflict_cache: bool = True,
+    verified_dirs: set[Path] | None = None,
+    tier: str | None = None,
+    overwrite_ancestry: OverwriteAncestry | None = None,
+    runtime_switch: RuntimeDeploymentSwitch | None = None,
+) -> list[Path]:
+    """
+    Stages a mod by deploying its contents into the deployment root using
+    the strategies specified by the game plugin (symlink or copy).
+    Creates a .dmm_manifest.json record in the mod staging directory.
+    If is_isolated_tool is True, bypasses game deployment to keep the game directory clean.
+    If order_index is specified and plugin.deploy_order is enabled, orderable assets
+    receive a prefixed filename in deployment_root while pristine staging files
+    remain untouched.
+    overwrite_ancestry, when supplied by repair, must belong to this component
+    and profile and is reused only for this call; provider/file checks stay live.
+    runtime_switch, when supplied during manifest sync, limits deployment to
+    files already tracked in a different runtime's target.
+    Returns a list of deployed destination paths.
+    """
+    if plugin is None:
+        game_identifier = mod_dir.parent.name
+        plugin = plugin_registry.get_plugin(game_identifier)
+
+    manifest_path = mod_dir / ".dmm_manifest.json"
+    preserve_deployment_path(manifest_path, mod_dir, unlink_only=True)
+    journal = _deployment_transaction.get()
+    if journal is not None and conflict_service is not None:
+        journal._conflict_services.append(conflict_service)
+
+    # Read extracted archive name if available
+    marker_path = mod_dir / ".dmm_staged"
+    try:
+        file_name = marker_path.read_text(encoding="utf-8").strip()
+    except OSError as err:
+        logger.debug(
+            "Failed reading marker %s, falling back to directory name %s: %s",
+            marker_path,
+            mod_dir.name,
+            err,
+        )
+        file_name = mod_dir.name
+
+    mod_uid = extract_mod_uid_from_staging_dir_name(mod_dir.name)
+    if overwrite_ancestry is not None:
+        overwrite_ancestry.for_component(game_id or "", profile_id or "", mod_uid, mod_dir.name)
+
+    if is_isolated_tool:
+        # Clean up any legacy deployed files in game directory first
+        manifest_path = mod_dir / ".dmm_manifest.json"
+        if manifest_path.exists():
+            disable_mod(
+                mod_dir,
+                deployment_root,
+                plugin=plugin,
+                conflict_service=conflict_service,
+                game_id=game_id,
+                profile_id=profile_id,
+                clear_conflict_cache=clear_conflict_cache,
+            )
+
+        # Save empty manifest recording isolated staging status
+        manifest = DeploymentManifest(mod_uid=mod_uid, file_name=file_name, deployed_files=[])
+        manifest_path = mod_dir / ".dmm_manifest.json"
+        manifest.save(manifest_path)
+        if conflict_service and hasattr(conflict_service, "cache_manifest"):
+            try:
+                conflict_service.cache_manifest(manifest_path, manifest)
+            except Exception as err:
+                logger.debug("Optional manifest caching failed for %s: %s", manifest_path, err)
+        logger.debug(
+            "Staged mod %s as isolated tool (0 deployed files in game directory)", mod_dir.name
+        )
+        return []
+
+    deployed_paths: list[Path] = []
+    records: list[DeploymentRecord] = []
+
+    resolved_target_roots: dict[str, Path] = {"game_root": deployment_root.resolve()}
+    if isinstance(plugin, BaseGamePlugin) and hasattr(plugin, "resolve_target_roots"):
+        try:
+            roots = plugin.resolve_target_roots(deployment_root=deployment_root)
+            if isinstance(roots, dict):
+                resolved_target_roots.update(roots)
+        except Exception as e:
+            logger.debug("Failed resolving target roots in staging: %s", e)
+
+    resolved_target_root_paths: dict[str, Path] = {
+        root_id: root_path.resolve() for root_id, root_path in resolved_target_roots.items()
+    }
+
+    old_manifest = DeploymentManifest.load(manifest_path)
+    runtime_selection = runtime_switch or RuntimeDeploymentSwitch(
+        plugin.get_runtime_target_ids(deployment_root)
+    )
+    runtime_targets = runtime_selection.target_ids
+    moving_records: dict[str, DeploymentRecord] = {}
+    if runtime_switch is not None and old_manifest:
+        for record in old_manifest.deployed_files:
+            if runtime_selection.destination_id(plugin, record) != record.target_root:
+                moving_records[record.source_rel_path or record.rel_path] = record
+            else:
+                records.append(record)
+
+    can_hardlink_cache: dict[str, bool] = {}
+
+    def can_hardlink_to(target_dir: Path) -> bool:
+        key = str(target_dir)
+        if key not in can_hardlink_cache:
+            can_hardlink_cache[key] = is_same_device(mod_dir, target_dir)
+        return can_hardlink_cache[key]
+
+    active_verified_dirs = verified_dirs if verified_dirs is not None else set()
+
+    mod_dir_str = str(mod_dir)
+    mod_dir_resolved = mod_dir.resolve()
+    prefix_len = len(mod_dir_str) + 1
+
+    sequential_stem_indices = get_sequential_stem_indices(mod_dir, plugin, order_index)
+
+    for root, _, files in os.walk(mod_dir_str):
+        rel_dir = root[prefix_len:]
+        for f in files:
+            if f.startswith(".dmm_"):
+                continue
+            rel_path = Path(rel_dir, f) if rel_dir else Path(f)
+            moving = moving_records.pop(rel_path.as_posix(), None)
+            if runtime_switch is not None and moving is None:
+                continue
+
+            rule = (
+                plugin.get_deployment_rule(rel_path)
+                if isinstance(plugin, BaseGamePlugin) and hasattr(plugin, "get_deployment_rule")
+                else None
+            )
+            target_root_id = (
+                rule.target_root
+                if rule and isinstance(getattr(rule, "target_root", None), str)
+                else "game_root"
+            )
+            target_root_id = runtime_targets.get(target_root_id, target_root_id)
+            if target_root_id != "game_root" and target_root_id not in resolved_target_roots:
+                raise RuntimeError(
+                    f"Deployment target root '{target_root_id}' could not be resolved "
+                    f"for '{rel_path}'; refusing to deploy to game root"
+                )
+            target_root_dir = resolved_target_roots[target_root_id]
+            target_root_resolved = resolved_target_root_paths[target_root_id]
+
+            strategy = plugin.get_deployment_strategy(
+                rel_path, can_hardlink=can_hardlink_to(target_root_dir)
+            )
+            if isinstance(strategy, IgnoreStrategy):
+                logger.debug("Skipping non-deployable file: %s/%s", root, f)
+                continue
+
+            dest_rel = get_deployed_rel_path(
+                rel_path, plugin, order_index, tier, sequential_stem_indices
+            )
+
+            destination = target_root_dir / dest_rel
+            item = Path(root, f)
+            if not item.resolve().is_relative_to(mod_dir_resolved):
+                raise ValueError(f"Source {item} is outside staging {mod_dir}")
+            if not item.is_file():
+                raise FileNotFoundError(f"Staging source is missing: {item}")
+
+            if moving is not None:
+                old_root = resolved_target_roots.get(moving.target_root)
+                old_path = old_root / moving.rel_path if old_root is not None else None
+                assert runtime_switch is not None
+                if (
+                    moving.strategy == "superseded"
+                    or destination in runtime_switch.deployed_paths
+                    or (
+                        old_path is not None
+                        and os.path.lexists(old_path)
+                        and not _owns_deployed_file(moving, old_path, item)
+                    )
+                ):
+                    records.append(
+                        replace(moving, target_root=target_root_id, strategy="superseded")
+                    )
+                    continue
+                if os.path.lexists(destination) and not _owns_deployed_file(
+                    moving, destination, item
+                ):
+                    raise FileExistsError(
+                        f"Runtime deployment destination is occupied: {destination}"
+                    )
+
+            if preserve_superseded and conflict_service and game_id:
+                try:
+                    active_prof = profile_id or conflict_service.get_active_profile_id(game_id)
+                    dom_winner = None
+                    if hasattr(conflict_service, "get_path_superseded_by"):
+                        ancestry_kwargs = (
+                            {"overwrite_ancestry": overwrite_ancestry}
+                            if overwrite_ancestry is not None
+                            else {}
+                        )
+                        dom_winner = conflict_service.get_path_superseded_by(
+                            game_domain=game_id,
+                            profile_id=active_prof,
+                            mod_uid=mod_uid,
+                            rel_path=rel_path.as_posix(),
+                            actual_deployed_path=destination,
+                            source_folder=mod_dir.name,
+                            **ancestry_kwargs,
+                        )
+                    elif conflict_service.is_path_superseded(
+                        game_domain=game_id,
+                        profile_id=active_prof,
+                        mod_uid=mod_uid,
+                        rel_path=rel_path.as_posix(),
+                        actual_deployed_path=destination,
+                        source_folder=mod_dir.name,
+                    ):
+                        dom_winner = ""
+
+                    if dom_winner is not None:
+                        logger.debug(
+                            "Preserved superseded file %s for mod %s (overridden by %s)",
+                            rel_path,
+                            mod_uid,
+                            dom_winner or "dominant",
+                        )
+                        records.append(
+                            DeploymentRecord(
+                                rel_path=dest_rel.as_posix(),
+                                strategy="superseded",
+                                source_rel_path=rel_path.as_posix(),
+                                sha256=compute_file_sha256(item),
+                                overridden_by=dom_winner or None,
+                                target_root=target_root_id,
+                            )
+                        )
+                        continue
+                except Exception as e:
+                    logger.debug("Failed checking supersede status during staging: %s", e)
+
+            preserve_deployment_path(
+                destination,
+                target_root_dir,
+                unlink_only=True,
+                verified_dirs=active_verified_dirs,
+            )
+
+            try:
+                strategy.deploy(
+                    item,
+                    destination,
+                    target_root_dir,
+                    deployment_root_resolved=target_root_resolved,
+                    verified_dirs=active_verified_dirs,
+                    source_verified=True,
+                )
+            except OSError as err:
+                if (
+                    not isinstance(strategy, HardlinkStrategy)
+                    or err.errno not in _HARDLINK_FALLBACK_ERRNOS
+                ):
+                    raise
+                strategy = plugin.get_deployment_strategy(rel_path, can_hardlink=False)
+                strategy.deploy(
+                    item,
+                    destination,
+                    target_root_dir,
+                    deployment_root_resolved=target_root_resolved,
+                    verified_dirs=active_verified_dirs,
+                    source_verified=True,
+                )
+            deployed_paths.append(destination)
+            if runtime_switch is not None:
+                runtime_switch.deployed_paths.add(destination)
+
+            if isinstance(strategy, CopyStrategy):
+                strat_name = "copy"
+            elif isinstance(strategy, HardlinkStrategy):
+                strat_name = "hardlink"
+            else:
+                strat_name = "symlink"
+
+            sha = compute_file_sha256(item) if strat_name == "copy" else None
+            records.append(
+                DeploymentRecord(
+                    rel_path=dest_rel.as_posix(),
+                    strategy=strat_name,
+                    source_rel_path=rel_path.as_posix(),
+                    sha256=sha,
+                    target_root=target_root_id,
+                )
+            )
+
+    if moving_records:
+        raise FileNotFoundError(
+            f"Staging sources are missing in {mod_dir}: {', '.join(moving_records)}"
+        )
+
+    # Undeploy obsolete files recorded in old_manifest that are no longer in new records
+    if old_manifest and old_manifest.deployed_files:
+        new_deployed_rel_paths = {(r.target_root, r.rel_path) for r in records}
+        obsolete_records = [
+            r
+            for r in old_manifest.deployed_files
+            if (r.target_root, r.rel_path) not in new_deployed_rel_paths
+        ]
+        if obsolete_records:
+            resolved_prof = profile_id or (
+                conflict_service.get_active_profile_id(game_id)
+                if conflict_service and game_id
+                else "default"
+            )
+            parents_to_clean: set[tuple[Path, Path]] = set()
+            new_paths_by_fold: dict[tuple[str, str], list[str]] = defaultdict(list)
+            for new_record in records:
+                new_paths_by_fold[
+                    (new_record.target_root or "game_root", new_record.rel_path.casefold())
+                ].append(new_record.rel_path)
+            for obs_rec in obsolete_records:
+                root_id = obs_rec.target_root or "game_root"
+                root = resolved_target_roots.get(root_id)
+                active_root_id = runtime_selection.destination_id(plugin, obs_rec)
+                if active_root_id != root_id:
+                    if root is None or root == resolved_target_roots.get(active_root_id):
+                        continue
+                    old_path = root / obs_rec.rel_path
+                    source = mod_dir / (obs_rec.source_rel_path or obs_rec.rel_path)
+                    # A pack may have been replaced externally in the inactive runtime.
+                    if not _owns_deployed_file(obs_rec, old_path, source):
+                        continue
+                if root is not None:
+                    old_path = root / obs_rec.rel_path
+                    aliases_new = False
+                    for new_rel_path in new_paths_by_fold.get(
+                        (root_id, obs_rec.rel_path.casefold()), ()
+                    ):
+                        new_path = root / new_rel_path
+                        try:
+                            aliases_new = os.path.samefile(
+                                old_path.parent, new_path.parent
+                            ) and os.path.samefile(old_path, new_path)
+                            if aliases_new:
+                                entries = {entry.name for entry in old_path.parent.iterdir()}
+                                if (
+                                    old_path.name != new_path.name
+                                    and {old_path.name, new_path.name} <= entries
+                                ):
+                                    aliases_new = False
+                        except FileNotFoundError:
+                            aliases_new = False
+                        if aliases_new:
+                            break
+                    if aliases_new:
+                        continue
+                _undeploy_record(
+                    obs_rec,
+                    mod_uid=mod_uid,
+                    mod_dir_name=mod_dir.name,
+                    resolved_target_roots=resolved_target_roots,
+                    plugin=plugin,
+                    conflict_service=conflict_service,
+                    game_id=game_id,
+                    resolved_profile_id=resolved_prof,
+                    redeploy_fallbacks=True,
+                    parents_to_clean=parents_to_clean,
+                    resolved_target_root_paths=resolved_target_root_paths,
+                )
+            if parents_to_clean:
+                if journal is not None:
+                    journal.record_cleanup_parents(parents_to_clean)
+                else:
+                    _cleanup_parent_directories(parents_to_clean)
+    # Save deployment manifest
+    manifest = DeploymentManifest(mod_uid=mod_uid, file_name=file_name, deployed_files=records)
+    manifest.save(manifest_path)
+    if conflict_service and hasattr(conflict_service, "cache_manifest"):
+        try:
+            conflict_service.cache_manifest(manifest_path, manifest)
+        except Exception as err:
+            logger.debug("Optional manifest caching failed for %s: %s", manifest_path, err)
+
+    if clear_conflict_cache and conflict_service and hasattr(conflict_service, "clear_cache"):
+        conflict_service.clear_cache()
+
+    logger.debug("Staged %d file(s) for mod at %s", len(deployed_paths), mod_dir.name)
+    return deployed_paths
+
+
+@deployment_transaction()
+@timed("fs")
+def disable_mod(
+    mod_dir: Path,
+    deployment_root: Path,
+    plugin: BaseGamePlugin | None = None,
+    conflict_service: Any | None = None,
+    game_id: str | None = None,
+    profile_id: str | None = None,
+    clear_conflict_cache: bool = True,
+    redeploy_fallbacks: bool = True,
+    staging_index: "StagingIndex | None" = None,
+) -> None:
+    """
+    Disables a mod by undeploying files from the deployment root.
+    Reads .dmm_manifest.json if present, or falls back to scanning files.
+    If subordinate active providers exist for an undeployed file, automatically
+    and atomically falls back to redeploying the next highest-priority provider's version.
+    """
+    if plugin is None:
+        try:
+            game_identifier = game_id or mod_dir.parent.name
+            plugin = plugin_registry.find_plugin(game_identifier)
+        except Exception as e:
+            logger.debug("Plugin lookup failed in disable_mod: %s", e)
+
+    if not game_id and plugin:
+        game_id = plugin.domain_name or plugin.game_id
+
+    if redeploy_fallbacks and conflict_service is None and game_id:
+        from contextlib import ExitStack, closing
+
+        with ExitStack() as resources:
+            try:
+                from dunamodmanager.core.config import config
+                from dunamodmanager.core.db.manager import DatabaseManager
+                from dunamodmanager.core.services.conflict_service import ConflictService
+
+                db = resources.enter_context(closing(DatabaseManager(config.db_path)))
+                fallback = resources.enter_context(closing(ConflictService(db)))
+            except Exception as e:
+                logger.debug("Could not initialize fallback conflict_service: %s", e)
+            else:
+                return disable_mod(
+                    mod_dir,
+                    deployment_root,
+                    plugin=plugin,
+                    conflict_service=fallback,
+                    game_id=game_id,
+                    profile_id=profile_id,
+                    clear_conflict_cache=clear_conflict_cache,
+                    redeploy_fallbacks=redeploy_fallbacks,
+                    staging_index=staging_index,
+                )
+
+    resolved_profile_id = profile_id or (
+        conflict_service.get_active_profile_id(game_id)
+        if conflict_service and game_id
+        else "default"
+    )
+
+    resolved_target_roots: dict[str, Path] = {"game_root": deployment_root.resolve()}
+    if isinstance(plugin, BaseGamePlugin) and hasattr(plugin, "resolve_target_roots"):
+        try:
+            roots = plugin.resolve_target_roots(deployment_root=deployment_root)
+            if isinstance(roots, dict):
+                resolved_target_roots.update(roots)
+        except Exception as e:
+            logger.debug("Failed resolving target roots in disable_mod: %s", e)
+
+    resolved_target_root_paths: dict[str, Path] = {
+        root_id: root_path.resolve() for root_id, root_path in resolved_target_roots.items()
+    }
+
+    manifest_path = mod_dir / ".dmm_manifest.json"
+    preserve_deployment_path(manifest_path, mod_dir, unlink_only=True)
+    journal = _deployment_transaction.get()
+    if journal is not None and conflict_service is not None:
+        journal._conflict_services.append(conflict_service)
+    manifest = (
+        conflict_service.get_manifest(manifest_path)
+        if conflict_service and hasattr(conflict_service, "get_manifest")
+        else DeploymentManifest.load(manifest_path)
+    )
+    removed_count = 0
+    parents_to_clean: set[tuple[Path, Path]] = set()
+    deployment_root_resolved = resolved_target_root_paths["game_root"]
+    sym_strat = SymlinkStrategy()
+
+    if manifest is not None:
+        mod_uid = manifest.mod_uid
+        for record in manifest.deployed_files:
+            if _undeploy_record(
+                record,
+                mod_uid=mod_uid,
+                mod_dir_name=mod_dir.name,
+                resolved_target_roots=resolved_target_roots,
+                plugin=plugin,
+                conflict_service=conflict_service,
+                game_id=game_id,
+                resolved_profile_id=resolved_profile_id,
+                redeploy_fallbacks=redeploy_fallbacks,
+                parents_to_clean=parents_to_clean,
+                sym_strat=sym_strat,
+                resolved_target_root_paths=resolved_target_root_paths,
+                staging_index=staging_index,
+            ):
+                removed_count += 1
+        manifest_path.unlink(missing_ok=True)
+        if conflict_service and hasattr(conflict_service, "invalidate_manifest"):
+            try:
+                conflict_service.invalidate_manifest(manifest_path)
+            except Exception as err:
+                logger.debug("Optional manifest invalidation failed for %s: %s", manifest_path, err)
+    else:
+        # Fallback for legacy staged mods without manifest
+        for item in mod_dir.rglob("*"):
+            if item.is_file() and not item.name.startswith(".dmm_"):
+                rel_path = item.relative_to(mod_dir)
+                destination = deployment_root / rel_path
+
+                # Fast check: if destination does not exist and parent does not exist,
+                # this mod never deployed this file to deployment_root.
+                dest_exists = destination.is_symlink() or destination.exists()
+                parent_exists = destination.parent.exists() and destination.parent.is_dir()
+                if not dest_exists and not parent_exists:
+                    continue
+
+                if (
+                    not dest_exists
+                    and parent_exists
+                    and plugin
+                    and plugin.deploy_order.enabled
+                    and plugin.deploy_order.renames_deployed_files
+                    and plugin.deploy_order.is_orderable_path(rel_path)
+                    and destination.parent.resolve().is_relative_to(deployment_root_resolved)
+                ):
+                    try:
+                        item_resolved = item.resolve()
+                        for cand in sorted(destination.parent.iterdir(), key=lambda p: p.name):
+                            if cand.name.startswith(".dmm_"):
+                                continue
+                            if cand.suffix.lower() != rel_path.suffix.lower():
+                                continue
+                            if (cand.is_symlink() and cand.resolve() == item_resolved) or (
+                                cand.is_file() and os.path.samefile(cand, item)
+                            ):
+                                destination = cand
+                                dest_exists = True
+                                break
+                    except OSError as err:
+                        logger.debug(
+                            "Failed scanning %s for legacy renamed deployment of %s: %s",
+                            destination.parent,
+                            item,
+                            err,
+                        )
+
+                strat = sym_strat
+                if plugin:
+                    can_hardlink = is_same_device(mod_dir, deployment_root)
+                    strat = plugin.get_deployment_strategy(rel_path, can_hardlink=can_hardlink)
+                if isinstance(strat, IgnoreStrategy):
+                    continue
+                record = DeploymentRecord(
+                    rel_path=destination.relative_to(deployment_root).as_posix(),
+                    source_rel_path=rel_path.as_posix(),
+                    strategy=(
+                        "copy"
+                        if isinstance(strat, CopyStrategy)
+                        else "hardlink"
+                        if isinstance(strat, HardlinkStrategy)
+                        else "symlink"
+                    ),
+                )
+                _undeploy_record(
+                    record,
+                    mod_uid=extract_mod_uid_from_staging_dir_name(mod_dir.name),
+                    mod_dir_name=mod_dir.name,
+                    resolved_target_roots=resolved_target_roots,
+                    plugin=plugin,
+                    conflict_service=conflict_service,
+                    game_id=game_id,
+                    resolved_profile_id=resolved_profile_id,
+                    redeploy_fallbacks=redeploy_fallbacks,
+                    parents_to_clean=parents_to_clean,
+                    sym_strat=sym_strat,
+                    resolved_target_root_paths=resolved_target_root_paths,
+                    staging_index=staging_index,
+                )
+                removed_count += 1
+
+    if parents_to_clean:
+        if journal is not None:
+            journal.record_cleanup_parents(parents_to_clean)
+        else:
+            _cleanup_parent_directories(parents_to_clean)
+
+    if clear_conflict_cache and conflict_service and hasattr(conflict_service, "clear_cache"):
+        conflict_service.clear_cache()
+
+    logger.debug("Disabled mod at %s (removed %d files)", mod_dir.name, removed_count)
+
+
+@dataclass(slots=True)
+class StagingIndex:
+    """Pre-computed thread-safe index of existing staging directories for O(1) lookups."""
+
+    exact_dirs: dict[str, Path]
+    mod_uid_dirs: dict[str, list[Path]]
+    all_dirs: set[Path]
+    staging_root: Path
+    staged_files: dict[Path, str] = field(default_factory=dict)
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+
+    def register(self, staging_dir: Path, file_name: str | None = None) -> None:
+        """Record a newly created or updated staging directory in the operation index."""
+        extracted_uid = extract_mod_uid_from_staging_dir_name(staging_dir.name)
+        with self._lock:
+            self.exact_dirs[staging_dir.name] = staging_dir
+            self.all_dirs.add(staging_dir)
+            if extracted_uid:
+                uid_list = self.mod_uid_dirs.setdefault(extracted_uid, [])
+                if staging_dir not in uid_list:
+                    uid_list.append(staging_dir)
+            if file_name is not None:
+                self.staged_files[staging_dir] = file_name
+
+    def unregister(self, staging_dir: Path) -> None:
+        """Remove an unstaged or rolled-back directory from the operation index."""
+        extracted_uid = extract_mod_uid_from_staging_dir_name(staging_dir.name)
+        with self._lock:
+            if self.exact_dirs.get(staging_dir.name) == staging_dir:
+                self.exact_dirs.pop(staging_dir.name, None)
+            self.all_dirs.discard(staging_dir)
+            self.staged_files.pop(staging_dir, None)
+            if extracted_uid and extracted_uid in self.mod_uid_dirs:
+                remaining = [p for p in self.mod_uid_dirs[extracted_uid] if p != staging_dir]
+                if remaining:
+                    self.mod_uid_dirs[extracted_uid] = remaining
+                else:
+                    self.mod_uid_dirs.pop(extracted_uid, None)
+
+
+def _get_staging_roots_to_check(game_id: str, staging_root: Path) -> list[Path]:
+    """Return all candidate staging roots for a game (display name, domain name, aliases)."""
+    roots = [staging_root]
+    if isinstance(config.staging_root, Path) and config.staging_root.exists():
+        from dunamodmanager.core.parser import get_game_domain
+        from dunamodmanager.core.plugins.registry import plugin_registry
+
+        domain = get_game_domain(game_id)
+        candidates = {domain, game_id}
+        plugin = plugin_registry.find_plugin(game_id) or plugin_registry.find_plugin(domain)
+        if plugin:
+            for attr in ("game_id", "display_name", "domain_name"):
+                val = getattr(plugin, attr, None)
+                if val:
+                    candidates.add(val)
+
+        for alt_name in candidates:
+            if not alt_name:
+                continue
+            alt_root = config.staging_root / alt_name
+            if alt_root != staging_root and alt_root.exists() and alt_root.is_dir():
+                roots.append(alt_root)
+    return roots
+
+
+@timed("fs")
+def build_staging_index(game_id: str, mod_uids: set[str] | None = None) -> StagingIndex:
+    """Build an in-memory index of all existing staging directories for a game.
+
+    Eliminates repeated full-directory scans during bulk operations.
+    """
+    staging_root = config.get_game_staging_dir(game_id)
+    roots_to_check = _get_staging_roots_to_check(game_id, staging_root)
+
+    exact_dirs: dict[str, Path] = {}
+    mod_uid_dirs: dict[str, list[Path]] = defaultdict(list)
+    all_dirs: set[Path] = set()
+    staged_files: dict[Path, str] = {}
+
+    for root in roots_to_check:
+        if not root.exists() or not root.is_dir():
+            continue
+        try:
+            for p in root.iterdir():
+                extracted_uid = extract_mod_uid_from_staging_dir_name(p.name)
+                if mod_uids is not None and extracted_uid not in mod_uids:
+                    continue
+                if p.is_dir():
+                    exact_dirs[p.name] = p
+                    all_dirs.add(p)
+                    if extracted_uid:
+                        mod_uid_dirs[extracted_uid].append(p)
+                    marker = p / ".dmm_staged"
+                    if marker.exists():
+                        try:
+                            staged_files[p] = marker.read_text(encoding="utf-8").strip()
+                        except OSError as err:
+                            logger.debug("Failed reading .dmm_staged for %s: %s", p, err)
+        except OSError as e:
+            logger.debug("Failed building staging index from root '%s': %s", root, e)
+
+    return StagingIndex(
+        exact_dirs=exact_dirs,
+        mod_uid_dirs=mod_uid_dirs,
+        all_dirs=all_dirs,
+        staging_root=staging_root,
+        staged_files=staged_files,
+    )
+
+
+def _find_matching_staging_dir(
+    matches: list[Path],
+    mod_uid: str,
+    mod_name: str,
+    safe_name: str,
+    file_name: str | None = None,
+    staged_files_map: dict[Path, str] | None = None,
+) -> Path | None:
+    if not matches:
+        return None
+    clean_s = safe_name.lower().replace("_", "").removesuffix(str(mod_uid))
+
+    def _get_marker(p: Path) -> str | None:
+        if staged_files_map is not None and p in staged_files_map:
+            return staged_files_map[p]
+        m = p / ".dmm_staged"
+        if m.exists():
+            try:
+                return m.read_text(encoding="utf-8").strip()
+            except OSError as err:
+                logger.debug("Failed reading .dmm_staged for %s: %s", p, err)
+        return None
+
+    # 1. Exact marker match for file_name takes precedence for multi-package/variant mods
+    if file_name:
+        for cand in matches:
+            marker_file = _get_marker(cand)
+            if marker_file and marker_file == file_name:
+                return cand
+    if not mod_name:
+        return matches[0] if len(matches) == 1 else None
+
+    for cand in matches:
+        cand_stem = cand.name.lower().replace("_", "").removesuffix(str(mod_uid))
+        if cand_stem == clean_s:
+            marker_file = _get_marker(cand)
+            if not file_name or not marker_file or marker_file == file_name:
+                return cand
+
+    return None
+
+
+def get_mod_staging_dir(
+    game_id: str,
+    mod_uid: str,
+    mod_name: str,
+    staging_index: StagingIndex | None = None,
+    file_name: str | None = None,
+) -> Path:
+    """Returns the staging directory for a specific mod."""
+    mod_uid = normalize_mod_uid(mod_uid)
+    safe_name = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", mod_name)
+    dir_name = f"{safe_name}_{mod_uid}"
+
+    if staging_index is not None:
+        lock = getattr(staging_index, "_lock", None)
+        if lock is not None:
+            with lock:
+                if dir_name in staging_index.exact_dirs:
+                    exact_cand = staging_index.exact_dirs[dir_name]
+                    exact_marker = staging_index.staged_files.get(exact_cand)
+                    if not file_name or not exact_marker or exact_marker == file_name:
+                        return exact_cand
+
+                matches_snap = list(staging_index.mod_uid_dirs.get(str(mod_uid), ()))
+                staged_files_snap = (
+                    {
+                        p: staging_index.staged_files[p]
+                        for p in matches_snap
+                        if p in staging_index.staged_files
+                    }
+                    if matches_snap
+                    else {}
+                )
+                staging_root_snap = staging_index.staging_root
+        else:
+            if dir_name in staging_index.exact_dirs:
+                exact_cand = staging_index.exact_dirs[dir_name]
+                exact_marker = staging_index.staged_files.get(exact_cand)
+                if not file_name or not exact_marker or exact_marker == file_name:
+                    return exact_cand
+            matches_snap = list(staging_index.mod_uid_dirs.get(str(mod_uid), ()))
+            staged_files_snap = staging_index.staged_files
+            staging_root_snap = staging_index.staging_root
+
+        cand = _find_matching_staging_dir(
+            matches=matches_snap,
+            mod_uid=mod_uid,
+            mod_name=mod_name,
+            safe_name=safe_name,
+            file_name=file_name,
+            staged_files_map=staged_files_snap,
+        )
+        if cand is not None:
+            return cand
+
+        return staging_root_snap / dir_name
+
+    staging_root = config.get_game_staging_dir(game_id)
+    target = staging_root / dir_name
+    if target.exists():
+        marker = (
+            (target / ".dmm_staged").read_text(encoding="utf-8").strip()
+            if (target / ".dmm_staged").exists()
+            else None
+        )
+        if not file_name or not marker or marker == file_name:
+            return target
+
+    # Also check alternate roots (display name vs domain name)
+    roots_to_check = _get_staging_roots_to_check(game_id, staging_root)
+    for alt_root in roots_to_check:
+        alt_target = alt_root / dir_name
+        if alt_target.exists():
+            marker = (
+                (alt_target / ".dmm_staged").read_text(encoding="utf-8").strip()
+                if (alt_target / ".dmm_staged").exists()
+                else None
+            )
+            if not file_name or not marker or marker == file_name:
+                return alt_target
+
+    # Fall back to matching existing directory ending with _{mod_uid}
+    matches: list[Path] = []
+    for root in roots_to_check:
+        if not root.exists() or not root.is_dir():
+            continue
+        try:
+            matches.extend(
+                p
+                for p in root.iterdir()
+                if p.is_dir()
+                and (p.name.endswith(f"_{mod_uid}") or p.name.startswith(f"{mod_uid}_"))
+            )
+        except OSError as e:
+            logger.debug("Failed iterating root '%s' for staging match: %s", root, e)
+
+    cand = _find_matching_staging_dir(
+        matches=matches,
+        mod_uid=mod_uid,
+        mod_name=mod_name,
+        safe_name=safe_name,
+        file_name=file_name,
+    )
+    if cand is not None:
+        return cand
+
+    return target
+
+
+def get_staged_file_name(
+    game_id: str,
+    mod_uid: str,
+    mod_name: str,
+    staging_dir: Path | None = None,
+    staging_index: StagingIndex | None = None,
+    file_name: str | None = None,
+) -> str | None:
+    """
+    Returns the filename of the archive currently extracted in the staging
+    directory, or None if no staging directory or marker exists.
+    """
+    if staging_dir is None:
+        staging_dir = get_mod_staging_dir(
+            game_id,
+            mod_uid,
+            mod_name,
+            staging_index=staging_index,
+            file_name=file_name,
+        )
+    if not staging_dir.exists():
+        return None
+    if staging_index is not None:
+        lock = getattr(staging_index, "_lock", None)
+        if lock is not None:
+            with lock:
+                cached_marker = staging_index.staged_files.get(staging_dir)
+        else:
+            cached_marker = staging_index.staged_files.get(staging_dir)
+        if cached_marker is not None:
+            return cached_marker
+    marker = staging_dir / ".dmm_staged"
+    if marker.exists():
+        try:
+            return marker.read_text(encoding="utf-8").strip()
+        except OSError as e:
+            logger.debug("Failed reading staging marker '%s': %s", marker, e)
+    return None
+
+
+@timed("fs")
+def extract_mod_to_staging(
+    archive_path: Path,
+    game_id: str,
+    mod_uid: str,
+    mod_name: str,
+    *,
+    staging_index: StagingIndex | None = None,
+) -> Path:
+    """
+    Prepares a downloaded mod package in its staging directory.
+    Uses an isolated temporary staging directory and atomically swaps it
+    into place with rollback protection to prevent corrupt states.
+    Returns the path to the staged mod directory.
+    """
+    if staging_index is not None:
+        staging_dir = get_mod_staging_dir(
+            game_id,
+            mod_uid,
+            mod_name,
+            staging_index=staging_index,
+            file_name=archive_path.name,
+        )
+    else:
+        staging_dir = get_mod_staging_dir(
+            game_id,
+            mod_uid,
+            mod_name,
+            file_name=archive_path.name,
+        )
+    staging_dir.parent.mkdir(parents=True, exist_ok=True)
+
+    with _staging_locks.lock(staging_dir):
+        journal = _deployment_transaction.get()
+        temp_staging = staging_dir.parent / f"{staging_dir.name}.extract.{uuid.uuid4().hex[:8]}"
+        temp_staging.mkdir(parents=True, exist_ok=True)
+        logger.info("Staging mod package: %s", archive_path.name)
+        logger.debug("Staging %s in %s", archive_path, temp_staging)
+
+        try:
+            extract_archive(archive_path, temp_staging)
+            marker = temp_staging / ".dmm_staged"
+            atomic_write_text(marker, archive_path.name)
+
+            moved_to_journal = (
+                journal.preserve_replace_dir(staging_dir, root=staging_dir.parent)
+                if journal is not None
+                else False
+            )
+            if moved_to_journal:
+                temp_staging.rename(staging_dir)
+            elif staging_dir.exists():
+                trash_dir: Path | None = staging_dir.with_name(
+                    f"{staging_dir.name}.trash.{uuid.uuid4().hex[:8]}"
+                )
+                staging_dir.rename(trash_dir)
+
+                try:
+                    temp_staging.rename(staging_dir)
+                    if trash_dir and trash_dir.exists():
+                        safe_rmtree(trash_dir, ignore_errors=True)
+                except (Exception, KeyboardInterrupt, SystemExit) as swap_err:
+                    logger.error(
+                        "Failed swapping extracted staging dir %s: %s", staging_dir, swap_err
+                    )
+                    if trash_dir and trash_dir.exists() and not staging_dir.exists():
+                        trash_dir.rename(staging_dir)
+                    raise
+            else:
+                temp_staging.rename(staging_dir)
+
+            if staging_index is not None and hasattr(staging_index, "register"):
+                staging_index.register(staging_dir, archive_path.name)
+                if journal is not None:
+                    journal.add_rollback_callback(
+                        lambda idx=staging_index, sdir=staging_dir: _reconcile_staging_index(
+                            idx, sdir
+                        )
+                    )
+            return staging_dir
+        except (Exception, KeyboardInterrupt, SystemExit) as e:
+            logger.error("Failed to stage mod package %s: %s", archive_path, e)
+            if temp_staging.exists():
+                safe_rmtree(temp_staging, ignore_errors=True)
+            raise
+
+
+def _reconcile_staging_index(staging_index: Any, staging_dir: Path) -> None:
+    """Synchronize an operation-scoped StagingIndex entry with post-rollback disk state."""
+    if staging_dir.is_dir() and not staging_dir.is_symlink():
+        marker = staging_dir / ".dmm_staged"
+        staged_file_name: str | None = None
+        if marker.is_file():
+            try:
+                staged_file_name = marker.read_text(encoding="utf-8").strip() or None
+            except OSError:
+                staged_file_name = None
+        if hasattr(staging_index, "register"):
+            staging_index.register(staging_dir, staged_file_name)
+    elif hasattr(staging_index, "unregister"):
+        staging_index.unregister(staging_dir)
+
+
+@timed("fs")
+def unstage_mod(
+    game_id: str,
+    mod_uid: str,
+    mod_name: str,
+    file_name: str | None = None,
+    staging_dir: Path | None = None,
+    *,
+    staging_index: StagingIndex | None = None,
+) -> None:
+    """Removes the staging directory for a mod."""
+    if staging_dir is None:
+        if staging_index is not None:
+            staging_dir = get_mod_staging_dir(
+                game_id, mod_uid, mod_name, staging_index=staging_index, file_name=file_name
+            )
+        else:
+            staging_dir = get_mod_staging_dir(game_id, mod_uid, mod_name, file_name=file_name)
+    if staging_dir.exists():
+        journal = _deployment_transaction.get()
+        if journal is not None and journal.preserve_replace_dir(
+            staging_dir, root=staging_dir.parent
+        ):
+            logger.debug("Moved staging directory to transaction backup: %s", staging_dir)
+            if staging_index is not None and hasattr(staging_index, "unregister"):
+                staging_index.unregister(staging_dir)
+                journal.add_rollback_callback(
+                    lambda idx=staging_index, sdir=staging_dir: _reconcile_staging_index(idx, sdir)
+                )
+            return
+        if journal is not None:
+            journal.preserve(staging_dir, root=staging_dir.parent, unlink_only=True)
+        logger.debug("Removing staging directory: %s", staging_dir)
+        trash_dir = staging_dir.with_name(f"{staging_dir.name}.trash.{uuid.uuid4().hex[:8]}")
+        try:
+            staging_dir.rename(trash_dir)
+            safe_rmtree(trash_dir, ignore_errors=True)
+        except OSError as e:
+            logger.debug("Staging rename to trash failed, falling back to safe_rmtree: %s", e)
+            safe_rmtree(staging_dir)
+        if staging_index is not None and hasattr(staging_index, "unregister"):
+            staging_index.unregister(staging_dir)
+            if journal is not None:
+                journal.add_rollback_callback(
+                    lambda idx=staging_index, sdir=staging_dir: _reconcile_staging_index(idx, sdir)
+                )

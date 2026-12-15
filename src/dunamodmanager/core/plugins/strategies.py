@@ -1,0 +1,450 @@
+import errno
+import logging
+import os
+import shutil
+import stat
+import tempfile
+import threading
+import uuid
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from pathlib import Path
+
+from dunamodmanager.core.utils.fs import compute_file_sha256 as compute_file_sha256
+from dunamodmanager.core.utils.timing import timed
+
+logger = logging.getLogger(__name__)
+
+
+def _temporary_prefix(destination: Path) -> str:
+    # The candidate must have a different name even when the destination is absent.
+    return ".dmm_deploy_" if not destination.name.startswith(".dmm_deploy_") else ".dmm_tmp_"
+
+
+def _discard_temporary(temporary: Path, owned: os.stat_result) -> None:
+    try:
+        if os.path.samestat(temporary.lstat(), owned):
+            temporary.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as err:
+        logger.warning("Failed cleaning up temporary deployment entry %s: %s", temporary, err)
+
+
+def _publish_link(
+    source: Path, destination: Path, create_link: Callable[[Path, Path], None]
+) -> None:
+    prefix = _temporary_prefix(destination)
+    for _ in range(10):
+        temporary = destination.with_name(f"{prefix}{uuid.uuid4().hex}")
+        try:
+            create_link(source, temporary)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError(errno.EEXIST, "Cannot reserve deployment link", destination)
+
+    owned = temporary.lstat()
+    try:
+        os.replace(temporary, destination)
+    finally:
+        # A hardlink rename can be a no-op if both names are for the same inode.
+        _discard_temporary(temporary, owned)
+
+
+class _PathLockManager:
+    """Thread-safe striped path locking manager to serialize concurrent file operations."""
+
+    def __init__(self, num_stripes: int = 256) -> None:
+        self._num_stripes = num_stripes
+        self._stripes = [threading.Lock() for _ in range(num_stripes)]
+
+    def lock(self, path: Path) -> threading.Lock:
+        key = str(path)
+        stripe_idx = hash(key) % self._num_stripes
+        return self._stripes[stripe_idx]
+
+
+_path_locks = _PathLockManager()
+
+
+class DeploymentStrategy(ABC):
+    """Abstract base class for deploying files from staging to game root."""
+
+    @abstractmethod
+    def deploy(
+        self,
+        source: Path,
+        destination: Path,
+        deployment_root: Path,
+        deployment_root_resolved: Path | None = None,
+        verified_dirs: set[Path] | None = None,
+        source_verified: bool = False,
+    ) -> None:
+        """Deploy source file to destination in deployment_root."""
+        pass
+
+    @abstractmethod
+    def undeploy(
+        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+    ) -> None:
+        """Undeploy/remove destination file from deployment_root."""
+        pass
+
+    def cleanup_empty_parents(
+        self, parent: Path, root: Path, root_resolved: Path | None = None
+    ) -> None:
+        """Walk up and prune empty parent directories up to deployment root."""
+        self._cleanup_empty_parents(parent, root, root_resolved=root_resolved)
+
+    @staticmethod
+    def _validate_parent(parent: Path, root: Path, root_resolved: Path | None = None) -> None:
+        """Reject escaping, traversing, or symlinked directories below the configured root."""
+        if not parent.is_relative_to(root) or ".." in parent.relative_to(root).parts:
+            raise ValueError(f"Destination parent {parent} is outside root {root}")
+        try:
+            if root.is_symlink():
+                raise ValueError(f"Symlinked deployment root {root}")
+            if root_resolved is None:
+                root_resolved = root.resolve()
+            current = root
+            for part in parent.relative_to(root).parts:
+                current /= part
+                if current.is_symlink():
+                    raise ValueError(f"Symlinked destination parent {current} below root {root}")
+            if not parent.resolve().is_relative_to(root_resolved):
+                raise ValueError(f"Destination parent {parent} is outside root {root}")
+        except RuntimeError as err:
+            raise ValueError(f"Cannot resolve destination parent {parent}") from err
+
+    def _prepare_destination_parent(
+        self,
+        destination: Path,
+        root: Path,
+        root_resolved: Path | None,
+        verified_dirs: set[Path] | None,
+    ) -> None:
+        parent = destination.parent
+        # A caller's previous checks cannot establish the live directory chain.
+        self._validate_parent(parent, root, root_resolved)
+        if verified_dirs is None or parent not in verified_dirs or not parent.is_dir():
+            parent.mkdir(parents=True, exist_ok=True)
+            if verified_dirs is not None:
+                verified_dirs.add(parent)
+
+    def _cleanup_empty_parents(
+        self, parent: Path, root: Path, root_resolved: Path | None = None
+    ) -> None:
+        if root_resolved is None:
+            try:
+                root_resolved = root.resolve()
+            except (OSError, RuntimeError) as e:
+                logger.debug("Failed resolving cleanup root '%s': %s", root, e)
+                return
+
+        curr = parent
+        while True:
+            if curr == root or curr == root_resolved or curr == curr.parent:
+                break
+            try:
+                self._validate_parent(curr, root, root_resolved)
+            except (ValueError, OSError) as e:
+                logger.debug("Containment check failed for '%s' against '%s': %s", curr, root, e)
+                break
+
+            try:
+                curr.rmdir()
+                curr = curr.parent
+            except FileNotFoundError as e:
+                logger.debug("Parent directory '%s' already removed: %s", curr, e)
+                curr = curr.parent
+            except OSError as e:
+                logger.debug("Stopping upward directory cleanup at '%s': %s", curr, e)
+                break
+
+    @staticmethod
+    def _ensure_executable_if_script(source: Path, destination: Path) -> None:
+        """Ensures shell scripts have user executable permissions on disk."""
+        if destination.name.endswith(".sh") and source.is_file():
+            try:
+                cur_mode = os.stat(source).st_mode
+                if not (cur_mode & 0o100):
+                    os.chmod(source, cur_mode | 0o755)
+            except OSError as e:
+                logger.debug(
+                    "Failed setting executable permissions on source script %s: %s",
+                    source,
+                    e,
+                )
+
+
+class SymlinkStrategy(DeploymentStrategy):
+    """Deploys files via symbolic links."""
+
+    @timed("fs")
+    def deploy(
+        self,
+        source: Path,
+        destination: Path,
+        deployment_root: Path,
+        deployment_root_resolved: Path | None = None,
+        verified_dirs: set[Path] | None = None,
+        source_verified: bool = False,
+    ) -> None:
+        if not source_verified and not source.exists():
+            raise FileNotFoundError(f"Source path {source} does not exist.")
+
+        with _path_locks.lock(destination):
+            self._prepare_destination_parent(
+                destination, deployment_root, deployment_root_resolved, verified_dirs
+            )
+            self._ensure_executable_if_script(source, destination)
+            try:
+                os.symlink(source, destination)
+                logger.debug("Created symlink: %s -> %s", destination, source)
+                return
+            except FileExistsError:
+                if destination.is_dir() and not destination.is_symlink():
+                    raise IsADirectoryError(f"Cannot overwrite directory {destination}")
+
+                try:
+                    _publish_link(source, destination, os.symlink)
+                    logger.debug("Created symlink: %s -> %s", destination, source)
+                except OSError as e:
+                    if e.errno == errno.EISDIR or (
+                        destination.is_dir() and not destination.is_symlink()
+                    ):
+                        raise IsADirectoryError(f"Cannot overwrite directory {destination}") from e
+                    raise
+
+    @timed("fs")
+    def undeploy(
+        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+    ) -> None:
+        with _path_locks.lock(destination):
+            try:
+                self._validate_parent(destination.parent, deployment_root)
+                try:
+                    os.unlink(destination)
+                except (IsADirectoryError, PermissionError) as e:
+                    logger.debug(
+                        "Skipping unlinking directory destination '%s': %s", destination, e
+                    )
+                    return
+                except FileNotFoundError:
+                    logger.debug(
+                        "Symlink destination '%s' was already unlinked or missing", destination
+                    )
+                if cleanup_parents:
+                    self._cleanup_empty_parents(destination.parent, deployment_root)
+            except OSError as e:
+                logger.debug("Undeploy symlink '%s' handled: %s", destination, e)
+
+
+class CopyStrategy(DeploymentStrategy):
+    """
+    Deploys files by copying them. Used for mods/scripts that fail when
+    symlinked (e.g. Cyber Engine Tweaks .lua scripts in Cyberpunk 2077).
+    """
+
+    def __init__(self, *, make_source_executable: bool = True) -> None:
+        self._make_source_executable = make_source_executable
+
+    @timed("fs")
+    def deploy(
+        self,
+        source: Path,
+        destination: Path,
+        deployment_root: Path,
+        deployment_root_resolved: Path | None = None,
+        verified_dirs: set[Path] | None = None,
+        source_verified: bool = False,
+    ) -> None:
+        if not source_verified and not source.exists():
+            raise FileNotFoundError(f"Source path {source} does not exist.")
+
+        with _path_locks.lock(destination):
+            self._prepare_destination_parent(
+                destination, deployment_root, deployment_root_resolved, verified_dirs
+            )
+            if self._make_source_executable:
+                self._ensure_executable_if_script(source, destination)
+            if destination.exists() and destination.is_dir() and not destination.is_symlink():
+                raise IsADirectoryError(f"Cannot overwrite directory {destination}")
+
+            try:
+                output = tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=destination.parent,
+                    prefix=_temporary_prefix(destination),
+                    delete=False,
+                )
+                temporary = Path(output.name)
+                owned = None
+                published = False
+                try:
+                    with output:
+                        fd = output.fileno()
+                        owned = os.fstat(fd)
+                        if stat.S_ISFIFO(source.stat().st_mode):
+                            raise shutil.SpecialFileError(f"Cannot copy named pipe {source}")
+                        with source.open("rb") as input_file:
+                            shutil.copyfileobj(input_file, output)
+                            output.flush()
+                            # Linux descriptor paths keep copystat on the files we opened.
+                            shutil.copystat(
+                                f"/proc/self/fd/{input_file.fileno()}", f"/proc/self/fd/{fd}"
+                            )
+                        if destination.name.endswith(".sh"):
+                            try:
+                                cur_mode = os.fstat(fd).st_mode
+                                if not (cur_mode & 0o100):
+                                    os.fchmod(fd, cur_mode | 0o755)
+                            except OSError as e:
+                                logger.debug(
+                                    "Could not make copied script %s executable: %s",
+                                    destination,
+                                    e,
+                                )
+                    self._validate_parent(
+                        destination.parent, deployment_root, deployment_root_resolved
+                    )
+                    if not os.path.samestat(temporary.lstat(), owned):
+                        raise OSError(errno.ESTALE, "Temporary deployment entry changed", temporary)
+                    os.replace(temporary, destination)
+                    published = True
+                finally:
+                    if not published and owned is not None:
+                        _discard_temporary(temporary, owned)
+                logger.debug("Copied file: %s -> %s", source, destination)
+            except OSError as e:
+                if e.errno == errno.EISDIR or (
+                    destination.is_dir() and not destination.is_symlink()
+                ):
+                    raise IsADirectoryError(f"Cannot overwrite directory {destination}") from e
+                raise
+
+    @timed("fs")
+    def undeploy(
+        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+    ) -> None:
+        with _path_locks.lock(destination):
+            try:
+                self._validate_parent(destination.parent, deployment_root)
+                if destination.is_dir() and not destination.is_symlink():
+                    return
+                if destination.is_symlink():
+                    return
+                destination.unlink(missing_ok=True)
+                if cleanup_parents:
+                    self._cleanup_empty_parents(destination.parent, deployment_root)
+            except (FileNotFoundError, OSError) as e:
+                logger.debug("Undeploy copy '%s' handled: %s", destination, e)
+
+
+class IgnoreStrategy(DeploymentStrategy):
+    """
+    Ignores files during deployment. Used for documentation, readme files,
+    previews, and archive extras so they remain in staging without being
+    deployed to the game directory.
+    """
+
+    def deploy(
+        self,
+        source: Path,
+        destination: Path,
+        deployment_root: Path,
+        deployment_root_resolved: Path | None = None,
+        verified_dirs: set[Path] | None = None,
+        source_verified: bool = False,
+    ) -> None:
+        logger.debug("Ignoring non-deployable file: %s", source)
+
+    def undeploy(
+        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+    ) -> None:
+        pass
+
+
+class HardlinkStrategy(DeploymentStrategy):
+    """
+    Deploys files via hardlinks. Provides instant deployment with zero extra space
+    and native file compatibility.
+    """
+
+    @timed("fs")
+    def deploy(
+        self,
+        source: Path,
+        destination: Path,
+        deployment_root: Path,
+        deployment_root_resolved: Path | None = None,
+        verified_dirs: set[Path] | None = None,
+        source_verified: bool = False,
+    ) -> None:
+        if not source_verified and not source.exists():
+            raise FileNotFoundError(f"Source path {source} does not exist.")
+
+        with _path_locks.lock(destination):
+            self._prepare_destination_parent(
+                destination, deployment_root, deployment_root_resolved, verified_dirs
+            )
+            self._ensure_executable_if_script(source, destination)
+            if destination.exists() and destination.is_dir() and not destination.is_symlink():
+                raise IsADirectoryError(f"Cannot overwrite directory {destination}")
+
+            # If destination already points to the exact same source file, deployment is a no-op
+            try:
+                if (
+                    destination.is_file()
+                    and not destination.is_symlink()
+                    and os.path.samefile(source, destination)
+                ):
+                    logger.debug(
+                        "Destination %s already hardlinked to source %s", destination, source
+                    )
+                    return
+            except OSError as e:
+                logger.debug(
+                    "Failed checking samefile for '%s' and '%s': %s", source, destination, e
+                )
+
+            try:
+                _publish_link(source, destination, os.link)
+                logger.debug("Created hardlink: %s -> %s", destination, source)
+            except OSError as e:
+                if e.errno == errno.EISDIR or (
+                    destination.is_dir() and not destination.is_symlink()
+                ):
+                    raise IsADirectoryError(f"Cannot overwrite directory {destination}") from e
+                if e.errno == errno.EXDEV:
+                    logger.warning(
+                        "Cannot hardlink across devices (%s -> %s). Cross-device link error.",
+                        source,
+                        destination,
+                    )
+                raise
+
+    @timed("fs")
+    def undeploy(
+        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+    ) -> None:
+        with _path_locks.lock(destination):
+            try:
+                self._validate_parent(destination.parent, deployment_root)
+                try:
+                    os.unlink(destination)
+                except (IsADirectoryError, PermissionError) as e:
+                    logger.debug(
+                        "Skipping unlinking directory destination '%s': %s", destination, e
+                    )
+                    return
+                except FileNotFoundError:
+                    logger.debug(
+                        "Hardlink destination '%s' was already unlinked or missing", destination
+                    )
+                if cleanup_parents:
+                    self._cleanup_empty_parents(destination.parent, deployment_root)
+            except (FileNotFoundError, OSError) as e:
+                logger.debug("Undeploy hardlink '%s' handled: %s", destination, e)

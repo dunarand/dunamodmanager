@@ -1,0 +1,254 @@
+# ==============================================================================
+# Unreal Engine 4/5 Game Configuration Template (game.yaml)
+# ==============================================================================
+# Replace "AetherOdyssey" with the game's UE project subfolder name (the folder
+# containing Binaries/ and Content/Paks/). For UE4-only games without IoStore,
+# remove the .utoc/.ucas patterns and companion_extensions below.
+
+schema_version: 1
+game_id: "Aether Odyssey"
+domain_name: "aetherodyssey"
+display_name: "Aether Odyssey"
+deployment_root: null
+staging_root: null
+
+exe_names:
+  - "AetherOdyssey/Binaries/Win64/AetherOdyssey-Win64-Shipping.exe"
+  - "AetherOdyssey.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "999002"
+thunderstore_community: null
+
+deployment_rules:
+  # 1. Pak & IoStore mods in ~mods/ and blueprint mods in LogicMods/
+  - pattern: "AetherOdyssey/Content/Paks/~mods/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "AetherOdyssey/Content/Paks/LogicMods/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. UE4SS, LogicMods loader, ReShade, and writable engine INI configs
+  - pattern: "AetherOdyssey/Binaries/Win64/ue4ss/Mods/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "AetherOdyssey/Binaries/Win64/ue4ss/UE4SS_Signatures/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "AetherOdyssey/Binaries/Win64/ue4ss/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "AetherOdyssey/Binaries/Win64/UE4SS_Signatures/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "AetherOdyssey/Binaries/Win64/dwmapi.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "AetherOdyssey/Binaries/Win64/dxgi.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "AetherOdyssey/Binaries/Win64/reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "AetherOdyssey/Binaries/Win64/ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "AetherOdyssey/Binaries/Win64/ReShadePreset.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "AetherOdyssey/Binaries/Win64/*.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 3. Packaging & documentation to ignore
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+
+allowed_custom_folders: []
+
+game_log_dirs:
+  - "%LOCALAPPDATA%/AetherOdyssey/Saved/Logs"
+  - "%LOCALAPPDATA%/AetherOdyssey/Saved/Crashes"
+mod_log_dirs:
+  - "AetherOdyssey/Binaries/Win64/ue4ss"
+  - "AetherOdyssey/Binaries/Win64/ue4ss/UE4SS.log"
+  - "AetherOdyssey/Binaries/Win64"
+
+deploy_order:
+  enabled: true
+  strategy: "prefix_rename"
+  rule: "last_wins"
+  target_patterns:
+    - "AetherOdyssey/Content/Paks/~mods/*.pak"
+  prefix_format: "{index:04d}_"
+  step_size: 10
+  companion_extensions:
+    - ".utoc"
+    - ".ucas"
+    - ".sig"
+
+proxy_overrides:
+  - id: "ue4ss"
+    name: "UE4SS (dwmapi)"
+    target_dll: "dwmapi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "AetherOdyssey/Binaries/Win64/dwmapi.dll"
+      - "AetherOdyssey/Binaries/Win64/ue4ss/UE4SS.dll"
+    description: "UE4SS scripting & Blueprint mod loader requiring a Proton WINEDLLOVERRIDES entry."
+    url: "https://github.com/UE4SS-RE/RE-UE4SS/releases"
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "AetherOdyssey/Binaries/Win64/dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll in Binaries/Win64/ and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+
+framework_onboarding:
+  enabled: true
+  rule_id: "ue4ss"
+  title: "UE4SS Setup Required"
+  description: "Lua and Blueprint mods require UE4SS installed under Binaries/Win64/ with dwmapi=n,b in Proton WINEDLLOVERRIDES."
+  docs_url: "https://github.com/UE4SS-RE/RE-UE4SS/releases"
+
+# Order matters: keep specific LogicMods / Content/Paks / UE4SS transforms BEFORE
+# the generic nested_pak_routing fallback so wrapped blueprint/Lua mods are not flattened.
+archive_transforms:
+  - id: "ue_logicmods_routing"
+    name: "Unreal Engine LogicMods Routing"
+    description: "Routes bare LogicMods/ folders into AetherOdyssey/Content/Paks/LogicMods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "LogicMods/**"
+      missing_all:
+        - "AetherOdyssey/**"
+        - "ue4ss/**"
+    route:
+      - match: "LogicMods/**"
+        to: "AetherOdyssey/Content/Paks/LogicMods"
+
+  - id: "ue_paks_folder_routing"
+    name: "Unreal Engine Paks & ~mods Folder Routing"
+    description: "Routes partial ~mods/, Paks/, or Content/ folders into AetherOdyssey/Content/Paks/~mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "Content/Paks/**"
+        - "Paks/**"
+        - "~mods/**"
+      missing_all:
+        - "AetherOdyssey/**"
+        - "ue4ss/**"
+    route:
+      - match: "Content/Paks/~mods/**"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "Content/Paks/LogicMods/**"
+        to: "AetherOdyssey/Content/Paks/LogicMods"
+      - match: "Content/Paks/**"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "Paks/~mods/**"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "Paks/**"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "~mods/**"
+        to: "AetherOdyssey/Content/Paks/~mods"
+
+  - id: "ue_ue4ss_routing"
+    name: "Unreal Engine UE4SS & Binary Root Routing"
+    description: "Routes bare ue4ss/, UE4SS_Signatures/, and proxy DLLs into AetherOdyssey/Binaries/Win64/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "ue4ss/**"
+        - "UE4SS_Signatures/**"
+        - "dwmapi.dll"
+      missing_all:
+        - "AetherOdyssey/**"
+    route:
+      - match: "ue4ss/**"
+        to: "AetherOdyssey/Binaries/Win64/ue4ss"
+      - match: "UE4SS_Signatures/**"
+        to: "AetherOdyssey/Binaries/Win64/UE4SS_Signatures"
+      - match: "dwmapi.dll"
+        to: "AetherOdyssey/Binaries/Win64"
+      - match: "UE4SS-settings.ini"
+        to: "AetherOdyssey/Binaries/Win64"
+
+  - id: "ue_nested_pak_routing"
+    name: "Unreal Engine Bare & Nested PAK Routing"
+    description: "Routes loose or subfolder-wrapped .pak/.utoc/.ucas/.sig files into AetherOdyssey/Content/Paks/~mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*.pak"
+        - "*.utoc"
+        - "*.ucas"
+        - "**/*.pak"
+        - "**/*.utoc"
+        - "**/*.ucas"
+      missing_all:
+        - "AetherOdyssey/**"
+        - "Content/**"
+        - "Paks/**"
+        - "~mods/**"
+        - "LogicMods/**"
+        - "ue4ss/**"
+        - "**/LogicMods/**"
+        - "**/Content/Paks/**"
+        - "**/ue4ss/**"
+    route:
+      - match: "**/*.pak"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "**/*.utoc"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "**/*.ucas"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "**/*.sig"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "*.pak"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "*.utoc"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "*.ucas"
+        to: "AetherOdyssey/Content/Paks/~mods"
+      - match: "*.sig"
+        to: "AetherOdyssey/Content/Paks/~mods"
+
+internal_version: 1

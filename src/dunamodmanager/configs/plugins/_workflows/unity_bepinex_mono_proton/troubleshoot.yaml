@@ -1,0 +1,157 @@
+# Windows Mono Unity games using the BepInEx 5 winhttp loader under Proton.
+schema_version: 1
+
+preflight_checks:
+  - id: staging_integrity
+    tool: verify_deployments
+    label: i18n:ui.troubleshooting.bundled.preflight_deployment
+    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+  - id: dependency_check
+    tool: check_dependencies
+    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
+    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+  - id: conflict_check
+    tool: check_conflicts
+    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
+    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+  - id: gamelogs_parser
+    tool: gamelogs_parser
+    label: i18n:ui.troubleshooting.bundled.preflight_logs
+    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+
+entry_point: select_symptom
+steps:
+
+  select_symptom:
+    type: question
+    title: i18n:ui.troubleshooting.unity_bepinex_mono_proton.select_symptom
+    options:
+      - id: no_loader
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.no_loader
+        next: scan_logs
+      - id: plugin_missing
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.plugin_missing
+        next: verify_plugins
+      - id: gameplay
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.gameplay
+        next: reproduce
+
+  scan_logs:
+    type: action
+    tool: parse_game_logs
+    params:
+      force_refresh: true
+    next: loader_test
+
+  loader_test:
+    type: question
+    title: i18n:ui.troubleshooting.unity_bepinex_mono_proton.loader_test
+    options:
+      - id: loader_started
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.loader_started
+        next: plugin_help
+      - id: loader_missing
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.loader_missing
+        next: loader_help
+      - id: vanilla_fail
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.vanilla_fail
+        next: base_game_help
+
+  loader_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.unity_bepinex_mono_proton.loader_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.unity_bepinex_mono_proton.loader_help_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.open_logs
+      - type: open_url
+        url: https://docs.bepinex.dev/articles/advanced/steam_interop.html
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.bepinex_docs
+
+  base_game_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.unity_bepinex_mono_proton.base_game_help
+    severity: WARNING
+    description: i18n:ui.troubleshooting.unity_bepinex_mono_proton.base_game_help_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.open_logs
+
+  verify_plugins:
+    type: action
+    tool: verify_deployments
+    next: plugin_help
+
+  plugin_help:
+    type: resolution
+    title: i18n:ui.troubleshooting.unity_bepinex_mono_proton.plugin_help
+    severity: INFO
+    description: i18n:ui.troubleshooting.unity_bepinex_mono_proton.plugin_help_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.open_logs
+      - type: navigate_view
+        target: deployment_health
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.open_deployment
+      - type: navigate_view
+        target: dependency_analyzer
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.open_dependencies
+
+  reproduce:
+    type: question
+    title: i18n:ui.troubleshooting.unity_bepinex_mono_proton.reproduce
+    description: i18n:ui.troubleshooting.unity_bepinex_mono_proton.reproduce_description
+    options:
+      - id: repeatable
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.repeatable
+        next: bisect_all
+      - id: interaction
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.interaction
+        next: bisect_conflicts
+      - id: intermittent
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.intermittent
+        next: collect_logs
+
+  collect_logs:
+    type: resolution
+    title: i18n:ui.troubleshooting.unity_bepinex_mono_proton.collect_logs
+    severity: INFO
+    description: i18n:ui.troubleshooting.unity_bepinex_mono_proton.collect_logs_description
+    actions:
+      - type: navigate_view
+        target: game_logs
+        label: i18n:ui.troubleshooting.unity_bepinex_mono_proton.open_logs
+
+  bisect_all:
+    type: bisector
+    capture_snapshot: true
+    mode: culprit
+    initial_conflict_check: true
+    exclude_tiers:
+      - core_engine
+    preserve_dependencies: true
+    on_complete: show_bisection_resolution
+
+  bisect_conflicts:
+    type: bisector
+    capture_snapshot: true
+    mode: conflict
+    initial_conflict_check: false
+    exclude_tiers:
+      - core_engine
+    preserve_dependencies: true
+    on_complete: show_bisection_resolution
+
+  show_bisection_resolution:
+    type: resolution
+    title: i18n:ui.troubleshooting.resolution.bisection_followup
+    severity: INFO
+    description: i18n:ui.troubleshooting.resolution.bisection_followup_description
+    actions:
+      - type: navigate_view
+        target: list
+        label: i18n:ui.troubleshooting.resolution.open_mod_list

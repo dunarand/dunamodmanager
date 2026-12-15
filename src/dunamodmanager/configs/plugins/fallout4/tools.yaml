@@ -1,0 +1,254 @@
+# Fallout 4 Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids:
+    - "42147"           # Fallout 4 Script Extender (F4SE)
+  exe_names:
+    - "f4se_loader.exe"
+    - "Fallout4.exe"
+    - "Fallout4Launcher.exe"
+    - "LODGen.exe"
+    - "LODGenx64.exe"
+    - "BSArch.exe"
+    - "BSArch64.exe"
+    - "Texconv.exe"
+    - "texconvx64.exe"
+    - "HavokBehaviorPostProcess.exe"
+    - "crashpad_handler.exe"
+    - "7z.exe"
+    - "7za.exe"
+
+tools:
+  - id: "fo4edit"
+    name: "i18n:tools.presets.fo4edit.name"
+    description: "i18n:tools.presets.fo4edit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/fallout4/mods/2737"
+    match:
+      mod_ids:
+        - "2737"
+      exe_names:
+        - "FO4Edit.exe"
+        - "FO4Edit64.exe"
+      archive_patterns:
+        - "*FO4Edit*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "bodyslide"
+    name: "i18n:tools.presets.fallout4.bodyslide.name"
+    description: "i18n:tools.presets.fallout4.bodyslide.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://www.nexusmods.com/fallout4/mods/25"
+    match:
+      mod_ids:
+        - "25"
+      exe_names:
+        - "BodySlide.exe"
+        - "BodySlide x64.exe"
+      archive_patterns:
+        - "*BodySlide*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "outfit_studio"
+    name: "i18n:tools.presets.fallout4.outfit_studio.name"
+    description: "i18n:tools.presets.fallout4.outfit_studio.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://www.nexusmods.com/fallout4/mods/25"
+    match:
+      exe_names:
+        - "OutfitStudio.exe"
+        - "OutfitStudio x64.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "wrye_bash"
+    name: "i18n:tools.presets.fallout4.wrye_bash.name"
+    description: "i18n:tools.presets.fallout4.wrye_bash.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/fallout4/mods/20032"
+    match:
+      mod_ids:
+        - "20032"
+      exe_names:
+        - "Wrye Bash.exe"
+      archive_patterns:
+        - "*Wrye*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "loot"
+    name: "i18n:tools.presets.fallout4.loot.name"
+    description: "i18n:tools.presets.fallout4.loot.description"
+    icon_name: "system-run-symbolic"
+    url: "https://www.nexusmods.com/fallout4/mods/5310"
+    match:
+      mod_ids:
+        - "5310"
+      exe_names:
+        - "LOOT.exe"
+      archive_patterns:
+        - "*LOOT*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "bethini"
+    name: "i18n:tools.presets.fallout4.bethini.name"
+    description: "i18n:tools.presets.fallout4.bethini.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/fallout4/mods/67"
+    match:
+      mod_ids:
+        - "67"
+      exe_names:
+        - "BethINI.exe"
+      archive_patterns:
+        - "*BethINI*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "bethini_pie"
+    name: "i18n:tools.presets.fallout4.bethini_pie.name"
+    description: "i18n:tools.presets.fallout4.bethini_pie.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/site/mods/631"
+    match:
+      exe_names:
+        - "Bethini.exe"
+      archive_patterns:
+        - "*Bethini*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "cm_toolkit"
+    name: "i18n:tools.presets.cm_toolkit.name"
+    description: "i18n:tools.presets.cm_toolkit.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://www.nexusmods.com/fallout4/mods/87907"
+    match:
+      mod_ids:
+        - "87907"
+      exe_names:
+        - "cm-toolkit.exe"
+      archive_patterns:
+        - "*cm-toolkit*"
+        - "*Collective*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "synthesis"
+    name: "i18n:tools.presets.fallout4.synthesis.name"
+    description: "i18n:tools.presets.fallout4.synthesis.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/Mutagen-Modding/Synthesis"
+    match:
+      exe_names:
+        - "Synthesis.exe"
+      archive_patterns:
+        - "*Synthesis*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "xlodgen"
+    name: "i18n:tools.presets.fallout4.xlodgen.name"
+    description: "i18n:tools.presets.fallout4.xlodgen.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://dyndolod.info/Help/xLODGen"
+    match:
+      exe_names:
+        - "xLODGenx64.exe"
+        - "xLODGen.exe"
+        - "FO4LODGen.exe"
+        - "FO4LODGenx64.exe"
+      archive_patterns:
+        - "*xLODGen*"
+        - "*FO4LODGen*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-fo4"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "fallrimtools_resaver"
+    name: "i18n:tools.presets.fallrimtools_resaver.name"
+    description: "i18n:tools.presets.fallrimtools_resaver.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/5031"
+    match:
+      exe_names:
+        - "ReSaver.exe"
+      archive_patterns:
+        - "*FallrimTools*"
+        - "*ReSaver*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "creation_kit"
+    name: "i18n:tools.presets.fallout4.creation_kit.name"
+    description: "i18n:tools.presets.fallout4.creation_kit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://store.steampowered.com/app/1946160/"
+    match:
+      exe_names:
+        - "CreationKit.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

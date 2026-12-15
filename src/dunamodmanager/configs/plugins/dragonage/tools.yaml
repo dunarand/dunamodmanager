@@ -1,0 +1,48 @@
+# Dragon Age: Origins Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "DAOrigins.exe"
+    - "daorigins.exe"
+    - "DAOriginsConfig.exe"
+    - "DAOriginsLauncher.exe"
+
+tools:
+  - id: "chargenmorph_compiler"
+    name: "i18n:tools.presets.chargenmorph_compiler.name"
+    description: "i18n:tools.presets.chargenmorph_compiler.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://www.nexusmods.com/dragonage/mods/971"
+    match:
+      mod_ids:
+        - "971"
+      exe_names:
+        - "DragonAgeXmlCompiler.exe"
+      archive_patterns:
+        - "*CharGenMorph*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "daupdater"
+    name: "i18n:tools.presets.daupdater.name"
+    description: "i18n:tools.presets.daupdater.description"
+    icon_name: "system-run-symbolic"
+    url: "https://store.steampowered.com/app/47810/Dragon_Age_Origins__Ultimate_Edition/"
+    match:
+      exe_names:
+        - "DAUpdater.exe"
+    config:
+      executable_path: "bin_ship/DAUpdater.exe"
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

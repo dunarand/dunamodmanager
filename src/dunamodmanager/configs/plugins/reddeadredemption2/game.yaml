@@ -1,0 +1,187 @@
+schema_version: 1
+game_id: "Red Dead Redemption 2"
+domain_name: "reddeadredemption2"
+display_name: "Red Dead Redemption 2"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "RDR2.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "1174180"
+deployment_rules:
+  # 1. Lenny's Mod Loader (LML) directory, configs and companion assemblies
+  - pattern: "lml/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "vfs.asi"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "vfs.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "lml.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "ModManager.Core.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "ModManager.NativeInterop.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "NLog.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "RampageFiles/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. ScriptHookRDR2, ASI scripts, configs and ASI Loader DLLs
+  - pattern: "*.asi"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "*.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "ScriptHookRDR2.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "dinput8.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "version.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 3. ReShade root files
+  - pattern: "dxgi.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "reshade-shaders/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "ReShade.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 4. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/Documents/Rockstar Games/Red Dead Redemption 2/Settings"
+  - "%LOCALAPPDATA%/Rockstar Games/Red Dead Redemption 2"
+mod_log_dirs:
+  - "lml"
+  - "vfs.log"
+  - "ScriptHookRDR2.log"
+  - "asiloader.log"
+proxy_overrides:
+  - id: "dinput8_asi_loader"
+    name: "ASI Loader (dinput8.dll)"
+    target_dll: "dinput8"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dinput8.dll"
+    description: "ASI Loader via dinput8.dll requires a Proton WINEDLLOVERRIDES entry (dinput8=n,b)."
+    url: "https://www.dev-c.com/rdr2/scripthookrdr2/"
+  - id: "version_asi_loader"
+    name: "ASI Loader (version.dll)"
+    target_dll: "version"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "version.dll"
+    description: "ASI Loader via version.dll requires a Proton WINEDLLOVERRIDES entry (version=n,b)."
+    url: "https://www.rdr2mods.com/downloads/rdr2/tools/9-asi-loader/"
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+archive_transforms:
+  - id: "rdr2_lml_install_xml_routing"
+    name: "RDR2 LML Root Mod Routing"
+    description: "Routes bare root LML mod packages containing install.xml into lml/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "install.xml"
+      missing_all:
+        - "lml/**"
+    route:
+      - match: "*"
+        to: "lml/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+  - id: "rdr2_lml_replace_routing"
+    name: "RDR2 LML Replace Routing"
+    description: "Routes top-level replace/ asset folders into lml/replace/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "replace/**"
+      missing_all:
+        - "lml/**"
+        - "install.xml"
+    route:
+      - match: "replace/**"
+        to: "lml/replace"
+  - id: "rdr2_stream_routing"
+    name: "RDR2 LML Stream Routing"
+    description: "Routes top-level stream/ asset folders into lml/stream/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "stream/**"
+      missing_all:
+        - "lml/**"
+    route:
+      - match: "stream/**"
+        to: "lml/stream"
+internal_version: 1

@@ -1,0 +1,371 @@
+# Skyrim Special Edition Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids:
+    - "30379"           # Skyrim Script Extender (SKSE64)
+  exe_names:
+    - "skse64_loader.exe"
+    - "SkyrimSE.exe"
+    - "SkyrimSELauncher.exe"
+    - "GenerateFNISforModders.exe"
+    - "hkxcmd.exe"
+    - "HavokBehaviorPostProcess.exe"
+    - "LODGen.exe"
+    - "LODGenx64.exe"
+    - "BSArch.exe"
+    - "BSArch64.exe"
+    - "Texconv.exe"
+    - "texconvx64.exe"
+    - "crashpad_handler.exe"
+    - "QtWebEngineProcess.exe"
+    - "7z.exe"
+    - "7za.exe"
+
+tools:
+  - id: "sseedit"
+    name: "i18n:tools.presets.sseedit.name"
+    description: "i18n:tools.presets.sseedit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/164"
+    match:
+      mod_ids:
+        - "164"
+      exe_names:
+        - "SSEEdit.exe"
+        - "SSEEdit64.exe"
+      archive_patterns:
+        - "*SSEEdit*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "sseedit_qac"
+    name: "i18n:tools.presets.sseedit_qac.name"
+    description: "i18n:tools.presets.sseedit_qac.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/164"
+    match:
+      exe_names:
+        - "SSEEditQuickAutoClean.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "bodyslide"
+    name: "i18n:tools.presets.skyrimspecialedition.bodyslide.name"
+    description: "i18n:tools.presets.skyrimspecialedition.bodyslide.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/201"
+    match:
+      mod_ids:
+        - "201"
+      exe_names:
+        - "BodySlide.exe"
+        - "BodySlide x64.exe"
+      archive_patterns:
+        - "*BodySlide*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "outfit_studio"
+    name: "i18n:tools.presets.skyrimspecialedition.outfit_studio.name"
+    description: "i18n:tools.presets.skyrimspecialedition.outfit_studio.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/201"
+    match:
+      exe_names:
+        - "OutfitStudio.exe"
+        - "OutfitStudio x64.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "pandora"
+    name: "i18n:tools.presets.pandora.name"
+    description: "i18n:tools.presets.pandora.description"
+    icon_name: "system-run-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/135220"
+    match:
+      mod_ids:
+        - "135220"
+      exe_names:
+        - "Pandora Behaviour Engine+.exe"
+      archive_patterns:
+        - "*Pandora*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "nemesis"
+    name: "i18n:tools.presets.nemesis.name"
+    description: "i18n:tools.presets.nemesis.description"
+    icon_name: "system-run-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/60033"
+    match:
+      mod_ids:
+        - "60033"
+      exe_names:
+        - "Nemesis Unlimited Behavior Engine.exe"
+      archive_patterns:
+        - "*Nemesis*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "fnis"
+    name: "i18n:tools.presets.fnis.name"
+    description: "i18n:tools.presets.fnis.description"
+    icon_name: "system-run-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/3038"
+    match:
+      mod_ids:
+        - "3038"
+      exe_names:
+        - "GenerateFNISforUsers.exe"
+      archive_patterns:
+        - "*FNIS*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "dyndolod"
+    name: "i18n:tools.presets.skyrimspecialedition.dyndolod.name"
+    description: "i18n:tools.presets.skyrimspecialedition.dyndolod.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/52846"
+    match:
+      mod_ids:
+        - "52846"
+      exe_names:
+        - "DynDOLODx64.exe"
+        - "DynDOLOD.exe"
+      archive_patterns:
+        - "*DynDOLOD*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-sse"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "texgen"
+    name: "i18n:tools.presets.skyrimspecialedition.texgen.name"
+    description: "i18n:tools.presets.skyrimspecialedition.texgen.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/52846"
+    match:
+      exe_names:
+        - "TexGenx64.exe"
+        - "TexGen.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-sse"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "xlodgen"
+    name: "i18n:tools.presets.skyrimspecialedition.xlodgen.name"
+    description: "i18n:tools.presets.skyrimspecialedition.xlodgen.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://dyndolod.info/Help/xLODGen"
+    match:
+      exe_names:
+        - "xLODGenx64.exe"
+        - "xLODGen.exe"
+      archive_patterns:
+        - "*xLODGen*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-sse"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "loot"
+    name: "i18n:tools.presets.skyrimspecialedition.loot.name"
+    description: "i18n:tools.presets.skyrimspecialedition.loot.description"
+    icon_name: "system-run-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/1918"
+    match:
+      mod_ids:
+        - "1918"
+      exe_names:
+        - "LOOT.exe"
+      archive_patterns:
+        - "*LOOT*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "wrye_bash"
+    name: "i18n:tools.presets.skyrimspecialedition.wrye_bash.name"
+    description: "i18n:tools.presets.skyrimspecialedition.wrye_bash.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/6837"
+    match:
+      mod_ids:
+        - "6837"
+      exe_names:
+        - "Wrye Bash.exe"
+      archive_patterns:
+        - "*Wrye*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "synthesis"
+    name: "i18n:tools.presets.skyrimspecialedition.synthesis.name"
+    description: "i18n:tools.presets.skyrimspecialedition.synthesis.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/Mutagen-Modding/Synthesis"
+    match:
+      exe_names:
+        - "Synthesis.exe"
+      archive_patterns:
+        - "*Synthesis*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "bethini_pie"
+    name: "i18n:tools.presets.skyrimspecialedition.bethini_pie.name"
+    description: "i18n:tools.presets.skyrimspecialedition.bethini_pie.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/site/mods/631"
+    match:
+      exe_names:
+        - "Bethini.exe"
+      archive_patterns:
+        - "*Bethini*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "cao"
+    name: "i18n:tools.presets.skyrimspecialedition.cao.name"
+    description: "i18n:tools.presets.skyrimspecialedition.cao.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/23316"
+    match:
+      mod_ids:
+        - "23316"
+      exe_names:
+        - "Cathedral Assets Optimizer.exe"
+      archive_patterns:
+        - "*Cathedral Assets Optimizer*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "pgpatcher"
+    name: "i18n:tools.presets.pgpatcher.name"
+    description: "i18n:tools.presets.pgpatcher.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/120946"
+    match:
+      mod_ids:
+        - "120946"
+      exe_names:
+        - "PGPatcher.exe"
+        - "ParallaxGen.exe"
+      archive_patterns:
+        - "*PGPatcher*"
+        - "*ParallaxGen*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "fallrimtools_resaver"
+    name: "i18n:tools.presets.fallrimtools_resaver.name"
+    description: "i18n:tools.presets.fallrimtools_resaver.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/skyrimspecialedition/mods/5031"
+    match:
+      mod_ids:
+        - "5031"
+      exe_names:
+        - "ReSaver.exe"
+      archive_patterns:
+        - "*FallrimTools*"
+        - "*ReSaver*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "creation_kit"
+    name: "i18n:tools.presets.skyrimspecialedition.creation_kit.name"
+    description: "i18n:tools.presets.skyrimspecialedition.creation_kit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://store.steampowered.com/app/1946180/"
+    match:
+      exe_names:
+        - "CreationKit.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

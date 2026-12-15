@@ -1,0 +1,86 @@
+schema_version: 1
+game_id: "WEBFISHING"
+domain_name: "webfishing"
+display_name: "WEBFISHING"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "webfishing.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "3146520"
+thunderstore_community: "webfishing"
+deployment_rules:
+  - pattern: "winmm.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "GDWeave/core/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "GDWeave/mods/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "GDWeave/configs/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%APPDATA%/Godot/app_userdata/webfishing_2_newver/logs"
+mod_log_dirs:
+  - "GDWeave/GDWeave.log"
+proxy_overrides:
+  - id: "gdweave"
+    name: "GDWeave"
+    target_dll: "winmm"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "winmm.dll"
+      - "GDWeave/core/GDWeave.dll"
+    description: "GDWeave loads through winmm.dll and requires a winmm override in Proton."
+    url: "https://github.com/NotNite/GDWeave"
+framework_onboarding:
+  enabled: true
+  rule_id: "gdweave"
+  title: "GDWeave Setup"
+  description: "WEBFISHING mods require GDWeave, the .NET 8 runtime in the game prefix, and a winmm override in Proton."
+  docs_url: "https://github.com/NotNite/GDWeave"
+archive_transforms:
+  - id: "webfishing_mods_directory"
+    name: "GDWeave Mods Directory"
+    description: "Routes a mods directory into GDWeave while retaining the individual mod folders."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "mods/*/manifest.json"
+      missing_all:
+        - "GDWeave/**"
+        - "winmm.dll"
+    route:
+      - match: "mods/**"
+        to: "GDWeave/mods"
+  - id: "webfishing_mod_folder"
+    name: "GDWeave Mod Folder Routing"
+    description: "Moves release folders containing a GDWeave manifest into GDWeave/mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/manifest.json"
+      missing_all:
+        - "GDWeave/**"
+        - "winmm.dll"
+    route:
+      - match: "*"
+        to: "GDWeave/mods"
+        exclude:
+          - "manifest.json"
+          - "*.md"
+          - "*.txt"
+          - "*.pdf"
+          - "*.png"
+          - "*.zip"
+internal_version: 1

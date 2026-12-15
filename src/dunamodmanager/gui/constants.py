@@ -1,0 +1,44 @@
+"""GUI geometries, window dimensions, and timing constants."""
+
+# Window and layout default dimensions
+MAIN_WINDOW_DEFAULT_WIDTH: int = 1200
+MAIN_WINDOW_DEFAULT_HEIGHT: int = 800
+MAIN_WINDOW_MIN_WIDTH: int = 760
+MAIN_WINDOW_MIN_HEIGHT: int = 480
+SIDEBAR_DEFAULT_WIDTH: int = 260
+MOD_DETAILS_MIN_WIDTH: int = 300
+
+# Standard dialog size categories (width, height)
+DIALOG_SIZE_STANDARD: tuple[int, int] = (600, 480)
+
+# Standard HIG spacing tokens (pixels)
+SPACING_COMPACT: int = 6
+SPACING_NORMAL: int = 12
+SPACING_LARGE: int = 18
+
+# Standard card and corner tokens
+CARD_CORNER_RADIUS: float = 12.0
+
+# Animation and debounce timings
+LOADING_INDICATOR_DELAY_MS: int = 180
+SELECTION_DEBOUNCE_MS: int = 100
+SELECTION_BURST_THRESHOLD_MS: int = 150
+SELECTION_BURST_STREAK_LIMIT: int = 3
+
+__all__ = [
+    "CARD_CORNER_RADIUS",
+    "DIALOG_SIZE_STANDARD",
+    "LOADING_INDICATOR_DELAY_MS",
+    "MAIN_WINDOW_DEFAULT_HEIGHT",
+    "MAIN_WINDOW_DEFAULT_WIDTH",
+    "MAIN_WINDOW_MIN_HEIGHT",
+    "MAIN_WINDOW_MIN_WIDTH",
+    "MOD_DETAILS_MIN_WIDTH",
+    "SELECTION_BURST_STREAK_LIMIT",
+    "SELECTION_BURST_THRESHOLD_MS",
+    "SELECTION_DEBOUNCE_MS",
+    "SIDEBAR_DEFAULT_WIDTH",
+    "SPACING_COMPACT",
+    "SPACING_LARGE",
+    "SPACING_NORMAL",
+]

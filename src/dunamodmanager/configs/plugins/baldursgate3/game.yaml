@@ -1,0 +1,220 @@
+schema_version: 1
+game_id: "Baldur's Gate 3"
+domain_name: "baldursgate3"
+display_name: "Baldur's Gate 3"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "bin/bg3"
+  - "bin/bg3.exe"
+  - "bin/bg3_dx11.exe"
+  - "Launcher/LariLauncher.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "1086940"
+steam_native_depot: "2330359"
+launch_targets:
+  - id: "vanilla"
+    name: "Baldur's Gate 3 (Steam)"
+    runner: "steam"
+    steam_app_id: "1086940"
+    default: true
+  - id: "vulkan_direct"
+    name: "Baldur's Gate 3 (Vulkan - Skip Launcher)"
+    executable: "bin/bg3.exe"
+    runner: "proton"
+    requires_steam: true
+    command_args: "--skip-launcher"
+    working_dir: "bin"
+  - id: "dx11_direct"
+    name: "Baldur's Gate 3 (DirectX 11 - Skip Launcher)"
+    executable: "bin/bg3_dx11.exe"
+    runner: "proton"
+    requires_steam: true
+    command_args: "--skip-launcher"
+    working_dir: "bin"
+target_roots:
+  appdata_mods:
+    label: "BG3 Mods"
+    proton_path: "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/Mods"
+    native_target: "native_mods"
+  native_mods:
+    label: "BG3 Mods (Steam Deck Native)"
+    path: "$XDG_DATA_HOME/Larian Studios/Baldur's Gate 3/Mods"
+deployment_rules:
+  # 1. Packed BG3 .pak mods deploy to the selected runtime's Mods directory.
+  - pattern: "*.pak"
+    target_root: "appdata_mods"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Native Mod Loader DLLs and configs under bin/NativeMods/
+  - pattern: "bin/NativeMods/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+
+  # 3. BG3 Script Extender (DWrite.dll), ReShade & bin/ overrides
+  - pattern: "bin/ScriptExtenderSettings.json"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/dxgi.dll"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/ReShade.ini"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "bin/reshade-shaders/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "bin/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 4. Loose Data/ override mods (Public, Generated, Localization, Mods)
+  - pattern: "Data/**"
+    target_root: "game_root"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 5. Metadata, packaging & documentation to skip
+  - pattern: "info.json"
+    strategy: "ignore"
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3"
+  - "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public"
+  - "$XDG_DATA_HOME/Larian Studios/Baldur's Gate 3"
+  - "$XDG_DATA_HOME/Larian Studios/Baldur's Gate 3/Logs"
+  - "$XDG_DATA_HOME/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public"
+mod_log_dirs:
+  - "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/Script Extender Logs"
+  - "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/Script Extender/Logs"
+  - "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/Script Extender"
+  - "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/Mods"
+  - "$XDG_DATA_HOME/Larian Studios/Baldur's Gate 3/Mods"
+deploy_order:
+  enabled: true
+  strategy: "lsx_manifest"
+  rule: "last_wins"
+  target_patterns:
+    - "*.pak"
+  step_size: 1
+  proton_output_file: "%LOCALAPPDATA%/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/modsettings.lsx"
+  native_output_file: "$XDG_DATA_HOME/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/modsettings.lsx"
+  backup_retention: 5
+proxy_overrides:
+  - id: "bg3se"
+    name: "BG3 Script Extender"
+    target_dll: "dwrite"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "bin/DWrite.dll"
+    description: "Norbyte's BG3 Script Extender hooks DWrite.dll in bin/ and requires a Proton WINEDLLOVERRIDES entry (DWrite=n,b). Native Linux builds can use BG3LE."
+    url: "https://github.com/Norbyte/bg3se/releases"
+  - id: "reshade"
+    name: "ReShade"
+    target_dll: "dxgi"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "bin/dxgi.dll"
+    description: "ReShade hooks DXGI via dxgi.dll in bin/ and requires a Proton WINEDLLOVERRIDES entry."
+    url: "https://reshade.me/"
+archive_transforms:
+  - id: "bg3_wrapped_pak_routing"
+    name: "BG3 Wrapped PAK Flattening"
+    description: "Flattens Mods/*.pak and subfolder-wrapped .pak files to root so mods deploy into Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "Mods/*.pak"
+        - "**/*.pak"
+      missing_all:
+        - "*.pak"
+        - "bin/**"
+        - "Data/**"
+    route:
+      - match: "Mods/*.pak"
+        to: "."
+      - match: "**/*.pak"
+        to: "."
+  - id: "bg3_se_bin_routing"
+    name: "BG3 Script Extender bin/ Routing"
+    description: "Routes bare root DWrite.dll and NativeMods/ packages into bin/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "DWrite.dll"
+        - "ScriptExtenderSettings.json"
+        - "NativeMods/**"
+      missing_all:
+        - "bin/**"
+        - "Data/**"
+    route:
+      - match: "DWrite.dll"
+        to: "bin"
+      - match: "ScriptExtenderSettings.json"
+        to: "bin"
+      - match: "NativeMods/**"
+        to: "bin/NativeMods"
+  - id: "bg3_data_subfolder_routing"
+    name: "BG3 Loose Data Subfolder Routing"
+    description: "Routes root-level Public/, Generated/, and Localization/ folders into Data/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "Public/**"
+        - "Generated/**"
+        - "Localization/**"
+      missing_all:
+        - "Data/**"
+        - "bin/**"
+        - "*.pak"
+    route:
+      - match: "Public/**"
+        to: "Data/Public"
+      - match: "Generated/**"
+        to: "Data/Generated"
+      - match: "Localization/**"
+        to: "Data/Localization"
+internal_version: 1

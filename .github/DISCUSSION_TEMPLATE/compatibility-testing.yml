@@ -1,0 +1,131 @@
+# GitHub stores form answers as Markdown. Keep the field labels and result
+# values stable so reports can feed the compatibility matrix.
+title: "[Compatibility] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report what worked as well as what failed. For a game test, use one bundled game profile and one runtime per report, and fill in the game fields below. For a distro-only test, skip the game fields.
+
+  - type: dropdown
+    id: report_type
+    attributes:
+      label: Test Type
+      options:
+        - Distro
+        - Game
+        - Both
+    validations:
+      required: true
+
+  - type: input
+    id: dmm_version
+    attributes:
+      label: DMM Version
+      description: Enter the release version or the commit you tested.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation Method
+      options:
+        - AppImage
+        - Release installer
+        - Source checkout
+        - Distro package
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: distro
+    attributes:
+      label: Linux Distribution and Version
+      placeholder: Ubuntu 24.04
+    validations:
+      required: true
+
+  - type: textarea
+    id: distro_checks
+    attributes:
+      label: Distro Checks
+      description: For Distro or Both, note which checks passed, failed, or were skipped. The Dependency Graph is disabled in the alpha AppImage.
+      placeholder: |
+        First launch on a clean system:
+        Upgrade from an earlier DMM version (include the starting version):
+        Dependency Graph (if available in your build):
+
+  - type: markdown
+    attributes:
+      value: |
+        ### Game profile results
+
+        For Game or Both, choose a result for each component. **Pass** means the checks you ran worked. Use **Fail** if any check failed and **Not tested** if you did not run a check for that component. Use **Not applicable** when the bundled profile has no feature to test in that component for your setup. Use Test Details to record what you actually exercised.
+
+  - type: input
+    id: game_name
+    attributes:
+      label: Game Name
+
+  - type: input
+    id: game_domain
+    attributes:
+      label: Game Domain
+      description: Copy the Domain Identifier from the [Supported Games list](https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Supported-Games.md).
+
+  - type: dropdown
+    id: game_runtime
+    attributes:
+      label: Game Runtime
+      options:
+        - Native Linux
+        - Proton
+        - Wine
+        - Other or unsure
+
+  - type: dropdown
+    id: game_result
+    attributes:
+      label: Game
+      description: Check game detection, mod deployment, modded launch, and clean removal. Check deployment paths and load order where applicable.
+      options:
+        - Pass
+        - Fail
+        - Not tested
+
+  - type: dropdown
+    id: tools_result
+    attributes:
+      label: Tools
+      description: Try the tools or launch targets configured by the bundled profile and list the ones you tested below.
+      options:
+        - Pass
+        - Fail
+        - Not tested
+        - Not applicable
+
+  - type: dropdown
+    id: troubleshooting_result
+    attributes:
+      label: Troubleshooting
+      description: Run the bundled troubleshooting workflow for your setup and note which checks or steps you exercised below.
+      options:
+        - Pass
+        - Fail
+        - Not tested
+        - Not applicable
+
+  - type: textarea
+    id: test_details
+    attributes:
+      label: Test Details
+      description: Include what you tested, skipped, or could not finish. For game tests, include the sample mod, runtime version if relevant, and any tools or troubleshooting steps you tried. For failures, include what you expected and what happened, plus an issue link if one exists.
+      placeholder: |
+        Mod link or name:
+        Checks, tools, or troubleshooting steps tested:
+        Skipped steps or limitations:
+        Failure details or issue link:
+    validations:
+      required: true

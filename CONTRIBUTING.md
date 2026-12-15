@@ -1,0 +1,644 @@
+# Contributing to dunamodmanager
+
+Thank you for your interest in contributing to **dunamodmanager**! Whether you are adding support
+for a new game, fixing a bug, or improving documentation, your contributions are welcome.
+
+Please take a few moments to review these guidelines before submitting an issue or pull request.
+
+---
+
+## Table of Contents
+
+1. [Code of Conduct & AI Policy](#code-of-conduct--ai-policy)
+2. [Ways to Contribute](#ways-to-contribute)
+   - [Reporting Bugs](#reporting-bugs)
+   - [Requesting Features](#requesting-features)
+   - [Authoring Game Plugins](#authoring-game-plugins)
+   - [Localization & Translations](#localization--translations)
+   - [Code Contributions](#code-contributions)
+3. [Development Environment Setup](#development-environment-setup)
+4. [Running the Application](#running-the-application)
+5. [Development & Simulation Harness](#development--simulation-harness)
+6. [Testing & Quality Assurance](#testing--quality-assurance)
+7. [Architectural & Coding Guidelines](#architectural--coding-guidelines)
+8. [Protected Files Notice](#protected-files-notice)
+9. [Git Workflow & Conventional Commits](#git-workflow--conventional-commits)
+10. [Release Stages](#release-stages)
+
+---
+
+## Code of Conduct & AI Policy
+
+- **Be Respectful**: Treat everyone in the community with courtesy, patience, and respect.
+- **AI Coding Assistance**: We welcome contributions assisted by AI tools (such as GitHub Copilot,
+  Claude, Gemini, ChatGPT, etc.). However,
+  **all generated code must be thoroughly inspected, tested, and understood by the human author**.
+  Unreviewed, automated bot pull requests or spam will be closed immediately.
+
+---
+
+## Ways to Contribute
+
+### Reporting Bugs
+
+If you encounter a bug or unexpected crash:
+
+1. Search existing issues to ensure it hasn't already been reported.
+2. Open a new issue using the **[Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml)** template.
+3. Include your Linux distribution, desktop environment / window manager, display server (Wayland or
+   X11), installation method, and relevant excerpts from
+   `~/.local/share/dunamodmanager/logs/dmm_*.log`. To export diagnostics, use
+   `dmm log export --out dmm-diagnostics.json` and review the output before sharing it.
+
+### Requesting Features
+
+Have an idea to make dunamodmanager better?
+
+1. Open a new issue using the **[Feature Request](.github/ISSUE_TEMPLATE/feature_request.yml)**
+   template.
+2. Clearly explain the problem or use case and propose how the feature or UI should behave.
+
+### Authoring Game Plugins
+
+Game support in dunamodmanager is completely plugin-driven! Adding a new game or improving an
+existing one rarely requires writing Python code; instead, games are configured via declarative YAML
+files:
+
+- `game.yaml`: Directories, staging root definitions, load order behaviors, and collision handling.
+- `troubleshoot.yaml`: Diagnostic health checks, sanity tests, and self-healing fixes (or
+  `troubleshooting.yaml`).
+- `tools.yaml`: Launchers, script extenders, and third-party modding tools.
+
+To request or contribute game plugins:
+
+- For requests, use the **[New Game Support Request](.github/ISSUE_TEMPLATE/game_request.yml)**
+  template.
+
+- For bugs or rule updates in existing plugins, use the
+  **[Game Plugin Bug or Rule Update](.github/ISSUE_TEMPLATE/game_plugin_bug.yml)** template.
+
+- To author a plugin yourself, see the starter template in
+  **[docs/examples/starter_plugin/](docs/examples/starter_plugin/)** and consult
+  **[docs/wiki/Game-Config-Schema.md](docs/wiki/Game-Config-Schema.md)** for full schema
+  specifications.
+
+- Validate your plugin before opening a pull request:
+
+  ```bash
+  python scripts/validate_plugin.py src/dunamodmanager/configs/plugins/<game_domain>/
+  ```
+
+### Localization & Translations
+
+Community translation contributions are paused during alpha while we finalize the
+internationalization architecture. We want translators to start with a stable catalog structure and
+translation keys. Please hold off on new language catalogs and updates to non-English translations
+until translation pull requests open in beta.
+
+English copy fixes and improvements to the localization system are welcome. Define new or changed
+user-facing text in `src/dunamodmanager/translations/en-US.json` for application UI or
+`src/dunamodmanager/translations/game_plugins/en-US.json` for game-specific text. Preserve
+formatting placeholders, give each key one owner, and validate catalog changes with
+`python scripts/i18n.py audit --strict`. Locale catalogs can be partial because missing entries fall
+back to English.
+
+### Code Contributions
+
+Please discuss substantial architectural changes or large features via an Issue or Discussion first
+before spending time writing code.
+
+---
+
+## Development Environment Setup
+
+### 1. System Dependencies
+
+`dunamodmanager` requires Python 3.14+ and native GTK 4, Libadwaita, and WebKitGTK 6.0 libraries
+with their introspection typelibs. Ubuntu 24.04 is the minimum Ubuntu build/runtime baseline.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) for private Python
+provisioning and dependency syncing, and [just](https://just.systems/man/en/packages.html) for
+development and QA recipes.
+
+> [!WARNING]
+> Development checkouts use the environment's native GTK. On stable GTK versions
+> older than 4.18, check for the backport of GTK issue #6817, the popup surface
+> fix first listed in GTK 4.17.6. The AppImage builder applies this patch only to
+> its bundled library; it does not patch the ordinary development image or a
+> contributor's system. A newer rolling-release host or passing headless tests
+> does not establish that older GTK builds are unaffected. Include interactive
+> stage/unstage testing on the supported baseline. See
+> [GTK crash troubleshooting](docs/wiki/DMM-Troubleshooting-Guide.md#intermittent-crash-when-unstaging-a-mod-on-older-gtk).
+
+The lockfile provides Linux source distributions for PyGObject and pycairo. `uv sync --extra dev`
+builds matching extensions into the private environment; distribution bindings compiled for another
+Python version are not reused. The builds need a C compiler, `pkg-config`, Cairo development files,
+and GIRepository 2.0 development files (GLib >=2.80). uv's managed Python supplies its own Python
+headers. [PyGObject build prerequisites](https://pygobject.gnome.org/getting_started.html)
+
+#### Arch Linux / CachyOS / Manjaro
+
+```bash
+pacman -S python gcc pkgconf cairo glib2-devel gobject-introspection \
+  gtk4 libadwaita webkitgtk-6.0 7zip adwaita-icon-theme
+```
+
+#### Fedora
+
+```bash
+dnf install gcc pkgconf-pkg-config python3-devel cairo-devel glib2-devel \
+  gobject-introspection-devel gtk4-devel libadwaita-devel webkitgtk6.0-devel \
+  p7zip p7zip-plugins adwaita-icon-theme
+```
+
+#### Ubuntu 24.04+ / Debian 13+
+
+```bash
+apt install build-essential pkg-config libcairo2-dev \
+  libgirepository-2.0-dev gobject-introspection libgtk-4-dev libadwaita-1-dev \
+  libwebkitgtk-6.0-dev p7zip-full adwaita-icon-theme librsvg2-common
+```
+
+#### openSUSE Tumbleweed
+
+```bash
+zypper install gcc pkg-config python3-devel cairo-devel glib2-devel \
+  gobject-introspection-devel gtk4-devel libadwaita-devel \
+  typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-WebKit-6_0 adwaita-icon-theme
+```
+
+#### Headless GUI Tests
+
+Install `gtk4-broadwayd` for headless GUI tests (`libgtk-4-bin` on Ubuntu
+and Debian). The test server uses Unix sockets in a private runtime directory.
+Without a connected client, Broadway limits GTK frame updates to 1 Hz, which
+slows tests that wait for layout or paint.
+
+To opt into Xvfb, install `bwrap` and `Xvfb` and run from the checkout:
+
+```bash
+.venv/bin/python -m scripts.pytest_xvfb tests/gui
+```
+
+The launcher runs pytest and Xvfb together in a private `/tmp` and a private
+network namespace. Localhost services started by the tests still work. Services
+on the host network and files in the host's `/tmp` are unavailable inside the
+launcher. It requires a Linux environment that allows Bubblewrap's namespaces.
+
+#### Interface icons
+
+Use the named roles in `gui/symbolic_icons.py` for DMM controls. The bundled GTK symbolic SVGs live
+under `gui/icons/hicolor/scalable/actions/`. Preserve the Lucide outlines as filled paths and verify
+the icon in both light and dark appearances.
+
+---
+
+### 2. Option A: Local Virtual Environment Setup
+
+Clone the repository and set up a virtual environment using `uv` (recommended) or standard
+`python3 -m venv`:
+
+> [!TIP]
+> Use an isolated environment with Python 3.14. uv downloads it when needed,
+> including on Ubuntu 24.04, whose system Python remains 3.12.
+
+#### Using `uv`
+
+```bash
+git clone https://github.com/dunarand/dunamodmanager.git
+cd dunamodmanager
+uv venv --python 3.14
+source .venv/bin/activate
+uv sync --extra dev
+# (or: uv pip install -e ".[dev]")
+```
+
+#### Using `python3 -m venv`
+
+```bash
+git clone https://github.com/dunarand/dunamodmanager.git
+cd dunamodmanager
+python3.14 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+---
+
+### 3. Option B: Containerized Development (Docker)
+
+If you prefer testing in an isolated, neutral environment without touching your local system
+configurations or real Steam libraries:
+
+```bash
+# Launch DMM with the Broadway Web GUI (Open http://localhost:8085 in your browser)
+just dev          # or: ./docker/run.sh broadway
+
+# Or launch natively using host Wayland / X11 display
+just dev native   # or: ./docker/run.sh native
+
+# Run automated container smoke tests headlessly via Xvfb
+just dev test     # or: ./docker/run.sh test
+
+# Reset container state to a clean slate
+just dev reset    # or: ./docker/run.sh reset
+```
+
+> **Tip:** You can also use the short alias `just d` (e.g. `just d`, `just d native`,
+> `just d shell`).
+
+For full details on the container environment, Broadway browser streaming, dev keyring, and
+synthetic Steam seeding, see
+**[docs/wiki/Docker-Dev-Environment.md](docs/wiki/Docker-Dev-Environment.md)**.
+
+---
+
+## Running the Application
+
+Launch the development build directly from your virtual environment:
+
+```bash
+# Launch the GTK4 GUI
+python -m dunamodmanager
+
+# Or launch the CLI
+python -m dunamodmanager --help
+```
+
+---
+
+## Development & Simulation Harness
+
+To develop and test UI workflows without live API keys, active game installations, or large
+downloads, use the built-in development harness flags:
+
+| Flag | Purpose |
+| :--- | :--- |
+| `DMM_DEV_FAKE_DOWNLOADS=1` | Injects synthetic multi-gigabyte downloads (5 GB and 25 GB) into the active download queue with live progress simulation, speed metrics, pause/resume, and cancellation. |
+| `DMM_DEV_TEST_NXM=1`<br>*(or `dmm dev nxm`)* | Dispatches a synthetic unmanaged game NXM link on launch to test the unmanaged game detection and add game dialog workflows. |
+| `DMM_DEV_FAKE_ACTIVITY=1` | Injects realistic timestamped activity feed records (deployments, conflicts, updates, errors) into the activity view and navigation badge. |
+| `DMM_DEV_FAKE_UPDATE=1`<br>*(or `dmm update --simulate`)* | Simulates an available upstream application update to test update notifications and dialogs. |
+| `DMM_DEV_FAKE_API=1` | Activates `FakeNexusClient` for offline UI development without an API key or network. |
+| `DMM_DEV_FAKE_ARCHIVES=1` | Enables synthetic archive and multi-step FOMOD generator fixtures for installer testing. |
+| `DMM_DEV_STRESS_MODS=N`<br>*(or `dmm dev stress --mods N`)* | Injects $N$ synthetic mods into the library to stress-test list virtualization, search, and category grouping under load. |
+| `DMM_DEV_FAKE_CONFLICTS=1`<br>*(or `dmm dev conflicts`)* | Injects physical, variant, and load-order collisions to test Deployment Health and conflict resolution matrix. |
+| `DMM_DEV_MOCK_PROTON=1`<br>*(or `dmm dev mock-proton`)* | Simulates Steam installation, Steam library folders, and Proton compatibility prefix for Steam Deck and Linux tool testing. |
+| `DMM_DEV_FAKE_TROUBLESHOOT=1`<br>*(or `dmm dev troubleshoot`)* | Injects simulated crash logs, missing dependencies, and deployment warnings into the Troubleshooting & Diagnostics engine. |
+| `DMM_DEV_SLOW_IO_MS=MS`<br>*(or `dmm dev launch --slow-io-ms MS`)* | Instruments SQLite queries and main-thread I/O operations, logging warnings and capturing stack traces when I/O exceeds threshold milliseconds. |
+
+**[Read the Full Development & Simulation Harness Guide (docs/wiki/Development-Harness.md)](docs/wiki/Development-Harness.md)**
+
+---
+
+## Testing & Quality Assurance
+
+Before submitting a pull request, ensure all tests and quality checks pass locally:
+
+```bash
+just qa --compact
+```
+
+This read-only completion gate runs formatting/lint, architectural checks, strict
+catalog validation, plugin validation, type checks, and application tests. All
+`tests/docker/` tests are excluded, regardless of installed Docker/images. Use
+the dedicated Docker profiles below and `just test-scripts` for maintenance tests.
+Format only intended files with `just fmt <paths>`. Quote each path containing
+spaces, as in `just fmt "path with spaces/example.py"`.
+Use `just qa --compact --profile static` for intermediate
+checks; its result explicitly says tests were skipped. Forward pytest options
+after `--`, for example `just qa --compact -- -k 'alpha or beta'`. A narrowed run
+is reported as such. Use pytest directly for collection, fixture, or version
+queries. A test check requires a completed session and fresh JUnit results with
+at least one executed test case.
+
+Use `just qa` to see pytest's live output. The same output is saved in the
+command log. `just qa --compact` prints a short test outcome and a failure
+excerpt when needed. The test deadline applies regardless of output mode.
+
+Use `just test-failed` to rerun cached failures. A test that passes on rerun is
+removed from pytest's cache. If no cached failures match, pytest exits with its
+no-tests-collected status (5).
+
+Each run writes `summary.json` beside its full logs. Each test check records its
+run-specific report path in the `junit` field. QA manages that report path.
+Relative artifact paths resolve from the directory where you invoke QA. Use
+`--json-summary "path with spaces/summary.json"` for an additional copy and
+`--compare-to PREVIOUS.json` to identify new, unchanged, and resolved
+diagnostics. Comparison requires matching scope and
+executed commands; parsing diagnostics is best effort and never changes failure
+status. Locations are preserved, so moving code can appear as resolved/new
+diagnostics; repeated errors at new call sites remain visible.
+`just qa --plan --profile ci` lists the selected commands, detected prerequisite
+problems, and expected artifact paths without running checks or creating files.
+The displayed `<run>` and `<session>` are placeholders for unique directory names.
+`--keep-going` runs available checks when a prerequisite is missing and returns
+a failure for the incomplete gate. The summary records the profile, forwarded
+pytest arguments, type-check exclusions, command durations and exit codes, and
+checks omitted by preflight or fail-fast behavior. A narrowed or static pass
+does not claim a full gate pass.
+
+CI calls this same runner with `--profile ci`, which additionally requires
+ShellCheck, AppStream, and desktop-file-utils. Python dependencies come from
+`uv sync --frozen --extra dev` in each supported Python environment; native
+GTK/introspection build prerequisites are installed before syncing.
+Use `pytest -m 'not gui'` to select backend tests without starting a display.
+Tests in GUI directories are marked `gui`. Widget tests elsewhere must use
+`@pytest.mark.gui`. Other pytest selections can collect modules that initialize
+GTK on import, so pytest prepares one private display before collection and
+terminates it at session teardown. Broadway is the default. To run the QA gate
+with Xvfb, install Bubblewrap (`bwrap`) and Xvfb and opt in with:
+
+```bash
+just qa --compact --xvfb
+```
+
+The flag also works with `--profile tests` and `--profile ci`. It runs the test
+step inside Bubblewrap with a private `/tmp` and network namespace. QA still
+writes its logs, summary, and JUnit report to the usual paths. You can forward
+pytest selectors after `--`, for example
+`just qa --compact --xvfb --profile tests -- tests/gui`. Use
+`.venv/bin/python -m scripts.pytest_xvfb` when running pytest directly.
+
+Commands have a configurable per-command deadline (`--timeout`, default 900
+seconds). Complete logs are retained in `.pytest_cache/qa/`, including on failure;
+`--verbose` prints the interpreter, commands, and configured Pyright exclusions.
+Existing exclusions are diagnostic limitations, not proof those files are typed.
+
+### Run the Test Suite
+
+```bash
+pytest
+```
+
+*Note: Tests run safely in headless mode. Automated fixtures ensure windows are never presented to
+the host compositor, preventing desktop hangs.*
+
+### Run Developer Script Tests
+
+Default pytest and QA runs exclude QA/CI tooling tests. When changing maintenance
+tools or their validation contracts, opt in explicitly:
+
+```bash
+pytest scripts/tests
+```
+
+`just test-scripts` is equivalent. Install Just to exercise the recipe
+regressions and the headless display prerequisites above for tests that use a
+real display. The ordinary application CI matrix runs application tests only.
+Releases also require the separate Docker lane. The tooling workflow runs
+`just test-scripts` when the `Justfile`, tooling, CI definitions, or relevant
+validation contracts change, or on manual dispatch.
+
+### Docker Environment QA
+
+All synthetic scenario/environment coverage stays in `tests/docker/`. Default
+`pytest` discovery excludes that directory; explicit `pytest tests/docker/`
+selects it, including the required-image tests, so prefer the profiles below.
+
+```bash
+# Daemon-free environment/simulation tests, Docker Ruff/Pyright/ShellCheck
+just qa-docker
+
+# Explicit setup with unique tags; existing tags are rejected, never overwritten
+export DMM_DOCKER_IMAGE="dmm-qa:local-$(date +%s)-$$"
+export DMM_DOCKER_UID_IMAGE="${DMM_DOCKER_IMAGE}-uid2001"
+just qa-docker-build --image "$DMM_DOCKER_IMAGE" \
+  --uid-image "$DMM_DOCKER_UID_IMAGE" --log-dir .pytest_cache/qa/local-docker-build
+
+# Required real-image tests; missing daemon/images fail, never skip or build
+just qa-docker-images
+```
+
+These map to `scripts/qa.py --profile docker` and `--profile docker-images`.
+Pass selectors after `--` to narrow a run within its Docker lane.
+Image QA runs the full lifecycle runner through pytest once, alongside mounted
+source provenance, differing-UID and failure/cleanup tests. Do not also run
+`just dev-integration` as part of the same gate; it is a standalone lifecycle
+command. Pass `--verbose` to show the Docker commands and setup details.
+Stress and benchmarks remain separate, explicitly opt-in commands.
+The differing-UID image is built during setup, never as a pytest side effect.
+Setup bounds base/UID builds to 1200/600 seconds and records image inspection
+and build timings; direct image-test Docker calls and runner operations also
+have deadlines. QA retains command logs, JSON durations and JUnit timings.
+Image-test lifecycle logs are retained under the run's `image-tests/` directory.
+Setup leaves its unique tags available for inspection; remove only your own tags
+when finished. Select a fresh log directory for each run you want to retain.
+
+Application Ruff excludes `docker/`, `tests/docker/`, Docker command scripts,
+and `scripts/tests/`; the Docker profile owns the first three and the tooling
+workflow lints/tests `scripts/tests/`. Application CI owns installer ShellCheck
+and distribution metadata; Docker QA owns Docker ShellCheck. Application types
+still cover all `src/`, including the shared development harness; Docker QA also
+checks the harness together with its orchestrators and Docker command scripts.
+Architectural/catalog checks remain application-wide.
+
+Docker environment QA runs for relevant PRs (including QA/selection changes),
+manual dispatch, and every `main`/`master` push. Required image integration runs
+on **every default-branch push**, including application-only merges, and on
+manual dispatch. PRs run daemon-free checks. Both CI workflows are reusable:
+release publishing depends on application CI and the complete Docker lane
+succeeding for `github.sha` of the tag event. Both checkouts and image builds use
+that revision; an earlier green branch run cannot satisfy a release gate.
+QA-tooling regressions remain a separately triggered maintenance workflow.
+
+Image provenance has two distinct scopes: the offline CLI startup probes execute
+the image's baked `/opt/venv` application without a source mount. The smoke/GUI
+scenario lifecycle uses a read-only checkout mount and validates mounted-source
+startup, with a separate sentinel-change test proving import provenance. A
+mounted-source lifecycle pass does not establish baked-image GUI behavior. CI
+builds the image and mounts source from the same exact checked-out revision.
+
+#### Diagnosing Docker QA environment failures
+
+**Docker socket denied in a sandbox.** Run `docker version` in the same context
+as the failing check and again from a regular host terminal. If the server
+responds on the host but a sandboxed agent (for example, in Codex) gets
+`permission denied` or `operation not permitted` when connecting to
+`/var/run/docker.sock`, rerun from the host terminal or use an approved
+unsandboxed run. Sandboxes can also block the private Broadway display
+socket and D-Bus sockets. Those restrictions can affect GUI tests even in the
+daemon-free lane.
+
+**Docker stop falls back to SIGKILL.** The Broadway shutdown test expects `143 false` for the
+container exit code and OOM flag. If it observes `137 false`, inspect the Docker daemon log, for
+example with `journalctl -u docker --since '10 minutes ago'` on a systemd host. A matching
+`runc: unable to signal init: permission denied` error indicates that the runtime could not deliver
+SIGTERM. AppArmor profile issues can cause this symptom. Check the kernel audit log and loaded
+profiles before attributing it to AppArmor.
+[Docker AppArmor diagnostics](https://docs.docker.com/engine/security/apparmor/#debug-apparmor) ·
+[Upstream signal denial report](https://github.com/moby/moby/issues/47720)
+
+Keep the full QA log and record the host restriction with the result. Rerun on
+a host or CI runner that can deliver Docker stop signals. A pass for the
+in-container SIGTERM test verifies the application cleanup path, while the
+external `docker stop` case remains required for a complete image gate.
+
+### Code Formatting & Linting
+
+We use [Ruff](https://github.com/astral-sh/ruff) for linting and formatting:
+
+```bash
+# Check lint rules
+ruff check .
+
+# Check formatting
+ruff format --check .
+```
+
+### Static Type Checking
+
+Use [Pyright](https://github.com/microsoft/pyright) to type-check the configured application source
+and QA scripts (equivalent to `just types`).
+
+```bash
+pyright
+```
+
+### Internationalization Audit
+
+Verify that no translation keys, formatting placeholders, or hardcoded strings exist:
+
+```bash
+python scripts/i18n.py audit --strict
+```
+
+### Game Plugin Validation
+
+Verify that all game plugin configurations adhere to expected YAML schemas and deployment
+strategies:
+
+```bash
+python scripts/validate_plugin.py --all
+```
+
+### Architectural & Safety Rules Check
+
+Verify compliance with codebase architectural invariants:
+
+```bash
+python scripts/lint_rules.py
+```
+
+`scripts/lint_rules.py --audit-debt` is an inventory, not a validation pass.
+Unknown CLI flags and incomplete source scans fail rather than certify unchecked
+inputs. The AST rules cover documented syntactic cases; passing them does not
+replace review of ownership, trust boundaries, or failure behavior.
+
+Translation orphan scans are previews. Destructive pruning requires a complete
+scan and explicit repeated `--prune-key KEY` selections, for example:
+
+```bash
+python scripts/i18n.py find-orphans
+python scripts/i18n.py find-orphans --prune --prune-key ui.example.obsolete
+```
+
+Review the selected keys first; unresolved dynamic references block pruning and
+a unique sibling backup preserves the original catalog. Do not retry a mutating
+command without checking whether its intended change already occurred.
+
+The test harness normally permits interpreter/plugin finalization. The explicit
+`DMM_TEST_FORCE_EXIT=1` escape hatch is reserved for diagnosing toolkit teardown
+hangs; it prints a warning and is not used by the completion gate or CI.
+
+### Dependency Management & Lockfile (`uv.lock`)
+
+We maintain a committed `uv.lock` file to guarantee deterministic builds across contributors and CI:
+
+- **Syncing your environment**: After pulling upstream changes or switching branches, run
+  `just sync` or `uv sync --extra dev` to retain the development and test tools.
+- **Updating dependencies**: Whenever you add, remove, or modify dependency constraints in
+  `pyproject.toml`, run `uv lock` to synchronize `uv.lock` and commit the updated lockfile. Pull
+  requests are validated in CI via `uv lock --check`.
+
+---
+
+## Architectural & Coding Guidelines
+
+To keep the codebase maintainable, secure, and robust, adhere to these key architectural rules:
+
+1. **Strict UI / Backend Separation**:
+   - Never perform blocking I/O, SQLite queries, archive extraction, directory walking, or HTTP
+     requests on the main GTK loop.
+   - Long-running tasks must execute via `run_in_background(_task, _on_success, _on_error)`.
+   - UI widgets must only be updated on the main thread via `GLib.idle_add` or background task
+     callbacks.
+2. **Mandatory Internationalization (i18n)**:
+   - **Zero hardcoded user-facing strings in Python source code.**
+   - Define application labels, dialog titles, button text, toasts, and tooltips in
+     `src/dunamodmanager/translations/en-US.json`. Define bundled game-specific troubleshooting text
+     in `src/dunamodmanager/translations/game_plugins/en-US.json`.
+   - Access strings using `translate("key.path", **kwargs)` or
+     `translate_markup("key.path", **kwargs)`.
+3. **Pango Markup Safety**:
+   - In GTK 4 / Libadwaita (`Adw.ActionRow`, `Gtk.Label.set_markup`), all dynamic strings (mod
+     names, author handles, file paths) must be escaped using `safe_markup_escape()` before
+     rendering.
+   - Use `<tt>` instead of HTML `<code>` for monospace elements within markup strings.
+4. **Filesystem Safety & Rollbacks**:
+   - Any staging failure must automatically rollback and clean up linked files.
+   - Archive extraction and symlink resolution must strictly guard against path traversal (Zip Slip)
+     by verifying `resolve().is_relative_to(...)`.
+5. **No Production Shims for Tests**:
+   - Never add dummy attributes, mock properties, or alias shims to production classes just to
+     satisfy unit tests. Tests must inspect public observable state.
+
+---
+
+## Protected Files Notice
+
+The **Protected files guard** in Continuous Integration fails when a pull request
+targeting `main` or `master` changes a protected path. Protected paths include
+
+- `LICENSE`
+- `src/dunamodmanager/gui/dependency_graph/graph_assets/` (bundled third-party JavaScript libraries)
+- `.github/workflows/` (CI pipelines and security checks)
+- `.agents/`, `.agent/`, `.codex/`, and `.gemini/` (local tooling directories)
+- Root files `GEMINI.md`, `.mcp.json`, `mcp_config.json`, `implementation_plan.md`, and
+  `walkthrough.md`
+
+If a change requires a protected path, discuss the path and reason with a maintainer before opening
+a pull request. Keep the protected changes out of the ordinary PR and let maintainers coordinate how
+to review and apply them. The current guard has no PR approval exception. See the
+[protected-path checker](scripts/check_protected_paths.py).
+
+The [code owners file](.github/CODEOWNERS) also routes changes to release inputs, dependency
+metadata, and third-party license notices to the maintainer for review. When changing a bundled
+dependency, review its attribution alongside the bundled files.
+
+---
+
+## Git Workflow & Conventional Commits
+
+1. **Create a Topic Branch**:
+
+   ```bash
+   git checkout -b feature/my-new-feature
+   # or
+   git checkout -b fix/issue-123
+   ```
+
+2. **Follow Conventional Commits**:
+   Structure your commit messages cleanly using `<type>(<scope>): <summary>`:
+   - `feat(graph): add isolated view mode in dependency graph`
+   - `fix(feed): correct cover thumbnail resolution in activity feed`
+   - `docs(install): update installation instructions for SteamOS`
+   - `feat(plugin): add initial game support for Baldur's Gate 3`
+   - `fix(i18n): clarify the English deployment error message`
+   - `test(staging): add unit tests for staging recipe resolver`
+
+3. **Submit Your Pull Request**:
+   - Push your branch to your fork.
+   - Open a pull request against `main`.
+   - Fill out the [Pull Request Template](.github/pull_request_template.md).
+
+## Release Stages
+
+Set the release stage in the `Development Status` classifier in `pyproject.toml`.
+The roadmap targets alpha from 0.1.0, beta from 0.5.0, and stable from 1.0.0.
+Release CI uses the classifier to determine the stage and verifies that the
+latest AppStream entry uses `development` for alpha or beta and `stable` for
+stable. Package versions use `X.Y.Z` and tags use `vX.Y.Z` in every stage.
+
+GitHub publishes alpha and beta as prereleases and marks stable releases as
+Latest. The CLI reports the installed stage in `dmm --version`. The CLI and GUI
+updaters on alpha and beta can install newer published releases, including
+prereleases. Stable installations receive stable releases only.

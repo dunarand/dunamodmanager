@@ -1,0 +1,81 @@
+# Baldur's Gate 3 Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "LariLauncher.exe"
+    - "bg3.exe"
+    - "bg3_dx11.exe"
+    - "bg3"
+
+tools:
+  - id: "lslib_converter"
+    name: "i18n:tools.presets.baldursgate3.lslib_converter.name"
+    description: "i18n:tools.presets.baldursgate3.lslib_converter.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/Norbyte/lslib/releases"
+    match:
+      exe_names:
+        - "ConverterApp.exe"
+      archive_patterns:
+        - "*ExportTool*"
+        - "*LSLib*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "lslib_divine"
+    name: "i18n:tools.presets.baldursgate3.lslib_divine.name"
+    description: "i18n:tools.presets.baldursgate3.lslib_divine.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://github.com/Norbyte/lslib/releases"
+    match:
+      exe_names:
+        - "divine.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "bg3_modders_multitool"
+    name: "i18n:tools.presets.bg3_modders_multitool.name"
+    description: "i18n:tools.presets.bg3_modders_multitool.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://gitlab.com/ShinyHobo/bg3-modders-multitool/-/releases"
+    match:
+      exe_names:
+        - "bg3-modders-multitool.exe"
+      archive_patterns:
+        - "*bg3-modders-multitool*"
+        - "*Multitool*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "bg3_toolkit"
+    name: "i18n:tools.presets.bg3_toolkit.name"
+    description: "i18n:tools.presets.bg3_toolkit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://store.steampowered.com/app/2956320/Baldurs_Gate_3_Toolkit_Data/"
+    match:
+      exe_names:
+        - "Glasses.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

@@ -1,0 +1,147 @@
+schema_version: 1
+game_id: "Pathfinder: Kingmaker"
+domain_name: "pathfinderkingmaker"
+display_name: "Pathfinder: Kingmaker"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "Kingmaker.x86_64"
+  - "Kingmaker.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "640820"
+deployment_rules:
+  # 1. Unity Mod Manager mods
+  - pattern: "Mods/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 2. Unity Mod Manager & Doorstop loader files
+  - pattern: "Kingmaker_Data/Managed/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "winhttp.dll"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: "doorstop_config.ini"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "doorstop_libs/**"
+    strategy: "hardlink"
+    fallback: "symlink"
+  - pattern: ".doorstop_version"
+    strategy: "hardlink"
+    fallback: "symlink"
+
+  # 3. Packaging & documentation to skip
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "*.txt"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "*.pdf"
+    strategy: "ignore"
+  - pattern: "*.png"
+    strategy: "ignore"
+  - pattern: "*.jpg"
+    strategy: "ignore"
+  - pattern: "*.jpeg"
+    strategy: "ignore"
+  - pattern: "*.zip"
+    strategy: "ignore"
+  - pattern: "*.7z"
+    strategy: "ignore"
+  - pattern: "*.rar"
+    strategy: "ignore"
+  - pattern: "*.tar"
+    strategy: "ignore"
+  - pattern: "*.gz"
+    strategy: "ignore"
+  - pattern: "*.url"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/AppData/LocalLow/Owlcat Games/Pathfinder Kingmaker"
+  - "$XDG_CONFIG_HOME/unity3d/Owlcat Games/Pathfinder Kingmaker"
+mod_log_dirs:
+  - "%USERPROFILE%/AppData/LocalLow/Owlcat Games/Pathfinder Kingmaker"
+  - "%USERPROFILE%/AppData/LocalLow/Owlcat Games/Pathfinder Kingmaker/UnityModManager"
+  - "$XDG_CONFIG_HOME/unity3d/Owlcat Games/Pathfinder Kingmaker/UnityModManager"
+  - "Mods"
+proxy_overrides:
+  - id: "umm"
+    name: "Unity Mod Manager (Doorstop)"
+    target_dll: "winhttp"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+    description: "Unity Mod Manager Doorstop proxy DLL loader requiring a Proton WINEDLLOVERRIDES entry."
+    url: "https://www.nexusmods.com/site/mods/21"
+framework_onboarding:
+  enabled: true
+  rule_id: "umm"
+  title: "Unity Mod Manager Setup Required"
+  description: "Pathfinder: Kingmaker mods using Unity Mod Manager (Doorstop) under Proton require a WINEDLLOVERRIDES entry (winhttp=n,b) in Steam launch options."
+  docs_url: "https://www.nexusmods.com/site/mods/21"
+archive_transforms:
+  - id: "kingmaker_umm_folder_routing"
+    name: "UMM Mod Folder Routing"
+    description: "Routes top-level Unity Mod Manager mod folders containing Info.json into Mods/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "*/Info.json"
+        - "*/info.json"
+      missing_all:
+        - "Mods/**"
+        - "Kingmaker_Data/**"
+    route:
+      - match: "*"
+        to: "Mods"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+          - "*.zip"
+          - "*.7z"
+          - "*.rar"
+  - id: "kingmaker_umm_flat_routing"
+    name: "UMM Flat Mod Routing"
+    description: "Routes bare Info.json UMM archives into Mods/<ModTitle>/."
+    unwrap_single_folder: true
+    when:
+      has_any:
+        - "Info.json"
+        - "info.json"
+      missing_all:
+        - "Mods/**"
+        - "Kingmaker_Data/**"
+    route:
+      - match: "*"
+        to: "Mods/{mod_title}"
+        exclude:
+          - "fomod"
+          - "*.txt"
+          - "*.md"
+          - "*.pdf"
+          - "*.url"
+          - "*.png"
+          - "*.jpg"
+          - "*.jpeg"
+internal_version: 1

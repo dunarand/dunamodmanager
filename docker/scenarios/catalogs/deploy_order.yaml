@@ -1,0 +1,88 @@
+scenario: deploy_order
+game_domain: cyberpunk2077
+mods:
+  # ---------------------------------------------------------------------------
+  # 1. World Textures Overlap (Lexicographical Last-Wins)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900401
+    name: "O01 · Base World Textures (Low Priority)"
+    author: "Scenario Fixtures"
+    install: [4001]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Base environment texture replacer deployed at default order index."
+        description: |
+          Setup: Deployed to archive/pc/mod/world_textures.archive with base priority index (10).
+          Action: Reorder deploy priority below O02 in Deploy Order view.
+          Expected: Deployed as 0010_world_textures.archive; overridden by O02 in REDengine last-wins order.
+        files:
+          - file_id: 4001
+            version: "1.0.0"
+            file_name: "O01_World_Textures_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/world_textures.archive": "<bytes:4096>"
+
+  - mod_id: 900402
+    name: "O02 · Priority Override Textures (High Priority)"
+    author: "Scenario Fixtures"
+    install: [4002]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "High-priority texture pack overriding O01 via higher order index."
+        description: |
+          Setup: Provides overlapping archive/pc/mod/world_textures.archive.
+          Action: Assigned higher order index (20) in load order.
+          Expected: Symlinked as 0020_world_textures.archive, winning conflict over O01 without modifying staged files.
+        files:
+          - file_id: 4002
+            version: "1.0.0"
+            file_name: "O02_Priority_Textures_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/world_textures.archive": "<bytes:8192>"
+
+  # ---------------------------------------------------------------------------
+  # 2. UI Theme Overlap (Lexicographical Last-Wins)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900403
+    name: "O03 · Base UI Theme Replacer"
+    author: "Scenario Fixtures"
+    install: [4003]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Base user interface theme archive with standard priority."
+        description: |
+          Setup: Provides archive/pc/mod/ui_theme.archive at standard index.
+          Action: Deployed in active profile.
+          Expected: Symlinked as 0010_ui_theme.archive.
+        files:
+          - file_id: 4003
+            version: "1.0.0"
+            file_name: "O03_Base_UI_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/ui_theme.archive": "<bytes:2048>"
+
+  - mod_id: 900404
+    name: "O04 · Custom Cyber HUD Override"
+    author: "Scenario Fixtures"
+    install: [4004]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Specialized HUD overhaul taking precedence over O03."
+        description: |
+          Setup: Overrides ui_theme.archive when prioritized.
+          Action: Reorder above O03 with index 30.
+          Expected: Symlinked as 0030_ui_theme.archive, taking precedence over O03.
+        files:
+          - file_id: 4004
+            version: "1.0.0"
+            file_name: "O04_Cyber_HUD_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/ui_theme.archive": "<bytes:3072>"

@@ -1,0 +1,170 @@
+[project]
+name = "dunamodmanager"
+version = "0.1.0"
+description = "Native Linux mod manager built to keep complex modlists working"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE", "THIRD_PARTY_LICENSES.md"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Games/Entertainment",
+]
+requires-python = ">=3.14"
+dependencies = [
+    "lz4>=4.4.5",
+    "requests>=2.34.2",
+    "setproctitle>=1.3.8",
+    "PyGObject>=3.56.3",
+    "keyring>=25.7.0",
+    "packaging>=26.3",
+    "py7zr>=1.1.3",
+    "rarfile>=4.5",
+    "pyyaml>=6.0.3",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=9.1.1",
+    "pytest-mock>=3.16.0",
+    "pytest-cov>=7.1.0",
+]
+dev = [
+    "dunamodmanager[test]",
+    "ruff>=0.16.10",
+    "pyright>=1.1.414",
+    "PyGObject-stubs>=2.17.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/dunarand/dunamodmanager"
+Repository = "https://github.com/dunarand/dunamodmanager.git"
+"Bug Tracker" = "https://github.com/dunarand/dunamodmanager/issues"
+
+[project.scripts]
+dmm = "dunamodmanager.cli:main"
+dunamodmanager = "dunamodmanager.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.29.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/dunamodmanager",
+    "share",
+    "docs/wiki",
+    "docs/assets/dunamodmanager.png",
+    "scripts/uninstall_data.py",
+    "install.sh",
+    "uninstall.sh",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md",
+    "CHANGELOG.md",
+    "pyproject.toml",
+    "uv.lock",
+]
+exclude = [
+    ".codex",
+    ".agents",
+    ".agent",
+    ".gemini",
+    ".mcp.json",
+    "mcp_config.json",
+    ".idea",
+    ".vscode",
+    "AGENTS.md",
+    "tests/",
+    "docker/",
+    "benchmarks/",
+    "/scripts/*",
+    "!/scripts/uninstall_data.py",
+]
+
+[tool.hatch.build.targets.wheel.shared-data]
+"docs/wiki" = "share/doc/dunamodmanager/wiki"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+output-format = "concise"
+extend-exclude = [".agents"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*" = ["E501"]
+"src/dunamodmanager/**" = ["E402"]
+
+
+[tool.pytest.ini_options]
+minversion = "6.0"
+addopts = "-ra -q --import-mode=importlib"
+testpaths = ["tests"]
+# Explicit tests/docker/ selection is owned by the dedicated Docker QA profiles.
+norecursedirs = [".*", "build", "dist", "*.egg", "docker"]
+pythonpath = [".", "src"]
+markers = [
+    "scripts: developer and repository maintenance script tests",
+    "gui: needs GTK initialization and a private headless display",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:gi(\\.|$)",
+    "ignore::gi.PyGIDeprecationWarning",
+    "error::pytest.PytestUnhandledThreadExceptionWarning",
+]
+
+[tool.pyright]
+pythonVersion = "3.14"
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src", "scripts"]
+include = [
+    "src",
+    "scripts/qa.py",
+    "scripts/lint_rules.py",
+    "scripts/i18n.py",
+    "scripts/validate_plugin.py",
+    "scripts/check_protected_paths.py",
+]
+exclude = [".venv", "tests"]
+reportMissingModuleSource = "none"
+executionEnvironments = [
+    { root = "src/dunamodmanager/gui/controllers" },
+    { root = "src/dunamodmanager/gui/models.py", reportRedeclaration = "none" },
+    { root = "src/dunamodmanager/gui/utils" },
+    { root = "src/dunamodmanager/gui/views", reportAttributeAccessIssue = "none" },
+    { root = "src/dunamodmanager/gui/components", reportAttributeAccessIssue = "none" },
+    { root = "src/dunamodmanager/gui/preferences", reportAttributeAccessIssue = "none" },
+    { root = "src/dunamodmanager/gui/mod_details", reportAttributeAccessIssue = "none" },
+    { root = "src/dunamodmanager/gui/dependency_graph", reportAttributeAccessIssue = "none" },
+    { root = "src/dunamodmanager/gui/window", reportAttributeAccessIssue = "none" },
+]
+
+[tool.rumdl]
+line-length = 100
+respect-gitignore = true
+exclude = [".agents"]
+# Allow inline/block HTML (e.g. <details>, badges, centered headers)
+disable = ["MD033"]
+
+[tool.rumdl.MD013]
+line-length = 100
+code-blocks = false
+tables = false
+reflow = true
+
+[tool.rumdl.MD024]
+siblings-only = true
+
+[tool.rumdl.per-file-ignores]
+".github/pull_request_template.md" = ["MD041"]
+"docs/wiki/_*.md" = ["MD041"]
+

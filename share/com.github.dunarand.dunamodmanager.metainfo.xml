@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.github.dunarand.dunamodmanager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Duna Mod Manager</name>
+  <summary>Native Linux mod manager built to keep complex modlists working</summary>
+  <description>
+    <p>
+      Duna Mod Manager is a native Linux mod manager built to keep complex modlists working on
+      desktop PCs and gaming handhelds. Download mods from Nexus Mods, Thunderstore, and GitHub or
+      import local archives, organize separate loadouts per game, and deploy them cleanly.
+    </p>
+    <p>Key features include:</p>
+    <ul>
+      <li>Native GTK 4 and Libadwaita interface built for Linux desktops and handhelds</li>
+      <li>1-click NXM and Thunderstore protocol downloads alongside GitHub releases and local archives</li>
+      <li>Reusable Mod Recipes to fix non-standard archive layouts once and preserve them across updates</li>
+      <li>Interactive dependency graph and analyzer for inspecting and resolving mod requirements</li>
+      <li>Non-destructive staging deployment with per-game profiles and custom deploy order</li>
+      <li>Guided crash bisection troubleshooter, game log parser, and Proton/Linux modding tool launcher</li>
+      <li>First-class CLI interface for inspection, updates, and terminal workflows</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">com.github.dunarand.dunamodmanager.desktop</launchable>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Mod library with active game sidebar and mod details pane</caption>
+      <image type="source" width="1920" height="1080">https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/wiki/images/dmm-modlist-mod-details.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Interactive dependency graph showing mod relationships</caption>
+      <image type="source" width="1920" height="1080">https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/wiki/images/dmm-dependency-graph.png</image>
+    </screenshot>
+  </screenshots>
+  <url type="homepage">https://github.com/dunarand/dunamodmanager</url>
+  <url type="bugtracker">https://github.com/dunarand/dunamodmanager/issues</url>
+  <categories>
+    <category>Utility</category>
+    <category>Game</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+  <provides>
+    <mediatype>x-scheme-handler/nxm</mediatype>
+    <mediatype>x-scheme-handler/ror2mm</mediatype>
+  </provides>
+  <developer id="com.github.dunarand">
+    <name>dunarand</name>
+  </developer>
+  <releases>
+    <release type="development" version="0.1.0" date="2026-10-02">
+      <description>
+        <p>Initial alpha release of Duna Mod Manager with GTK 4 / Libadwaita GUI, Nexus Mods integration, declarative game plugins, and automated troubleshooting.</p>
+      </description>
+    </release>
+  </releases>
+</component>

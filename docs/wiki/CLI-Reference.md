@@ -1,0 +1,260 @@
+# Command-Line Interface (`dmm`) Reference
+
+`dunamodmanager` provides a native Linux command-line interface (`dmm`) used for desktop launch and
+focus, protocol URL forwarding (`nxm://`, `ror2mm://`), read-only game and mod inspection, finite
+log viewing and export, application updates, and developer harness testing.
+
+> [!NOTE]
+> Mod lifecycle mutations (importing archives, staging, enabling, disabling, unstaging, version
+> switching), foreground downloads, headless protocol mode, diagnostic scans (health, mod
+> conflicts), streaming log follow, database queries, and CLI initialization have been removed from
+> the CLI to ensure a single, robust domain operation implementation within the desktop GUI.
+
+---
+
+## Synopsis
+
+```text
+# Desktop launch, focus, and protocol URL forwarding
+dmm [OPTIONS] [nxm://... | ror2mm://...]
+dmm --focus MOD_NAME_OR_ID
+
+# Application update management
+dmm [--json] [-v] update [--check] [--changelog] [--force] [--simulate]
+
+# Developer harnesses and simulations
+dmm dev nxm|ror2mm|conflicts|mock-proton|troubleshoot
+dmm dev stress --mods COUNT
+dmm dev launch [--memory] [--slow-io-ms MS]
+
+# Read-only game inspection
+dmm game list [--available] [--json]
+dmm game info DOMAIN [--json]
+
+# Read-only mod inspection
+dmm mod list [--game DOMAIN] [--state STATE] [--json]
+dmm mod info IDENTIFIER [--game DOMAIN] [--json]
+
+# Finite log viewing and diagnostic export
+dmm log app [--level LEVEL] [--tail N] [--json]
+dmm log game [--game DOMAIN] [--category engine|mod|all] [--level LEVEL] [--tail N] [--json]
+dmm log export [--game DOMAIN] --out PATH [--overwrite] [--level LEVEL] [--tail N] [--json]
+```
+
+---
+
+## Positional Arguments & Desktop Integration
+
+| Argument | Description |
+| :--- | :--- |
+| `nxm://...` / `ror2mm://...` | Nexus Mods or Thunderstore protocol URL (e.g. `nxm://<game>/mods/<mod_id>/files/<file_id>?key=...`). When passed, if an active GUI instance is detected on session D-Bus, the URL is forwarded via Gio IPC and the CLI exits immediately. If no GUI instance is currently running, the desktop GUI launches with the URL. |
+
+---
+
+## Global Options
+
+### `-h`, `--help`
+
+Display command synopsis, argument descriptions, and exit.
+
+```bash
+dmm --help
+```
+
+### `--version`
+
+Print application version string and exit.
+
+```bash
+dmm --version
+```
+
+### `-v`, `--verbose`
+
+Enable detailed diagnostic logging on stderr. Desktop launches also keep timestamped session logs
+under the configured logs directory. Headless inspection and update commands do not create
+application session logs.
+
+```bash
+dmm -v
+```
+
+### `--json`
+
+Format command output as a versioned JSON envelope on stdout. Common option applicable to finite
+headless commands (`update`, `game`, `mod`, `log`).
+
+### `--focus <MOD_ID | MOD_NAME>`
+
+Instruct an already-running instance of Duna Mod Manager to navigate to, highlight, and expand the
+specified mod in the mod library table. If no instance is running, launches the GUI.
+
+```bash
+dmm --focus "TweakXL"
+```
+
+### `--cli`
+
+Show headless command help without initializing application state.
+
+---
+
+## Developer Harness Commands
+
+The `dev` subcommand configures simulation flags and launches the desktop developer harness:
+
+| Command | Description |
+| :--- | :--- |
+| `dmm dev nxm` | Launch GUI with a synthetic unmanaged game NXM link. |
+| `dmm dev ror2mm` | Launch GUI with a synthetic Thunderstore protocol link. |
+| `dmm dev conflicts` | Simulate file collisions across mods in Deployment Health view. |
+| `dmm dev mock-proton` | Simulate Steam app manifests and Proton prefix filesystems. |
+| `dmm dev troubleshoot` | Inject pre-configured diagnostic issue states in Troubleshooter. |
+| `dmm dev stress --mods <COUNT>` | Inject *COUNT* synthetic mod records for library virtualization benchmarking. |
+| `dmm dev launch --memory` | Enable Python `tracemalloc` memory delta tracking for this process. |
+| `dmm dev launch --slow-io-ms <MS>` | Log diagnostic warnings when I/O takes *MS* milliseconds or more on the GTK main loop. |
+
+---
+
+## Structured Output Contract (`--json`)
+
+Finite headless commands support machine-readable JSON output via `--json`. When enabled, the
+command emits exactly one JSON document on stdout, and all progress or diagnostic messages are
+directed to stderr:
+
+```json
+{
+  "schema_version": 1,
+  "command": "game list",
+  "success": true,
+  "data": {
+    "games": [],
+    "collected_at": "2026-01-01T12:00:00+00:00",
+    "consistency": "best_effort"
+  },
+  "warnings": [],
+  "error": null
+}
+```
+
+On failure, `success` is set to `false`, and `error` contains stable fields:
+
+```json
+{
+  "schema_version": 1,
+  "command": "game info",
+  "success": false,
+  "data": {},
+  "warnings": [],
+  "error": {
+    "code": "unknown_game",
+    "message": "The requested canonical game domain is unknown.",
+    "details": { "game_domain": "invalid_game" }
+  }
+}
+```
+
+### Exit Codes
+
+| Code | Meaning | Description |
+| :--- | :--- | :--- |
+| `0` | `OK` | Command completed successfully. |
+| `1` | `FAILURE` | Operational failure or internal error. |
+| `2` | `USAGE` | Invalid command syntax, unrecognized argument, or removed command. |
+| `3` | `REFUSED` | Precondition refused (e.g. unknown game, migration required, missing parameters). |
+| `130` | `SIGINT` | Process interrupted via Ctrl+C. |
+| `143` | `SIGTERM` | Process terminated via SIGTERM signal. |
+
+---
+
+## Command Reference
+
+### `dmm update`
+
+Manage Duna Mod Manager application updates:
+
+```bash
+# Check for updates without applying
+dmm update --check
+
+# Check and display release notes
+dmm update --check --changelog
+
+# Force update check bypassing transient cache
+dmm update --check --force
+
+# Test updater logic using simulated release
+dmm update --simulate
+```
+
+### `dmm game list` and `dmm game info`
+
+Read-only inspection of configured and available game plugins:
+
+```bash
+# List user-configured games
+dmm game list
+
+# List all games including bundled unconfigured templates
+dmm game list --available
+
+# Replace skyrimspecialedition with the domain shown by dmm game list
+dmm game info skyrimspecialedition
+```
+
+### `dmm mod list` and `dmm mod info`
+
+Read-only inspection of registered mods and archives:
+
+```bash
+# List mods for the active game
+dmm mod list
+
+# Filter the mod list by state
+dmm mod list --state enabled
+
+# Replace the example title and domain with the values for your mod
+dmm mod info "Example Mod" --game skyrimspecialedition
+```
+
+### `dmm log app` and `dmm log game`
+
+Inspect finite slices of application and game log files:
+
+```bash
+# View recent application log entries (default tail: 100)
+dmm log app
+
+# Filter by minimum log severity
+dmm log app --level ERROR
+
+# View custom tail count
+dmm log app --tail 500
+
+# View mod logs for a specific game
+dmm log game --game skyrimspecialedition --category mod
+```
+
+### `dmm log export`
+
+Export a diagnostic bundle of application and game logs to a single JSON file:
+
+```bash
+# Export application logs
+dmm log export --out /tmp/dmm_logs.json
+
+# Export application and specific game logs with overwrite
+dmm log export --game skyrimspecialedition --out /tmp/dmm_logs.json --overwrite
+```
+
+---
+
+## Environment Variables
+
+| Variable | Description |
+| :--- | :--- |
+| `NO_COLOR` | Disables ANSI color formatting in terminal output when set. |
+| `XDG_DATA_HOME` | Base path for user data directory (defaults to `~/.local/share/dunamodmanager/`). |
+| `XDG_CONFIG_HOME` | Base path for configuration directory (defaults to `~/.config/dunamodmanager/`). |
+| `XDG_STATE_HOME` | Base path for application state (defaults to `~/.local/state/dunamodmanager/`). |
+| `XDG_CACHE_HOME` | Base path for transient cache files (defaults to `~/.cache/dunamodmanager/`). |

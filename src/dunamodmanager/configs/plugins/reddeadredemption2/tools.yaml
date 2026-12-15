@@ -1,0 +1,47 @@
+# Red Dead Redemption 2 Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "RDR2.exe"
+
+tools:
+  - id: "rdr2_save_editor"
+    name: "i18n:tools.presets.rdr2_save_editor.name"
+    description: "i18n:tools.presets.rdr2_save_editor.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://www.nexusmods.com/reddeadredemption2/mods/55"
+    match:
+      mod_ids:
+        - "55"
+      exe_names:
+        - "Red Dead Redemption Save Editor.exe"
+      archive_patterns:
+        - "*Save*Editor*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "lml_mod_manager_ui"
+    name: "i18n:tools.presets.lml_mod_manager_ui.name"
+    description: "i18n:tools.presets.lml_mod_manager_ui.description"
+    icon_name: "system-run-symbolic"
+    url: "https://www.rdr2mods.com/"
+    match:
+      exe_names:
+        - "ModManagerUI.exe"
+      archive_patterns:
+        - "*Lenny*ModLoader*"
+        - "*LML*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

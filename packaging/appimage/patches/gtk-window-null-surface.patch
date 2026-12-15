@@ -1,0 +1,33 @@
+From 08713450e819dde8862715f04d4c09212a3faf46 Mon Sep 17 00:00:00 2001
+From: Matthias Clasen <mclasen@redhat.com>
+Date: Sat, 1 Mar 2025 07:26:45 -0500
+Subject: [PATCH] window: Don't request motion on a NULL surface
+
+Evidently, we can end up here without a surface, and we don't
+want to crash if that happens.
+
+Fixes: #6817
+---
+ gtk/gtkwindow.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index e113532f4ae..b27fb273eba 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -2216,10 +2216,12 @@ gtk_window_native_layout (GtkNative *native,
+                                                           device, NULL);
+           if (focus)
+             {
+-              GdkSurface *focus_surface =
+-                gtk_native_get_surface (gtk_widget_get_native (focus));
++              GdkSurface *surface;
+
+-              gdk_surface_request_motion (focus_surface);
++              surface = gtk_native_get_surface (gtk_widget_get_native (focus));
++
++              if (surface)
++                gdk_surface_request_motion (surface);
+             }
+         }
+     }

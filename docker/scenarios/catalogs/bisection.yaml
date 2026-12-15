@@ -1,0 +1,244 @@
+scenario: bisection
+game_domain: cyberpunk2077
+mods:
+  # ---------------------------------------------------------------------------
+  # 1. False Negative / No Issues Found (Clean Install / Environment Check)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900301
+    name: "B01 · Innocent Candidate A"
+    author: "Scenario Fixtures"
+    install: [3001]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Innocent vehicle customization mod with zero script errors or collisions."
+        description: |
+          Setup: User suspects a mod is crashing their game, but B01 is completely benign.
+          Action: Bisect candidate pool [B01, B02]. Record clean outcomes (works) across all steps.
+          Expected: Bisector finishes with all tests passing, reports no problematic mods detected, and suggests environment check or clean game install.
+        files:
+          - file_id: 3001
+            version: "1.0.0"
+            file_name: "B01_Innocent_A_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/b01_innocent_a.archive": "<bytes:2048>"
+
+  - mod_id: 900302
+    name: "B02 · Innocent Candidate B"
+    author: "Scenario Fixtures"
+    install: [3002]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Innocent weather atmosphere mod fully compatible with vanilla and peers."
+        description: |
+          Setup: Completely harmless cosmetic mod grouped with B01.
+          Action: Tested in bisection groups. Boots cleanly without crashing.
+          Expected: Successfully validated during candidate testing; ruled out from false-positive suspicion.
+        files:
+          - file_id: 3002
+            version: "1.0.0"
+            file_name: "B02_Innocent_B_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/b02_innocent_b.archive": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 2. Culprit Mod Isolated
+  # ---------------------------------------------------------------------------
+  - mod_id: 900303
+    name: "B03 · Problematic Crash Script (Culprit)"
+    author: "Scenario Fixtures"
+    install: [3003]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Problematic mod containing a corrupt REDscript hook that crashes the engine."
+        description: |
+          Setup: Deployed alongside innocent peers B04 and B05. Crashes whenever active.
+          Action: Initiate bisection on candidate pool [B03, B04, B05]. Mark crashed=True whenever B03 is deployed.
+          Expected: Bisection partitions down to B03, completes isolated verification, and flags B03 as isolated culprit.
+        files:
+          - file_id: 3003
+            version: "1.0.0"
+            file_name: "B03_Culprit_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "r6/scripts/b03_culprit/crash_hook.reds": "<bytes:1024>"
+
+  - mod_id: 900304
+    name: "B04 · Benign Weapon Pack (Peer)"
+    author: "Scenario Fixtures"
+    install: [3004]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Benign weapon additions tested as innocent peer alongside culprit B03."
+        description: |
+          Setup: Clean standalone weapon additions.
+          Action: Tested in candidate groups without B03.
+          Expected: Passes cleanly when B03 is inactive; ruled out as innocent candidate.
+        files:
+          - file_id: 3004
+            version: "1.0.0"
+            file_name: "B04_Benign_Weapons_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/b04_benign_weapons.archive": "<bytes:2048>"
+
+  - mod_id: 900305
+    name: "B05 · Benign Clothing Pack (Peer)"
+    author: "Scenario Fixtures"
+    install: [3005]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Benign clothing additions tested as innocent peer alongside culprit B03."
+        description: |
+          Setup: Clean standalone clothing additions.
+          Action: Tested in candidate groups without B03.
+          Expected: Passes cleanly when B03 is inactive; ruled out as innocent candidate.
+        files:
+          - file_id: 3005
+            version: "1.0.0"
+            file_name: "B05_Benign_Clothing_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/b05_benign_clothing.archive": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 3. Conflicting Mod (Deep Conflict Beyond File Collision)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900306
+    name: "B06 · Deep Conflict Core (Subsystem A)"
+    author: "Scenario Fixtures"
+    install: [3006]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Modifies stamina recharge formulas in REDscript; clean alone, fatal with B07."
+        description: |
+          Setup: Overrides player stamina recharge formulas in subsystem_a. Zero file collision with B07.
+          Action: Bisect pool [B06, B07]. Test Group A (B06 alone) -> clean. Test Group B (B07 alone) -> clean.
+          Expected: Bisector detects both candidate groups pass independently, confirming deep multi-mod conflict.
+        files:
+          - file_id: 3006
+            version: "1.0.0"
+            file_name: "B06_Deep_Conflict_A_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "r6/scripts/subsystem_a/stamina_core.reds": "<bytes:2048>"
+
+  - mod_id: 900307
+    name: "B07 · Deep Conflict Overwriter (Subsystem B)"
+    author: "Scenario Fixtures"
+    install: [3007]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Modifies stamina exhaustion state in separate file; clean alone, fatal with B06."
+        description: |
+          Setup: Modifies player stamina exhaustion in subsystem_b. Different file path from B06.
+          Action: Tested in isolation or complement -> clean. Tested combined with B06 -> engine collision.
+          Expected: Bisector detects multi-mod conflict and generates conflict handoff analysis package.
+        files:
+          - file_id: 3007
+            version: "1.0.0"
+            file_name: "B07_Deep_Conflict_B_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "r6/scripts/subsystem_b/stamina_override.reds": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 4. Transitive Dependency Propagation
+  # ---------------------------------------------------------------------------
+  - mod_id: 900308
+    name: "B08 · Dependent Candidate"
+    author: "Scenario Fixtures"
+    install: [3008]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Candidate mod requiring B01 to test transitive closure pulling across partitions."
+        description: |
+          Setup: Requires B01 Innocent Candidate A.
+          Action: Bisect with candidate pool containing B08.
+          Expected: When B08 is tested, B01 is automatically pulled into deployed test group.
+        requirements:
+          - mod_id: 900301
+            mod_name: "B01 · Innocent Candidate A"
+            notes: "Required base customization library."
+        files:
+          - file_id: 3008
+            version: "1.0.0"
+            file_name: "B08_Dependent_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/b08_dependent.archive": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # 5. Declarative Filter Testing (Script Pattern & Extension Pruning)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900309
+    name: "B09 · Script Peer (REDscript)"
+    author: "Scenario Fixtures"
+    install: [3009]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Benign script mod deploying to r6/scripts, used to test path and dependency filtering."
+        description: |
+          Setup: Deploys custom script to r6/scripts/b09_scripts/custom_script.reds.
+          Action: Filter bisection by path_patterns: ["r6/scripts/*"].
+          Expected: Candidate pool scopes to script mods, successfully excluding archive-only mods.
+        requirements:
+          - mod_id: 900901
+            mod_name: "RED4ext"
+            notes: "Required core runtime extender."
+        files:
+          - file_id: 3009
+            version: "1.0.0"
+            file_name: "B09_Script_Peer_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "r6/scripts/b09_scripts/custom_script.reds": "<bytes:1024>"
+
+  - mod_id: 900310
+    name: "B10 · Texture Replacer (Archive Peer)"
+    author: "Scenario Fixtures"
+    install: [3010]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Benign texture archive mod with zero scripts, pruned when path_patterns specifies scripts."
+        description: |
+          Setup: Deploys archive asset to archive/pc/mod/b10_textures.archive.
+          Action: Bisect with path_patterns: ["r6/scripts/*"].
+          Expected: Pruned during bisection scope initialization; never tested in script crash rounds.
+        files:
+          - file_id: 3010
+            version: "1.0.0"
+            file_name: "B10_Textures_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/b10_textures.archive": "<bytes:2048>"
+
+  # ---------------------------------------------------------------------------
+  # Core Engine Framework (Helper)
+  # ---------------------------------------------------------------------------
+  - mod_id: 900901
+    name: "RED4ext"
+    author: "Scenario Fixtures"
+    install: [9001]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Core runtime extender pinned during Stage 1 and active across Stage 2."
+        files:
+          - file_id: 9001
+            version: "1.0.0"
+            file_name: "Z01_RED4ext_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "red4ext/plugins/red4ext_core.dll": "<bytes:4096>"

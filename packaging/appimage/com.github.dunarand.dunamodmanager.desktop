@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Duna Mod Manager
+Comment=Native Linux mod manager built to keep complex modlists working
+Exec=dunamodmanager %u
+Icon=com.github.dunarand.dunamodmanager
+Type=Application
+Terminal=false
+Categories=Game;
+StartupWMClass=com.github.dunarand.dunamodmanager
+Keywords=mod;manager;nexus;nexusmods;thunderstore;ror2mm;duna;

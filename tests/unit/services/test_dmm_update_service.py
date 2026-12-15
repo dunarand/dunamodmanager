@@ -1,0 +1,564 @@
+"""Tests for DMM Application Update Service (DmmUpdateService)."""
+
+import hashlib
+import io
+import json
+import subprocess
+import tarfile
+import urllib.error
+import urllib.request
+from dataclasses import asdict, replace
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from dunamodmanager.cli import run
+from dunamodmanager.core.release_stage import ReleaseStage
+from dunamodmanager.core.services import dmm_update_service as updater
+from dunamodmanager.core.services.dmm_update_service import (
+    DmmInstallType,
+    DmmReleaseInfo,
+    DmmUpdateService,
+)
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def update_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DmmUpdateService:
+    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", ReleaseStage.STABLE)
+    cache_file = tmp_path / "dmm_update_cache.json"
+    service = DmmUpdateService(
+        app_root=tmp_path / "app",
+        current_version="1.0.0",
+        cache_file=cache_file,
+    )
+    return service
+
+
+def test_compare_versions(update_service: DmmUpdateService) -> None:
+    """Test semver comparisons for updates."""
+    assert update_service._compare_versions("1.0.1", "1.0.0") is True
+    assert update_service._compare_versions("1.1.0", "1.0.0") is True
+    assert update_service._compare_versions("2.0.0", "1.9.9") is True
+    assert update_service._compare_versions("1.0.0", "1.0.0") is False
+    assert update_service._compare_versions("0.9.9", "1.0.0") is False
+    assert update_service._compare_versions("1.0.1", "1.0.0") is True
+    assert update_service._compare_versions("invalid", "1.0.0") is True  # fallback !=
+
+
+def test_detect_install_type(tmp_path: Path) -> None:
+    """Test detection of Git repository vs tarball vs dev install."""
+    # 1. Git repository (clean manual clone)
+    git_dir = tmp_path / "repo"
+    (git_dir / ".git").mkdir(parents=True)
+    service = DmmUpdateService(app_root=git_dir)
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout="")
+        assert service.detect_install_type() == DmmInstallType.MANUAL_CLONE
+
+    # 2. Git repository with uncommitted changes -> Development
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout=" M dirty_file.py\n")
+        assert service.detect_install_type() == DmmInstallType.DEVELOPMENT
+
+    # 3. No .git -> Tarball
+    tarball_dir = tmp_path / "tarball"
+    tarball_dir.mkdir(parents=True)
+    service2 = DmmUpdateService(app_root=tarball_dir)
+    assert service2.detect_install_type() == DmmInstallType.TARBALL
+
+
+def test_simulate_update(update_service: DmmUpdateService) -> None:
+    """Test simulated update creation via simulate=True."""
+    info = update_service.check_for_updates(simulate=True)
+    assert info is not None
+    assert info.is_newer is True
+    assert info.is_simulated is True
+    assert "What's New in Duna Mod Manager" in info.changelog_markdown
+    assert info.version == "0.9.9"
+
+    # Test applying simulated update
+    progress_calls: list[tuple[str, float]] = []
+
+    def on_prog(msg: str, pct: float) -> None:
+        progress_calls.append((msg, pct))
+
+    res = update_service.apply_update(info, on_progress=on_prog)
+    assert res.success is True
+    assert res.needs_restart is True
+    assert len(progress_calls) == 3
+
+
+def test_update_cache_respects_ttl(update_service: DmmUpdateService, tmp_path, monkeypatch) -> None:
+    """Test that cached release info within TTL avoids repeated HTTP requests."""
+    cached_data = {
+        "version": "1.2.0",
+        "tag_name": "v1.2.0",
+        "release_date": "2026-10-01T00:00:00Z",
+        "changelog_markdown": "Bug fixes",
+        "tarball_url": None,
+        "tarball_name": None,
+        "sha256": None,
+        "is_newer": True,
+        "is_simulated": False,
+        "cached_at": 9999999999.0,
+    }
+    update_service.cache_file.parent.mkdir(parents=True, exist_ok=True)
+    update_service.cache_file.write_text(json.dumps(cached_data), encoding="utf-8")
+
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        info = update_service.check_for_updates(force=False)
+        mock_urlopen.assert_not_called()
+        assert info is not None
+        assert info.version == "1.2.0"
+        assert info.is_newer is True
+
+        distribution = tmp_path / "dunamodmanager-1.2.0.dist-info"
+        distribution.mkdir()
+        (distribution / "METADATA").write_text("Name: dunamodmanager\nVersion: 1.2.0\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        restarted = DmmUpdateService(
+            app_root=update_service.app_root,
+            cache_file=update_service.cache_file,
+        )
+        assert restarted.current_version == "1.2.0"
+        info = restarted.check_for_updates()
+        assert info is not None
+        assert info.version == "1.2.0"
+        assert info.is_newer is False
+        mock_urlopen.assert_not_called()
+
+
+@pytest.mark.parametrize("metadata", ["sidecar", "manifest"])
+@pytest.mark.parametrize("issue", ["valid", "wrong_name", "bad_digest", "untrusted_url"])
+def test_release_metadata_binds_digest_to_package(update_service, monkeypatch, metadata, issue):
+    name = "dunamodmanager-v1.5.0.tar.gz"
+    base = f"https://github.com/{update_service.repo}/releases/download/v1.5.0/"
+    digest = "A7" * 32 if issue != "bad_digest" else "123"
+    filename = "another.tar.gz" if issue == "wrong_name" else name
+    if metadata == "sidecar":
+        asset = name + ".sha256"
+        content = f"{digest}  {filename}\n".encode()
+    else:
+        asset = "release-manifest.json"
+        content = json.dumps(
+            {
+                "tarball_name": filename,
+                "sha256": digest,
+                "version": "1.5.0",
+                "tag": "v1.5.0",
+                "release_date": "",
+                "tarball_url": base + name,
+            }
+        ).encode()
+    url = "https://example.invalid/" + asset if issue == "untrusted_url" else base + asset
+    payload = {
+        "tag_name": "v1.5.0",
+        "assets": [
+            {"name": name, "browser_download_url": base + name},
+            {"name": asset, "browser_download_url": url},
+        ],
+    }
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(json.dumps(payload).encode())
+    )
+    with patch.object(updater, "_open_release_asset", return_value=io.BytesIO(content)) as fetch:
+        info = update_service.check_for_updates(force=True)
+        assert info and info.is_newer and info.version == "1.5.0"
+        if issue == "valid":
+            assert info.tarball_name == name
+            assert info.sha256 == digest.lower()
+            assert update_service.check_for_updates() == info
+        else:
+            assert info.sha256 is None
+        if issue == "untrusted_url":
+            fetch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("stage", "newest_is_prerelease"), [(ReleaseStage.ALPHA, True), (ReleaseStage.BETA, False)]
+)
+def test_preview_selects_highest_published_version_and_isolates_cache(
+    update_service, monkeypatch, stage, newest_is_prerelease
+):
+    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", stage)
+    preview = DmmUpdateService(current_version="0.1.0", cache_file=update_service.cache_file)
+    published = {"draft": False, "published_at": "2026-10-02T00:00:00Z"}
+    stable = {**published, "tag_name": "v0.3.0", "prerelease": False}
+    highest = {
+        **published,
+        "tag_name": "v0.10.0",
+        "prerelease": newest_is_prerelease,
+        "body": "Release notes",
+    }
+    pages = [
+        [
+            stable,
+            {**highest, "tag_name": "v99.0.0", "draft": True},
+            {**highest, "tag_name": "v98.0.0", "published_at": None},
+            {**highest, "tag_name": "v97.0.0a1"},
+            *[{**highest, "tag_name": f"v0.1.{patch_number}"} for patch_number in range(6)],
+        ],
+        [{**highest, "tag_name": "v0.9.0"}, highest],
+    ]
+    with patch.object(
+        urllib.request,
+        "urlopen",
+        side_effect=[io.BytesIO(json.dumps(page).encode()) for page in [*pages, stable]],
+    ) as fetch:
+        release = preview.check_for_updates()
+        assert release and release.is_newer
+        assert (release.version, release.changelog_markdown) == ("0.10.0", "Release notes")
+        assert preview.check_for_updates() == release
+        assert fetch.call_count == 2
+        assert "/releases?" in fetch.call_args_list[0].args[0].full_url
+        assert fetch.call_args_list[1].args[0].full_url.endswith("&page=2")
+
+        stable_release = update_service.check_for_updates()
+        assert stable_release and stable_release.version == "0.3.0"
+        assert fetch.call_args.args[0].full_url.endswith("/releases/latest")
+
+
+def test_preview_rejects_wrong_response_shape(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", ReleaseStage.ALPHA)
+    service = DmmUpdateService(cache_file=tmp_path / "release.json")
+    with patch.object(urllib.request, "urlopen", return_value=io.BytesIO(b"{}")):
+        assert service.check_for_updates(force=True) is None
+    assert not service.cache_file.exists()
+
+
+def test_apply_update_git_dirty_tree_fails(
+    update_service: DmmUpdateService, tmp_path: Path
+) -> None:
+    """Test that git update refuses to proceed when working directory is dirty."""
+    git_dir = tmp_path / "git_repo"
+    (git_dir / ".git").mkdir(parents=True)
+    update_service.app_root = git_dir
+
+    release = DmmReleaseInfo(
+        version="1.5.0",
+        tag_name="v1.5.0",
+        release_date="2026-10-02T12:00:00Z",
+        changelog_markdown="Notes",
+    )
+
+    with patch("subprocess.run") as mock_run:
+        # Mock git status --porcelain returning modified files
+        mock_run.return_value = MagicMock(returncode=0, stdout=" M src/file.py\n")
+        res = update_service.apply_update(release)
+        assert res.success is False
+        assert "uncommitted local changes" in res.message
+
+
+def test_default_updater_uses_checkout_root() -> None:
+    service = DmmUpdateService()
+    assert service.app_root == ROOT
+    assert service.detect_install_type() != DmmInstallType.TARBALL
+
+
+def test_packaged_install_leaves_interpreter_directory_untouched(tmp_path, monkeypatch):
+    interpreter = tmp_path / "lib" / "python3"
+    module = interpreter / "site-packages/dunamodmanager/core/services/dmm_update_service.py"
+    module.parent.mkdir(parents=True)
+    module.touch()
+    monkeypatch.setattr("dunamodmanager.core.services.dmm_update_service.__file__", str(module))
+    service = DmmUpdateService(current_version="1.0")
+    release = DmmReleaseInfo("2.0", "v2.0", "", "", tarball_url="https://example.invalid/update")
+    with patch.object(updater, "_open_release_asset") as download:
+        result = service.apply_update(release)
+
+    assert not result.success
+    assert not result.needs_restart
+    assert "package manager" in result.message
+    download.assert_not_called()
+    assert list(interpreter.iterdir()) == [interpreter / "site-packages"]
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True, timeout=15
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize("local_tag", [False, True])
+def test_cli_missing_release_does_not_apply_branch_tip(
+    tmp_path, monkeypatch, capsys, local_tag
+) -> None:
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    git(upstream, "init", "-b", "main")
+    git(upstream, "config", "user.name", "Test Author")
+    git(upstream, "config", "user.email", "test@example.invalid")
+    (upstream / "app.py").write_text("print('installed version')\n")
+    git(upstream, "add", "app.py")
+    git(upstream, "commit", "-m", "Installed version")
+    checkout = tmp_path / "checkout"
+    git(tmp_path, "clone", str(upstream), str(checkout))
+    original = git(checkout, "rev-parse", "HEAD")
+    assert original == git(upstream, "rev-parse", "HEAD")
+    release = DmmReleaseInfo("1.5.0", "v1.5.0", "", "", is_newer=True)
+    assert git(upstream, "tag", "--list", release.tag_name) == ""
+    if local_tag:
+        git(checkout, "tag", release.tag_name)
+
+    with (
+        patch.object(DmmUpdateService, "_resolve_app_root", return_value=checkout),
+        patch.object(DmmUpdateService, "check_for_updates", return_value=release),
+        patch.object(DmmUpdateService, "_refresh_virtualenv") as refresh,
+    ):
+        exit_code = run(["update", "--json"])
+
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert exit_code == 1
+    assert result["success"] is False
+    assert result["error"]["code"] == "update.apply_failed"
+    assert result["data"]["applied"] is False
+    assert result["data"]["needs_restart"] is False
+    assert f"Could not install release {release.tag_name}" in output.err
+    refresh.assert_not_called()
+    assert git(checkout, "rev-parse", "HEAD") == original
+    assert git(checkout, "branch", "--show-current") == "main"
+    assert git(checkout, "status", "--porcelain") == ""
+    app = subprocess.run(
+        ["python3", str(checkout / "app.py")],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert app.stdout.strip() == "installed version"
+
+
+@pytest.fixture
+def tarball_install(update_service):
+    app = update_service.app_root
+    package = app / "src/dunamodmanager"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("# original\n")
+    (app / "pyproject.toml").touch()
+    (app / ".venv/bin").mkdir(parents=True)
+    (app / ".venv/bin/python").touch()
+    name = "dunamodmanager-v2.0.0.tar.gz"
+    url = f"https://github.com/{update_service.repo}/releases/download/v2.0.0/{name}"
+    release = DmmReleaseInfo("2.0.0", "v2.0.0", "", "", url, name, "0" * 64)
+    return update_service, release
+
+
+def test_alpha_cli_installs_a_discovered_prerelease(tarball_install, tmp_path, monkeypatch, capsys):
+    service, release = tarball_install
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", ReleaseStage.ALPHA)
+    monkeypatch.setattr(
+        DmmUpdateService, "_resolve_app_root", staticmethod(lambda: service.app_root)
+    )
+    monkeypatch.setattr(DmmUpdateService, "_refresh_virtualenv", lambda self: None)
+
+    new_source = b"# updated release\n"
+    project = f'[project]\nname = "dunamodmanager"\nversion = "{release.version}"\n'
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        for path, content in {
+            "pyproject.toml": project.encode(),
+            "src/dunamodmanager/__init__.py": new_source,
+        }.items():
+            entry = tarfile.TarInfo(path)
+            entry.size = len(content)
+            archive.addfile(entry, io.BytesIO(content))
+    checksum = hashlib.sha256(stream.getvalue()).hexdigest()
+    stream.seek(0)
+    package_name = release.tarball_name
+    package_url = release.tarball_url
+    metadata = [
+        {
+            "tag_name": release.tag_name,
+            "draft": False,
+            "prerelease": True,
+            "published_at": "2026-10-02T00:00:00Z",
+            "assets": [
+                {"name": package_name, "browser_download_url": package_url},
+                {"name": f"{package_name}.sha256", "browser_download_url": f"{package_url}.sha256"},
+            ],
+        }
+    ]
+    with (
+        patch.object(
+            urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(metadata).encode())
+        ),
+        patch.object(
+            updater,
+            "_open_release_asset",
+            side_effect=[io.BytesIO(f"{checksum}  {package_name}\n".encode()), stream],
+        ),
+    ):
+        assert run(["update", "--json"]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["data"]["applied"] and result["data"]["needs_restart"]
+    assert (service.app_root / "src/dunamodmanager/__init__.py").read_bytes() == new_source
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"sha256": None},
+        {"sha256": "g" * 64},
+        {"tarball_url": "file:///dev/null"},
+        {"tarball_url": "https://example.invalid/update"},
+        {
+            "tarball_url": "https://github.com/other/project/releases/download/v2.0.0/dunamodmanager-v2.0.0.tar.gz"
+        },
+        {"tarball_name": "../update.tar.gz"},
+        {"tarball_name": "/tmp/update.tar.gz"},
+        {"tarball_name": "dir\\update.tar.gz"},
+    ],
+)
+def test_invalid_release_refused_before_download(tarball_install, overrides):
+    service, release = tarball_install
+    with patch.object(updater, "_open_release_asset") as fetch:
+        result = service.apply_update(replace(release, **overrides))
+        fetch.assert_not_called()
+    assert not result.success and not result.needs_restart
+    assert (service.app_root / "src/dunamodmanager/__init__.py").read_text() == "# original\n"
+    assert not list(service.app_root.parent.glob("app.backup.*"))
+
+
+def test_untrusted_cached_download_is_discarded(tarball_install):
+    service, release = tarball_install
+    modified = replace(release, tarball_url="https://example.invalid/package", is_simulated=True)
+    service.cache_file.write_text(json.dumps(asdict(modified)))
+    with (
+        patch.object(urllib.request, "urlopen", side_effect=urllib.error.URLError("offline")),
+        patch.object(updater, "_open_release_asset") as fetch,
+    ):
+        assert service.check_for_updates() is None
+        fetch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://release-assets.githubusercontent.com/a",
+        "https://release-assets.githubusercontent.com.example.invalid/a",
+        "https://github.com/another/repo/asset",
+    ],
+)
+def test_release_download_refuses_untrusted_redirect_before_following(url):
+    request = urllib.request.Request(
+        "https://github.com/owner/project/releases/download/v1/release"
+    )
+    handler = updater._ReleaseRedirectHandler()
+    with pytest.raises(ValueError):
+        handler.redirect_request(request, None, 302, "Found", {}, url)
+
+
+@pytest.mark.parametrize(
+    "failure", ["checksum", "limit", "symlink", "hardlink", "parent", "fifo", "read_error"]
+)
+def test_rejected_download_preserves_installed_files(tarball_install, monkeypatch, failure):
+    service, release = tarball_install
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        entry = tarfile.TarInfo("../outside" if failure == "parent" else "entry")
+        entry.type = {
+            "symlink": tarfile.SYMTYPE,
+            "hardlink": tarfile.LNKTYPE,
+            "fifo": tarfile.FIFOTYPE,
+        }.get(failure, tarfile.REGTYPE)
+        if entry.islnk() or entry.issym():
+            entry.linkname = "other"
+        archive.addfile(entry)
+    if failure != "checksum":
+        release = replace(release, sha256=hashlib.sha256(stream.getvalue()).hexdigest())
+    if failure == "limit":
+        monkeypatch.setattr(updater, "_DOWNLOAD_LIMIT", 5)
+    stream.seek(0)
+    with patch.object(
+        updater,
+        "_open_release_asset",
+        return_value=stream,
+        side_effect=TimeoutError if failure == "read_error" else None,
+    ):
+        result = service.apply_update(release)
+    assert not result.success and not result.needs_restart
+    if failure in {"symlink", "hardlink", "parent", "fifo"}:
+        assert "unsafe entry" in result.message
+    elif failure == "checksum":
+        assert "checksum" in result.message
+    elif failure == "limit":
+        assert "size limit" in result.message
+    assert (service.app_root / "src/dunamodmanager/__init__.py").read_text() == "# original\n"
+    assert not list(service.app_root.parent.glob("app.clone.*"))
+    assert not list(service.app_root.parent.glob("app.backup.*"))
+
+
+def test_tarball_update_refuses_busy_lock_before_download(tarball_install):
+    service, release = tarball_install
+    with service._install_lock(), patch.object(updater, "_open_release_asset") as download:
+        result = service.apply_update(release)
+    assert not result.success and "already running" in result.message
+    download.assert_not_called()
+
+
+def test_release_redirect_handler_enforces_https_github_asset_hosts():
+    import urllib.request
+
+    handler = updater._ReleaseRedirectHandler()
+    request = urllib.request.Request(
+        "https://github.com/dunarand/dunamodmanager/releases/download/v2.0.0/pkg.tar.gz"
+    )
+    for allowed in (
+        "https://objects.githubusercontent.com/bucket/pkg.tar.gz",
+        "https://release-assets.githubusercontent.com/bucket/pkg.tar.gz",
+    ):
+        redirected = handler.redirect_request(request, io.BytesIO(), 302, "Found", {}, allowed)
+        assert redirected is not None and redirected.full_url == allowed
+
+    for rejected in (
+        "http://objects.githubusercontent.com/bucket/pkg.tar.gz",
+        "https://github.com@evil.example/pkg.tar.gz",
+        "https://objects.githubusercontent.com@evil.example/pkg.tar.gz",
+        "https://evil.example/pkg.tar.gz",
+    ):
+        response = io.BytesIO()
+        with pytest.raises(ValueError, match="Untrusted release asset redirect"):
+            handler.redirect_request(request, response, 302, "Found", {}, rejected)
+        assert response.closed
+
+
+def test_nul_byte_tar_member_is_rejected_as_unsafe_archive(tarball_install):
+    service, release = tarball_install
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        entry = tarfile.TarInfo("src/good.py")
+        archive.addfile(entry, io.BytesIO(b""))
+    release = replace(release, sha256=hashlib.sha256(stream.getvalue()).hexdigest())
+    stream.seek(0)
+    bad_member = tarfile.TarInfo("src/bad\x00.py")
+    with (
+        patch.object(updater, "_open_release_asset", return_value=stream),
+        patch.object(tarfile.TarFile, "__iter__", return_value=iter([bad_member])),
+    ):
+        result = service.apply_update(release)
+    assert not result.success and "unsafe entry" in result.message
+
+
+def test_read_cache_rejects_non_string_release_metadata(tmp_path):
+    cache = tmp_path / "dmm_update_cache.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "version": "2.0.0",
+                "tag_name": ["v2.0.0"],
+                "release_date": "2026-01-01T00:00:00Z",
+                "changelog_markdown": "Notes",
+            }
+        )
+    )
+    service = DmmUpdateService(app_root=tmp_path, current_version="1.0.0", cache_file=cache)
+    assert service._read_cache() is None

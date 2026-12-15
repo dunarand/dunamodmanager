@@ -1,0 +1,615 @@
+scenario: update_chains
+game_domain: cyberpunk2077
+mods:
+  # ---------------------------------------------------------------------------
+  # 1. Update Chain & Dependency Transitions
+  # ---------------------------------------------------------------------------
+  - mod_id: 900101
+    name: "U01 · Update Removes Dependency"
+    author: "Scenario Fixtures"
+    install: [1001]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "v1 requires Z01 Core Script Lib; updating to v1.1 drops the dependency."
+        description: |
+          Setup: Installed at v1.0.0 with Z01 Core Script Lib installed.
+          Action: Check for updates, update to v1.1.0.
+          Expected: Requirement on Z01 is removed from dependency graphs and mod details.
+        picture_url: "http://127.0.0.1:8765/images/u01_v1.png"
+        requirements:
+          - mod_id: 900901
+            mod_name: "Z01 · Core Script Lib (Helper)"
+            notes: "Required core runtime script library."
+        files:
+          - file_id: 1001
+            version: "1.0.0"
+            file_name: "U01_Streets_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/u01_streets.archive": "<bytes:2048>"
+      published:
+        version: "1.1.0"
+        summary: "v1.1 standalone release without external dependencies."
+        description: |
+          Setup: Installed at v1.0.0 with Z01 Core Script Lib installed.
+          Action: Check for updates, update to v1.1.0.
+          Expected: Requirement on Z01 is removed from dependency graphs and mod details.
+        picture_url: "http://127.0.0.1:8765/images/u01_v1.png"
+        requirements: []
+        files:
+          - file_id: 1001
+            version: "1.0.0"
+            file_name: "U01_Streets_v1.0.0.zip"
+            category: OLD_VERSION
+            layout:
+              "archive/pc/mod/u01_streets.archive": "<bytes:2048>"
+          - file_id: 1002
+            version: "1.1.0"
+            file_name: "U01_Streets_v1.1.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/u01_streets.archive": "<bytes:4096>"
+        file_updates:
+          - old_file_id: 1001
+            new_file_id: 1002
+
+  - mod_id: 900102
+    name: "U02 · Update Adds Missing Dependency"
+    author: "Scenario Fixtures"
+    install: [1003]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "v1 has no requirements; updating to v1.1 adds required Z02 (uninstalled)."
+        description: |
+          Setup: Installed at v1.0.0 without dependencies.
+          Action: Check for updates, update to v1.1.0.
+          Expected: Missing dependency issue flagged for Z02; prompt user to install it.
+        picture_url: "http://127.0.0.1:8765/images/u02_v1.png"
+        requirements: []
+        files:
+          - file_id: 1003
+            version: "1.0.0"
+            file_name: "U02_Hud_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/u02_hud/init.lua": 'print("HUD v1.0")'
+      published:
+        version: "1.1.0"
+        summary: "v1.1 requires Z02 Synth Input Loader (which is not installed)."
+        description: |
+          Setup: Installed at v1.0.0 without dependencies.
+          Action: Check for updates, update to v1.1.0.
+          Expected: Missing dependency issue flagged for Z02; prompt user to install it.
+        picture_url: "http://127.0.0.1:8765/images/u02_v1.png"
+        requirements:
+          - mod_id: 900902
+            mod_name: "Z02 · Synth Input Loader (Helper)"
+            notes: "Mandatory input hook library."
+        files:
+          - file_id: 1003
+            version: "1.0.0"
+            file_name: "U02_Hud_v1.0.0.zip"
+            category: OLD_VERSION
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/u02_hud/init.lua": 'print("HUD v1.0")'
+          - file_id: 1004
+            version: "1.1.0"
+            file_name: "U02_Hud_v1.1.0.zip"
+            category: MAIN
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/u02_hud/init.lua": 'print("HUD v1.1")'
+        file_updates:
+          - old_file_id: 1003
+            new_file_id: 1004
+
+  - mod_id: 900103
+    name: "U03 · Metadata Change Only"
+    author: "Scenario Fixtures"
+    install: [1005]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "v1.0 original metadata and cover."
+        description: "Initial release description before upstream publisher edit."
+        picture_url: "http://127.0.0.1:8765/images/u03_cover_old.png"
+        files:
+          - file_id: 1005
+            version: "1.0.0"
+            file_name: "U03_Vehicles_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/u03_vehicles.archive": "<bytes:2048>"
+      published:
+        version: "1.0.0"
+        summary: "Updated description and refreshed high-res cover without version change."
+        description: "Revised author description with complete compatibility guide."
+        picture_url: "http://127.0.0.1:8765/images/u03_cover_new.png"
+        files:
+          - file_id: 1005
+            version: "1.0.0"
+            file_name: "U03_Vehicles_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/u03_vehicles.archive": "<bytes:2048>"
+
+  - mod_id: 900104
+    name: "U04 · Metadata Change With Update"
+    author: "Scenario Fixtures"
+    install: [1007]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "v1.0 initial edition."
+        description: "Initial description for v1.0."
+        picture_url: "http://127.0.0.1:8765/images/u04_v1.png"
+        files:
+          - file_id: 1007
+            version: "1.0.0"
+            file_name: "U04_Pack_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/u04_pack.archive": "<bytes:1024>"
+      published:
+        version: "1.1.0"
+        summary: "v1.1 updated edition with new cover image and release notes."
+        description: "Expanded v1.1 changelog and updated hero banner."
+        picture_url: "http://127.0.0.1:8765/images/u04_v2.png"
+        files:
+          - file_id: 1007
+            version: "1.0.0"
+            file_name: "U04_Pack_v1.0.0.zip"
+            category: OLD_VERSION
+            layout:
+              "archive/pc/mod/u04_pack.archive": "<bytes:1024>"
+          - file_id: 1008
+            version: "1.1.0"
+            file_name: "U04_Pack_v1.1.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/u04_pack.archive": "<bytes:2048>"
+        file_updates:
+          - old_file_id: 1007
+            new_file_id: 1008
+
+  # ---------------------------------------------------------------------------
+  # 2. File Topology & Partial Updates
+  # ---------------------------------------------------------------------------
+  - mod_id: 900105
+    name: "F01 · Multiple Mains One Updated"
+    author: "Scenario Fixtures"
+    install: [1009, 1010]
+    revisions:
+      installed:
+        version: "1.3.0"
+        summary: "Two MAIN files: Day (v1.0) and Night (v1.3); only Night updates to v1.4."
+        description: |
+          Setup: 2 MAIN files installed at different version tags.
+          Action: Check updates.
+          Expected: Only Night Weather (file 1010) is flagged for update; Day remains current.
+        files:
+          - file_id: 1009
+            version: "1.0.0"
+            file_name: "F01_Day_Weather_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/f01_day.archive": "<bytes:1024>"
+          - file_id: 1010
+            version: "1.3.0"
+            file_name: "F01_Night_Weather_v1.3.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/f01_night.archive": "<bytes:1024>"
+      published:
+        version: "1.4.0"
+        summary: "Day remains at v1.0; Night updated to v1.4."
+        files:
+          - file_id: 1009
+            version: "1.0.0"
+            file_name: "F01_Day_Weather_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/f01_day.archive": "<bytes:1024>"
+          - file_id: 1010
+            version: "1.3.0"
+            file_name: "F01_Night_Weather_v1.3.0.zip"
+            category: OLD_VERSION
+            layout:
+              "archive/pc/mod/f01_night.archive": "<bytes:1024>"
+          - file_id: 1011
+            version: "1.4.0"
+            file_name: "F01_Night_Weather_v1.4.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/f01_night.archive": "<bytes:2048>"
+        file_updates:
+          - old_file_id: 1010
+            new_file_id: 1011
+
+  - mod_id: 900106
+    name: "F02 · Main + Optionals One Updated"
+    author: "Scenario Fixtures"
+    install: [1012, 1013, 1014]
+    revisions:
+      installed:
+        version: "2.0.0"
+        summary: "Main (v2.0) + Opt A (v1.1) + Opt B (v1.5); only Opt B updates to v1.6."
+        description: |
+          Setup: 1 MAIN and 2 OPTIONAL files installed.
+          Action: Check updates.
+          Expected: Only Opt B triggers update notification; Main and Opt A remain untouched.
+        files:
+          - file_id: 1012
+            version: "2.0.0"
+            file_name: "F02_Arms_Core_v2.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/f02_arms_core.archive": "<bytes:2048>"
+          - file_id: 1013
+            version: "1.1.0"
+            file_name: "F02_Arms_Laser_v1.1.0.zip"
+            category: OPTIONAL
+            layout:
+              "archive/pc/mod/f02_arms_laser.archive": "<bytes:512>"
+          - file_id: 1014
+            version: "1.5.0"
+            file_name: "F02_Arms_Mag_v1.5.0.zip"
+            category: OPTIONAL
+            layout:
+              "archive/pc/mod/f02_arms_mag.archive": "<bytes:512>"
+      published:
+        version: "2.0.0"
+        files:
+          - file_id: 1012
+            version: "2.0.0"
+            file_name: "F02_Arms_Core_v2.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/f02_arms_core.archive": "<bytes:2048>"
+          - file_id: 1013
+            version: "1.1.0"
+            file_name: "F02_Arms_Laser_v1.1.0.zip"
+            category: OPTIONAL
+            layout:
+              "archive/pc/mod/f02_arms_laser.archive": "<bytes:512>"
+          - file_id: 1014
+            version: "1.5.0"
+            file_name: "F02_Arms_Mag_v1.5.0.zip"
+            category: OLD_VERSION
+            layout:
+              "archive/pc/mod/f02_arms_mag.archive": "<bytes:512>"
+          - file_id: 1015
+            version: "1.6.0"
+            file_name: "F02_Arms_Mag_v1.6.0.zip"
+            category: OPTIONAL
+            layout:
+              "archive/pc/mod/f02_arms_mag.archive": "<bytes:1024>"
+        file_updates:
+          - old_file_id: 1014
+            new_file_id: 1015
+
+  - mod_id: 900107
+    name: "F03 · Optionals Only One Updated"
+    author: "Scenario Fixtures"
+    install: [1016, 1017]
+    revisions:
+      installed:
+        version: "1.2.0"
+        summary: "Preset P1 (v0.9) + Preset P2 (v1.2); only P2 updates to v1.3."
+        description: |
+          Setup: 2 OPTIONAL files installed without a MAIN file.
+          Action: Check updates.
+          Expected: Only P2 notifies of pending update to v1.3.
+        files:
+          - file_id: 1016
+            version: "0.9.0"
+            file_name: "F03_Preset_Cyberpunk_v0.9.0.zip"
+            category: OPTIONAL
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/f03_presets/cyber.ini": "mode=cyber"
+          - file_id: 1017
+            version: "1.2.0"
+            file_name: "F03_Preset_Noir_v1.2.0.zip"
+            category: OPTIONAL
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/f03_presets/noir.ini": "mode=noir"
+      published:
+        version: "1.3.0"
+        files:
+          - file_id: 1016
+            version: "0.9.0"
+            file_name: "F03_Preset_Cyberpunk_v0.9.0.zip"
+            category: OPTIONAL
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/f03_presets/cyber.ini": "mode=cyber"
+          - file_id: 1017
+            version: "1.2.0"
+            file_name: "F03_Preset_Noir_v1.2.0.zip"
+            category: OLD_VERSION
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/f03_presets/noir.ini": "mode=noir"
+          - file_id: 1018
+            version: "1.3.0"
+            file_name: "F03_Preset_Noir_v1.3.0.zip"
+            category: OPTIONAL
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/f03_presets/noir.ini": "mode=noir_redux"
+        file_updates:
+          - old_file_id: 1017
+            new_file_id: 1018
+
+  # ---------------------------------------------------------------------------
+  # 3. Automatic Version Switch & Staging Recipes
+  # ---------------------------------------------------------------------------
+  - mod_id: 900108
+    name: "R01 · Same Structure Auto-Switch"
+    author: "Scenario Fixtures"
+    install: [1019]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Preserves identical tree; should auto-switch silently."
+        description: |
+          Setup: Staged and enabled.
+          Action: Download update v1.1.0.
+          Expected: Automatically unlinks v1.0, deploys v1.1, emits success toast.
+        files:
+          - file_id: 1019
+            version: "1.0.0"
+            file_name: "R01_Signs_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/r01_signs.archive": "<bytes:2048>"
+      published:
+        version: "1.1.0"
+        files:
+          - file_id: 1019
+            version: "1.0.0"
+            file_name: "R01_Signs_v1.0.0.zip"
+            category: OLD_VERSION
+            layout:
+              "archive/pc/mod/r01_signs.archive": "<bytes:2048>"
+          - file_id: 1020
+            version: "1.1.0"
+            file_name: "R01_Signs_v1.1.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/r01_signs.archive": "<bytes:4096>"
+        file_updates:
+          - old_file_id: 1019
+            new_file_id: 1020
+
+  - mod_id: 900109
+    name: "R02 · Same Structure With Added File"
+    author: "Scenario Fixtures"
+    install: [1021]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "v1 archive/pc/mod -> v1.1 adds r6/tweaks; deploys both."
+        description: |
+          Setup: Staged and enabled.
+          Action: Download update v1.1.0.
+          Expected: Auto-switch completes, deploying both the updated archive and the new tweak file.
+        files:
+          - file_id: 1021
+            version: "1.0.0"
+            file_name: "R02_Crowds_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/r02_crowds.archive": "<bytes:2048>"
+      published:
+        version: "1.1.0"
+        files:
+          - file_id: 1021
+            version: "1.0.0"
+            file_name: "R02_Crowds_v1.0.0.zip"
+            category: OLD_VERSION
+            layout:
+              "archive/pc/mod/r02_crowds.archive": "<bytes:2048>"
+          - file_id: 1022
+            version: "1.1.0"
+            file_name: "R02_Crowds_v1.1.0.zip"
+            category: MAIN
+            layout:
+              "archive/pc/mod/r02_crowds.archive": "<bytes:2048>"
+              "r6/tweaks/r02_crowds.yaml": "crowds:\n  density: 1.5\n"
+        file_updates:
+          - old_file_id: 1021
+            new_file_id: 1022
+
+  - mod_id: 900110
+    name: "R03 · FOMOD Same Structure"
+    author: "Scenario Fixtures"
+    install: [1023]
+    fomod:
+      module_name: "R03 Cyberware Variants"
+      steps:
+        - name: "Step 1: Arm Options"
+          group: "Variants"
+          type: "SelectExactlyOne"
+          plugins:
+            - name: "Variant A (Mantis)"
+              source: "payload/variant_a"
+              destination: "archive/pc/mod"
+              files: {"mantis.archive": "<bytes:1024>"}
+            - name: "Variant B (Gorilla)"
+              source: "payload/variant_b"
+              destination: "archive/pc/mod"
+              files: {"gorilla.archive": "<bytes:1024>"}
+    recipe:
+      recipe_type: "fomod"
+      fomod_selections:
+        "Variants": ["Variant B (Gorilla)"]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "FOMOD with Variant B selected; v1.1 preserves structure and re-applies."
+        description: |
+          Setup: Installed with FOMOD recipe preset selecting Variant B.
+          Action: Download update v1.1.0.
+          Expected: Recipe evaluation passes with 100% match; Variant B is re-deployed automatically.
+        files:
+          - file_id: 1023
+            version: "1.0.0"
+            file_name: "R03_FOMOD_v1.0.0.zip"
+            category: MAIN
+      published:
+        version: "1.1.0"
+        files:
+          - file_id: 1023
+            version: "1.0.0"
+            file_name: "R03_FOMOD_v1.0.0.zip"
+            category: OLD_VERSION
+          - file_id: 1024
+            version: "1.1.0"
+            file_name: "R03_FOMOD_v1.1.0.zip"
+            category: MAIN
+        file_updates:
+          - old_file_id: 1023
+            new_file_id: 1024
+
+  - mod_id: 900111
+    name: "R04 · FOMOD Structure Changed"
+    author: "Scenario Fixtures"
+    install: [1025]
+    fomod:
+      module_name: "R04 Weapon Skins"
+      steps:
+        - name: "Step 1: Skin Type"
+          group: "Variants"
+          type: "SelectExactlyOne"
+          plugins:
+            - name: "Variant A (Silver)"
+              source: "payload/silver"
+              destination: "archive/pc/mod"
+              files: {"silver.archive": "<bytes:1024>"}
+            - name: "Variant B (Gold)"
+              source: "payload/gold"
+              destination: "archive/pc/mod"
+              files: {"gold.archive": "<bytes:1024>"}
+    recipe:
+      recipe_type: "fomod"
+      fomod_selections:
+        "Variants": ["Variant B (Gold)"]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "FOMOD with Gold selected; v2.0 renames options, triggering RECIPE_DRIFT."
+        description: |
+          Setup: Installed with FOMOD preset selecting Gold.
+          Action: Download update v2.0.0.
+          Expected: Mod flags RECIPE_DRIFT; user is prompted with installer dialog to review choices.
+        files:
+          - file_id: 1025
+            version: "1.0.0"
+            file_name: "R04_Skins_v1.0.0.zip"
+            category: MAIN
+      published:
+        version: "2.0.0"
+        fomod:
+          module_name: "R04 Weapon Skins Redux"
+          steps:
+            - name: "Step 1: Overhauled Skin"
+              group: "Overhauled Variants"
+              type: "SelectExactlyOne"
+              plugins:
+                - name: "Variant A (Platinum)"
+                  source: "payload_new/platinum"
+                  destination: "archive/pc/mod"
+                  files: {"platinum.archive": "<bytes:2048>"}
+                - name: "Variant B (Rose Gold)"
+                  source: "payload_new/rose_gold"
+                  destination: "archive/pc/mod"
+                  files: {"rose_gold.archive": "<bytes:2048>"}
+        files:
+          - file_id: 1025
+            version: "1.0.0"
+            file_name: "R04_Skins_v1.0.0.zip"
+            category: OLD_VERSION
+          - file_id: 1026
+            version: "2.0.0"
+            file_name: "R04_Skins_v2.0.0.zip"
+            category: MAIN
+        file_updates:
+          - old_file_id: 1025
+            new_file_id: 1026
+
+  - mod_id: 900112
+    name: "R05 · Undeployable Update Still Undeployable"
+    author: "Scenario Fixtures"
+    install: [1027]
+    recipe:
+      recipe_type: "folder_map"
+      root_subfolder: "Loose_Pack_v1/extras"
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Archive nested under Loose_Pack_v1/extras; v1.1 renames folder to extras_new."
+        description: |
+          Setup: Staged with custom subfolder mapping to 'Loose_Pack_v1/extras'.
+          Action: Download update v1.1.0.
+          Expected: Mod detects previous recipe folder path does not exist; halts deploy and flags issue.
+        files:
+          - file_id: 1027
+            version: "1.0.0"
+            file_name: "R05_Loose_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "Loose_Pack_v1/extras/archive/pc/mod/r05.archive": "<bytes:2048>"
+      published:
+        version: "1.1.0"
+        files:
+          - file_id: 1027
+            version: "1.0.0"
+            file_name: "R05_Loose_v1.0.0.zip"
+            category: OLD_VERSION
+            layout:
+              "Loose_Pack_v1/extras/archive/pc/mod/r05.archive": "<bytes:2048>"
+          - file_id: 1028
+            version: "1.1.0"
+            file_name: "R05_Loose_v1.1.0.zip"
+            category: MAIN
+            layout:
+              "Loose_Pack_v1.1/extras_new/archive/pc/mod/r05.archive": "<bytes:2048>"
+        file_updates:
+          - old_file_id: 1027
+            new_file_id: 1028
+
+  # ---------------------------------------------------------------------------
+  # 4. Prerequisites & Helper Mods
+  # ---------------------------------------------------------------------------
+  - mod_id: 900901
+    name: "Z01 · Core Script Lib (Helper)"
+    author: "Scenario Fixtures"
+    install: [1901]
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Installed baseline prerequisite for U01."
+        description: "Shared runtime script engine required by U01 in v1.0.0."
+        files:
+          - file_id: 1901
+            version: "1.0.0"
+            file_name: "Z01_Core_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "r6/scripts/z01_core.reds": "public class CoreScriptLib {}"
+
+  - mod_id: 900902
+    name: "Z02 · Synth Input Loader (Helper)"
+    author: "Scenario Fixtures"
+    install: []  # Never installed at baseline; tests missing dependency detection for U02
+    revisions:
+      installed:
+        version: "1.0.0"
+        summary: "Prerequisite mod available on Nexus but deliberately NOT installed."
+        description: "Input hook extension required by U02 v1.1.0."
+        files:
+          - file_id: 1902
+            version: "1.0.0"
+            file_name: "Z02_Input_v1.0.0.zip"
+            category: MAIN
+            layout:
+              "bin/x64/plugins/cyber_engine_tweaks/mods/z02_input/init.lua": 'print("Input Loader")'

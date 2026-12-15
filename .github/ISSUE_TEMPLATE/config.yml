@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Community Discussions
+    url: https://github.com/dunarand/dunamodmanager/discussions
+    about: Please ask questions and share mod setup ideas in GitHub Discussions.
+  - name: Documentation & Architecture
+    url: https://github.com/dunarand/dunamodmanager/tree/main/docs
+    about: Read the project architecture guides and game plugin schema documentation.

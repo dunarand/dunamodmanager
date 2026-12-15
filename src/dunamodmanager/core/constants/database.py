@@ -1,0 +1,11 @@
+"""SQLite database configuration constants."""
+
+CURRENT_SCHEMA_VERSION: int = 1
+SQLITE_BUSY_TIMEOUT_MS: int = 30000
+SQLITE_CONNECTION_TIMEOUT_SEC: float = 30.0
+
+__all__ = [
+    "CURRENT_SCHEMA_VERSION",
+    "SQLITE_BUSY_TIMEOUT_MS",
+    "SQLITE_CONNECTION_TIMEOUT_SEC",
+]

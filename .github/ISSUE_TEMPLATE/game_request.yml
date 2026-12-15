@@ -1,0 +1,69 @@
+name: New Game Support Request
+description: Request support for a new game in dunamodmanager
+title: "[Game Request]: "
+labels: ["game-support", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for requesting support for a new game! Game support in dunamodmanager is plugin-driven via `game.yaml`, `troubleshooting.yaml`, and `tools.yaml`.
+        Providing as much path and folder structure detail as possible accelerates plugin authoring.
+
+  - type: input
+    id: game_name
+    attributes:
+      label: Game Name
+      description: The official name of the game.
+      placeholder: "e.g., Baldur's Gate 3"
+    validations:
+      required: true
+
+  - type: input
+    id: nexus_url
+    attributes:
+      label: Nexus Mods URL / Domain Slug
+      description: The URL or domain identifier on Nexus Mods.
+      placeholder: "e.g., https://www.nexusmods.com/baldursgate3 or baldursgate3"
+    validations:
+      required: true
+
+  - type: input
+    id: store_identifiers
+    attributes:
+      label: Store Identifiers (Steam AppID / GOG / Heroic)
+      description: Provide the Steam AppID or other platform identifiers.
+      placeholder: "e.g., Steam AppID: 1086940"
+    validations:
+      required: false
+
+  - type: textarea
+    id: linux_paths
+    attributes:
+      label: Typical Installation & Prefix Paths on Linux
+      description: Where is the game executable and prefix located on Linux (Steam Proton, Lutris, Heroic, etc.)?
+      placeholder: |
+        Steam path: ~/.steam/steam/steamapps/common/Baldurs Gate 3/
+        Proton prefix: ~/.steam/steam/steamapps/compatdata/1086940/pfx/
+        Main binary: bin/bg3.exe
+    validations:
+      required: true
+
+  - type: textarea
+    id: mod_directory_structure
+    attributes:
+      label: Mod Directory Structure & Deployment Rules
+      description: |
+        Explain how mods are deployed for this game:
+        - Where do mod files go relative to the game root? (e.g. `<game>/Data/`, `<game>/Mods/`, or direct game root?)
+        - Are there script extenders or special loaders (e.g. SFSE, REDmod, UE4SS)?
+        - Are there specific file extensions for mods (e.g. `.pak`, `.esm`, `.dll`, `.archive`)?
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: volunteer
+    attributes:
+      label: Testing Participation
+      options:
+        - label: I own this game on Linux and am willing to test the plugin draft once created.
+          required: false

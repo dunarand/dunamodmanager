@@ -1,0 +1,93 @@
+schema_version: 1
+game_id: "Hades II"
+domain_name: "hades2"
+display_name: "Hades II"
+deployment_root: null
+staging_root: null
+exe_names:
+  - "Ship/Hades2.exe"
+preferred_exe: null
+launch_method: "steam"
+cover_url: null
+custom_icon_path: null
+custom_cover_path: null
+steam_app_id: "1145350"
+thunderstore_community: "hades-ii"
+deployment_rules:
+  - pattern: "Ship/d3d12.dll"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Ship/ReturnOfModding/plugins/**"
+    strategy: "hardlink"
+    fallback: "copy"
+  - pattern: "Ship/ReturnOfModding/plugins_data/**"
+    strategy: "copy"
+  - pattern: "Ship/ReturnOfModding/config/**"
+    strategy: "copy"
+  - pattern: "manifest.json"
+    strategy: "ignore"
+  - pattern: "icon.png"
+    strategy: "ignore"
+  - pattern: "*.md"
+    strategy: "ignore"
+  - pattern: "LICENSE*"
+    strategy: "ignore"
+  - pattern: "**"
+    strategy: "ignore"
+allowed_custom_folders: []
+game_log_dirs:
+  - "%USERPROFILE%/Saved Games/Hades II/Hades II.log"
+mod_log_dirs:
+  - "Ship/ReturnOfModding/LogOutput.log"
+proxy_overrides:
+  - id: "hell2modding"
+    name: "Hell2Modding"
+    target_dll: "d3d12"
+    override_type: "native,builtin"
+    probe_patterns:
+      - "Ship/d3d12.dll"
+    description: "Hell2Modding loads through d3d12.dll and requires a d3d12 override in Proton."
+    url: "https://thunderstore.io/c/hades-ii/p/Hell2Modding/Hell2Modding/"
+framework_onboarding:
+  enabled: true
+  rule_id: "hell2modding"
+  title: "Hell2Modding Setup"
+  description: "Install Hell2Modding and apply the d3d12 Proton override before launching Hades II with mods."
+  docs_url: "https://thunderstore.io/c/hades-ii/p/Hell2Modding/Hell2Modding/"
+archive_transforms:
+  - id: "hades2_loader"
+    name: "Hell2Modding Loader"
+    when:
+      has_any: ["d3d12.dll", "*/d3d12.dll"]
+      missing_all: ["Ship/d3d12.dll"]
+    route:
+      - { match: "d3d12.dll", to: "Ship" }
+      - { match: "*/d3d12.dll", to: "Ship" }
+      - { match: "ReturnOfModding/**", to: "Ship/ReturnOfModding" }
+      - { match: "*/ReturnOfModding/**", to: "Ship/ReturnOfModding" }
+  - id: "hades2_return_of_modding_directory"
+    name: "ReturnOfModding Directory"
+    when:
+      has_any: ["ReturnOfModding/**"]
+    route:
+      - { match: "ReturnOfModding/**", to: "Ship/ReturnOfModding" }
+  - id: "hades2_thunderstore_package"
+    name: "Hell2Modding Thunderstore Package"
+    when:
+      has_any: ["manifest.json"]
+      missing_all: ["Ship/**", "ReturnOfModding/**", "Content/**"]
+    route:
+      - { match: "plugins/**", to: "Ship/ReturnOfModding/plugins/{thunderstore_package}" }
+      - { match: "plugins_data/**", to: "Ship/ReturnOfModding/plugins_data/{thunderstore_package}" }
+      - { match: "config/**", to: "Ship/ReturnOfModding/config/{thunderstore_package}" }
+      - match: "*"
+        to: "Ship/ReturnOfModding/plugins/{thunderstore_package}"
+        exclude: ["plugins", "plugins_data", "config", "icon.png", "*.zip", "*.7z", "*.rar"]
+  - id: "hades2_named_plugins"
+    name: "Named Hell2Modding Plugins"
+    when:
+      has_any: ["*-*/manifest.json"]
+      missing_all: ["manifest.json", "Ship/**", "ReturnOfModding/**"]
+    route:
+      - { match: "*-*", to: "Ship/ReturnOfModding/plugins" }
+internal_version: 1

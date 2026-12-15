@@ -1,0 +1,47 @@
+# RimWorld Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "RimWorldLinux"
+    - "RimWorldWin64.exe"
+
+tools:
+  - id: "rimsort_linux"
+    name: "i18n:tools.presets.rimsort_linux.name"
+    description: "i18n:tools.presets.rimsort_linux.description"
+    icon_name: "system-run-symbolic"
+    url: "https://github.com/RimSort/RimSort"
+    match:
+      exe_names:
+        - "RimSort"
+        - "RimSort.sh"
+        - "RimSort*.AppImage"
+      archive_patterns:
+        - "*RimSort*Linux*"
+    config:
+      runner_type: "native"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "rimsort_windows"
+    name: "i18n:tools.presets.rimsort_windows.name"
+    description: "i18n:tools.presets.rimsort_windows.description"
+    icon_name: "system-run-symbolic"
+    url: "https://github.com/RimSort/RimSort"
+    match:
+      exe_names:
+        - "RimSort.exe"
+      archive_patterns:
+        - "*RimSort*Windows*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

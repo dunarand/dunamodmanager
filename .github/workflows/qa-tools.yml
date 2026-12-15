@@ -1,0 +1,78 @@
+name: QA Tooling Regression Tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'Justfile'
+      - 'install.sh'
+      - 'uninstall.sh'
+      - 'share/**'
+      - 'src/dunamodmanager/core/services/dmm_update_service.py'
+      - '.github/workflows/**'
+      - 'pyproject.toml'
+      - '.python-version'
+      - 'uv.lock'
+      - 'tests/conftest.py'
+      # Runtime contracts exercised by validator/model compatibility tests.
+      - 'src/dunamodmanager/core/plugins/models.py'
+      - 'src/dunamodmanager/core/models/tool_config.py'
+      - 'src/dunamodmanager/core/models/enums.py'
+      - 'src/dunamodmanager/core/troubleshooting/models.py'
+  push:
+    branches: ['master', 'main']
+    paths:
+      - 'scripts/**'
+      - 'Justfile'
+      - 'install.sh'
+      - 'uninstall.sh'
+      - 'share/**'
+      - 'src/dunamodmanager/core/services/dmm_update_service.py'
+      - '.github/workflows/**'
+      - 'pyproject.toml'
+      - '.python-version'
+      - 'uv.lock'
+      - 'tests/conftest.py'
+      # Runtime contracts exercised by validator/model compatibility tests.
+      - 'src/dunamodmanager/core/plugins/models.py'
+      - 'src/dunamodmanager/core/models/tool_config.py'
+      - 'src/dunamodmanager/core/models/enums.py'
+      - 'src/dunamodmanager/core/troubleshooting/models.py'
+
+permissions:
+  contents: read
+
+jobs:
+  tooling:
+    name: Opt-in tooling regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: '3.14'
+      - name: Install tooling test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
+            libgirepository-2.0-dev libgtk-4-dev libadwaita-1-dev \
+            gir1.2-gtk-4.0 gir1.2-adw-1 just xvfb libgtk-4-bin
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+      - run: uv sync --frozen --extra dev --python "3.14"
+      - name: Lint maintenance regression tests
+        run: |
+          .venv/bin/ruff format --check scripts/tests/
+          .venv/bin/ruff check scripts/tests/
+      - name: Run maintenance tests without invoking the application QA gate
+        run: just test-scripts --junitxml=tooling-results.xml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: tooling-results
+          path: tooling-results.xml
+          if-no-files-found: ignore

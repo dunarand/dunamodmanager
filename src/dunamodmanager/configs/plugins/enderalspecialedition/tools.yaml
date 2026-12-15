@@ -1,0 +1,209 @@
+# Enderal: Forgotten Stories (Special Edition) Pre-Configured Modding Tools
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "skse64_loader.exe"
+    - "SkyrimSE.exe"
+    - "Enderal Launcher.exe"
+    - "GenerateFNISforModders.exe"
+    - "hkxcmd.exe"
+    - "HavokBehaviorPostProcess.exe"
+    - "LODGen.exe"
+    - "LODGenx64.exe"
+    - "BSArch.exe"
+    - "BSArch64.exe"
+    - "Texconv.exe"
+    - "texconvx64.exe"
+    - "crashpad_handler.exe"
+    - "QtWebEngineProcess.exe"
+    - "7z.exe"
+    - "7za.exe"
+
+tools:
+  - id: "enderalseedit"
+    name: "i18n:tools.presets.enderalseedit.name"
+    description: "i18n:tools.presets.enderalseedit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/TES5Edit/TES5Edit"
+    match:
+      exe_names:
+        - "EnderalSEEdit.exe"
+        - "EnderalSEEdit64.exe"
+        - "SSEEdit.exe"
+        - "SSEEdit64.exe"
+      archive_patterns:
+        - "*EnderalSEEdit*"
+        - "*SSEEdit*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-enderalse"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "pandora"
+    name: "i18n:tools.presets.pandora.name"
+    description: "i18n:tools.presets.pandora.description"
+    icon_name: "system-run-symbolic"
+    url: "https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus"
+    match:
+      exe_names:
+        - "Pandora Behaviour Engine+.exe"
+      archive_patterns:
+        - "*Pandora*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "bodyslide"
+    name: "i18n:tools.presets.enderalspecialedition.bodyslide.name"
+    description: "i18n:tools.presets.enderalspecialedition.bodyslide.description"
+    icon_name: "accessories-character-map-symbolic"
+    url: "https://github.com/ousnius/BodySlide-and-Outfit-Studio"
+    match:
+      exe_names:
+        - "BodySlide.exe"
+        - "BodySlide x64.exe"
+      archive_patterns:
+        - "*BodySlide*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "dyndolod"
+    name: "i18n:tools.presets.enderalspecialedition.dyndolod.name"
+    description: "i18n:tools.presets.enderalspecialedition.dyndolod.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://dyndolod.info/"
+    match:
+      exe_names:
+        - "DynDOLODx64.exe"
+        - "DynDOLOD.exe"
+      archive_patterns:
+        - "*DynDOLOD*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-enderalse"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "texgen"
+    name: "i18n:tools.presets.enderalspecialedition.texgen.name"
+    description: "i18n:tools.presets.enderalspecialedition.texgen.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://dyndolod.info/"
+    match:
+      exe_names:
+        - "TexGenx64.exe"
+        - "TexGen.exe"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-enderalse"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "xlodgen"
+    name: "i18n:tools.presets.enderalspecialedition.xlodgen.name"
+    description: "i18n:tools.presets.enderalspecialedition.xlodgen.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://dyndolod.info/Help/xLODGen"
+    match:
+      exe_names:
+        - "xLODGenx64.exe"
+        - "xLODGen.exe"
+      archive_patterns:
+        - "*xLODGen*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: "-enderalse"
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "wrye_bash"
+    name: "i18n:tools.presets.enderalspecialedition.wrye_bash.name"
+    description: "i18n:tools.presets.enderalspecialedition.wrye_bash.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/site/mods/591"
+    match:
+      exe_names:
+        - "Wrye Bash.exe"
+      archive_patterns:
+        - "*Wrye*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "loot"
+    name: "i18n:tools.presets.enderalspecialedition.loot.name"
+    description: "i18n:tools.presets.enderalspecialedition.loot.description"
+    icon_name: "system-run-symbolic"
+    url: "https://github.com/loot/loot"
+    match:
+      exe_names:
+        - "LOOT.exe"
+      archive_patterns:
+        - "*LOOT*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "bethini_pie"
+    name: "i18n:tools.presets.enderalspecialedition.bethini_pie.name"
+    description: "i18n:tools.presets.enderalspecialedition.bethini_pie.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/site/mods/631"
+    match:
+      exe_names:
+        - "Bethini.exe"
+      archive_patterns:
+        - "*Bethini*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false
+
+  - id: "cao"
+    name: "i18n:tools.presets.enderalspecialedition.cao.name"
+    description: "i18n:tools.presets.enderalspecialedition.cao.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://github.com/Guekka/cathedral-assets-optimizer"
+    match:
+      exe_names:
+        - "Cathedral Assets Optimizer.exe"
+      archive_patterns:
+        - "*Cathedral Assets Optimizer*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: false

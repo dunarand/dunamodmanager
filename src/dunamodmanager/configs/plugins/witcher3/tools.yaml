@@ -1,0 +1,72 @@
+# The Witcher 3: Wild Hunt Pre-Configured Modding Tools & Ignored Binaries
+schema_version: 1
+
+ignored:
+  mod_ids: []
+  exe_names:
+    - "witcher3.exe"
+    - "REDprelauncher.exe"
+
+tools:
+  - id: "script_merger"
+    name: "i18n:tools.presets.script_merger.name"
+    description: "i18n:tools.presets.script_merger.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/witcher3/mods/8405"
+    match:
+      mod_ids:
+        - "8405"
+        - "13076"
+        - "484"
+      exe_names:
+        - "WitcherScriptMerger.exe"
+      archive_patterns:
+        - "*ScriptMerger*"
+        - "*Script Merger*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "menu_filelist_updater"
+    name: "i18n:tools.presets.menu_filelist_updater.name"
+    description: "i18n:tools.presets.menu_filelist_updater.description"
+    icon_name: "utilities-terminal-symbolic"
+    url: "https://www.nexusmods.com/witcher3/mods/7171"
+    match:
+      mod_ids:
+        - "7171"
+      exe_names:
+        - "tw3-menu-filelist-updater.exe"
+      archive_patterns:
+        - "*filelist*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "game_directory"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true
+
+  - id: "wolvenkit"
+    name: "i18n:tools.presets.witcher3.wolvenkit.name"
+    description: "i18n:tools.presets.witcher3.wolvenkit.description"
+    icon_name: "applications-engineering-symbolic"
+    url: "https://www.nexusmods.com/witcher3/mods/3161"
+    match:
+      mod_ids:
+        - "3161"
+      exe_names:
+        - "WolvenKit.exe"
+      archive_patterns:
+        - "*WolvenKit*"
+    config:
+      runner_type: "proton"
+      deployment_strategy: "isolated"
+      command_args: ""
+      is_pre_launch: false
+      is_post_launch: false
+    auto_register: true

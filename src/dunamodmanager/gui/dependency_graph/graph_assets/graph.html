@@ -1,0 +1,2441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mod Dependency Graph</title>
+  <script src="d3.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #090a0f;
+      background-image: 
+        radial-gradient(rgba(255, 255, 255, 0.04) 1.5px, transparent 1.5px);
+      background-size: 36px 36px;
+      font-family: system-ui, -apple-system, Cantarell, "Segoe UI", Roboto, sans-serif;
+    }
+    #canvas-container {
+      width: 100%;
+      height: 100%;
+      position: absolute;
+      top: 0;
+      left: 0;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Floating Glass HUD Panels */
+    .hud-panel {
+      position: absolute;
+      background: rgba(18, 21, 30, 0.85);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 14px 16px;
+      color: #e2e8f0;
+      font-size: 11px;
+      z-index: 100;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+      transition: opacity 0.2s, transform 0.2s;
+    }
+    .hud-panel.filters-panel {
+      top: 14px;
+      left: 14px;
+      width: 215px;
+    }
+    .hud-panel.physics-panel {
+      top: 14px;
+      right: 14px;
+      width: 230px;
+      max-height: calc(100vh - 28px);
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    .hud-panel.physics-panel::-webkit-scrollbar {
+      width: 4px;
+    }
+    .hud-panel.physics-panel::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.2);
+      border-radius: 2px;
+    }
+    .hud-panel.collapsed .hud-content {
+      display: none;
+    }
+    .hud-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      cursor: pointer;
+    }
+    .hud-header:hover {
+      color: #cbd5e1;
+    }
+    .hud-content {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .hud-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .hud-label-row {
+      display: flex;
+      justify-content: space-between;
+      color: #94a3b8;
+    }
+    .hud-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 2px;
+      outline: none;
+    }
+    .hud-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #38bdf8;
+      cursor: pointer;
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+    }
+    .hud-toggles {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .hud-toggle-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      color: #cbd5e1;
+    }
+    .hud-toggle-item input {
+      accent-color: #38bdf8;
+      cursor: pointer;
+    }
+    .hud-btn-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .hud-btn {
+      flex: 1;
+      padding: 5px 8px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 6px;
+      color: #e2e8f0;
+      font-size: 10px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .hud-btn:hover {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: rgba(56, 189, 248, 0.4);
+    }
+    .hud-select {
+      -webkit-appearance: none;
+      -moz-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 28px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 6px;
+      padding: 4px 26px 4px 10px;
+      font-size: 11px;
+      font-weight: 500;
+      outline: none;
+      cursor: pointer;
+      box-sizing: border-box;
+      background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+      background-size: 12px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .hud-select:hover {
+      background-color: rgba(56, 189, 248, 0.15);
+      border-color: rgba(56, 189, 248, 0.4);
+      color: #ffffff;
+    }
+    .hud-select:focus {
+      border-color: #38bdf8;
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+    .hud-select option {
+      background-color: #1a1f2c;
+      color: #e2e8f0;
+      padding: 6px 8px;
+    }
+
+    /* Floating Hover Tooltip */
+    #graph-tooltip {
+      position: absolute;
+      display: none;
+      pointer-events: none;
+      z-index: 200;
+      background: rgba(15, 18, 26, 0.94);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      padding: 8px 12px;
+      color: #f8fafc;
+      font-size: 11px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
+      max-width: 290px;
+      transform: translate(14px, 14px);
+      transition: opacity 0.08s ease;
+    }
+    #graph-tooltip .tt-title {
+      font-weight: 700;
+      color: #ffffff;
+      margin-bottom: 3px;
+      word-break: break-word;
+    }
+    #graph-tooltip .tt-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 10px;
+      color: #94a3b8;
+    }
+    #graph-tooltip .tt-badge {
+      display: inline-block;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-weight: 600;
+      font-size: 9px;
+      text-transform: uppercase;
+    }
+    .tt-badge.engine { background: rgba(168, 85, 247, 0.25); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.4); }
+    .tt-badge.utility { background: rgba(6, 182, 212, 0.25); color: #67e8f9; border: 1px solid rgba(6, 182, 212, 0.4); }
+    .tt-badge.framework { background: rgba(6, 182, 212, 0.25); color: #67e8f9; border: 1px solid rgba(6, 182, 212, 0.4); }
+    .tt-badge.enabled { background: rgba(38, 162, 105, 0.25); color: #86efac; border: 1px solid rgba(38, 162, 105, 0.4); }
+    .tt-badge.disabled, .tt-badge.staged { background: rgba(119, 118, 123, 0.35); color: #deddda; border: 1px solid rgba(192, 191, 188, 0.4); }
+    .tt-badge.warning, .tt-badge.needs-repair { background: rgba(229, 165, 10, 0.25); color: #fde68a; border: 1px solid rgba(229, 165, 10, 0.4); }
+    .tt-badge.missing { background: rgba(224, 27, 36, 0.25); color: #fca5a5; border: 1px solid rgba(224, 27, 36, 0.4); }
+    .tt-badge.installed, .tt-badge.unstaged, .tt-badge.downloaded { background: rgba(48, 45, 54, 0.55); color: #9a9996; border: 1px solid rgba(154, 153, 150, 0.3); }
+    .tt-badge.optional { background: rgba(192, 191, 188, 0.2); color: #deddda; border: 1px solid rgba(222, 221, 218, 0.35); }
+    .tt-badge.ignored { background: rgba(88, 40, 112, 0.35); color: #c061cb; border: 1px solid rgba(192, 97, 203, 0.4); }
+
+    /* Right-Click Context Menu */
+    #graph-context-menu {
+      position: absolute;
+      display: none;
+      z-index: 500;
+      background: rgba(18, 22, 32, 0.96);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      padding: 6px;
+      min-width: 190px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7);
+      color: #e2e8f0;
+      font-size: 12px;
+    }
+    .menu-header {
+      padding: 6px 10px 8px 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      margin-bottom: 4px;
+    }
+    .menu-header-title {
+      font-weight: 700;
+      color: #f8fafc;
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 200px;
+    }
+    .menu-header-sub {
+      font-size: 10px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+    .menu-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+    }
+    .menu-item:hover {
+      background: rgba(56, 189, 248, 0.18);
+      color: #ffffff;
+    }
+    .menu-item .menu-icon {
+      font-size: 13px;
+      width: 16px;
+      text-align: center;
+      opacity: 0.85;
+    }
+    .menu-separator {
+      height: 1px;
+      background: rgba(255, 255, 255, 0.08);
+      margin: 4px 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="canvas-container">
+    <canvas id="graph-canvas"></canvas>
+  </div>
+
+  <div id="graph-tooltip">
+    <div class="tt-title" id="ttTitle">Mod Title</div>
+    <div class="tt-meta">
+      <span class="tt-badge" id="ttBadge">Active</span>
+      <span id="ttId">#1234</span>
+      <span>•</span>
+      <span id="ttDeps">0 reqs / 0 deps</span>
+    </div>
+  </div>
+
+  <!-- Right-Click Context Menu -->
+  <div id="graph-context-menu">
+    <div class="menu-header">
+      <div class="menu-header-title" id="ctxMenuTitle">Mod Name</div>
+      <div class="menu-header-sub" id="ctxMenuSub">#1234</div>
+    </div>
+    <div class="menu-item" id="menuUpstreamItem" onclick="onContextAction('openUpstream')">
+      <span class="menu-icon">🌐</span>
+      <span id="menuUpstreamText" data-i18n="open_nexus">Open on Nexus</span>
+    </div>
+    <div class="menu-item" onclick="onContextAction('focusOnDMM')">
+      <span class="menu-icon">🎯</span>
+      <span data-i18n="focus_on_dmm">Focus on DMM</span>
+    </div>
+    <div class="menu-separator"></div>
+    <div class="menu-item" onclick="onContextAction('editDependency')">
+      <span class="menu-icon">✏️</span>
+      <span data-i18n="manage_deps_aliases">Manage Dependencies & Aliases</span>
+    </div>
+    <div class="menu-item" onclick="onContextAction('toggleOptional')">
+      <span class="menu-icon" id="menuOptIcon">🏷️</span>
+      <span id="menuOptText" data-i18n="mark_optional">Mark as Optional</span>
+    </div>
+    <div class="menu-item" onclick="onContextAction('toggleIgnore')">
+      <span class="menu-icon" id="menuIgnoreIcon">🚫</span>
+      <span id="menuIgnoreText" data-i18n="add_ignore">Add to Ignore List</span>
+    </div>
+    <div class="menu-item" onclick="onContextAction('toggleCore')">
+      <span class="menu-icon">💠</span>
+      <span data-i18n="toggle_core">Toggle Core / Engine</span>
+    </div>
+    <div class="menu-item" onclick="onContextAction('toggleUtility')">
+      <span class="menu-icon">🔧</span>
+      <span data-i18n="toggle_utility">Toggle Shared Utility</span>
+    </div>
+    <div class="menu-separator"></div>
+    <div class="menu-item" onclick="onContextAction('toggleIsolatedView')">
+      <span class="menu-icon" id="menuIsolateIcon">🔍</span>
+      <span id="menuIsolateText" data-i18n="isolate_mod">Isolate Mod</span>
+    </div>
+  </div>
+
+  <!-- Filters & Visibility Glass HUD Panel (Top-Left) -->
+  <div class="hud-panel filters-panel" id="filtersPanel">
+    <div class="hud-header" onclick="togglePanel('filtersPanel', 'filtersToggleIcon')">
+      <span data-i18n="filters_visibility">Filters & Visibility</span>
+      <span id="filtersToggleIcon">▾</span>
+    </div>
+    <div class="hud-content">
+      <div class="hud-toggles">
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleConnectedOnly" onchange="onConnectedOnlyToggle()">
+          <span data-i18n="connected_only">Connected Mods Only</span>
+        </label>
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleIsolatedView" onchange="onIsolatedViewToggle()">
+          <span data-i18n="isolated_view">Isolated View (Selected Mod)</span>
+        </label>
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleHideIgnored" checked onchange="onFilterChange()">
+          <span data-i18n="hide_ignored">Hide Ignored Mods</span>
+        </label>
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleHideOptionalMissing" checked onchange="onFilterChange()">
+          <span data-i18n="hide_missing_optional">Hide Missing Optional Mods</span>
+        </label>
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleHideHiddenTags" onchange="onFilterChange()">
+          <span data-i18n="hide_hidden_tags">Hide Hidden-Tagged Mods</span>
+        </label>
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleTwoHop" onchange="onFilterChange()">
+          <span data-i18n="two_hop">2-Hop Transitive Neighborhood</span>
+        </label>
+        <hr style="border: none; border-top: 1px solid rgba(255, 255, 255, 0.08); margin: 3px 0;">
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleArrows" checked onchange="requestRender()">
+          <span data-i18n="directional_arrows">Directional Arrows</span>
+        </label>
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleOcclusion" checked onchange="requestRender()">
+          <span data-i18n="smart_culling">Smart Text Culling</span>
+        </label>
+        <div class="hud-row" style="margin-top: 4px;">
+          <div class="hud-label-row">
+            <span data-i18n="cull_zoom">Text Cull Zoom</span>
+            <span id="cullZoomVal">0.7x</span>
+          </div>
+          <input type="range" class="hud-slider" id="sliderCullZoom" min="0.2" max="2.5" step="0.1" value="0.7" oninput="updateCullThreshold()">
+        </div>
+        <label class="hud-toggle-item">
+          <input type="checkbox" id="toggleShowAllLabels" onchange="requestRender()">
+          <span data-i18n="show_minor_labels">Show All Minor Labels</span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- Physics Glass HUD Panel (Top-Right) -->
+  <div class="hud-panel physics-panel collapsed" id="hudPanel">
+    <div class="hud-header" onclick="togglePanel('hudPanel', 'hudToggleIcon')">
+      <span id="physicsPanelTitle" data-i18n="galaxy_physics">Galaxy Physics</span>
+      <span id="hudToggleIcon">▸</span>
+    </div>
+    <div class="hud-content">
+      <div class="hud-row">
+        <div class="hud-label-row">
+          <span data-i18n="mode_preset">Mode Preset</span>
+        </div>
+        <select class="hud-select" id="physicsPreset" onchange="onPresetChange(this.value)">
+          <option value="galaxy" selected data-i18n="preset_galaxy">Galaxy (Default)</option>
+          <option value="orbit" data-i18n="preset_orbit">Solar Orbit (Kinetic)</option>
+          <option value="radial" data-i18n="preset_radial">Concentric Hierarchy</option>
+          <option value="zerog" data-i18n="preset_zerog">Zero-G Drift</option>
+          <option value="hive" data-i18n="preset_hive">Tight Hive</option>
+        </select>
+      </div>
+      <div class="hud-row">
+        <div class="hud-label-row">
+          <span data-i18n="repulsion">Repulsion</span>
+          <span id="repulsionVal">280</span>
+        </div>
+        <input type="range" class="hud-slider" id="sliderRepulsion" min="60" max="800" value="280" oninput="updatePhysics()">
+      </div>
+      <div class="hud-row">
+        <div class="hud-label-row">
+          <span data-i18n="link_distance">Link Distance</span>
+          <span id="linkDistVal">120</span>
+        </div>
+        <input type="range" class="hud-slider" id="sliderLinkDist" min="40" max="280" value="120" oninput="updatePhysics()">
+      </div>
+      <div class="hud-row">
+        <div class="hud-label-row">
+          <span data-i18n="gravity">Gravity</span>
+          <span id="gravityVal">0.15</span>
+        </div>
+        <input type="range" class="hud-slider" id="sliderGravity" min="0.00" max="0.50" step="0.01" value="0.15" oninput="updatePhysics()">
+      </div>
+      <div class="hud-row">
+        <div class="hud-label-row">
+          <span data-i18n="edge_tension">Edge Tension</span>
+          <span id="linkStrengthVal">0.10</span>
+        </div>
+        <input type="range" class="hud-slider" id="sliderLinkStrength" min="0.00" max="0.50" step="0.01" value="0.10" oninput="updatePhysics()">
+      </div>
+      <div class="hud-row">
+        <div class="hud-label-row">
+          <span data-i18n="friction">Friction</span>
+          <span id="frictionVal">0.55</span>
+        </div>
+        <input type="range" class="hud-slider" id="sliderFriction" min="0.00" max="0.85" step="0.01" value="0.55" oninput="updatePhysics()">
+      </div>
+      <div class="hud-row">
+        <div class="hud-label-row">
+          <span data-i18n="collision_buffer">Collision Buffer</span>
+          <span id="collideVal">8</span>
+        </div>
+        <input type="range" class="hud-slider" id="sliderCollide" min="0" max="30" step="1" value="8" oninput="updatePhysics()">
+      </div>
+      <div class="hud-btn-row">
+        <button class="hud-btn" onclick="reheatPhysics()" data-i18n="reheat_physics">Reheat Physics</button>
+        <button class="hud-btn" onclick="resetView()" data-i18n="center_view">Center View</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const I18N = {
+      title: 'Mod Dependency Graph',
+      focus_on_dmm: 'Focus on DMM',
+      manage_deps_aliases: 'Manage Dependencies & Aliases',
+      mark_optional: 'Mark as Optional',
+      unmark_optional: 'Unmark as Optional',
+      add_ignore: 'Add to Ignore List',
+      remove_ignore: 'Remove from Ignore List',
+      toggle_core: 'Toggle Core / Engine',
+      toggle_utility: 'Toggle Shared Utility',
+      isolate_mod: 'Isolate Mod',
+      exit_isolated: 'Exit Isolated View',
+      open_nexus: 'Open on Nexus',
+      open_github: 'Open on GitHub',
+      open_thunderstore: 'Open on Thunderstore',
+      open_mod_page: 'Open Mod Page',
+      tooltip_deps: '{required} required • {dependents} dependents',
+      status_ignored: 'Ignored',
+      status_missing_optional: 'Missing (Optional)',
+      status_missing_requirement: 'Missing Requirement',
+      legend_core_engine: 'Core/Engine',
+      legend_shared_utility: 'Shared Utility',
+      legend_enabled: 'Enabled',
+      legend_disabled: 'Disabled',
+      status_downloaded: 'Downloaded'
+    };
+
+    function t(key, params) {
+      let str = I18N[key] !== undefined ? I18N[key] : key;
+      if (params) {
+        for (const [k, v] of Object.entries(params)) {
+          str = str.replaceAll(`{${k}}`, String(v));
+        }
+      }
+      return str;
+    }
+
+    function applyStaticTranslations() {
+      if (I18N.title) {
+        document.title = I18N.title;
+      }
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n');
+        if (key && I18N[key] !== undefined) {
+          el.textContent = I18N[key];
+        }
+      });
+    }
+
+    window.setTranslations = function(dict) {
+      if (dict && typeof dict === 'object') {
+        Object.assign(I18N, dict);
+        applyStaticTranslations();
+      }
+    };
+    let canvas, ctx;
+    let width = 0, height = 0;
+    let dpr = window.devicePixelRatio || 1;
+
+    let rawNodes = [];
+    let rawEdges = [];
+    let currentScope = 'all';
+    let isIsolatedView = false;
+    let isolatedModUid = null;
+    let focusModUid = null;
+    let selectedNode = null;
+    let hoveredNode = null;
+    let contextNode = null;
+    let gameDomain = '';
+
+    let graphNodes = [];
+    let graphLinks = [];
+    let nodeMap = new Map();
+    let adjOutgoing = new Map();
+    let adjIncoming = new Map();
+
+    let simulation = null;
+    let transform = d3.zoomIdentity;
+    let zoomBehavior = null;
+    let renderRequested = false;
+
+    const tooltipEl = document.getElementById('graph-tooltip');
+    const ttTitle = document.getElementById('ttTitle');
+    const ttBadge = document.getElementById('ttBadge');
+    const ttId = document.getElementById('ttId');
+    const ttDeps = document.getElementById('ttDeps');
+
+    const ctxMenuEl = document.getElementById('graph-context-menu');
+    const ctxMenuTitle = document.getElementById('ctxMenuTitle');
+    const ctxMenuSub = document.getElementById('ctxMenuSub');
+
+    function initCanvas() {
+      canvas = document.getElementById('graph-canvas');
+      ctx = canvas.getContext('2d');
+      resizeCanvas();
+      window.addEventListener('resize', resizeCanvas);
+
+      let pointerDownPos = null;
+      let pointerDownTime = 0;
+      let draggedNode = null;
+
+      zoomBehavior = d3.zoom()
+        .scaleExtent([0.04, 6.0])
+        .filter((event) => {
+          if (event.type === 'wheel') {
+            hideContextMenu();
+            return true;
+          }
+          if (event.type === 'pointerdown' || event.type === 'mousedown') {
+            hideContextMenu();
+            if (event.button !== 0) return false;
+            const rect = canvas.getBoundingClientRect();
+            const cx = event.clientX - rect.left;
+            const cy = event.clientY - rect.top;
+            const [wx, wy] = transform.invert([cx, cy]);
+            const targetNode = findNodeAt(wx, wy);
+            return !targetNode;
+          }
+          return true;
+        })
+        .on('zoom', (event) => {
+          transform = event.transform;
+          requestRender();
+        });
+
+      d3.select(canvas).call(zoomBehavior);
+
+      canvas.addEventListener('pointerdown', (e) => {
+        hideContextMenu();
+        if (e.button !== 0) return;
+        const rect = canvas.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        pointerDownPos = [e.clientX, e.clientY];
+        pointerDownTime = Date.now();
+
+        const [wx, wy] = transform.invert([cx, cy]);
+        const found = findNodeAt(wx, wy);
+
+        if (found) {
+          draggedNode = found;
+          draggedNode.fx = draggedNode.x;
+          draggedNode.fy = draggedNode.y;
+          simulation.alphaTarget(0.15).restart();
+        }
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        const [wx, wy] = transform.invert([cx, cy]);
+
+        if (draggedNode) {
+          hideTooltip();
+          draggedNode.fx = wx;
+          draggedNode.fy = wy;
+          requestRender();
+          return;
+        }
+
+        const found = findNodeAt(wx, wy);
+        if (found !== hoveredNode) {
+          hoveredNode = found;
+          canvas.style.cursor = found ? 'pointer' : 'default';
+          if (found && !ctxMenuEl.style.display.includes('block')) {
+            showTooltip(found, cx, cy);
+          } else {
+            hideTooltip();
+          }
+          requestRender();
+        } else if (found && !ctxMenuEl.style.display.includes('block')) {
+          positionTooltip(cx, cy);
+        }
+      });
+
+      canvas.addEventListener('pointerup', (e) => {
+        if (e.button !== 0) return;
+        const now = Date.now();
+        const dist = pointerDownPos ? Math.hypot(e.clientX - pointerDownPos[0], e.clientY - pointerDownPos[1]) : 999;
+        const elapsed = now - pointerDownTime;
+
+        if (draggedNode) {
+          draggedNode.vx = (draggedNode.vx || 0) * 0.3;
+          draggedNode.vy = (draggedNode.vy || 0) * 0.3;
+          draggedNode.fx = null;
+          draggedNode.fy = null;
+          draggedNode = null;
+          const currentPreset = PHYSICS_PRESETS[currentPhysicsPreset] || PHYSICS_PRESETS.galaxy;
+          simulation.alphaTarget(currentPreset.alphaTarget);
+        }
+
+        if (dist < 6 && elapsed < 400) {
+          const rect = canvas.getBoundingClientRect();
+          const cx = e.clientX - rect.left;
+          const cy = e.clientY - rect.top;
+          const [wx, wy] = transform.invert([cx, cy]);
+          const clickedNode = findNodeAt(wx, wy);
+
+          if (clickedNode) {
+            if (e.shiftKey && (selectedNode || multiSelectedNodes.size > 0)) {
+              // Shift+LMB: Connect clicked node to selected node(s)
+              const sources = multiSelectedNodes.size > 0
+                ? Array.from(multiSelectedNodes.values()).filter(n => n && n.id !== clickedNode.id)
+                : (selectedNode && selectedNode.id !== clickedNode.id ? [selectedNode] : []);
+              if (sources.length > 0) {
+                postToPython({
+                  action: 'connectNodes',
+                  sources: sources.map(s => ({ id: s.id, name: s.name })),
+                  target: { id: clickedNode.id, name: clickedNode.name }
+                });
+              }
+            } else if (e.ctrlKey || e.metaKey) {
+              // Ctrl+LMB: Pure multi-select toggle
+              toggleMultiSelectNode(clickedNode);
+            } else {
+              multiSelectedNodes.clear();
+              selectNode(clickedNode);
+            }
+          }
+        }
+      });
+
+      canvas.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        const [wx, wy] = transform.invert([cx, cy]);
+        const found = findNodeAt(wx, wy);
+
+        if (found) {
+          selectNode(found);
+          showContextMenu(found, cx, cy);
+        } else {
+          hideContextMenu();
+        }
+      });
+
+      canvas.addEventListener('mouseleave', () => {
+        if (hoveredNode) {
+          hoveredNode = null;
+          hideTooltip();
+          requestRender();
+        }
+      });
+
+      window.addEventListener('click', (e) => {
+        if (!ctxMenuEl.contains(e.target)) {
+          hideContextMenu();
+        }
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          hideContextMenu();
+          if (isIsolatedView) {
+            setIsolatedView(false);
+          } else {
+            clearSelection();
+          }
+        } else if ((e.key === 'i' || e.key === 'I') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          if (!ctxMenuEl.style.display.includes('block')) {
+            const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+            if (activeTag !== 'input' && activeTag !== 'textarea') {
+              if (isIsolatedView) {
+                setIsolatedView(false);
+              } else if (selectedNode) {
+                setIsolatedView(true, selectedNode.id);
+              }
+            }
+          }
+        }
+      });
+    }
+
+    function showTooltip(node, mx, my) {
+      ttTitle.textContent = node.name;
+      const displayId = node.provider_mod_id || node.id;
+      ttId.textContent = `#${displayId}`;
+      const outCount = adjOutgoing.get(node.id)?.size || 0;
+      const inCount = adjIncoming.get(node.id)?.size || 0;
+      ttDeps.textContent = t('tooltip_deps', { required: outCount, dependents: inCount });
+
+      ttBadge.className = 'tt-badge';
+      if (node.status === 'ignored' || (!node.is_installed && node.is_ignored)) {
+        ttBadge.classList.add('ignored');
+        ttBadge.textContent = t('status_ignored');
+      } else if (node.status === 'missing_optional' || (!node.is_installed && node.is_optional)) {
+        ttBadge.classList.add('optional');
+        ttBadge.textContent = t('status_missing_optional');
+      } else if (node.status === 'missing') {
+        ttBadge.classList.add('missing');
+        ttBadge.textContent = t('status_missing_requirement');
+      } else if (node.tier === 'engine' || node.is_extender) {
+        ttBadge.classList.add('engine');
+        const st = (node.status === 'enabled' || node.is_enabled) ? t('legend_enabled') : ((node.status === 'disabled' || node.is_disabled || node.status === 'staged') ? t('legend_disabled') : t('status_downloaded'));
+        ttBadge.textContent = `${t('legend_core_engine')} (${st})`;
+      } else if (node.tier === 'utility' || node.is_framework) {
+        ttBadge.classList.add('utility');
+        const st = (node.status === 'enabled' || node.is_enabled) ? t('legend_enabled') : ((node.status === 'disabled' || node.is_disabled || node.status === 'staged') ? t('legend_disabled') : t('status_downloaded'));
+        ttBadge.textContent = `${t('legend_shared_utility')} (${st})`;
+      } else if (node.status === 'enabled' || node.is_enabled) {
+        ttBadge.classList.add('enabled');
+        ttBadge.textContent = t('legend_enabled');
+      } else if (node.status === 'disabled' || node.is_disabled || node.status === 'staged') {
+        ttBadge.classList.add('disabled');
+        ttBadge.textContent = t('legend_disabled');
+      } else {
+        ttBadge.classList.add('downloaded');
+        ttBadge.textContent = t('status_downloaded');
+      }
+
+      positionTooltip(mx, my);
+      tooltipEl.style.display = 'block';
+    }
+
+    function positionTooltip(mx, my) {
+      const pad = 16;
+      let x = mx + pad;
+      let y = my + pad;
+      if (x + 270 > width) x = mx - 280;
+      if (y + 80 > height) y = my - 90;
+      tooltipEl.style.left = `${x}px`;
+      tooltipEl.style.top = `${y}px`;
+    }
+
+    function hideTooltip() {
+      tooltipEl.style.display = 'none';
+    }
+
+    function showContextMenu(node, mx, my) {
+      contextNode = node;
+      hideTooltip();
+
+      const isIgnored = Boolean(node.is_ignored || node.status === 'ignored');
+      const isOpt = Boolean(node.is_optional || node.status === 'missing_optional');
+
+      ctxMenuTitle.textContent = node.name;
+      const tierDesc = (node.tier === 'engine' || node.is_extender) ? t('legend_core_engine') : ((node.tier === 'utility' || node.is_framework) ? t('legend_shared_utility') : ((node.status === 'enabled' || node.is_enabled) ? t('legend_enabled') : ((node.status === 'disabled' || node.is_disabled || node.status === 'staged') ? t('legend_disabled') : t('status_downloaded'))));
+      const stDesc = isIgnored ? t('status_ignored') : (isOpt ? t('status_missing_optional') : (node.status === 'missing' ? t('status_missing_requirement') : tierDesc));
+      const displayId = node.provider_mod_id || node.id;
+      ctxMenuSub.textContent = `#${displayId} • ${stDesc}`;
+
+      const menuUpstreamItem = document.getElementById('menuUpstreamItem');
+      const menuUpstreamText = document.getElementById('menuUpstreamText');
+      if (menuUpstreamItem && menuUpstreamText) {
+        const url = node.upstream_url || '';
+        if (url) {
+          menuUpstreamItem.style.display = 'flex';
+          let label = t('open_nexus');
+          if (node.source_type === 'github') label = t('open_github');
+          else if (node.source_type === 'thunderstore') label = t('open_thunderstore');
+          else if (node.source_type === 'offsite') label = t('open_mod_page');
+          menuUpstreamText.textContent = label;
+        } else {
+          menuUpstreamItem.style.display = 'none';
+        }
+      }
+
+      const menuIgnoreIcon = document.getElementById('menuIgnoreIcon');
+      const menuIgnoreText = document.getElementById('menuIgnoreText');
+      if (menuIgnoreIcon && menuIgnoreText) {
+        if (isIgnored) {
+          menuIgnoreIcon.textContent = '↩️';
+          menuIgnoreText.textContent = t('remove_ignore');
+        } else {
+          menuIgnoreIcon.textContent = '🚫';
+          menuIgnoreText.textContent = t('add_ignore');
+        }
+      }
+
+      const menuOptIcon = document.getElementById('menuOptIcon');
+      const menuOptText = document.getElementById('menuOptText');
+      if (menuOptIcon && menuOptText) {
+        if (isOpt) {
+          menuOptIcon.textContent = '🏷️';
+          menuOptText.textContent = t('unmark_optional');
+        } else {
+          menuOptIcon.textContent = '🏷️';
+          menuOptText.textContent = t('mark_optional');
+        }
+      }
+
+      const menuIsolateIcon = document.getElementById('menuIsolateIcon');
+      const menuIsolateText = document.getElementById('menuIsolateText');
+      if (menuIsolateIcon && menuIsolateText) {
+        if (isIsolatedView && isolatedModUid === node.id) {
+          menuIsolateIcon.textContent = '✖';
+          menuIsolateText.textContent = t('exit_isolated');
+        } else {
+          menuIsolateIcon.textContent = '🔍';
+          menuIsolateText.textContent = t('isolate_mod');
+        }
+      }
+
+      let x = mx + 6;
+      let y = my + 6;
+      if (x + 220 > width) x = mx - 220;
+      if (y + 260 > height) y = my - 260;
+
+      ctxMenuEl.style.left = `${x}px`;
+      ctxMenuEl.style.top = `${y}px`;
+      ctxMenuEl.style.display = 'block';
+    }
+
+    function hideContextMenu() {
+      ctxMenuEl.style.display = 'none';
+      contextNode = null;
+    }
+
+    function onContextAction(action) {
+      const node = contextNode || selectedNode;
+      hideContextMenu();
+      if (!node) return;
+
+      if (action === 'toggleIsolatedView') {
+        if (isIsolatedView && isolatedModUid === node.id) {
+          setIsolatedView(false);
+        } else {
+          setIsolatedView(true, node.id);
+        }
+        return;
+      }
+
+      const upstreamUrl = node.upstream_url || '';
+      postToPython({
+        action: action,
+        modUid: node.id,
+        modName: node.name,
+        status: node.status,
+        is_framework: node.is_framework,
+        is_optional: node.is_optional,
+        is_ignored: node.is_ignored,
+        upstream_url: upstreamUrl
+      });
+    }
+
+    function resizeCanvas() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      requestRender();
+    }
+
+    function findNodeAt(wx, wy) {
+      if (!Number.isFinite(wx) || !Number.isFinite(wy)) return null;
+      for (let i = graphNodes.length - 1; i >= 0; i--) {
+        const n = graphNodes[i];
+        if (!Number.isFinite(n.x) || !Number.isFinite(n.y)) continue;
+        const dist = Math.hypot(n.x - wx, n.y - wy);
+        if (dist <= n.radius + 6) {
+          return n;
+        }
+      }
+      return null;
+    }
+
+    function postToPython(msg) {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dmm) {
+        window.webkit.messageHandlers.dmm.postMessage(JSON.stringify(msg));
+      }
+    }
+
+    function logToPython(level, msg) {
+      postToPython({ action: 'log', level: level, message: String(msg) });
+    }
+
+    window.onerror = function(message, source, lineno, colno, error) {
+      logToPython('error', `JS Error: ${message} (${source}:${lineno}:${colno})`);
+    };
+
+    let multiSelectedNodes = new Map();
+
+    function updateCullThreshold() {
+      const el = document.getElementById('sliderCullZoom');
+      const val = el ? parseFloat(el.value) : 0.7;
+      const lbl = document.getElementById('cullZoomVal');
+      if (lbl) lbl.textContent = `${val.toFixed(1)}x`;
+      requestRender();
+    }
+
+    function computeNodeRadius(inDegree, outDegree, isFramework, isExtender) {
+      const inDeg = inDegree || 0;
+      const outDeg = outDegree || 0;
+      const totalDeg = inDeg + outDeg;
+      const extBonus = isExtender ? 3.0 : 0.0;
+      const fwBonus = isFramework ? 2.0 : 0.0;
+      return 6 + extBonus + fwBonus + Math.min(42, Math.log2(1 + inDeg) * 3.5 + Math.sqrt(inDeg) * 1.2 + totalDeg * 0.15);
+    }
+
+    function computeNodeMass(node) {
+      let mass = 1.0;
+      if (node.tier === 'engine' || node.is_extender) {
+        mass += 8.0;
+      } else if (node.tier === 'utility' || node.is_framework) {
+        mass += 5.0;
+      }
+      const inDeg = node.in_degree || 0;
+      const outDeg = node.out_degree || 0;
+      const totalDeg = inDeg + outDeg;
+      mass += Math.min(Math.sqrt(totalDeg) * 1.5, 7.0);
+      return mass;
+    }
+
+    function getTransitiveClosure(startId, adjMap, maxDepth = 15) {
+      const visited = new Set();
+      const queue = [{ id: String(startId), depth: 0 }];
+      visited.add(String(startId));
+
+      while (queue.length > 0) {
+        const item = queue.shift();
+        if (!item || item.depth >= maxDepth) continue;
+        const neighbors = adjMap.get(item.id);
+        if (neighbors) {
+          neighbors.forEach(nbrId => {
+            const nbrStr = String(nbrId);
+            if (!visited.has(nbrStr)) {
+              visited.add(nbrStr);
+              queue.push({ id: nbrStr, depth: item.depth + 1 });
+            }
+          });
+        }
+      }
+      visited.delete(String(startId));
+      return visited;
+    }
+
+    function toggleMultiSelectNode(node) {
+      if (multiSelectedNodes.has(node.id)) {
+        multiSelectedNodes.delete(node.id);
+      } else {
+        multiSelectedNodes.set(node.id, node);
+      }
+      requestRender();
+
+      const nodesArray = Array.from(multiSelectedNodes.values());
+      if (nodesArray.length > 0) {
+        postToPython({
+          action: 'multiNodesSelected',
+          nodes: nodesArray.map(n => ({
+            id: n.id,
+            name: n.name,
+            status: n.status,
+            is_installed: n.is_installed,
+            is_staged: n.is_staged,
+            is_framework: n.is_framework,
+            is_extender: n.is_extender,
+            in_degree: adjIncoming.get(n.id)?.size || 0,
+            out_degree: adjOutgoing.get(n.id)?.size || 0
+          }))
+        });
+      }
+    }
+
+    function selectNode(node) {
+      selectedNode = node;
+      multiSelectedNodes.clear();
+
+      if (isIsolatedView && node) {
+        if (isolatedModUid !== node.id) {
+          isolatedModUid = node.id;
+          logToPython('info', `Switched isolated view to mod: ${node.name} (#${node.id})`);
+          const changed = buildGraphData(currentScope, isolatedModUid);
+          initOrUpdateSimulation(false, changed);
+          if (graphNodes.length > 0) {
+            resetView();
+          }
+          postToPython({
+            action: 'isolatedViewChanged',
+            enabled: true,
+            modUid: node.id,
+            modName: node.name
+          });
+        }
+      }
+
+      requestRender();
+
+      const outCount = adjOutgoing.get(node.id)?.size || 0;
+      const inCount = adjIncoming.get(node.id)?.size || 0;
+
+      postToPython({
+        action: 'nodeSelected',
+        node: {
+          id: node.id,
+          provider_mod_id: node.provider_mod_id || null,
+          name: node.name,
+          status: node.status,
+          is_installed: node.is_installed,
+          is_staged: node.is_staged,
+          is_framework: node.is_framework,
+          in_degree: inCount,
+          out_degree: outCount
+        }
+      });
+    }
+
+    function clearSelection() {
+      selectedNode = null;
+      multiSelectedNodes.clear();
+      requestRender();
+      postToPython({ action: 'nodeSelected', node: null });
+    }
+
+    function buildGraphData(scope, focusModUid) {
+      currentScope = scope;
+
+      const existingMap = new Map(nodeMap);
+      nodeMap.clear();
+      adjOutgoing.clear();
+      adjIncoming.clear();
+
+      rawNodes.forEach(n => {
+        const idStr = String(n.id);
+        const dispNameId = n.provider_mod_id || idStr;
+        const existing = existingMap.get(idStr);
+        if (existing) {
+          existing.name = n.name || `Mod ${dispNameId}`;
+          existing.provider_mod_id = n.provider_mod_id || null;
+          existing.status = n.status || 'installed';
+          existing.is_installed = Boolean(n.is_installed);
+          existing.is_staged = Boolean(n.is_staged);
+          existing.is_enabled = Boolean(n.is_enabled);
+          existing.is_disabled = Boolean(n.is_disabled);
+          existing.is_framework = Boolean(n.is_framework);
+          existing.is_extender = Boolean(n.is_extender);
+          existing.tier = n.tier || 'standard';
+          existing.is_optional = Boolean(n.is_optional);
+          existing.is_ignored = Boolean(n.is_ignored);
+          existing.has_hidden_tag = Boolean(n.has_hidden_tag);
+          existing.source_type = n.source_type || 'nexus';
+          existing.upstream_url = n.upstream_url || '';
+          existing.in_degree = 0;
+          existing.out_degree = 0;
+          nodeMap.set(idStr, existing);
+        } else {
+          const initAngle = Math.random() * Math.PI * 2;
+          const isCore = Boolean(n.tier === 'engine' || n.is_framework || n.is_extender);
+          const initRadius = isCore
+            ? (Math.random() * 50)
+            : (Math.min(width, height) * 0.38 + Math.random() * 80);
+          nodeMap.set(idStr, {
+            id: idStr,
+            provider_mod_id: n.provider_mod_id || null,
+            name: n.name || `Mod ${dispNameId}`,
+            status: n.status || 'installed',
+            is_installed: Boolean(n.is_installed),
+            is_staged: Boolean(n.is_staged),
+            is_enabled: Boolean(n.is_enabled),
+            is_disabled: Boolean(n.is_disabled),
+            is_framework: Boolean(n.is_framework),
+            is_extender: Boolean(n.is_extender),
+            tier: n.tier || 'standard',
+            is_optional: Boolean(n.is_optional),
+            is_ignored: Boolean(n.is_ignored),
+            has_hidden_tag: Boolean(n.has_hidden_tag),
+            source_type: n.source_type || 'nexus',
+            upstream_url: n.upstream_url || '',
+            in_degree: 0,
+            out_degree: 0,
+            x: width / 2 + Math.cos(initAngle) * initRadius,
+            y: height / 2 + Math.sin(initAngle) * initRadius,
+            vx: 0,
+            vy: 0
+          });
+        }
+        adjOutgoing.set(idStr, new Set());
+        adjIncoming.set(idStr, new Set());
+      });
+
+      rawEdges.forEach(e => {
+        const s = String(e.source);
+        const t = String(e.target);
+        if (nodeMap.has(s) && nodeMap.has(t) && s !== t) {
+          adjOutgoing.get(s).add(t);
+          adjIncoming.get(t).add(s);
+          nodeMap.get(s).out_degree++;
+          nodeMap.get(t).in_degree++;
+        }
+      });
+
+      const hideIgnored = document.getElementById('toggleHideIgnored')
+        ? document.getElementById('toggleHideIgnored').checked
+        : true;
+
+      const hideOpt = document.getElementById('toggleHideOptionalMissing')
+        ? document.getElementById('toggleHideOptionalMissing').checked
+        : true;
+
+      const hideHiddenTags = document.getElementById('toggleHideHiddenTags')
+        ? document.getElementById('toggleHideHiddenTags').checked
+        : false;
+
+      const useTwoHop = document.getElementById('toggleTwoHop')
+        ? document.getElementById('toggleTwoHop').checked
+        : false;
+
+      let visibleIds = new Set();
+
+      if (isIsolatedView || scope === 'isolated') {
+        const rootId = String(isolatedModUid || (selectedNode ? selectedNode.id : (focusModUid || '')));
+        if (rootId && nodeMap.has(rootId)) {
+          visibleIds.add(rootId);
+          const transUp = getTransitiveClosure(rootId, adjOutgoing, 100);
+          const transDown = getTransitiveClosure(rootId, adjIncoming, 100);
+
+          transUp.forEach(id => {
+            const tn = nodeMap.get(id);
+            if (!tn) return;
+            if (hideIgnored && Boolean(tn.is_ignored || tn.status === 'ignored')) return;
+            if (hideOpt && !tn.is_installed && Boolean(tn.is_optional || tn.status === 'missing_optional')) return;
+            if (hideHiddenTags && tn.has_hidden_tag) return;
+            visibleIds.add(id);
+          });
+
+          transDown.forEach(id => {
+            const tn = nodeMap.get(id);
+            if (!tn) return;
+            if (hideIgnored && Boolean(tn.is_ignored || tn.status === 'ignored')) return;
+            if (hideOpt && !tn.is_installed && Boolean(tn.is_optional || tn.status === 'missing_optional')) return;
+            if (hideHiddenTags && tn.has_hidden_tag) return;
+            visibleIds.add(id);
+          });
+          logToPython('info', `buildGraphData: isolated view active for mod #${rootId} (${nodeMap.get(rootId)?.name}), total isolated nodes: ${visibleIds.size}`);
+        } else {
+          logToPython('warn', `buildGraphData: isolated view active but rootId='${rootId}' not found in nodeMap, resetting isolation`);
+          isIsolatedView = false;
+          isolatedModUid = null;
+          const toggleEl = document.getElementById('toggleIsolatedView');
+          if (toggleEl) toggleEl.checked = false;
+          nodeMap.forEach(n => {
+            if (scope === 'all' || n.in_degree > 0 || n.out_degree > 0 || n.tier === 'engine' || n.is_extender || n.is_framework) visibleIds.add(n.id);
+          });
+          if (visibleIds.size === 0) {
+            nodeMap.forEach(n => visibleIds.add(n.id));
+          }
+        }
+      } else if (scope === 'all') {
+        nodeMap.forEach(n => {
+          if (hideIgnored && Boolean(n.is_ignored || n.status === 'ignored')) {
+            return;
+          }
+          if (hideOpt && !n.is_installed && Boolean(n.is_optional || n.status === 'missing_optional')) {
+            return;
+          }
+          if (hideHiddenTags && n.has_hidden_tag) {
+            return;
+          }
+          visibleIds.add(n.id);
+        });
+      } else {
+        // 'connected' (default clean view)
+        nodeMap.forEach(n => {
+          if (hideIgnored && Boolean(n.is_ignored || n.status === 'ignored')) {
+            return;
+          }
+          if (hideOpt && !n.is_installed && Boolean(n.is_optional || n.status === 'missing_optional')) {
+            return;
+          }
+          if (hideHiddenTags && n.has_hidden_tag) {
+            return;
+          }
+          if (n.in_degree > 0 || n.out_degree > 0 || n.tier === 'engine' || n.is_extender || n.is_framework) visibleIds.add(n.id);
+        });
+      }
+
+      if (!isIsolatedView && scope !== 'isolated') {
+        const activeRootId = String(focusModUid || (selectedNode ? selectedNode.id : ''));
+        if (activeRootId && nodeMap.has(activeRootId)) {
+          const rootNode = nodeMap.get(activeRootId);
+          if (!hideHiddenTags || !rootNode.has_hidden_tag) {
+            visibleIds.add(activeRootId);
+            if (useTwoHop) {
+              const transUp = getTransitiveClosure(activeRootId, adjOutgoing, 15);
+              const transDown = getTransitiveClosure(activeRootId, adjIncoming, 15);
+              transUp.forEach(id => {
+                const tn = nodeMap.get(id);
+                if (!hideHiddenTags || !tn || !tn.has_hidden_tag) {
+                  visibleIds.add(id);
+                }
+              });
+              transDown.forEach(id => {
+                const tn = nodeMap.get(id);
+                if (!hideHiddenTags || !tn || !tn.has_hidden_tag) {
+                  visibleIds.add(id);
+                }
+              });
+            }
+          }
+        }
+      }
+
+      // Check if node/edge membership changed compared to previous state
+      const prevNodeIdSet = new Set(graphNodes.map(n => String(n.id)));
+      const prevEdgeKeySet = new Set(graphLinks.map(l => {
+        const s = typeof l.source === 'object' ? l.source.id : l.source;
+        const t = typeof l.target === 'object' ? l.target.id : l.target;
+        return `${s}->${t}`;
+      }));
+
+      const newLinks = [];
+      const newEdgeKeySet = new Set();
+      rawEdges.forEach(e => {
+        const s = String(e.source);
+        const t = String(e.target);
+        if (visibleIds.has(s) && visibleIds.has(t) && s !== t) {
+          const key = `${s}->${t}`;
+          newEdgeKeySet.add(key);
+          newLinks.push({
+            source: s,
+            target: t,
+            is_optional: Boolean(e.is_optional),
+            is_ignored: Boolean(e.is_ignored)
+          });
+        }
+      });
+
+      let topologyChanged = false;
+      if (visibleIds.size !== prevNodeIdSet.size || newEdgeKeySet.size !== prevEdgeKeySet.size) {
+        topologyChanged = true;
+      } else {
+        for (const id of visibleIds) {
+          if (!prevNodeIdSet.has(String(id))) {
+            topologyChanged = true;
+            break;
+          }
+        }
+        if (!topologyChanged) {
+          for (const key of newEdgeKeySet) {
+            if (!prevEdgeKeySet.has(key)) {
+              topologyChanged = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (topologyChanged || graphNodes.length === 0) {
+        graphNodes = [];
+        visibleIds.forEach(id => {
+          const n = nodeMap.get(id);
+          if (!n) return;
+          n.radius = computeNodeRadius(n.in_degree, n.out_degree, n.is_framework, n.is_extender);
+          n.mass = computeNodeMass(n);
+          n._cachedLabelText = null;
+          n._cachedTextW = null;
+
+          // If node is newly appearing in the layout, position it thoughtfully:
+          if (!prevNodeIdSet.has(String(n.id)) && prevNodeIdSet.size > 0) {
+            if (n.in_degree === 0 && n.out_degree === 0) {
+              // Unconnected mod: spawn on outer orbit so it never collides with central cluster
+              const angle = Math.random() * Math.PI * 2;
+              const orbitRadius = Math.max(width, height) * 0.40 + (Math.random() - 0.5) * 80;
+              n.x = width / 2 + Math.cos(angle) * orbitRadius;
+              n.y = height / 2 + Math.sin(angle) * orbitRadius;
+              n.vx = 0;
+              n.vy = 0;
+            } else {
+              // Connected mod: spawn adjacent to an already placed neighbor
+              let placedNeighbor = null;
+              const neighbors = [...(adjIncoming.get(n.id) || []), ...(adjOutgoing.get(n.id) || [])];
+              for (const nbrId of neighbors) {
+                const nbr = nodeMap.get(String(nbrId));
+                if (nbr && prevNodeIdSet.has(String(nbr.id)) && Number.isFinite(nbr.x)) {
+                  placedNeighbor = nbr;
+                  break;
+                }
+              }
+              if (placedNeighbor) {
+                const ang = Math.random() * Math.PI * 2;
+                const dist = (placedNeighbor.radius || 15) + (n.radius || 10) + 40 + Math.random() * 20;
+                n.x = placedNeighbor.x + Math.cos(ang) * dist;
+                n.y = placedNeighbor.y + Math.sin(ang) * dist;
+                n.vx = 0;
+                n.vy = 0;
+              }
+            }
+          }
+          graphNodes.push(n);
+        });
+        graphLinks = newLinks;
+      } else {
+        // Topology is identical: update node properties in-place without replacing arrays or reheating
+        graphNodes.forEach(n => {
+          n.radius = computeNodeRadius(n.in_degree, n.out_degree, n.is_framework, n.is_extender);
+          n.mass = computeNodeMass(n);
+        });
+      }
+
+      // Post live metrics to Python
+      const stagedCount = graphNodes.filter(n => n.is_staged).length;
+      const installedCount = graphNodes.filter(n => n.is_installed).length;
+      const missingCount = graphNodes.filter(n => n.status === 'missing').length;
+      const frameworkCount = graphNodes.filter(n => n.is_framework).length;
+      const ignoredCount = graphNodes.filter(n => n.is_ignored || n.status === 'ignored').length;
+
+      postToPython({
+        action: 'metricsUpdated',
+        metrics: {
+          totalNodes: graphNodes.length,
+          totalEdges: graphLinks.length,
+          stagedCount: stagedCount,
+          installedCount: installedCount,
+          missingCount: missingCount,
+          frameworkCount: frameworkCount,
+          ignoredCount: ignoredCount,
+          isIsolated: Boolean(isIsolatedView || currentScope === 'isolated')
+        }
+      });
+
+      return topologyChanged;
+    }
+
+    function getLinkDistance(baseLinkDist) {
+      return function(link) {
+        const r1 = (link.source && link.source.radius) || 10;
+        const r2 = (link.target && link.target.radius) || 10;
+        const targetDeg = (link.target && link.target.in_degree) || 1;
+        const degBonus = Math.min(Math.sqrt(targetDeg) * 12, 100);
+        return baseLinkDist + (r1 + r2) * 0.8 + degBonus;
+      };
+    }
+
+    function getLinkStrength(presetKey = currentPhysicsPreset) {
+      const sliderTens = document.getElementById('sliderLinkStrength');
+      const preset = PHYSICS_PRESETS[presetKey] || PHYSICS_PRESETS.galaxy;
+      const factor = sliderTens ? parseFloat(sliderTens.value) : (preset.linkStrengthFactor || 0.10);
+      if (factor <= 0.0001) {
+        return () => 0;
+      }
+      return function(link) {
+        const targetDeg = (link.target && link.target.in_degree) || 1;
+        const optFactor = link.is_optional ? 0.6 : 1.0;
+        return Math.max(0.0, (factor * optFactor) / Math.sqrt(Math.max(1, targetDeg * 0.5)));
+      };
+    }
+
+    function getChargeStrength(repulsion) {
+      return function(d) {
+        const base = -repulsion;
+        const massFactor = Math.min(d.mass || 1.0, 4.0);
+        return base * (0.7 + 0.3 * massFactor);
+      };
+    }
+
+    function getGravityStrengthX(gravity) {
+      if (gravity <= 0.001) return () => 0;
+      return function(d) {
+        const isCore = d.is_framework || (d.in_degree || 0) > 4;
+        return gravity * 0.06 * (isCore ? 1.2 : 0.9);
+      };
+    }
+
+    function getGravityStrengthY(gravity) {
+      if (gravity <= 0.001) return () => 0;
+      return function(d) {
+        const isCore = d.is_framework || (d.in_degree || 0) > 4;
+        return gravity * 0.06 * (isCore ? 1.2 : 0.9);
+      };
+    }
+
+    const PHYSICS_PRESETS = {
+      galaxy: {
+        title: 'Galaxy Physics',
+        repulsion: 280,
+        linkDist: 120,
+        gravity: 0.15,
+        velocityDecay: 0.55,
+        alphaDecay: 0.028,
+        alphaTarget: 0,
+        linkStrengthFactor: 0.10,
+        collisionPadding: 8
+      },
+      orbit: {
+        title: 'Solar Orbit Physics',
+        repulsion: 220,
+        linkDist: 120,
+        gravity: 0.03,
+        velocityDecay: 0.08,
+        alphaDecay: 0,
+        alphaTarget: 0.12,
+        linkStrengthFactor: 0.06,
+        collisionPadding: 8
+      },
+      radial: {
+        title: 'Concentric Hierarchy',
+        repulsion: 320,
+        linkDist: 140,
+        gravity: 0.04,
+        velocityDecay: 0.40,
+        alphaDecay: 0.028,
+        alphaTarget: 0,
+        linkStrengthFactor: 0.08,
+        collisionPadding: 8
+      },
+      zerog: {
+        title: 'Zero-G Drift',
+        repulsion: 140,
+        linkDist: 140,
+        gravity: 0.00,
+        velocityDecay: 0.04,
+        alphaDecay: 0,
+        alphaTarget: 0.08,
+        linkStrengthFactor: 0.03,
+        collisionPadding: 8
+      },
+      hive: {
+        title: 'Tight Hive Physics',
+        repulsion: 340,
+        linkDist: 80,
+        gravity: 0.12,
+        velocityDecay: 0.50,
+        alphaDecay: 0.03,
+        alphaTarget: 0,
+        linkStrengthFactor: 0.18,
+        collisionPadding: 5
+      }
+    };
+    let currentPhysicsPreset = 'galaxy';
+
+    function forceOrbit() {
+      let nodes;
+      function force() {
+        let hubX = width / 2;
+        let hubY = height / 2;
+        let maxDeg = -1;
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
+          const deg = (n.in_degree || 0) + (n.out_degree || 0);
+          if (n.tier === 'engine' || n.is_extender || n.is_framework) {
+            hubX = n.x;
+            hubY = n.y;
+            break;
+          }
+          if (deg > maxDeg) {
+            maxDeg = deg;
+            hubX = n.x;
+            hubY = n.y;
+          }
+        }
+
+        for (let i = 0; i < nodes.length; i++) {
+          const d = nodes[i];
+          const isHub = Boolean(d.tier === 'engine' || d.is_extender || d.is_framework || (d.in_degree || 0) >= 3);
+          if (isHub) {
+            d.vx += (width / 2 - d.x) * 0.02;
+            d.vy += (height / 2 - d.y) * 0.02;
+            continue;
+          }
+          const dx = d.x - hubX;
+          const dy = d.y - hubY;
+          const dist = Math.hypot(dx, dy) || 1;
+          if (dist < 20) continue;
+          const perpX = -dy / dist;
+          const perpY = dx / dist;
+          const speed = 1.1 * (160 / Math.max(80, dist)) * 0.6;
+          d.vx += perpX * speed;
+          d.vy += perpY * speed;
+        }
+      }
+      force.initialize = function(_nodes) { nodes = _nodes; };
+      return force;
+    }
+
+    function forceDrift() {
+      let nodes;
+      function force() {
+        for (let i = 0; i < nodes.length; i++) {
+          const d = nodes[i];
+          d.vx += (Math.random() - 0.5) * 0.12;
+          d.vy += (Math.random() - 0.5) * 0.12;
+          const pad = 80;
+          if (d.x < pad) d.vx += 0.15 * (1 - d.x / pad);
+          if (d.x > width - pad) d.vx -= 0.15 * (1 - (width - d.x) / pad);
+          if (d.y < pad) d.vy += 0.15 * (1 - d.y / pad);
+          if (d.y > height - pad) d.vy -= 0.15 * (1 - (height - d.y) / pad);
+        }
+      }
+      force.initialize = function(_nodes) { nodes = _nodes; };
+      return force;
+    }
+
+    function applyPhysicsForces(sim, presetKey, repulsion, linkDist, gravity) {
+      const preset = PHYSICS_PRESETS[presetKey] || PHYSICS_PRESETS.galaxy;
+      const sliderFric = document.getElementById('sliderFriction');
+      const sliderCol = document.getElementById('sliderCollide');
+
+      const velocityDecay = sliderFric ? parseFloat(sliderFric.value) : preset.velocityDecay;
+      const collidePad = sliderCol ? parseFloat(sliderCol.value) : (preset.collisionPadding !== undefined ? preset.collisionPadding : (presetKey === 'hive' ? 5 : 8));
+
+      sim.velocityDecay(velocityDecay);
+      sim.alphaDecay(preset.alphaDecay);
+      sim.alphaTarget(preset.alphaTarget);
+
+      sim.force('link', d3.forceLink(graphLinks).id(d => d.id).distance(getLinkDistance(linkDist)).strength(getLinkStrength()));
+      sim.force('charge', d3.forceManyBody().strength(getChargeStrength(repulsion)).distanceMin(20).distanceMax(650));
+      sim.force('collide', d3.forceCollide().radius(d => d.radius + collidePad).strength(presetKey === 'orbit' ? 0.9 : 0.7).iterations(1));
+
+      if (presetKey === 'zerog' || gravity <= 0.001) {
+        sim.force('center', null);
+        sim.force('x', null);
+        sim.force('y', null);
+      } else {
+        sim.force('center', null);
+        sim.force('x', d3.forceX(width / 2).strength(getGravityStrengthX(gravity)));
+        sim.force('y', d3.forceY(height / 2).strength(getGravityStrengthY(gravity)));
+      }
+
+      if (presetKey === 'orbit') {
+        sim.force('orbit', forceOrbit());
+        sim.force('radial', null);
+        sim.force('drift', null);
+      } else if (presetKey === 'radial') {
+        sim.force('orbit', null);
+        sim.force('drift', null);
+        sim.force('radial', d3.forceRadial(d => {
+          if (d.tier === 'engine' || d.is_extender) return 90;
+          if (d.tier === 'utility' || d.is_framework) return 230;
+          return 390 + Math.min(140, (d.out_degree || 0) * 14);
+        }, width / 2, height / 2).strength(0.85));
+      } else if (presetKey === 'zerog') {
+        sim.force('orbit', null);
+        sim.force('radial', null);
+        sim.force('drift', forceDrift());
+      } else {
+        sim.force('orbit', null);
+        sim.force('radial', null);
+        sim.force('drift', null);
+      }
+    }
+
+    function onPresetChange(newPreset) {
+      currentPhysicsPreset = newPreset;
+      const preset = PHYSICS_PRESETS[newPreset] || PHYSICS_PRESETS.galaxy;
+      const titleEl = document.getElementById('physicsPanelTitle');
+      if (titleEl) titleEl.textContent = preset.title;
+
+      const sliderRep = document.getElementById('sliderRepulsion');
+      const sliderLink = document.getElementById('sliderLinkDist');
+      const sliderTens = document.getElementById('sliderLinkStrength');
+      const sliderGrav = document.getElementById('sliderGravity');
+      const sliderFric = document.getElementById('sliderFriction');
+      const sliderCol = document.getElementById('sliderCollide');
+
+      if (sliderRep) {
+        sliderRep.value = preset.repulsion;
+        document.getElementById('repulsionVal').textContent = preset.repulsion;
+      }
+      if (sliderLink) {
+        sliderLink.value = preset.linkDist;
+        document.getElementById('linkDistVal').textContent = preset.linkDist;
+      }
+      if (sliderTens) {
+        sliderTens.value = (preset.linkStrengthFactor || 0.10).toFixed(2);
+        document.getElementById('linkStrengthVal').textContent = (preset.linkStrengthFactor || 0.10).toFixed(2);
+      }
+      if (sliderGrav) {
+        sliderGrav.value = preset.gravity;
+        document.getElementById('gravityVal').textContent = preset.gravity.toFixed(2);
+      }
+      if (sliderFric) {
+        sliderFric.value = preset.velocityDecay.toFixed(2);
+        document.getElementById('frictionVal').textContent = preset.velocityDecay.toFixed(2);
+      }
+      if (sliderCol) {
+        const padVal = preset.collisionPadding !== undefined ? preset.collisionPadding : 8;
+        sliderCol.value = padVal;
+        document.getElementById('collideVal').textContent = padVal;
+      }
+
+      if (simulation) {
+        applyPhysicsForces(simulation, newPreset, preset.repulsion, preset.linkDist, preset.gravity);
+        simulation.alpha(0.6).restart();
+      }
+    }
+
+    function initOrUpdateSimulation(isInitial = false, topologyChanged = true) {
+      const repulsion = parseFloat(document.getElementById('sliderRepulsion').value);
+      const linkDist = parseFloat(document.getElementById('sliderLinkDist').value);
+      const gravity = parseFloat(document.getElementById('sliderGravity').value);
+
+      if (!simulation) {
+        simulation = d3.forceSimulation(graphNodes)
+          .velocityDecay(0.55)
+          .alpha(1)
+          .alphaMin(0.0015)
+          .on('tick', onSimulationTick);
+
+        applyPhysicsForces(simulation, currentPhysicsPreset, repulsion, linkDist, gravity);
+
+        if (currentPhysicsPreset !== 'orbit' && currentPhysicsPreset !== 'zerog') {
+          simulation.stop();
+          const settleTicks = Math.min(Math.max(Math.floor(graphNodes.length * 0.25), 25), 60);
+          for (let i = 0; i < settleTicks; ++i) {
+            simulation.tick();
+          }
+          simulation.alpha(0.18).restart();
+        } else {
+          simulation.alpha(0.5).restart();
+        }
+        requestRender();
+      } else {
+        if (!topologyChanged) {
+          requestRender();
+          return;
+        }
+        simulation.nodes(graphNodes);
+        applyPhysicsForces(simulation, currentPhysicsPreset, repulsion, linkDist, gravity);
+        simulation.alpha(0.08).restart();
+      }
+    }
+
+    function updatePhysics() {
+      if (!simulation) return;
+      const repulsion = parseFloat(document.getElementById('sliderRepulsion').value);
+      const linkDist = parseFloat(document.getElementById('sliderLinkDist').value);
+      const linkStrength = parseFloat(document.getElementById('sliderLinkStrength')?.value || 0.10);
+      const gravity = parseFloat(document.getElementById('sliderGravity').value);
+      const friction = parseFloat(document.getElementById('sliderFriction')?.value || 0.55);
+      const collidePad = parseFloat(document.getElementById('sliderCollide')?.value || 8);
+
+      document.getElementById('repulsionVal').textContent = repulsion;
+      document.getElementById('linkDistVal').textContent = linkDist;
+      document.getElementById('linkStrengthVal').textContent = linkStrength.toFixed(2);
+      document.getElementById('gravityVal').textContent = gravity.toFixed(2);
+      document.getElementById('frictionVal').textContent = friction.toFixed(2);
+      document.getElementById('collideVal').textContent = collidePad;
+
+      applyPhysicsForces(simulation, currentPhysicsPreset, repulsion, linkDist, gravity);
+      simulation.alpha(0.25).restart();
+    }
+
+    function reheatPhysics() {
+      if (simulation) simulation.alpha(0.6).restart();
+    }
+
+    function onSimulationTick() {
+      // Clamp node velocities to prevent runaway kinetic energy when friction is 0
+      const maxSpeed = 14;
+      for (let i = 0; i < graphNodes.length; i++) {
+        const d = graphNodes[i];
+        if (d.vx !== undefined && d.vy !== undefined) {
+          const spd = Math.hypot(d.vx, d.vy);
+          if (spd > maxSpeed) {
+            const ratio = maxSpeed / spd;
+            d.vx *= ratio;
+            d.vy *= ratio;
+          }
+        }
+      }
+      requestRender();
+    }
+
+    function requestRender() {
+      if (!renderRequested) {
+        renderRequested = true;
+        requestAnimationFrame(render);
+      }
+    }
+
+    function isOverlapping(rect, rects) {
+      for (let i = 0; i < rects.length; i++) {
+        const r = rects[i];
+        if (
+          rect.x < r.x + r.w &&
+          rect.x + rect.w > r.x &&
+          rect.y < r.y + r.h &&
+          rect.y + rect.h > r.y
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function render() {
+      renderRequested = false;
+      if (!ctx) return;
+ctx.save();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      ctx.scale(dpr, dpr);
+      ctx.translate(transform.x, transform.y);
+      ctx.scale(transform.k, transform.k);
+
+      const showArrows = document.getElementById('toggleArrows').checked;
+      const useOcclusion = document.getElementById('toggleOcclusion').checked;
+      const showAllLabels = document.getElementById('toggleShowAllLabels').checked;
+      const useTwoHop = document.getElementById('toggleTwoHop')
+        ? document.getElementById('toggleTwoHop').checked
+        : false;
+      const zoom = transform.k;
+
+      const pinnedNode = selectedNode;
+      const pinnedUpstream = pinnedNode
+        ? (useTwoHop ? getTransitiveClosure(pinnedNode.id, adjOutgoing, 15) : (adjOutgoing.get(pinnedNode.id) || new Set()))
+        : new Set();
+      const pinnedDownstream = pinnedNode
+        ? (useTwoHop ? getTransitiveClosure(pinnedNode.id, adjIncoming, 15) : (adjIncoming.get(pinnedNode.id) || new Set()))
+        : new Set();
+
+      // 1. Draw Inactive Background Edges (First Pass)
+      const idleAlpha = isIsolatedView ? 0.40 : (pinnedNode ? 0.02 : 0.09);
+      ctx.lineWidth = (isIsolatedView ? 1.6 : 1.0) / zoom;
+      ctx.strokeStyle = `rgba(148, 163, 184, ${idleAlpha})`;
+
+      const upstreamLinks = [];
+      const downstreamLinks = [];
+      const inactiveSolid = [];
+      const inactiveDashed = [];
+
+      graphLinks.forEach(link => {
+        const src = link.source;
+        const tgt = link.target;
+        if (!src || !tgt || !src.x || !tgt.x) return;
+
+        if (pinnedNode) {
+          const isDirectUp = src.id === pinnedNode.id && (pinnedUpstream.has(tgt.id) || !useTwoHop);
+          const isTransUp = useTwoHop && (src.id === pinnedNode.id || pinnedUpstream.has(src.id)) && pinnedUpstream.has(tgt.id);
+          const isDirectDown = tgt.id === pinnedNode.id && (pinnedDownstream.has(src.id) || !useTwoHop);
+          const isTransDown = useTwoHop && (tgt.id === pinnedNode.id || pinnedDownstream.has(tgt.id)) && pinnedDownstream.has(src.id);
+
+          if (isDirectUp || isTransUp) {
+            upstreamLinks.push(link);
+            return;
+          } else if (isDirectDown || isTransDown) {
+            downstreamLinks.push(link);
+            return;
+          }
+        }
+
+        if (link.is_optional) {
+          inactiveDashed.push(link);
+        } else {
+          inactiveSolid.push(link);
+        }
+      });
+
+      if (inactiveSolid.length > 0) {
+        ctx.beginPath();
+        ctx.setLineDash([]);
+        inactiveSolid.forEach(l => {
+          ctx.moveTo(l.source.x, l.source.y);
+          ctx.lineTo(l.target.x, l.target.y);
+        });
+        ctx.stroke();
+      }
+
+      if (inactiveDashed.length > 0) {
+        ctx.beginPath();
+        ctx.setLineDash([3 / zoom, 3 / zoom]);
+        inactiveDashed.forEach(l => {
+          ctx.moveTo(l.source.x, l.source.y);
+          ctx.lineTo(l.target.x, l.target.y);
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // 2. Draw Active Laser Beams (Batched for 144 FPS)
+      if (upstreamLinks.length > 0) {
+        ctx.lineWidth = 2.5 / zoom;
+        ctx.strokeStyle = '#38bdf8'; // Cyan
+        const upSolid = upstreamLinks.filter(l => !l.is_optional);
+        const upDashed = upstreamLinks.filter(l => l.is_optional);
+
+        if (upSolid.length > 0) {
+          ctx.beginPath();
+          ctx.setLineDash([]);
+          upSolid.forEach(l => {
+            ctx.moveTo(l.source.x, l.source.y);
+            ctx.lineTo(l.target.x, l.target.y);
+          });
+          ctx.stroke();
+        }
+
+        if (upDashed.length > 0) {
+          ctx.beginPath();
+          ctx.setLineDash([5 / zoom, 3.5 / zoom]);
+          upDashed.forEach(l => {
+            ctx.moveTo(l.source.x, l.source.y);
+            ctx.lineTo(l.target.x, l.target.y);
+          });
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      if (downstreamLinks.length > 0) {
+        ctx.lineWidth = 2.5 / zoom;
+        ctx.strokeStyle = '#34d399'; // Green
+        const downSolid = downstreamLinks.filter(l => !l.is_optional);
+        const downDashed = downstreamLinks.filter(l => l.is_optional);
+
+        if (downSolid.length > 0) {
+          ctx.beginPath();
+          ctx.setLineDash([]);
+          downSolid.forEach(l => {
+            ctx.moveTo(l.source.x, l.source.y);
+            ctx.lineTo(l.target.x, l.target.y);
+          });
+          ctx.stroke();
+        }
+
+        if (downDashed.length > 0) {
+          ctx.beginPath();
+          ctx.setLineDash([5 / zoom, 3.5 / zoom]);
+          downDashed.forEach(l => {
+            ctx.moveTo(l.source.x, l.source.y);
+            ctx.lineTo(l.target.x, l.target.y);
+          });
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      if (showArrows && (upstreamLinks.length > 0 || downstreamLinks.length > 0)) {
+        const drawArrowList = (links, color) => {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          links.forEach(l => {
+            const src = l.source;
+            const tgt = l.target;
+            const angle = Math.atan2(tgt.y - src.y, tgt.x - src.x);
+            const arrowDist = tgt.radius + 4 / zoom;
+            const ax = tgt.x - arrowDist * Math.cos(angle);
+            const ay = tgt.y - arrowDist * Math.sin(angle);
+            const headLen = 6 / zoom;
+
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(ax - headLen * Math.cos(angle - Math.PI / 6), ay - headLen * Math.sin(angle - Math.PI / 6));
+            ctx.lineTo(ax - headLen * Math.cos(angle + Math.PI / 6), ay - headLen * Math.sin(angle + Math.PI / 6));
+            ctx.closePath();
+          });
+          ctx.fill();
+        };
+
+        if (upstreamLinks.length > 0) drawArrowList(upstreamLinks, '#38bdf8');
+        if (downstreamLinks.length > 0) drawArrowList(downstreamLinks, '#34d399');
+      }
+
+      // 3. Draw Nodes
+      graphNodes.forEach(node => {
+        if (!node.x || !node.y) return;
+
+        const isPinned = pinnedNode && node.id === pinnedNode.id;
+        const isHovered = hoveredNode && node.id === hoveredNode.id;
+        const isUpstream = pinnedUpstream.has(node.id);
+        const isDownstream = pinnedDownstream.has(node.id);
+        const isHighlighted = isIsolatedView || isPinned || isHovered || isUpstream || isDownstream || !pinnedNode;
+
+        const alpha = isHighlighted ? 1.0 : 0.12;
+        const r = node.radius;
+
+        let fillColor, glowColor, strokeColor;
+        let lineDash = [];
+
+        const isIgnored = Boolean(node.status === 'ignored' || node.is_ignored);
+        const isOpt = Boolean(node.status === 'missing_optional' || (!node.is_installed && node.is_optional));
+        const isMissing = node.status === 'missing';
+
+        if (isIgnored) {
+          fillColor = `rgba(88, 40, 112, ${alpha})`;
+          glowColor = '#c061cb';
+          strokeColor = '#d38ae0';
+        } else if (isOpt) {
+          fillColor = `rgba(192, 191, 188, ${alpha})`;
+          glowColor = '#deddda';
+          strokeColor = '#f6f5f4';
+        } else if (isMissing) {
+          fillColor = `rgba(224, 27, 36, ${alpha})`;
+          glowColor = '#e01b24';
+          strokeColor = '#ff7b63';
+        } else {
+          // Installed Node: differentiate Tier (Hue) and Lifecycle State (Stroke & Fill)
+          const isEnabled = Boolean(node.is_enabled || node.status === 'enabled');
+          const isDisabled = Boolean(node.is_disabled || node.status === 'disabled' || node.status === 'staged' || node.status === 'installed_disabled');
+          const isDownloaded = !isEnabled && !isDisabled;
+
+          if (node.tier === 'engine' || node.is_extender) {
+            glowColor = '#a855f7';
+            if (isEnabled) {
+              fillColor = `rgba(168, 85, 247, ${alpha})`;
+              strokeColor = '#c084fc';
+              lineDash = [];
+            } else if (isDisabled) {
+              fillColor = `rgba(68, 38, 98, ${alpha})`;
+              strokeColor = '#c084fc';
+              lineDash = [4 / zoom, 3 / zoom];
+            } else {
+              fillColor = `rgba(38, 24, 56, ${alpha * 0.8})`;
+              strokeColor = '#a855f7';
+              lineDash = [2 / zoom, 3 / zoom];
+            }
+          } else if (node.tier === 'utility' || node.is_framework) {
+            glowColor = '#06b6d4';
+            if (isEnabled) {
+              fillColor = `rgba(6, 182, 212, ${alpha})`;
+              strokeColor = '#22d3ee';
+              lineDash = [];
+            } else if (isDisabled) {
+              fillColor = `rgba(15, 68, 80, ${alpha})`;
+              strokeColor = '#22d3ee';
+              lineDash = [4 / zoom, 3 / zoom];
+            } else {
+              fillColor = `rgba(10, 36, 44, ${alpha * 0.8})`;
+              strokeColor = '#06b6d4';
+              lineDash = [2 / zoom, 3 / zoom];
+            }
+          } else if (isEnabled) {
+            fillColor = `rgba(38, 162, 105, ${alpha})`;
+            glowColor = '#26a269';
+            strokeColor = '#2ec27e';
+            lineDash = [];
+          } else if (isDisabled) {
+            fillColor = `rgba(94, 92, 100, ${alpha})`;
+            glowColor = '#77767b';
+            strokeColor = '#c0bfbc';
+            lineDash = [4 / zoom, 3 / zoom];
+          } else {
+            fillColor = `rgba(48, 45, 54, ${alpha})`;
+            glowColor = '#9a9996';
+            strokeColor = '#5e5c64';
+            lineDash = [2 / zoom, 3 / zoom];
+          }
+        }
+
+        // Multi-select or focus glow
+        if (multiSelectedNodes.has(node.id)) {
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 5 / zoom, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(234, 179, 8, 0.45)';
+          ctx.fill();
+        } else if (isPinned || isHovered) {
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 4 / zoom, 0, Math.PI * 2);
+          ctx.fillStyle = `${glowColor}55`;
+          ctx.fill();
+        }
+
+        // Node Circle
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = fillColor;
+        ctx.fill();
+
+        // Node Border Ring
+        ctx.lineWidth = (isPinned || isHovered ? 2.5 : 1.5) / zoom;
+        ctx.strokeStyle = strokeColor;
+        ctx.globalAlpha = alpha;
+        ctx.setLineDash(lineDash);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1.0;
+      });
+
+      // 4. Smart Anti-Collision Label Rendering
+      const cullSlider = document.getElementById('sliderCullZoom');
+      const cullThreshold = cullSlider ? (parseFloat(cullSlider.value) || 0.7) : 0.7;
+      const isHighMotion = simulation && simulation.alpha() > 0.08;
+
+      const drawnRects = [];
+      const labelCandidates = [];
+
+      graphNodes.forEach(node => {
+        if (!node.x || !node.y) return;
+
+        // Viewport bounding check
+        const screenX = node.x * zoom + transform.x;
+        const screenY = node.y * zoom + transform.y;
+        if (screenX < -120 || screenX > width + 120 || screenY < -120 || screenY > height + 120) {
+          return;
+        }
+
+        const isPinned = pinnedNode && node.id === pinnedNode.id;
+        const isHovered = hoveredNode && node.id === hoveredNode.id;
+        const isUpstream = pinnedUpstream.has(node.id);
+        const isDownstream = pinnedDownstream.has(node.id);
+
+        let priority = -1;
+
+        if (isPinned || isHovered) {
+          priority = 10000;
+        } else if (isUpstream) {
+          priority = 5000 + node.in_degree;
+        } else if (isDownstream) {
+          priority = 3000 + node.in_degree;
+        } else if (node.is_framework) {
+          if (zoom >= cullThreshold * 0.5) priority = 1000 + node.in_degree;
+        } else if (!isHighMotion) {
+          if (showAllLabels && zoom >= cullThreshold * 0.8) {
+            priority = node.in_degree;
+          } else if (zoom >= cullThreshold) {
+            priority = (node.in_degree > 6) ? (500 + node.in_degree) : node.in_degree;
+          } else if (node.in_degree > 6 && zoom >= cullThreshold * 0.75) {
+            priority = 250 + node.in_degree;
+          }
+        }
+
+        if (priority >= 0) {
+          labelCandidates.push({ node, isPinned, isHovered, priority });
+        }
+      });
+
+      labelCandidates.sort((a, b) => b.priority - a.priority);
+      const activeCandidates = labelCandidates.slice(0, 150);
+
+      let drawnConnectedCount = 0;
+      const maxConnectedLabels = 25;
+
+      activeCandidates.forEach(({ node, isPinned, isHovered }) => {
+        const isFocus = isPinned || isHovered;
+        const isConnectedNeighbor = pinnedUpstream.has(node.id) || pinnedDownstream.has(node.id);
+
+        if (isConnectedNeighbor && !isFocus) {
+          if (drawnConnectedCount >= maxConnectedLabels) {
+            return;
+          }
+        }
+
+        const fontSize = Math.max(9, Math.min(13, 11 / Math.sqrt(zoom)));
+        const fontStr = `${(node.is_framework || isFocus) ? 'bold ' : ''}${fontSize}px system-ui, Cantarell, sans-serif`;
+        ctx.font = fontStr;
+
+        let labelText = node.name;
+        if (!isFocus && labelText.length > 28) {
+          labelText = labelText.substring(0, 26) + '…';
+        }
+
+        let textW;
+        if (node._cachedLabelText === labelText && node._cachedFontStr === fontStr) {
+          textW = node._cachedTextW;
+        } else {
+          textW = ctx.measureText(labelText).width;
+          node._cachedLabelText = labelText;
+          node._cachedFontStr = fontStr;
+          node._cachedTextW = textW;
+        }
+
+        const textH = fontSize * 1.2;
+        const textX = node.x - textW / 2;
+        const textY = node.y + node.radius + (4 / zoom);
+
+        const rect = {
+          x: textX - 4 / zoom,
+          y: textY,
+          w: textW + 8 / zoom,
+          h: textH + 4 / zoom
+        };
+
+        if (useOcclusion && !isFocus && isOverlapping(rect, drawnRects)) {
+          return;
+        }
+
+        drawnRects.push(rect);
+        if (isConnectedNeighbor) drawnConnectedCount++;
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.strokeStyle = '#090a0f';
+        ctx.lineWidth = 3.5 / zoom;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(labelText, node.x, textY);
+
+        ctx.fillStyle = isFocus ? '#38bdf8' : (node.is_framework ? '#f3e8ff' : '#f1f5f9');
+        ctx.fillText(labelText, node.x, textY);
+      });
+
+      ctx.restore();
+    }
+
+    function togglePanel(panelId, iconId) {
+      const panel = document.getElementById(panelId);
+      const icon = document.getElementById(iconId);
+      if (panel) {
+        panel.classList.toggle('collapsed');
+        if (icon) {
+          icon.textContent = panel.classList.contains('collapsed') ? '▸' : '▾';
+        }
+      }
+    }
+
+    function onConnectedOnlyToggle() {
+      const chk = document.getElementById('toggleConnectedOnly');
+      currentScope = (chk && chk.checked) ? 'connected' : 'all';
+      const changed = buildGraphData(currentScope, selectedNode ? selectedNode.id : null);
+      initOrUpdateSimulation(false, changed);
+      requestRender();
+    }
+
+    function onFilterChange() {
+      const changed = buildGraphData(currentScope, selectedNode ? selectedNode.id : null);
+      initOrUpdateSimulation(false, changed);
+      requestRender();
+    }
+
+    window.setHideIgnored = function(hide) {
+      const chk = document.getElementById('toggleHideIgnored');
+      if (chk) chk.checked = hide;
+      onFilterChange();
+    };
+
+    window.setHideHiddenTags = function(hide) {
+      const chk = document.getElementById('toggleHideHiddenTags');
+      if (chk) chk.checked = hide;
+      onFilterChange();
+    };
+
+    function setIsolatedView(enabled, targetModUid = null) {
+      isIsolatedView = Boolean(enabled);
+      if (isIsolatedView) {
+        if (targetModUid && nodeMap.has(String(targetModUid))) {
+          isolatedModUid = String(targetModUid);
+          selectedNode = nodeMap.get(isolatedModUid);
+        } else if (selectedNode && nodeMap.has(String(selectedNode.id))) {
+          isolatedModUid = String(selectedNode.id);
+          selectedNode = nodeMap.get(isolatedModUid);
+        } else if (focusModUid && nodeMap.has(String(focusModUid))) {
+          isolatedModUid = String(focusModUid);
+          selectedNode = nodeMap.get(isolatedModUid);
+        } else {
+          // If no node selected yet, choose the first available connected node or any node
+          const candidate = graphNodes.find(n => n.in_degree > 0 || n.out_degree > 0)
+            || graphNodes[0]
+            || Array.from(nodeMap.values()).find(n => n.in_degree > 0 || n.out_degree > 0)
+            || Array.from(nodeMap.values())[0];
+          if (candidate) {
+            isolatedModUid = String(candidate.id);
+            selectedNode = candidate;
+          } else {
+            isolatedModUid = null;
+            isIsolatedView = false;
+          }
+        }
+      } else {
+        isolatedModUid = null;
+      }
+
+      const toggleEl = document.getElementById('toggleIsolatedView');
+      if (toggleEl) toggleEl.checked = isIsolatedView;
+
+      const isoNode = isolatedModUid ? nodeMap.get(isolatedModUid) : selectedNode;
+      logToPython('info', `setIsolatedView: enabled=${isIsolatedView}, isolatedModUid=${isolatedModUid} (${isoNode ? isoNode.name : 'none'})`);
+
+      const changed = buildGraphData(currentScope, isolatedModUid);
+      initOrUpdateSimulation(false, changed);
+      if (isIsolatedView && graphNodes.length > 0) {
+        resetView();
+      } else {
+        requestRender();
+      }
+
+      postToPython({
+        action: 'isolatedViewChanged',
+        enabled: isIsolatedView,
+        modUid: isolatedModUid,
+        modName: isoNode ? isoNode.name : null
+      });
+    }
+
+    function onIsolatedViewToggle() {
+      const chk = document.getElementById('toggleIsolatedView');
+      const enabled = chk ? chk.checked : !isIsolatedView;
+      logToPython('debug', `onIsolatedViewToggle clicked: enabling=${enabled}`);
+      setIsolatedView(enabled, selectedNode ? selectedNode.id : null);
+    }
+
+    window.setIsolatedView = setIsolatedView;
+
+    window.loadGraph = function(data) {
+      const isFirstLoad = !simulation;
+      const prevSelectedId = selectedNode ? selectedNode.id : null;
+      rawNodes = data.nodes || [];
+      rawEdges = data.edges || [];
+      gameDomain = data.game_domain || '';
+
+      // Preserve active filter scope across property edits unless initial load or explicit override
+      if (isFirstLoad || (data.filter_scope && !data.preserve_filters && !data.preserve_camera)) {
+        currentScope = data.filter_scope || 'all';
+      }
+      const connChk = document.getElementById('toggleConnectedOnly');
+      if (connChk) connChk.checked = (currentScope === 'connected');
+
+      focusModUid = data.focus_mod_uid ? String(data.focus_mod_uid) : null;
+      const preserveCamera = Boolean(data.preserve_camera);
+
+      if (data.isolated_view !== undefined) {
+        isIsolatedView = Boolean(data.isolated_view);
+        if (isIsolatedView) {
+          isolatedModUid = focusModUid || prevSelectedId || null;
+          if (!isolatedModUid && rawNodes.length > 0) {
+            const connectedRaw = rawNodes.find(n => n.in_degree > 0 || n.out_degree > 0) || rawNodes[0];
+            if (connectedRaw) isolatedModUid = String(connectedRaw.id);
+          }
+        } else {
+          isolatedModUid = null;
+        }
+        const toggleEl = document.getElementById('toggleIsolatedView');
+        if (toggleEl) toggleEl.checked = isIsolatedView;
+      }
+
+      const changed = buildGraphData(currentScope, isolatedModUid || focusModUid || prevSelectedId);
+
+      if (focusModUid && nodeMap.has(focusModUid)) {
+        selectedNode = nodeMap.get(focusModUid);
+      } else if (prevSelectedId && nodeMap.has(prevSelectedId)) {
+        selectedNode = nodeMap.get(prevSelectedId);
+      } else {
+        selectedNode = null;
+      }
+
+      initOrUpdateSimulation(isFirstLoad, changed);
+
+      if (isFirstLoad) {
+        // Center and frame view on initial load only
+        if (graphNodes.length > 0) {
+          const bounds = graphNodes.reduce((acc, n) => {
+            const nx = Number.isFinite(n.x) ? n.x : width / 2;
+            const ny = Number.isFinite(n.y) ? n.y : height / 2;
+            return {
+              minX: Math.min(acc.minX, nx),
+              maxX: Math.max(acc.maxX, nx),
+              minY: Math.min(acc.minY, ny),
+              maxY: Math.max(acc.maxY, ny)
+            };
+          }, { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity });
+
+          const dx = Math.max(200, bounds.maxX - bounds.minX);
+          const dy = Math.max(200, bounds.maxY - bounds.minY);
+          const cx = (bounds.minX + bounds.maxX) / 2;
+          const cy = (bounds.minY + bounds.maxY) / 2;
+
+          let scale = Math.max(0.15, Math.min(1.2, 0.85 / Math.max(dx / width, dy / height)));
+          let tx = width / 2 - scale * cx;
+          let ty = height / 2 - scale * cy;
+
+          if (selectedNode && Number.isFinite(selectedNode.x) && Number.isFinite(selectedNode.y)) {
+            scale = 1.35;
+            tx = width / 2 - scale * selectedNode.x;
+            ty = height / 2 - scale * selectedNode.y;
+          }
+
+          if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(scale)) {
+            scale = 1.0;
+            tx = 0;
+            ty = 0;
+          }
+
+          transform = d3.zoomIdentity.translate(tx, ty).scale(scale);
+          d3.select(canvas).call(zoomBehavior.transform, transform);
+        }
+      } else if (!preserveCamera && focusModUid && data.focus_intent && nodeMap.has(focusModUid)) {
+        // Smoothly animate focus to target mod only when explicitly intended
+        const fn = nodeMap.get(focusModUid);
+        if (Number.isFinite(fn.x) && Number.isFinite(fn.y)) {
+          d3.select(canvas).transition().duration(500).call(
+            zoomBehavior.transform,
+            d3.zoomIdentity.translate(width / 2 - 1.35 * fn.x, height / 2 - 1.35 * fn.y).scale(1.35)
+          );
+        }
+      }
+
+      if (selectedNode) {
+        selectNode(selectedNode);
+      }
+      requestRender();
+    };
+
+    let lastSearchQuery = '';
+    let currentSearchMatches = [];
+    let currentSearchIndex = 0;
+
+    window.searchNode = function(query, cycleNext = false) {
+      if (!query) {
+        lastSearchQuery = '';
+        currentSearchMatches = [];
+        currentSearchIndex = 0;
+        return;
+      }
+      const q = query.trim().toLowerCase();
+      if (q !== lastSearchQuery) {
+        lastSearchQuery = q;
+        currentSearchMatches = graphNodes.filter(n =>
+          (n.name && n.name.toLowerCase().includes(q)) ||
+          (n.id && n.id.toLowerCase().includes(q))
+        );
+        if (currentSearchMatches.length === 0 && isIsolatedView) {
+          currentSearchMatches = Array.from(nodeMap.values()).filter(n =>
+            (n.name && n.name.toLowerCase().includes(q)) ||
+            (n.id && n.id.toLowerCase().includes(q))
+          );
+        }
+        currentSearchIndex = 0;
+      } else if (cycleNext && currentSearchMatches.length > 0) {
+        currentSearchIndex = (currentSearchIndex + 1) % currentSearchMatches.length;
+      }
+
+      if (currentSearchMatches.length > 0) {
+        const match = currentSearchMatches[currentSearchIndex];
+        selectNode(match);
+        d3.select(canvas).transition().duration(500).call(
+          zoomBehavior.transform,
+          d3.zoomIdentity.translate(width / 2 - match.x * 1.5, height / 2 - match.y * 1.5).scale(1.5)
+        );
+      }
+    };
+
+    window.zoomIn = function() {
+      d3.select(canvas).transition().duration(250).call(zoomBehavior.scaleBy, 1.3);
+    };
+
+    window.zoomOut = function() {
+      d3.select(canvas).transition().duration(250).call(zoomBehavior.scaleBy, 0.75);
+    };
+
+    function resetView() {
+      if (graphNodes.length === 0) return;
+      const bounds = graphNodes.reduce((acc, n) => {
+        return {
+          minX: Math.min(acc.minX, n.x || width / 2),
+          maxX: Math.max(acc.maxX, n.x || width / 2),
+          minY: Math.min(acc.minY, n.y || height / 2),
+          maxY: Math.max(acc.maxY, n.y || height / 2)
+        };
+      }, { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity });
+
+      const dx = Math.max(200, bounds.maxX - bounds.minX);
+      const dy = Math.max(200, bounds.maxY - bounds.minY);
+      const cx = (bounds.minX + bounds.maxX) / 2;
+      const cy = (bounds.minY + bounds.maxY) / 2;
+
+      const scale = Math.max(0.15, Math.min(1.2, 0.85 / Math.max(dx / width, dy / height)));
+      const tx = width / 2 - scale * cx;
+      const ty = height / 2 - scale * cy;
+
+      d3.select(canvas).transition().duration(700).call(
+        zoomBehavior.transform,
+        d3.zoomIdentity.translate(tx, ty).scale(scale)
+      );
+    }
+    window.resetView = resetView;
+
+    document.addEventListener('DOMContentLoaded', initCanvas);
+  </script>
+</body>
+</html>

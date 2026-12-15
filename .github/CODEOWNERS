@@ -1,0 +1,15 @@
+# Review routing for release, dependency, and licensing changes.
+/.github/CODEOWNERS @dunarand
+/.github/workflows/ @dunarand
+/.github/dependabot.yml @dunarand
+/scripts/check_protected_paths.py @dunarand
+/install.sh @dunarand
+/uninstall.sh @dunarand
+/scripts/uninstall_data.py @dunarand
+/src/dunamodmanager/core/services/dmm_update_service.py @dunarand
+/packaging/ @dunarand
+/pyproject.toml @dunarand
+/uv.lock @dunarand
+/LICENSE @dunarand
+/THIRD_PARTY_LICENSES.md @dunarand
+/src/dunamodmanager/gui/dependency_graph/graph_assets/ @dunarand

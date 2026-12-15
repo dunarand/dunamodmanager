@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img"><title>DMM standalone logo</title><defs xmlns="http://www.w3.org/2000/svg">
+    <mask id="spine-cutout" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="white" />
+      <path d="M27 55.5C30.044 55.5 29.5 58.3 32.2 56.06A11.22 11.22 0 0 1 48.06 56.06C50.76 58.3 50.216 55.5 53.26 55.5V72.5C50.216 72.5 50.76 69.7 48.06 71.94A11.22 11.22 0 0 1 32.2 71.94C29.5 69.7 30.044 72.5 27 72.5Z" fill="black" />
+    </mask>
+    <pattern id="drafting-grid" width="10" height="10" patternUnits="userSpaceOnUse" x="4" y="4">
+      <circle cx="5" cy="5" r="0.7" fill="#8893ae" fill-opacity="0.22" />
+    </pattern>
+  </defs>
+  <g xmlns="http://www.w3.org/2000/svg" fill="#eeeff7" mask="url(#spine-cutout)">
+
+    <path transform="translate(64 64) scale(1.08) translate(-64 -64)" fill-rule="nonzero" d="M22.000 103.356 L61.795 103.356 C86.884 103.356 106.000 86.050 106.000 63.438 C106.000 41.072 86.761 24.644 61.004 24.644 L22.000 24.644 L22.000 28.474 L25.022 28.703 C30.082 29.037 32.559 31.619 32.559 36.785 L32.559 91.215 C32.559 96.398 30.082 98.981 25.022 99.315 L22.000 99.543 Z M51.236 95.485 L51.236 32.515 L46.843 32.515 L46.843 29.933 L57.192 29.933 C76.870 29.933 86.094 45.675 86.094 66.038 C86.094 85.716 75.974 98.085 59.775 98.085 L46.843 98.085 L46.843 95.485 Z M109.707 103.356" />
+  </g>
+
+  <path xmlns="http://www.w3.org/2000/svg" d="M45.63 61.5C56.5 61.5 57.5 54.13 72.27 45.82A2.5 2.5 0 0 1 74.73 50.18C64 56.22 60.3 60.2 56.7 62.4C55.4 63.2 55.4 64.8 56.7 65.6C60.3 67.8 64 71.78 74.73 77.82A2.5 2.5 0 0 1 72.27 82.18C57.5 73.87 56.5 66.5 45.63 66.5Z" fill="#eeeff7" />
+  <circle xmlns="http://www.w3.org/2000/svg" cx="40.13" cy="64" r="8" fill="#a855f7" />
+  <g xmlns="http://www.w3.org/2000/svg" fill="#32c88a">
+    <circle cx="73.5" cy="48" r="6.5" />
+    <circle cx="73.5" cy="80" r="6.5" />
+  </g>
+</svg>

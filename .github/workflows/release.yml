@@ -1,0 +1,222 @@
+name: Release Packaging
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate tagged revision
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  validate-docker:
+    name: Validate Docker on tagged revision
+    uses: ./.github/workflows/docker.yml
+    permissions:
+      contents: read
+
+  build-and-release:
+    needs: [validate, validate-docker]
+    name: Build & Publish Release
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.14"
+
+      - name: Extract Version & Release Notes
+        id: release_meta
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 - <<'EOF'
+          import os
+          import re
+          import tomllib
+          import xml.etree.ElementTree as ET
+          from datetime import date
+          from pathlib import Path
+
+          from dunamodmanager.core.release_stage import RELEASE_VERSION_PATTERN, ReleaseStage
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
+          version = project["version"]
+          if tag != f"v{version}":
+              raise SystemExit(f"Tag {tag!r} does not match project version {version!r}")
+          if not re.fullmatch(RELEASE_VERSION_PATTERN, version):
+              raise SystemExit(f"Expected a numeric X.Y.Z release version, got {version!r}")
+          try:
+              stage = ReleaseStage.from_classifiers(project.get("classifiers", []))
+          except ValueError as error:
+              raise SystemExit(str(error)) from None
+
+          metainfo = Path("share/com.github.dunarand.dunamodmanager.metainfo.xml")
+          latest = ET.parse(metainfo).find("./releases/release")
+          metainfo_version = latest.get("version") if latest is not None else None
+          if metainfo_version != version:
+              raise SystemExit(f"Latest AppStream release {metainfo_version!r} does not match tag {tag!r}")
+          metainfo_type = latest.get("type", "stable")
+          expected_type = "development" if stage.is_prerelease else "stable"
+          if metainfo_type != expected_type:
+              raise SystemExit(f"AppStream release type {metainfo_type!r} must be {expected_type!r} for {stage}")
+
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          headings = list(re.finditer(r"^##[ \t]+[^\n]+$", changelog, re.MULTILINE))
+          section = f"## [{version}] - "
+          dated_heading = re.compile(re.escape(section) + r"([0-9]{4}-[0-9]{2}-[0-9]{2})")
+          for index, heading in enumerate(headings):
+              match = dated_heading.fullmatch(heading.group())
+              if match:
+                  try:
+                      date.fromisoformat(match[1])
+                  except ValueError:
+                      raise SystemExit(f"Invalid CHANGELOG.md release date for {tag!r}: {match[1]!r}") from None
+                  end = headings[index + 1].start() if index + 1 < len(headings) else len(changelog)
+                  notes = changelog[heading.end():end].strip()
+                  break
+          else:
+              raise SystemExit(f"CHANGELOG.md requires a dated section for {tag!r}: {section}YYYY-MM-DD")
+
+          Path("release_notes.md").write_text(notes + "\n", encoding="utf-8")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              prerelease = str(stage.is_prerelease).lower()
+              make_latest = str(not stage.is_prerelease).lower()
+              output.write(f"version={version}\ntag={tag}\nstage={stage}\nprerelease={prerelease}\nlatest={make_latest}\n")
+          EOF
+
+      - name: Build Release Tarball
+        env:
+          VERSION: ${{ steps.release_meta.outputs.version }}
+          TAG: ${{ steps.release_meta.outputs.tag }}
+          RELEASE_STAGE: ${{ steps.release_meta.outputs.stage }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          PREFIX="dunamodmanager-v${VERSION}"
+          TARBALL="${PREFIX}.tar.gz"
+          archive_dir=$(mktemp -d)
+          trap 'rm -rf -- "$archive_dir"' EXIT
+
+          # Build clean distribution archive without internal tooling or caches
+          tar --exclude-vcs \
+              --exclude='.agents' \
+              --exclude='.venv' \
+              --exclude='.pytest_cache' \
+              --exclude='.ruff_cache' \
+              --exclude='.idea' \
+              --exclude='.vscode' \
+              --exclude='__pycache__' \
+              --exclude='*.pyc' \
+              --exclude='tests' \
+              --exclude='docker' \
+              --transform="flags=rh;s,^,${PREFIX}/,;s,/\.$,," \
+              -czf "${archive_dir}/${TARBALL}" \
+              --no-recursion . --recursion \
+              src share scripts/uninstall_data.py install.sh uninstall.sh pyproject.toml uv.lock \
+              README.md LICENSE THIRD_PARTY_LICENSES.md CHANGELOG.md \
+              docs/wiki docs/assets/dunamodmanager.png
+          mv -- "${archive_dir}/${TARBALL}" "${TARBALL}"
+
+          sha256sum "${TARBALL}" > "${TARBALL}.sha256"
+          SHA256=$(awk '{print $1}' "${TARBALL}.sha256")
+
+          TARBALL="$TARBALL" PREFIX="$PREFIX" SHA256="$SHA256" python3 - <<'EOF'
+          import json
+          import os
+          import tarfile
+          from datetime import datetime, timezone
+          from pathlib import Path, PurePosixPath
+
+          tarball = os.environ["TARBALL"]
+          prefix = os.environ["PREFIX"]
+          tag = os.environ["TAG"]
+          repository = os.environ["REPOSITORY"]
+          forbidden = {
+              ".agents", ".agent", ".codex", ".gemini", ".venv", "auth.json", ".env",
+              ".mcp.json", "mcp_config.json", ".envrc", "benchmarks",
+              ".vscode", ".idea", "tests", "docker", "packaging",
+          }
+          with tarfile.open(tarball) as archive:
+              for member in archive:
+                  path = PurePosixPath(member.name)
+                  if (
+                      path.parts[:1] != (prefix,)
+                      or ".." in path.parts
+                      or (not member.isdir() and member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE))
+                      or forbidden.intersection(path.parts)
+                      or any(part.endswith(".docker.env") for part in path.parts)
+                  ):
+                      raise SystemExit(f"Unsafe/private release member: {member.name!r}")
+
+          manifest = {
+              "version": os.environ["VERSION"],
+              "tag": tag,
+              "stage": os.environ["RELEASE_STAGE"],
+              "release_date": datetime.now(timezone.utc).isoformat(),
+              "tarball_name": tarball,
+              "tarball_url": f"https://github.com/{repository}/releases/download/{tag}/{tarball}",
+              "sha256": os.environ["SHA256"],
+          }
+          Path("release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          EOF
+
+      - name: Build Ubuntu 24.04 AppImage with bundled Python 3.14
+        run: |
+          docker build -f docker/Dockerfile -t dmm-release-dev .
+          docker build -f packaging/appimage/Dockerfile \
+            --build-arg DMM_DEV_IMAGE=dmm-release-dev -t dmm-release-appimage packaging/appimage
+          mkdir -p dist/appimage/tools dist/appimage/release
+          curl -fsSL -o dist/appimage/tools/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSL -o dist/appimage/tools/runtime \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          (cd dist/appimage/tools && sha256sum -c ../../../packaging/appimage/tools.sha256)
+          chmod +x dist/appimage/tools/appimagetool
+          docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint /bin/bash \
+            --mount "type=bind,source=$PWD,target=/src,readonly" \
+            --mount "type=bind,source=$PWD/dist/appimage/tools,target=/tools,readonly" \
+            --mount "type=bind,source=$PWD/dist/appimage/release,target=/output" \
+            dmm-release-appimage /src/packaging/appimage/build.sh /src /output /tools
+          (cd dist/appimage/release && sha256sum -c ./*.sha256)
+          for image in dist/appimage/release/*.AppImage; do
+            APPIMAGE_EXTRACT_AND_RUN=1 "$image" --version
+          done
+
+      - name: Create GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release_meta.outputs.tag }}
+          VERSION: ${{ steps.release_meta.outputs.version }}
+          RELEASE_STAGE: ${{ steps.release_meta.outputs.stage }}
+          PRERELEASE: ${{ steps.release_meta.outputs.prerelease }}
+          MAKE_LATEST: ${{ steps.release_meta.outputs.latest }}
+        run: |
+          TARBALL="dunamodmanager-v${VERSION}.tar.gz"
+
+          gh release create "${TAG}" \
+              "${TARBALL}" \
+              "${TARBALL}.sha256" \
+              release-manifest.json \
+              "dist/appimage/release/dunamodmanager-v${VERSION}-x86_64.AppImage" \
+              "dist/appimage/release/dunamodmanager-v${VERSION}-x86_64.AppImage.sha256" \
+              --verify-tag \
+              --prerelease="${PRERELEASE}" \
+              --latest="${MAKE_LATEST}" \
+              --title "Duna Mod Manager v${VERSION} (${RELEASE_STAGE})" \
+              --notes-file release_notes.md

@@ -1,0 +1,174 @@
+"""Rendered menu widths and activation for dynamic action labels."""
+
+from types import SimpleNamespace
+
+import gi
+import pytest
+
+from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.plugins.models import LaunchTarget
+from dunamodmanager.core.plugins.registry import plugin_registry
+from dunamodmanager.gui.menus import build_game_context_menu, build_mod_context_menu
+from dunamodmanager.gui.models import ModItem
+from dunamodmanager.gui.styles import apply_app_css
+from tests.async_helpers import find_widgets, wait_until
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
+
+
+@pytest.fixture
+def menu_host():
+    apply_app_css()
+    window = Gtk.Window(default_width=800, default_height=600)
+    anchor = Gtk.Box()
+    window.set_child(anchor)
+    actions = Gio.SimpleActionGroup()
+    window.insert_action_group("win", actions)
+    Gtk.Widget.set_visible(window, True)
+    try:
+        wait_until(lambda: anchor.get_mapped() and anchor.get_width() > 0)
+        yield window, anchor, actions
+    finally:
+        window.destroy()
+
+
+def record_action(actions, name, signature):
+    action = Gio.SimpleAction.new(name, GLib.VariantType.new(signature))
+    targets = []
+    action.connect("activate", lambda _action, target: targets.append(target.unpack()))
+    actions.add_action(action)
+    return action, targets
+
+
+def action_buttons(menu, action):
+    return [
+        widget
+        for widget in find_widgets(menu, Gtk.Button)
+        if widget.get_action_name() == f"win.{action}"
+    ]
+
+
+@pytest.mark.parametrize("long_translation", [False, True], ids=["default", "long-translation"])
+def test_game_menu_width_is_independent_of_launch_target_names(
+    menu_host, monkeypatch, long_translation
+):
+    window, anchor, actions = menu_host
+    _, targets = record_action(actions, "launch_game_with_target", "(ss)")
+    submenu_key = "ui.menus.game.launch_with"
+    submenu_title = translate(submenu_key)
+    if long_translation:
+        submenu_title = "Choose an alternative way to launch the game"
+        monkeypatch.setattr(
+            "dunamodmanager.gui.menus.game_context_menu.translate",
+            lambda key: submenu_title if key == submenu_key else translate(key),
+        )
+    short_names = ["Standard", "Alternative"]
+    long_name = "Alternative renderer (skip launcher) <extra> & " + "X" * 64
+    cases = (
+        (short_names[:1], [short_names[0], long_name])
+        if long_translation
+        else (short_names[:1], short_names, [short_names[0], long_name])
+    )
+    widths = []
+    for index, names in enumerate(cases):
+        game_id = f"test_game_{index}"
+        launch_targets = [
+            LaunchTarget(id=str(target_index), name=name, runner="steam")
+            for target_index, name in enumerate(names)
+        ]
+        plugin = SimpleNamespace(
+            domain_name=game_id, get_effective_launch_targets=lambda: launch_targets
+        )
+        monkeypatch.setattr(plugin_registry, "find_plugin", lambda _game_id: plugin)
+        menu = build_game_context_menu(window, game_id, (200, 200), anchor)
+        try:
+            menu.popup()
+            wait_until(lambda: menu.get_mapped() and menu.get_height() > 0)
+            widths.append(menu.get_width())
+            if len(names) == 1:
+                assert not action_buttons(menu, "launch_game_with_target")
+                continue
+
+            main_height = menu.get_height()
+            menu.set_property("visible-submenu", submenu_title)
+            first, last = action_buttons(menu, "launch_game_with_target")
+            label = last.get_child()
+            # The shorter submenu must settle into less space than the main menu.
+            wait_until(
+                lambda: (
+                    label.get_mapped() and label.get_width() > 0 and menu.get_height() < main_height
+                )
+            )
+            submenu_height = menu.measure(Gtk.Orientation.VERTICAL, menu.get_width()).natural
+            assert submenu_height < main_height
+            assert menu.get_width() == widths[-1]
+            assert first.get_child().get_layout().get_line_count() == 1
+            assert label.get_layout().get_text() == names[-1]
+            assert not label.get_layout().is_ellipsized()
+            if names[-1] == long_name:
+                assert label.get_layout().get_line_count() > 1
+                assert last.grab_focus()
+                assert last.activate()
+                wait_until(lambda: targets == [(game_id, "1")] and not menu.get_visible())
+        finally:
+            menu.popdown()
+            if menu.get_parent() is not None:
+                menu.unparent()
+
+    assert all(width == widths[0] for width in widths)
+
+
+@pytest.mark.parametrize("version_menu", [True, False], ids=["versions", "tags"])
+def test_wrapped_mod_submenu_dispatches_its_original_target(menu_host, version_menu):
+    window, anchor, actions = menu_host
+    long_name = "A long label containing <markup> & " + "X" * 64
+    item = ModItem(
+        mod_uid="test_mod",
+        title="Test mod",
+        active_file_name="first.zip",
+        files=[
+            {"file_name": "first.zip", "local_version": "1.0", "status": "Downloaded"},
+            {"file_name": "second.zip", "local_version": long_name, "status": "Downloaded"},
+        ],
+        user_tags=[{"name": long_name}],
+    )
+    if version_menu:
+        selected = [item]
+        action_name = "set_active_version"
+        signature = "(ss)"
+        expected_target = item.group_id, "second.zip"
+    else:
+        selected = [item, ModItem(mod_uid="other_mod")]
+        action_name = "batch_remove_tags_mod"
+        signature = "s"
+        expected_target = long_name
+
+    action, targets = record_action(actions, action_name, signature)
+    menu = build_mod_context_menu(window, selected, item, "test_game", (200, 200), anchor)
+    try:
+        menu.popup()
+        wait_until(menu.get_mapped)
+        button = next(
+            row
+            for row in action_buttons(menu, action_name)
+            if row.get_action_target_value().unpack() == expected_target
+        )
+        submenu = button.get_ancestor(Gtk.PopoverMenu)
+        assert submenu is not menu
+        submenu.get_parent().emit("clicked")
+        label = button.get_child()
+        wait_until(lambda: label.get_mapped() and label.get_width() > 0)
+        assert long_name in label.get_layout().get_text()
+        assert label.get_layout().get_line_count() > 1
+        assert not label.get_layout().is_ellipsized()
+        action.set_enabled(False)
+        assert not button.is_sensitive()
+        action.set_enabled(True)
+        assert button.grab_focus()
+        assert button.activate()
+        wait_until(lambda: targets == [expected_target] and not menu.get_visible())
+    finally:
+        menu.popdown()
+        if menu.get_parent() is not None:
+            menu.unparent()

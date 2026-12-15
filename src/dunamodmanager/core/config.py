@@ -1,0 +1,618 @@
+"""Application configuration and user preference persistence.
+
+Complies with XDG Base Directory specification:
+- User preferences live in ~/.config/dunamodmanager/settings.json (sparse delta only).
+- Dynamic runtime state lives in ~/.local/state/dunamodmanager/state.json via StateManager.
+- Sane defaults are bundled with the application in src/dunamodmanager/configs/settings.json.
+"""
+
+import gc
+import json
+import logging
+import os
+import stat
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from dunamodmanager.core.constants.app import APP_NAME
+from dunamodmanager.core.constants.paths import (
+    DATABASE_FILENAME,
+    DOWNLOADS_DIR_NAME,
+    IMAGES_DIR_NAME,
+    LOGS_DIR_NAME,
+    SETTINGS_FILENAME,
+    STAGING_DIR_NAME,
+)
+from dunamodmanager.core.i18n import set_locale
+from dunamodmanager.core.state import StateManager
+from dunamodmanager.core.utils.atomic_io import atomic_write_json
+from dunamodmanager.core.utils.dict_overlay import (
+    clean_empty_structures,
+    deep_merge,
+    sparse_delta_diff,
+)
+from dunamodmanager.core.utils.persistence_queue import JsonPersistenceQueue
+
+if TYPE_CHECKING:
+    from dunamodmanager.core.plugins.registry import GamePluginRegistry
+
+logger = logging.getLogger(__name__)
+
+
+def _is_single_path_segment(name: str) -> bool:
+    """Return True when name is a single non-traversal directory segment."""
+    return (
+        bool(name)
+        and name not in (".", "..")
+        and "/" not in name
+        and "\\" not in name
+        and "\x00" not in name
+    )
+
+
+# XDG Base Directory Specification
+XDG_DATA_HOME = Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+XDG_CONFIG_HOME = Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config"))
+XDG_CACHE_HOME = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache"))
+XDG_STATE_HOME = Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+
+DEFAULT_BUNDLED_SETTINGS_PATH = (
+    Path(__file__).resolve().parent.parent / "configs" / SETTINGS_FILENAME
+)
+
+
+class AppConfig:
+    """Manages application configuration, paths, and environment settings."""
+
+    def __init__(
+        self,
+        config_dir: Path | None = None,
+        state_manager: StateManager | None = None,
+        bundled_settings_path: Path | None = None,
+        *,
+        read_only: bool = False,
+        registry: "GamePluginRegistry | None" = None,
+    ) -> None:
+        self.read_only = read_only
+        self._registry = registry
+        self.data_dir = (
+            Path(os.getenv("XDG_DATA_HOME", XDG_DATA_HOME)) if read_only else XDG_DATA_HOME
+        ) / APP_NAME
+        self.config_dir = config_dir or (
+            (Path(os.getenv("XDG_CONFIG_HOME", XDG_CONFIG_HOME)) if read_only else XDG_CONFIG_HOME)
+            / APP_NAME
+        )
+        self.cache_dir = (
+            Path(os.getenv("XDG_CACHE_HOME", XDG_CACHE_HOME)) if read_only else XDG_CACHE_HOME
+        ) / APP_NAME
+        if read_only and state_manager is not None and not state_manager.read_only:
+            raise ValueError("read-only configuration requires read-only state")
+        self.state = state_manager or StateManager(read_only=read_only)
+
+        self.db_path = self.data_dir / DATABASE_FILENAME
+        self.image_cache_dir = self.cache_dir / IMAGES_DIR_NAME
+        self.logs_dir = self.data_dir / LOGS_DIR_NAME
+        self.settings_path = self.config_dir / SETTINGS_FILENAME
+        self.bundled_settings_path = bundled_settings_path or DEFAULT_BUNDLED_SETTINGS_PATH
+        self._bundled_defaults_cache: tuple[Path, dict[str, Any]] | None = None
+
+        # General user-configurable paths (defaults)
+        self.downloaded_mods_root = self.data_dir / DOWNLOADS_DIR_NAME
+        self.staging_root = self.data_dir / STAGING_DIR_NAME
+
+        # UI preferences
+        self.startup_page: str = "last_game"
+        self.appearance_theme: str = "system"
+        self.custom_themes: dict[str, object] = {}
+        self.locale: str = "en-US"
+        self.focus_downloads_on_start: bool = True
+        self.log_soft_wrap: bool = True
+        self.log_retention: int | str = 5
+
+        # Smart update check preferences
+        self.smart_update_enabled: bool = True
+        self.smart_update_value: int = 2
+        self.smart_update_unit: str = "years"
+        self.smart_update_scheduled_enabled: bool = False
+        self.smart_update_schedule_interval_hours: int = 24
+        self.smart_update_skip_older_versions: bool = False
+        self.smart_update_skip_unstaged: bool = True
+        self.auto_filter_updates_on_check: bool = False
+        self.open_nexus_updates_in_browser: bool = True
+        self.open_github_updates_in_browser: bool = False
+        self.open_thunderstore_updates_in_browser: bool = False
+        self.activity_feed_history_limit: int = 500
+        # Diagnostic & debugging preferences
+        self.debug_memory: bool = False
+
+        # Dependency check preferences ("warn", "strict", "off")
+        self.dependency_check_on_deploy: str = "warn"
+
+        # Smart optional classification keywords / regex patterns
+        self.optional_dependency_keywords: list[str] = [
+            "optional",
+            "not required",
+            "only required if",
+            "recommended",
+            "suggested",
+            "compat",
+            "if using",
+            "if you want",
+            "not mandatory",
+            "for vr",
+        ]
+
+        # Multi-version handling preferences
+        self.preserve_status_on_version_change: bool = True
+        self.unstage_previous_version_on_change: bool = True
+        self.auto_switch_version_on_update: bool = False
+
+        # Requirements handling preferences
+        self.auto_fetch_requirements_on_download: bool = True
+        self.refetch_requirements_on_update: bool = False
+
+        # Steam Library discovery overrides
+        self.custom_steam_libraries: list[str] = []
+        self.ignored_steam_libraries: list[str] = []
+
+        # Cache & Performance preferences
+        self.aggressive_cache_eviction: bool = False
+        self.cache_memory_limit_mb: int = 128
+        self.cache_disk_limit_mb: int = 500
+
+        # Nexus API anti-abuse preferences
+        self.api_request_cooldown_seconds: int = 30
+        self.oauth_client_id: str = ""
+
+        # Adult content preferences
+        self.auto_tag_adult_content: bool = True
+
+        self._save_lock = threading.RLock()
+        self._appearance_save_lock = threading.Lock()
+        self._appearance_saving = False
+        self._settings_save_deferred = False
+        self._extra_settings: dict[str, Any] = {}
+        self._default_settings = self._to_current_settings_dict()
+        self._settings_load_failed = False
+
+        if not read_only:
+            self._ensure_dirs()
+        self.load_settings()
+
+    def _ensure_dirs(self) -> None:
+        """Create necessary directories if they don't exist."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.image_cache_dir.mkdir(parents=True, exist_ok=True)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.downloaded_mods_root.mkdir(parents=True, exist_ok=True)
+        self.staging_root.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def active_game_id(self) -> str | None:
+        """Currently managed game ID (delegated to StateManager)."""
+        return self.state.active_game_id
+
+    @active_game_id.setter
+    def active_game_id(self, value: str | None) -> None:
+        self.state.set_active_game_id(value)
+
+    @property
+    def last_update_check_timestamp(self) -> float:
+        """Timestamp of last update check (delegated to StateManager)."""
+        return self.state.last_update_check_timestamp
+
+    @last_update_check_timestamp.setter
+    def last_update_check_timestamp(self, value: float) -> None:
+        self.state.set_last_update_check_timestamp(value)
+
+    @property
+    def ui_state(self) -> dict[str, Any]:
+        """UI window geometry and column configuration (delegated to StateManager)."""
+        return self.state.ui_state
+
+    @ui_state.setter
+    def ui_state(self, value: dict[str, Any]) -> None:
+        if self.read_only or self.state.read_only:
+            raise PermissionError("read-only state")
+        with self.state._lock:
+            self.state.ui_state = value
+            self.state.save_state()
+
+    def save_ui_state(self) -> None:
+        """Persist dynamic UI runtime state atomically to state.json."""
+        self.state.save_state()
+
+    def enable_background_persistence(self) -> None:
+        """Share one serialized writer for GUI settings and runtime state."""
+        with self.state._lock:
+            if self.state.persistence_queue is None:
+                self.state.persistence_queue = JsonPersistenceQueue()
+
+    def flush_background_persistence(self) -> None:
+        """Drain GUI writes before the final synchronous shutdown save."""
+        with self._appearance_save_lock, self._save_lock:
+            self.state.flush_background_persistence()
+
+    def save_state(self) -> None:
+        """Persist dynamic application runtime state atomically to state.json."""
+        self.state.save_state()
+
+    def get_ui_state(self, key: str, default: Any = None) -> Any:
+        """Thread-safely retrieve a key from UI state."""
+        return self.state.get_ui_state(key, default)
+
+    def set_ui_state(self, key: str, value: Any, auto_save: bool = True) -> None:
+        """Thread-safely set a key in UI state."""
+        self.state.set_ui_state(key, value, auto_save=auto_save)
+
+    def update_ui_state(self, updates: dict[str, Any], auto_save: bool = True) -> None:
+        """Thread-safely update multiple keys in UI state."""
+        self.state.update_ui_state(updates, auto_save=auto_save)
+
+    @property
+    def downloads_dir(self) -> Path:
+        """Alias for downloaded_mods_root."""
+        return self.downloaded_mods_root
+
+    @downloads_dir.setter
+    def downloads_dir(self, value: Path) -> None:
+        self.downloaded_mods_root = value
+
+    def get_active_game_id(self, default: str = "") -> str:
+        """Return the active game ID from runtime state or fallback default."""
+        return self.state.get_active_game_id(default)
+
+    def _get_registry(self) -> "GamePluginRegistry":
+        if self._registry is not None:
+            return self._registry
+        if self.read_only:
+            from dunamodmanager.core.plugins.overlay import PluginOverlayLoader
+            from dunamodmanager.core.plugins.registry import GamePluginRegistry
+
+            self._registry = GamePluginRegistry(
+                overlay_loader=PluginOverlayLoader(
+                    user_dir=self.config_dir / "plugins", read_only=True
+                )
+            )
+        else:
+            from dunamodmanager.core.plugins.registry import plugin_registry
+
+            return plugin_registry
+        return self._registry
+
+    def _resolve_game_root_dir(self, base_root: Path, game_id: str, *, create: bool = True) -> Path:
+        """Resolve directory for a game, checking plugin aliases and prioritizing populated dirs."""
+        registry = self._get_registry()
+        plugin = registry.find_plugin(game_id)
+        if self.read_only:
+            domain = plugin.domain_name if plugin else game_id
+        else:
+            from dunamodmanager.core.parser import get_game_domain
+
+            domain = get_game_domain(game_id)
+        plugin = plugin or registry.find_plugin(domain)
+        preferred = (
+            plugin.game_id if (plugin and getattr(plugin, "game_id", None)) else (domain or game_id)
+        )
+
+        pref_path = base_root / preferred
+        if _is_single_path_segment(game_id) and _is_single_path_segment(preferred):
+            try:
+                # A real non-symlink single-segment dir under base_root is strictly contained.
+                if stat.S_ISDIR(os.lstat(pref_path).st_mode):
+                    return pref_path
+            except OSError as exc:
+                logger.debug("Falling back to full containment check for %s: %s", pref_path, exc)
+
+        resolved_base: Path | None = None
+
+        def contained(path: Path) -> bool:
+            nonlocal resolved_base
+            try:
+                if resolved_base is None:
+                    resolved_base = base_root.resolve()
+                return path.resolve().is_relative_to(resolved_base)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Could not resolve game directory %s: %s", path, exc)
+                return False
+
+        if Path(game_id).is_absolute() or ".." in Path(game_id).parts or not contained(pref_path):
+            if self.read_only:
+                from dunamodmanager.core.i18n import translate
+                from dunamodmanager.core.observation import ObservationError
+
+                raise ObservationError("unsafe_path", translate("cli.inspect.unsafe_path"))
+            raise ValueError(f"Game directory is outside its configured root: {pref_path}")
+        if pref_path.is_dir():
+            return pref_path
+
+        candidates: list[str] = []
+        for name in (game_id, domain):
+            if name and name not in candidates:
+                candidates.append(name)
+
+        if plugin:
+            for attr in ("game_id", "display_name", "domain_name"):
+                val = getattr(plugin, attr, None)
+                if val and val not in candidates:
+                    candidates.append(val)
+
+        first_existing = None
+        for cand_name in candidates:
+            cand_path = base_root / cand_name
+            if not contained(cand_path) or not cand_path.is_dir():
+                continue
+            if first_existing is None:
+                first_existing = cand_path
+            try:
+                if any(cand_path.iterdir()):
+                    return cand_path
+            except OSError as e:
+                logger.debug("Failed inspecting contents of %s: %s", cand_path, e)
+                return cand_path
+
+        if first_existing is not None:
+            return first_existing
+        if create and not self.read_only:
+            pref_path.mkdir(parents=True, exist_ok=True)
+        return pref_path
+
+    def get_game_download_dir(self, game_id: str, *, create: bool = True) -> Path:
+        """Get the specific download directory for a game."""
+        return self._resolve_game_root_dir(self.downloaded_mods_root, game_id, create=create)
+
+    def get_game_staging_dir(self, game_id: str, *, create: bool = True) -> Path:
+        """Get the specific staging directory for a game, checking custom staging_root."""
+        plugin = self._get_registry().find_plugin(game_id)
+        if plugin and plugin.staging_root:
+            custom_staging = Path(plugin.staging_root)
+            if create and not self.read_only:
+                custom_staging.mkdir(parents=True, exist_ok=True)
+            return custom_staging
+
+        return self._resolve_game_root_dir(self.staging_root, game_id, create=create)
+
+    def _get_bundled_defaults_raw(self) -> dict[str, Any]:
+        """Load bundled default settings."""
+        if self._bundled_defaults_cache is not None:
+            path, data = self._bundled_defaults_cache
+            if path == self.bundled_settings_path:
+                return data
+        if self.bundled_settings_path.is_file():
+            try:
+                with open(self.bundled_settings_path, encoding="utf-8") as f:
+                    data = json.load(f)
+                result = data if isinstance(data, dict) else {}
+                self._bundled_defaults_cache = (self.bundled_settings_path, result)
+                return result
+            except Exception as e:
+                logger.warning("Failed to load bundled settings: %s", e)
+        return {}
+
+    def load_settings(self) -> None:
+        """Load overrides; a failed load blocks writes until a successful reload."""
+        with self._appearance_save_lock, self._save_lock, self.state._lock:
+            if self.state.persistence_queue is not None:
+                self.state.persistence_queue.flush()
+            self._bundled_defaults_cache = None
+            self._load_settings()
+            self.state.load_state()
+
+    def _load_settings(self) -> None:
+        if self.read_only:
+            from dunamodmanager.core.observation import load_mapping
+
+            user_data = load_mapping(self.settings_path, missing_ok=True)
+            self._apply_settings(deep_merge(load_mapping(self.bundled_settings_path), user_data))
+            return
+
+        bundled = self._get_bundled_defaults_raw()
+        self._settings_load_failed = True
+        try:
+            try:
+                with open(self.settings_path, encoding="utf-8") as f:
+                    user_data = json.load(f)
+            except FileNotFoundError:
+                user_data = {}
+            if not isinstance(user_data, dict):
+                raise ValueError("expected a settings object")
+            self._apply_settings(deep_merge(bundled, user_data))
+        except (OSError, ValueError, TypeError, KeyError) as err:
+            logger.error("Failed to load settings from %s: %s", self.settings_path, err)
+            try:
+                self._apply_settings(bundled)
+            except (OSError, ValueError, TypeError, KeyError) as bundled_err:
+                logger.error(
+                    "Failed to apply bundled settings from %s: %s",
+                    self.bundled_settings_path,
+                    bundled_err,
+                )
+        else:
+            self._settings_load_failed = False
+
+    def _apply_settings(self, data: dict[str, Any]) -> None:
+        """Validate the complete settings snapshot before applying it."""
+        settings: dict[str, Any] = {}
+        for key, default in self._default_settings.items():
+            value = data.get(key, default)
+            if key in ("downloaded_mods_root", "staging_root"):
+                if value is not None and not isinstance(value, str):
+                    raise ValueError(f"{key} must be a path string or null")
+                default_dir = (
+                    DOWNLOADS_DIR_NAME if key == "downloaded_mods_root" else STAGING_DIR_NAME
+                )
+                value = Path(value) if value else self.data_dir / default_dir
+            elif key == "log_retention" and str(value).lower() in ("all", "0", "-1"):
+                value = "all"
+            elif type(default) is int and type(value) in (int, str):
+                try:
+                    value = int(value)
+                except ValueError as err:
+                    raise ValueError(f"{key} must be an integer") from err
+            elif type(value) is not type(default) or (
+                isinstance(value, list) and not all(isinstance(item, str) for item in value)
+            ):
+                raise ValueError(f"invalid setting type for {key}")
+            settings[key] = value.copy() if isinstance(value, list) else value
+
+        set_locale(settings["locale"])
+        self.__dict__.update(settings)
+        self._extra_settings = {key: value for key, value in data.items() if key not in settings}
+
+    def _to_current_settings_dict(self) -> dict[str, Any]:
+        """Convert current settings to a complete dictionary (excluding dynamic runtime state)."""
+        data = dict(self._extra_settings)
+        default_dl = self.data_dir / DOWNLOADS_DIR_NAME
+        default_st = self.data_dir / STAGING_DIR_NAME
+
+        dl_root_str = (
+            str(self.downloaded_mods_root) if self.downloaded_mods_root != default_dl else None
+        )
+        st_root_str = str(self.staging_root) if self.staging_root != default_st else None
+
+        data.update(
+            {
+                "downloaded_mods_root": dl_root_str,
+                "staging_root": st_root_str,
+                "startup_page": self.startup_page,
+                "appearance_theme": self.appearance_theme,
+                "custom_themes": self.custom_themes,
+                "locale": self.locale,
+                "focus_downloads_on_start": self.focus_downloads_on_start,
+                "log_soft_wrap": self.log_soft_wrap,
+                "log_retention": self.log_retention,
+                "smart_update_enabled": self.smart_update_enabled,
+                "smart_update_value": self.smart_update_value,
+                "smart_update_unit": self.smart_update_unit,
+                "smart_update_scheduled_enabled": self.smart_update_scheduled_enabled,
+                "smart_update_schedule_interval_hours": (self.smart_update_schedule_interval_hours),
+                "smart_update_skip_older_versions": self.smart_update_skip_older_versions,
+                "smart_update_skip_unstaged": self.smart_update_skip_unstaged,
+                "auto_filter_updates_on_check": self.auto_filter_updates_on_check,
+                "open_nexus_updates_in_browser": self.open_nexus_updates_in_browser,
+                "open_github_updates_in_browser": self.open_github_updates_in_browser,
+                "open_thunderstore_updates_in_browser": (self.open_thunderstore_updates_in_browser),
+                "activity_feed_history_limit": self.activity_feed_history_limit,
+                "debug_memory": self.debug_memory,
+                "dependency_check_on_deploy": self.dependency_check_on_deploy,
+                "optional_dependency_keywords": self.optional_dependency_keywords,
+                "preserve_status_on_version_change": self.preserve_status_on_version_change,
+                "unstage_previous_version_on_change": self.unstage_previous_version_on_change,
+                "auto_switch_version_on_update": self.auto_switch_version_on_update,
+                "auto_fetch_requirements_on_download": self.auto_fetch_requirements_on_download,
+                "refetch_requirements_on_update": self.refetch_requirements_on_update,
+                "custom_steam_libraries": self.custom_steam_libraries,
+                "ignored_steam_libraries": self.ignored_steam_libraries,
+                "aggressive_cache_eviction": self.aggressive_cache_eviction,
+                "cache_memory_limit_mb": self.cache_memory_limit_mb,
+                "cache_disk_limit_mb": self.cache_disk_limit_mb,
+                "api_request_cooldown_seconds": self.api_request_cooldown_seconds,
+                "oauth_client_id": self.oauth_client_id,
+                "auto_tag_adult_content": self.auto_tag_adult_content,
+            }
+        )
+        return data
+
+    def _settings_delta(self, settings: dict[str, Any]) -> dict[str, Any]:
+        return clean_empty_structures(sparse_delta_diff(self._get_bundled_defaults_raw(), settings))
+
+    def save_appearance(self, theme_id: str, custom_themes: dict[str, object]) -> None:
+        """Persist the appearance selection and library together before publishing them."""
+        if self.read_only:
+            raise PermissionError("read-only configuration")
+        with self._appearance_save_lock:
+            with self._save_lock, self.state._lock:
+                if self._settings_load_failed:
+                    raise OSError("settings must be loaded successfully before saving")
+                settings = self._to_current_settings_dict()
+                settings.update(appearance_theme=theme_id, custom_themes=custom_themes)
+                delta = self._settings_delta(settings)
+                queue = self.state.persistence_queue
+                confirmation = (
+                    queue.submit(self.settings_path, delta, confirm=True) if queue else None
+                )
+                self._appearance_saving = True
+            try:
+                if confirmation is None:
+                    atomic_write_json(self.settings_path, delta, indent=4)
+                else:
+                    confirmation.result()
+                with self._save_lock:
+                    self.appearance_theme = theme_id
+                    self.custom_themes = custom_themes
+            finally:
+                with self._save_lock, self.state._lock:
+                    self._appearance_saving = False
+                    if self._settings_save_deferred:
+                        self._settings_save_deferred = False
+                        self._save_settings_snapshot()
+
+    def save_settings(self) -> None:
+        """Save settings to JSON atomically as a sparse delta diff against bundled defaults."""
+        if self.read_only:
+            raise PermissionError("read-only configuration")
+        with self._save_lock, self.state._lock:
+            if self._settings_load_failed:
+                logger.error(
+                    "Refusing to overwrite settings after a failed load from %s; "
+                    "repair the file and reload settings before saving",
+                    self.settings_path,
+                )
+            elif self._appearance_saving:
+                # A snapshot taken now would risk replacing the pending appearance change.
+                self._settings_save_deferred = True
+            else:
+                self._save_settings_snapshot()
+
+            try:
+                self.state.save_state()
+            except OSError as e:
+                logger.error("Failed to save state during save_settings: %s", e, exc_info=True)
+
+    def _save_settings_snapshot(self) -> None:
+        """Write ordinary settings with the config and state locks held."""
+        delta = self._settings_delta(self._to_current_settings_dict())
+        try:
+            if self.state.persistence_queue is not None:
+                self.state.persistence_queue.submit(self.settings_path, delta)
+            else:
+                atomic_write_json(self.settings_path, delta, indent=4, lock=self._save_lock)
+        except OSError as e:
+            logger.error("Failed to save settings to %s: %s", self.settings_path, e, exc_info=True)
+
+
+if TYPE_CHECKING:
+    config: AppConfig
+
+_config_lock = threading.RLock()
+
+
+def __getattr__(name: str) -> AppConfig:
+    if name != "config":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    with _config_lock:
+        value = globals().get("config")
+        if value is None:
+            value = AppConfig()
+            globals()["config"] = value
+        return value
+
+
+def get_active_game_id(default: str = "") -> str:
+    """Return the active game ID from runtime state or fallback to the provided default."""
+    return __getattr__("config").get_active_game_id(default)
+
+
+def trim_memory() -> None:
+    """Trigger garbage collection and release heap pages back to the OS."""
+    gc.collect()
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("libc.so.6")
+        libc.malloc_trim(0)
+    except (OSError, AttributeError) as e:
+        logger.debug("malloc_trim(0) unavailable or failed: %s", e)
