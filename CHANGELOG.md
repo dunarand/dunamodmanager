@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
+### Fixed
+
+- Reload the session D-Bus configuration on install, update, and uninstall so desktop integration
+  and URL handlers take effect immediately without a reboot or re-login.
+
+### Changed
+
+- Updated Wiki & Docs links in `README.md` and the Nexus Mods description to point to the
+  GitHub Wiki.
+- Updated contributor documentation and protected-path rules in `CONTRIBUTING.md`.
+
 ## [0.1.0] - 2026-12-15
 
 First public Alpha preview of **Duna Mod Manager**. Please back up existing mod setups before
