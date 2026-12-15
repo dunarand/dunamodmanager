@@ -34,6 +34,12 @@ from dunamodmanager.core.plugins import plugin_registry
 from dunamodmanager.core.services.mod_metadata_sync import parse_and_fetch_mods
 from dunamodmanager.gui.utils.image_helpers import pixbuf_to_texture
 
+
+@pytest.fixture(autouse=True)
+def _use_ephemeral_archive_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMM_DEV_ARCHIVE_PORT", "0")
+
+
 # ── 1. Deployment-Root Provisioning Tests ──────────────────────────────────────
 
 
@@ -843,6 +849,7 @@ def test_scenario_full_lifecycle_across_invocations(
     # ── Invocation 2b: Port Fallback Verification ─────────────────────────────
     # Stop active runtime and occupy default archive port 8765 to trigger automatic port fallback
     dev_harness.stop_scenario_runtime()
+    monkeypatch.delenv("DMM_DEV_ARCHIVE_PORT", raising=False)
     dummy_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     dummy_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     if hasattr(socket, "SO_REUSEPORT"):

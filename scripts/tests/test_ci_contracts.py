@@ -602,3 +602,41 @@ def test_ci_workflows_use_full_qa_output_and_consistent_flat_artifact_layout():
         step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
     )
     assert upload["with"]["path"].strip() == ".pytest_cache/qa/ci/"
+
+
+def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_across_matrix():
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    job = ci["jobs"]["quality"]
+    matrix_entries = job["strategy"]["matrix"]["include"]
+    assert matrix_entries == [
+        {"python-version": "3.14", "qa-profile": "ci", "run-static-and-packaging": True},
+        {"python-version": "3.15", "qa-profile": "tests", "run-static-and-packaging": False},
+    ]
+
+    steps = job["steps"]
+    apparmor_step = next(
+        step
+        for step in steps
+        if "AppArmor" in step.get("name", "") or "/etc/apparmor.d/bwrap" in step.get("run", "")
+    )
+    qa_index = next(i for i, step in enumerate(steps) if "scripts/qa.py" in step.get("run", ""))
+    apparmor_index = steps.index(apparmor_step)
+    assert apparmor_index < qa_index
+    assert "/etc/apparmor.d/bwrap" in apparmor_step["run"]
+    assert "apparmor_parser -r /etc/apparmor.d/bwrap" in apparmor_step["run"]
+    assert "bwrap --unshare-user --unshare-net" in apparmor_step["run"]
+
+    guard_step = next(step for step in steps if step.get("name") == "Protected files guard")
+    assert "matrix.run-static-and-packaging" in guard_step["if"]
+
+
+def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/docker.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    pr_paths = events["pull_request"]["paths"]
+    assert ".github/workflows/**" not in pr_paths
+    assert {".github/workflows/docker.yml", ".github/workflows/release.yml"} <= set(pr_paths)
+
+    env_steps = workflow["jobs"]["environment"]["steps"]
+    qa_step = next(step for step in env_steps if "scripts/qa.py" in step.get("run", ""))
+    assert "-n auto --dist worksteal" in qa_step["run"]

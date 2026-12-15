@@ -22,7 +22,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.14", "3.15"]
+        include:
+          - python-version: "3.14"
+            qa-profile: "ci"
+            run-static-and-packaging: true
+          - python-version: "3.15"
+            qa-profile: "tests"
+            run-static-and-packaging: false
     steps:
       - name: Checkout exact event revision with comparison history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,20 +42,40 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Protected files guard
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.run-static-and-packaging
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: python scripts/check_protected_paths.py --base "$PR_BASE" --head "$PR_HEAD"
 
       - name: Install native build, GUI, and metadata prerequisites
+        env:
+          INSTALL_STATIC_TOOLS: ${{ matrix.run-static-and-packaging }}
         run: |
+          extra_pkgs=()
+          if [ "$INSTALL_STATIC_TOOLS" = "true" ]; then
+            extra_pkgs+=(shellcheck appstream desktop-file-utils)
+          fi
           sudo apt-get update
           sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
             libgirepository-2.0-dev libgtk-4-dev libadwaita-1-dev \
             libwebkitgtk-6.0-dev gobject-introspection gir1.2-gtk-4.0 \
             gir1.2-adw-1 gir1.2-webkit-6.0 libgtk-4-bin xvfb bubblewrap \
-            p7zip-full shellcheck appstream desktop-file-utils
+            p7zip-full "${extra_pkgs[@]}"
+
+      - name: Allow Bubblewrap user namespaces in AppArmor
+        run: |
+          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          bwrap --unshare-user --unshare-net --unshare-pid --ro-bind / / -- true
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -66,10 +92,15 @@ jobs:
         env:
           # WebKitGTK's bwrap dbus-proxy aborts with SIGTRAP on headless Ubuntu 24.04 runners.
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
+          QA_PROFILE: ${{ matrix.qa-profile }}
+          RUN_COVERAGE: ${{ matrix.run-static-and-packaging }}
         run: |
+          extra_args=()
+          if [ "$RUN_COVERAGE" = "true" ]; then
+            extra_args+=(-- --cov=dunamodmanager --cov-report=xml:.pytest_cache/qa/ci/coverage.xml --cov-report=term)
+          fi
           uv run --frozen --python "${{ matrix.python-version }}" python scripts/qa.py --keep-going \
-            --profile ci --xvfb --timeout 900 --log-dir .pytest_cache/qa/ci -- \
-            --cov=dunamodmanager --cov-report=xml:.pytest_cache/qa/ci/coverage.xml --cov-report=term
+            --profile "$QA_PROFILE" --xvfb --timeout 900 --log-dir .pytest_cache/qa/ci "${extra_args[@]}"
 
       - name: Retain coverage and complete QA logs on success or failure
         if: always()

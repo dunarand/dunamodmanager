@@ -15,7 +15,8 @@ on:
       - 'scripts/qa.py'
       - 'tests/conftest.py'
       - 'Justfile'
-      - '.github/workflows/**'
+      - '.github/workflows/docker.yml'
+      - '.github/workflows/release.yml'
   push:
     branches: ['master', 'main']
 
@@ -58,7 +59,7 @@ jobs:
           uv sync --frozen --extra dev --python "3.14"
 
       - name: Docker environment checks
-        run: .venv/bin/python scripts/qa.py --keep-going --profile docker --log-dir .pytest_cache/qa/docker
+        run: .venv/bin/python scripts/qa.py --keep-going --profile docker --log-dir .pytest_cache/qa/docker -- -n auto --dist worksteal
       - name: Retain environment timings and logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

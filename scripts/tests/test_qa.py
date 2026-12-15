@@ -1489,6 +1489,8 @@ def test_clean_pytest_run_removes_crash_tracking_files(qa_checkout, tmp_path, mo
         (["--cov"], False),
         (["-vv", "--tb=long", "--durations=10", "-ra", "--color=yes"], False),
         (["--tb", "short", "-r", "fE", "-W", "default", "--capture", "sys"], False),
+        (["-n", "auto", "--dist", "worksteal"], False),
+        (["-n=4", "--numprocesses=2", "--dist=loadgroup"], False),
         (["-k", "example"], True),
         (["-m", "gui"], True),
         (["--lf"], True),
@@ -1496,6 +1498,8 @@ def test_clean_pytest_run_removes_crash_tracking_files(qa_checkout, tmp_path, mo
         (["tests/unit/test_example.py"], True),
         (["--cov=dunamodmanager", "-k", "example"], True),
         (["--cov=dunamodmanager", "tests/unit/test_example.py"], True),
+        (["-n", "auto", "-k", "example"], True),
+        (["-n"], True),
         (["-x"], True),
         (["--maxfail=1"], True),
         (["--ignore=tests/gui"], True),
@@ -1654,3 +1658,29 @@ def test_unwritable_github_step_summary_warns_without_failing_passing_run(
     )
     assert qa.main() == 0
     assert "Cannot write GitHub step summary" in capsys.readouterr().err
+
+
+def test_pytest_configure_allows_xdist_worker_without_xmlpath(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    (tmp_path / "tests").mkdir()
+    monkeypatch.setenv("DMM_QA_PYTEST_PROFILE", "docker")
+
+    def make_config(*, with_worker: bool):
+        attrs = {
+            "invocation_params": SimpleNamespace(dir=tmp_path),
+            "args": [],
+            "option": SimpleNamespace(),
+            "pluginmanager": SimpleNamespace(get_plugin=lambda _name: None),
+            "getoption": lambda name, default=None: (
+                None if name == "xmlpath" else ([] if name == "file_or_dir" else False)
+            ),
+        }
+        if with_worker:
+            attrs["workerinput"] = {"workerid": "gw0"}
+        return SimpleNamespace(**attrs)
+
+    with pytest.raises(pytest.UsageError, match="QA owns the JUnit report path"):
+        qa.pytest_configure(make_config(with_worker=False))
+
+    qa.pytest_configure(make_config(with_worker=True))

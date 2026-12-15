@@ -129,6 +129,7 @@ def test_offline_mounted_source_behavior_and_provenance(tmp_path: Path) -> None:
     ws_dir = tmp_path / "workspace"
     scratch_home = tmp_path / "scratch_home"
     scratch_home.mkdir(mode=0o777)
+    scratch_home.chmod(0o777)
 
     # Copy minimal project structure needed for editable install
     shutil.copytree(REPO_ROOT / "src", ws_dir / "src")

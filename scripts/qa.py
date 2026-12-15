@@ -96,6 +96,9 @@ _NON_NARROWING_PYTEST_VALUE_OPTIONS = frozenset(
         "--log-file",
         "--log-file-level",
         "--basetemp",
+        "-n",
+        "--numprocesses",
+        "--dist",
     }
 )
 _NON_NARROWING_PYTEST_INLINE_ONLY_OPTIONS = frozenset({"--cov"})
@@ -285,7 +288,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     profile = os.environ["DMM_QA_PYTEST_PROFILE"]
     root = config.invocation_params.dir
-    if config.getoption("xmlpath", None) != "$DMM_QA_JUNIT":
+    if not hasattr(config, "workerinput") and config.getoption("xmlpath", None) != "$DMM_QA_JUNIT":
         raise UsageError("QA owns the JUnit report path. Use QA's --log-dir.")
     if any(
         config.getoption(option, False)
