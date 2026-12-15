@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/wiki/Home.md">Wiki &amp; Docs</a> ·
+  <a href="https://github.com/dunarand/dunamodmanager/wiki">Wiki &amp; Docs</a> ·
   <a href="docs/wiki/Supported-Games.md">Supported Games</a> ·
   <a href="docs/wiki/Steam-Deck-Setup.md">Steam Deck</a> ·
   <a href="https://github.com/dunarand/dunamodmanager/releases">Releases</a> ·
