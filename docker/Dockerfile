@@ -9,7 +9,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1
 
 # 1. Install base build tools, desktop libraries (GTK 4, Libadwaita, WebKitGTK), and nodejs for pyright
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG APT_MIRROR=""
+RUN if [ -n "${APT_MIRROR:-}" ]; then \
+        for src in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do \
+            [ -f "$src" ] && sed -i "s|http://archive.ubuntu.com/ubuntu|${APT_MIRROR}|g" "$src"; \
+        done; \
+    fi
+
+RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 && apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
     python3 \
     python3-pip \
     libcairo2-dev \

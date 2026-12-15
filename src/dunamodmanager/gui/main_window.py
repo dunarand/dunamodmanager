@@ -1201,8 +1201,10 @@ class MainWindow(
         game_domain = get_game_domain(game_id)
         load_id_at_schedule = self.mod_sync._load_request_id
 
+        manager = self.manager
+
         def _fetch_summaries() -> list[Any]:
-            return self.manager.db.get_installed_mod_summaries(game_domain)
+            return manager.db.get_installed_mod_summaries(game_domain)
 
         def _on_summaries_loaded(summaries: list[Any]) -> None:
             if getattr(self, "_pending_summary_game", None) == game_id:
@@ -2791,9 +2793,11 @@ class MainWindow(
             generation = getattr(self, "_profile_label_generation", 0) + 1
             self._profile_label_generation = generation
 
+            manager = self.manager
+
             def task():
-                active = self.manager.get_active_profile(game_name)
-                profiles = self.manager.get_profiles(game_name) if viewed_pid else []
+                active = manager.get_active_profile(game_name)
+                profiles = manager.get_profiles(game_name) if viewed_pid else []
                 return active, profiles
 
             def loaded(result):

@@ -21,6 +21,9 @@ def main() -> int:
     parser.add_argument("--image", required=True)
     parser.add_argument("--uid-image", required=True)
     parser.add_argument("--log-dir", type=Path, required=True)
+    parser.add_argument("--cache-from", action="append", default=[])
+    parser.add_argument("--cache-to", action="append", default=[])
+    parser.add_argument("--build-arg", action="append", default=[])
     args = parser.parse_args()
     images = (args.image, args.uid_image)
     if len(set(images)) != 2 or any(
@@ -65,11 +68,27 @@ def main() -> int:
             if (args.log_dir / f"{label}.log").read_text().strip():
                 print(f"Refusing to overwrite existing image: {image}", file=sys.stderr)
                 return 1
-        if execute(
-            "base-build",
-            ["docker", "build", "-f", "docker/Dockerfile", "-t", args.image, "."],
-            1200,
-        ):
+        if args.cache_from or args.cache_to:
+            base_build_cmd = [
+                "docker",
+                "buildx",
+                "build",
+                "--load",
+                "-f",
+                "docker/Dockerfile",
+                "-t",
+                args.image,
+            ]
+            for cache_spec in args.cache_from:
+                base_build_cmd.extend(["--cache-from", cache_spec])
+            for cache_spec in args.cache_to:
+                base_build_cmd.extend(["--cache-to", cache_spec])
+        else:
+            base_build_cmd = ["docker", "build", "-f", "docker/Dockerfile", "-t", args.image]
+        for build_arg in args.build_arg:
+            base_build_cmd.extend(["--build-arg", build_arg])
+        base_build_cmd.append(".")
+        if execute("base-build", base_build_cmd, 1200):
             return 1
         dockerfile = args.log_dir.resolve() / "Dockerfile.uid"
         dockerfile.write_text(

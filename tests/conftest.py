@@ -1,11 +1,13 @@
 """Global pytest fixtures and test isolation setup."""
 
 import copy
+import gc
 import http.client
 import os
 import pickle
 import sys
 import tempfile
+import threading
 import time
 import tracemalloc
 import urllib.error
@@ -96,86 +98,102 @@ class _IsolatedPluginMapping(MutableMapping[str, Any]):
     """Copy-on-access mapping isolating pristine plugin objects per test without full deepcopy."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._materialized: dict[str, Any] = {}
         self._lazy_pids: dict[str, int] = dict(_pristine_key_to_pid)
 
     def _materialize_key(self, key: str) -> None:
-        pid = self._lazy_pids.get(key)
-        if pid is None:
-            return
-        clone = pickle.loads(_pristine_pickles[pid])
-        for alias in _pristine_aliases[pid]:
-            if self._lazy_pids.pop(alias, None) is not None:
-                self._materialized[alias] = clone
+        with self._lock:
+            pid = self._lazy_pids.get(key)
+            if pid is None:
+                return
+            clone = pickle.loads(_pristine_pickles[pid])
+            for alias in _pristine_aliases[pid]:
+                if self._lazy_pids.pop(alias, None) is not None:
+                    self._materialized[alias] = clone
 
     def _materialize_all(self) -> None:
-        if not self._lazy_pids:
-            return
-        if not self._materialized and len(self._lazy_pids) == len(_pristine_key_to_pid):
-            self._lazy_pids.clear()
-            self._materialized = pickle.loads(_pristine_full_pickle)
-            return
-        for key in list(self._lazy_pids):
-            self._materialize_key(key)
+        with self._lock:
+            if not self._lazy_pids:
+                return
+            if not self._materialized and len(self._lazy_pids) == len(_pristine_key_to_pid):
+                self._lazy_pids.clear()
+                self._materialized = pickle.loads(_pristine_full_pickle)
+                return
+            for key in list(self._lazy_pids):
+                self._materialize_key(key)
 
     def __getitem__(self, key: str) -> Any:
-        if key in self._lazy_pids:
-            self._materialize_key(key)
-        return self._materialized[key]
+        with self._lock:
+            if key in self._lazy_pids:
+                self._materialize_key(key)
+            return self._materialized[key]
 
     def __setitem__(self, key: str, value: Any) -> None:
-        self._lazy_pids.pop(key, None)
-        self._materialized[key] = value
+        with self._lock:
+            self._lazy_pids.pop(key, None)
+            self._materialized[key] = value
 
     def __delitem__(self, key: str) -> None:
-        if self._lazy_pids.pop(key, None) is None and key not in self._materialized:
-            raise KeyError(key)
-        self._materialized.pop(key, None)
+        with self._lock:
+            if self._lazy_pids.pop(key, None) is None and key not in self._materialized:
+                raise KeyError(key)
+            self._materialized.pop(key, None)
 
     def __iter__(self) -> Iterator[str]:
-        return iter([*self._materialized, *self._lazy_pids])
+        with self._lock:
+            return iter([*self._materialized, *self._lazy_pids])
 
     def __len__(self) -> int:
-        return len(self._materialized) + len(self._lazy_pids)
+        with self._lock:
+            return len(self._materialized) + len(self._lazy_pids)
 
     def __contains__(self, key: object) -> bool:
-        return key in self._materialized or key in self._lazy_pids
+        with self._lock:
+            return key in self._materialized or key in self._lazy_pids
 
     def get(self, key: str, default: Any = None) -> Any:
-        if key in self._lazy_pids:
-            self._materialize_key(key)
-        return self._materialized.get(key, default)
+        with self._lock:
+            if key in self._lazy_pids:
+                self._materialize_key(key)
+            return self._materialized.get(key, default)
 
     def clear(self) -> None:
-        self._lazy_pids.clear()
-        self._materialized.clear()
+        with self._lock:
+            self._lazy_pids.clear()
+            self._materialized.clear()
 
     def copy(self) -> dict[str, Any]:
-        self._materialize_all()
-        return dict(self._materialized)
+        with self._lock:
+            self._materialize_all()
+            return dict(self._materialized)
 
     def values(self) -> ValuesView[Any]:
-        self._materialize_all()
-        return self._materialized.values()
+        with self._lock:
+            self._materialize_all()
+            return self._materialized.values()
 
     def items(self) -> ItemsView[str, Any]:
-        self._materialize_all()
-        return self._materialized.items()
+        with self._lock:
+            self._materialize_all()
+            return self._materialized.items()
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Mapping):
             return NotImplemented
-        if len(self) != len(other):
-            return False
-        self._materialize_all()
-        if isinstance(other, _IsolatedPluginMapping):
-            other._materialize_all()
-            return self._materialized == other._materialized
-        return self._materialized == (other if isinstance(other, dict) else dict(other))
+        with self._lock:
+            if len(self) != len(other):
+                return False
+            self._materialize_all()
+            if isinstance(other, _IsolatedPluginMapping):
+                other._materialize_all()
+                return self._materialized == other._materialized
+            return self._materialized == (other if isinstance(other, dict) else dict(other))
 
     def __repr__(self) -> str:
-        self._materialize_all()
-        return repr(self._materialized)
+        with self._lock:
+            self._materialize_all()
+            return repr(self._materialized)
 
 
 plugin_registry._plugins = _IsolatedPluginMapping()  # type: ignore[assignment]
@@ -631,41 +649,59 @@ def cleanup_gtk_windows(
     except ImportError, ValueError:
         pass
 
+    # Keep cyclic GC off background worker threads while GTK widgets are live,
+    # then collect cyclic GTK garbage deterministically on the main thread below.
+    was_gc_enabled = gc.isenabled()
+    gc.disable()
+    _, before_gen1, before_gen2 = gc.get_count()
     try:
         yield
     finally:
-        if orig_init is not None and gtk_mod is not None:
-            gtk_mod.Window.__init__ = orig_init  # type: ignore[method-assign]
-        if orig_present is not None and gtk_mod is not None:
-            gtk_mod.Window.present = orig_present  # type: ignore[method-assign]
-        if orig_set_visible is not None and gtk_mod is not None:
-            gtk_mod.Window.set_visible = orig_set_visible  # type: ignore[method-assign]
-        if orig_file_open is not None and gtk_mod is not None:
-            gtk_mod.FileDialog.open = orig_file_open  # type: ignore[method-assign]
-        if orig_file_save is not None and gtk_mod is not None:
-            gtk_mod.FileDialog.save = orig_file_save  # type: ignore[method-assign]
-        if orig_check_dmm is not None:
-            UpdateCheckController.check_for_dmm_updates_async = orig_check_dmm
+        try:
+            if orig_init is not None and gtk_mod is not None:
+                gtk_mod.Window.__init__ = orig_init  # type: ignore[method-assign]
+            if orig_present is not None and gtk_mod is not None:
+                gtk_mod.Window.present = orig_present  # type: ignore[method-assign]
+            if orig_set_visible is not None and gtk_mod is not None:
+                gtk_mod.Window.set_visible = orig_set_visible  # type: ignore[method-assign]
+            if orig_file_open is not None and gtk_mod is not None:
+                gtk_mod.FileDialog.open = orig_file_open  # type: ignore[method-assign]
+            if orig_file_save is not None and gtk_mod is not None:
+                gtk_mod.FileDialog.save = orig_file_save  # type: ignore[method-assign]
+            if orig_check_dmm is not None:
+                UpdateCheckController.check_for_dmm_updates_async = orig_check_dmm
 
-        with ExitStack() as managers:
-            seen_managers = set()
-            destroyed = list(reversed(created))
-            for win in destroyed:
-                manager = getattr(win, "manager", None)
-                if manager is not None and not isinstance(manager, Mock):
-                    close = getattr(manager, "close", None)
-                    if callable(close) and id(manager) not in seen_managers:
-                        seen_managers.add(id(manager))
-                        managers.callback(close)
-                try:
-                    win.destroy()
-                except Exception:
-                    pass
-            created.clear()
+            with ExitStack() as managers:
+                seen_managers = set()
+                destroyed = list(reversed(created))
+                for win in destroyed:
+                    manager = getattr(win, "manager", None)
+                    if manager is not None and not isinstance(manager, Mock):
+                        close = getattr(manager, "close", None)
+                        if callable(close) and id(manager) not in seen_managers:
+                            seen_managers.add(id(manager))
+                            managers.callback(close)
+                    try:
+                        win.destroy()
+                    except Exception:
+                        pass
+                created.clear()
+                _drain_background_work()
+                if destroyed:
+                    _release_destroyed_window_refs(destroyed)
+                destroyed.clear()
+            _, thresh1, thresh2 = gc.get_threshold()
+            _, after_gen1, after_gen2 = gc.get_count()
+            if after_gen2 > before_gen2 or after_gen2 >= thresh2:
+                gc.collect(2)
+            elif after_gen1 > before_gen1 or after_gen1 >= thresh1:
+                gc.collect(1)
+            else:
+                gc.collect(0)
             _drain_background_work()
-            if destroyed:
-                _release_destroyed_window_refs(destroyed)
-            destroyed.clear()
+        finally:
+            if was_gc_enabled:
+                gc.enable()
 
 
 @pytest.fixture

@@ -225,9 +225,10 @@ class GamesSection:
         active_gid = self._active_game_id
         target_lbl = self._stats_lbl
 
+        manager = self.window.manager
+
         def _fetch_stats(gid=active_gid):
             domain = get_game_domain(gid)
-            manager = self.window.manager
             try:
                 metrics = manager.db.get_game_loadout_metrics(domain)
             except Exception as e:

@@ -492,3 +492,97 @@ def test_game_launcher_ignores_callbacks_for_closed_window_or_different_game(
     if check == "prelaunch":
         launcher._prompt_unmanaged_dlls_before_launch.assert_not_called()
         launcher._do_launch_game.assert_not_called()
+
+
+def test_run_in_background_keeps_ui_callbacks_off_worker_thread_and_releases_on_error(monkeypatch):
+    """Callbacks stay in main-thread ownership and are dropped on the main thread even on error."""
+    import weakref
+
+    idle_calls: list[tuple[object, tuple[object, ...]]] = []
+    submitted: list[object] = []
+
+    class _InlineFuture:
+        def add_done_callback(self, _cb):
+            pass
+
+        def done(self):
+            return True
+
+    class _CaptureExecutor:
+        def submit(self, fn):
+            submitted.append(fn)
+            return _InlineFuture()
+
+    monkeypatch.setattr(async_helpers, "_executor", _CaptureExecutor())
+    monkeypatch.setattr(
+        async_helpers.GLib, "idle_add", lambda cb, *args: idle_calls.append((cb, args)) or 1
+    )
+
+    class _Owner:
+        pass
+
+    owner = _Owner()
+    owner_ref = weakref.ref(owner)
+
+    def _on_success(_result, _owner=owner):
+        return _owner
+
+    async_helpers.run_in_background(
+        lambda: (_ for _ in ()).throw(RuntimeError("boom")), _on_success
+    )
+    worker = submitted.pop()
+    # The worker closure must not retain references to UI callbacks.
+    worker_closure_objs = [cell.cell_contents for cell in (worker.__closure__ or ())]
+    assert _on_success not in worker_closure_objs
+    del _on_success
+    del owner
+
+    # Running the worker on a background thread must not drop the callback owner yet.
+    worker()
+    assert owner_ref() is not None
+    assert len(idle_calls) == 1
+
+    # Delivering on the GTK main loop pops and releases the callback even without on_error.
+    deliver, deliver_args = idle_calls.pop()
+    assert deliver(*deliver_args) is False
+    assert owner_ref() is None
+
+
+def test_app_startup_and_teardown_confine_cyclic_gc_to_main_thread(monkeypatch, running_app):
+    """Startup confines cyclic GC to a main-thread timer; teardown restores automatic GC."""
+    import gc
+
+    app, _, _, _ = running_app
+    timeout_sources: dict[int, tuple[int, object]] = {}
+
+    def fake_timeout_add_seconds(interval, callback, *args, priority=0):
+        source_id = 700 + len(timeout_sources)
+        timeout_sources[source_id] = (interval, callback)
+        return source_id
+
+    monkeypatch.setattr("dunamodmanager.core.db.DatabaseManager", Mock(return_value=Mock()))
+    monkeypatch.setattr("dunamodmanager.core.logger.setup_logging", Mock())
+    monkeypatch.setattr(application.Adw.Application, "do_startup", Mock())
+    monkeypatch.setattr(application, "apply_app_css", Mock())
+    monkeypatch.setattr(dev_harness, "setup_scenario_runtime_async", Mock())
+    monkeypatch.setattr(GLib, "timeout_add_seconds", fake_timeout_add_seconds)
+    monkeypatch.setattr(GLib, "source_remove", timeout_sources.pop)
+
+    was_enabled = gc.isenabled()
+    gc.enable()
+    try:
+        app.do_startup()
+        assert gc.isenabled() is False
+        assert len(timeout_sources) == 1
+        interval, gc_callback = next(iter(timeout_sources.values()))
+        assert interval > 0
+        assert gc_callback() == GLib.SOURCE_CONTINUE
+
+        app._teardown_runtime()
+        assert not timeout_sources
+        assert gc.isenabled() is True
+    finally:
+        if was_enabled:
+            gc.enable()
+        else:
+            gc.disable()

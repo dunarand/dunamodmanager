@@ -1147,8 +1147,8 @@ def main() -> int:
                 "--skip-tests is only supported with the default full profile; use --profile"
             )
         args.profile = "static"
-    if args.xvfb and args.profile not in APPLICATION_PROFILES:
-        parser.error("--xvfb requires the full, tests, or ci profile")
+    if args.xvfb and args.profile not in (APPLICATION_PROFILES | {"docker"}):
+        parser.error("--xvfb requires the full, tests, ci, or docker profile")
     if test_args and args.profile not in TEST_PROFILES:
         parser.error("pytest arguments require a profile that runs tests")
     root = Path(__file__).resolve().parent.parent

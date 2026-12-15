@@ -176,9 +176,15 @@ jobs:
           Path("release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           EOF
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Build Ubuntu 24.04 AppImage with bundled Python 3.14
         run: |
-          docker build -f docker/Dockerfile -t dmm-release-dev .
+          docker buildx build --load \
+            --cache-from type=gha,scope=dmm-dev-image \
+            --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu \
+            -f docker/Dockerfile -t dmm-release-dev .
           docker build -f packaging/appimage/Dockerfile \
             --build-arg DMM_DEV_IMAGE=dmm-release-dev -t dmm-release-appimage packaging/appimage
           mkdir -p dist/appimage/tools dist/appimage/release

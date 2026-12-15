@@ -782,7 +782,13 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         wait_until(reader_has_last_line)
         (reader_scroll,) = find_widgets(dialog, Gtk.ScrolledWindow)
         reader_adj = reader_scroll.get_vadjustment()
-        wait_until(lambda: reader_adj.get_upper() > reader_adj.get_page_size() > 0)
+        # Libadwaita 1.5 stalls dialog close if called before the sheet child is mapped.
+        wait_until(
+            lambda: (
+                reader_scroll.get_mapped()
+                and reader_adj.get_upper() > reader_adj.get_page_size() > 0
+            )
+        )
         assert dialog.close()
         wait_until(lambda: host.get_visible_dialog() is None)
         ok, cover_bounds = card.cover_stack.compute_bounds(card)

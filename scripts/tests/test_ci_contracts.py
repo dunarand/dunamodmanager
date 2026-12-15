@@ -193,7 +193,14 @@ def test_docker_workflow_provisions_host_tools_for_each_qa_lane():
     images = apt_install_packages(jobs["images"]["steps"])
     python_build = {"gcc", "pkg-config", "python3-dev", "libcairo2-dev", "libgirepository-2.0-dev"}
     assert python_build <= environment & images
-    assert {"gir1.2-gtk-4.0", "gir1.2-adw-1", "dbus-daemon", "shellcheck"} <= environment
+    assert {
+        "gir1.2-gtk-4.0",
+        "gir1.2-adw-1",
+        "xvfb",
+        "bubblewrap",
+        "dbus-daemon",
+        "shellcheck",
+    } <= environment
     assert "libgtk-4-bin" in environment & images
     assert {"appstream", "desktop-file-utils"}.isdisjoint(environment | images)
     assert "shellcheck" not in images
@@ -357,7 +364,7 @@ with Path('calls.jsonl').open('a') as stream:
 if name == 'curl':
     path = Path(args[args.index('-o') + 1])
     path.write_text(path.name + ('bad' if os.environ['FAILURE'] == 'checksum' else ''))
-elif args[0] == 'build':
+elif args[0] == 'build' or args[:2] == ['buildx', 'build']:
     if os.environ['FAILURE'] == 'build':
         raise SystemExit(19)
 elif args[0] == 'run':
@@ -639,4 +646,29 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
 
     env_steps = workflow["jobs"]["environment"]["steps"]
     qa_step = next(step for step in env_steps if "scripts/qa.py" in step.get("run", ""))
+    assert "--xvfb" in qa_step["run"]
     assert "-n auto --dist worksteal" in qa_step["run"]
+    apparmor_step = next(
+        step for step in env_steps if "/etc/apparmor.d/bwrap" in step.get("run", "")
+    )
+    assert env_steps.index(apparmor_step) < env_steps.index(qa_step)
+
+    image_steps = workflow["jobs"]["images"]["steps"]
+    assert any(
+        step.get("uses", "").startswith("docker/setup-buildx-action@") for step in image_steps
+    )
+    build_step = next(
+        step for step in image_steps if "scripts/docker_build.py" in step.get("run", "")
+    )
+    assert "--cache-from type=gha,scope=dmm-dev-image" in build_step["run"]
+    assert "--cache-to type=gha,mode=max,scope=dmm-dev-image" in build_step["run"]
+    assert "--build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in build_step["run"]
+
+    release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+    release_steps = release["jobs"]["build-and-release"]["steps"]
+    assert any(
+        step.get("uses", "").startswith("docker/setup-buildx-action@") for step in release_steps
+    )
+    appimage_step = next(step for step in release_steps if "AppImage" in step.get("name", ""))
+    assert "--cache-from type=gha,scope=dmm-dev-image" in appimage_step["run"]
+    assert "--build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in appimage_step["run"]

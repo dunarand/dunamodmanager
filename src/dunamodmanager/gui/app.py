@@ -1,3 +1,4 @@
+import gc
 import logging
 import os
 import sys
@@ -61,6 +62,8 @@ class DunaModManagerApp(Adw.Application):
         self._cleanup_thread: threading.Thread | None = None
         self._cleanup_db: DatabaseManager | None = None
         self._ipc_sources: set[int] = set()
+        self._gc_source: int = 0
+        self._gc_was_enabled: bool = False
         self._scenario_callback_lock = threading.Lock()
         self._scenario_sources: set[int] = set()
 
@@ -201,12 +204,26 @@ class DunaModManagerApp(Adw.Application):
             for file in files:
                 self.win.handle_protocol_url(file.get_uri())
 
+    def _collect_cyclic_garbage(self) -> bool:
+        """Run cyclic GC strictly on the GTK main thread to avoid off-thread widget unrefs."""
+        if self._runtime_stopped:
+            self._gc_source = 0
+            return GLib.SOURCE_REMOVE
+        gc.collect()
+        return GLib.SOURCE_CONTINUE
+
     def do_startup(self) -> None:
         """Called once at application startup before any window is shown."""
         from dunamodmanager.core.logger import setup_logging
 
         setup_logging(self._verbose, file_logging=True)
         self._runtime_started = True
+        if not self._gc_source and gc.isenabled():
+            self._gc_was_enabled = True
+            gc.disable()
+            self._gc_source = GLib.timeout_add_seconds(
+                5, self._collect_cyclic_garbage, priority=GLib.PRIORITY_LOW
+            )
         Adw.Application.do_startup(self)
         register_symbolic_icons()
         Gtk.Window.set_default_icon_name(APP_ID)
@@ -326,6 +343,9 @@ class DunaModManagerApp(Adw.Application):
         if self._abort_source:
             GLib.source_remove(self._abort_source)
             self._abort_source = 0
+        if self._gc_source:
+            GLib.source_remove(self._gc_source)
+            self._gc_source = 0
         for source in self._ipc_sources:
             GLib.source_remove(source)
         self._ipc_sources.clear()
@@ -421,6 +441,10 @@ class DunaModManagerApp(Adw.Application):
             if manager is not None:
                 _shutdown_step("Mod manager", manager.close)
             _shutdown_step("Nexus client", nexus_client.close)
+        if self._gc_was_enabled:
+            self._gc_was_enabled = False
+            gc.collect()
+            gc.enable()
 
 
 def main(

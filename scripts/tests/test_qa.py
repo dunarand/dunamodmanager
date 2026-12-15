@@ -606,6 +606,30 @@ def test_qa_xvfb_reports_missing_bubblewrap_without_launching(tmp_path, monkeypa
     assert "requires Bubblewrap" in capsys.readouterr().err
 
 
+def test_qa_xvfb_supports_docker_profile(tmp_path, monkeypatch):
+    commands = []
+
+    def execute(command, **kwargs):
+        commands.append(command)
+        if "-m" in command and "scripts.pytest_xvfb" in command:
+            record_test_results(kwargs["env"])
+        return 0, ""
+
+    monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
+    monkeypatch.setattr(
+        qa.shutil, "which", lambda name: "/fixture/bwrap" if name == "bwrap" else None
+    )
+    monkeypatch.setattr(qa, "run_command", execute)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["qa.py", "--compact", "--xvfb", "--profile", "docker", "--log-dir", str(tmp_path)],
+    )
+    assert qa.main() == 0
+    pytest_cmds = [cmd for cmd in commands if cmd[1:3] == ["-m", "scripts.pytest_xvfb"]]
+    assert len(pytest_cmds) == 1
+
+
 def test_summary_retains_failure_and_fail_fast_scope(tmp_path, monkeypatch):
     monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
     monkeypatch.setattr(

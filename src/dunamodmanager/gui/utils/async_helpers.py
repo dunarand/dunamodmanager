@@ -19,6 +19,10 @@ _executor = ThreadPoolExecutor(max_workers=4)
 _heavy_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="DMM-Heavy")
 _task_lock = threading.RLock()
 _pending_tasks: set[Future[None]] = set()
+_pending_callbacks: dict[
+    int, tuple[Callable[[Any], None] | None, Callable[[Exception], None] | None]
+] = {}
+_callback_seq = 0
 _accepting_tasks = True
 
 
@@ -45,12 +49,30 @@ def shutdown_background_tasks(timeout: float = 5.0) -> bool:
     _heavy_executor.shutdown(wait=False, cancel_futures=True)
     # An executor may cancel queued futures without notifying wait() directly.
     _, unfinished = wait([future for future in pending if not future.done()], timeout=timeout)
+    with _task_lock:
+        _pending_callbacks.clear()
     return not unfinished
 
 
 def _forget_task(future: Future[None]) -> None:
     with _task_lock:
         _pending_tasks.discard(future)
+
+
+def _deliver_callback(callback_id: int, succeeded: bool, payload: Any) -> bool:
+    """Invoke and drop UI callbacks strictly on the GTK main thread."""
+    with _task_lock:
+        callbacks = _pending_callbacks.pop(callback_id, None)
+        accepting = _accepting_tasks
+    if callbacks is None or not accepting:
+        return False
+    on_success, on_error = callbacks
+    if succeeded:
+        if on_success is not None:
+            on_success(payload)
+    elif on_error is not None:
+        on_error(payload)
+    return False
 
 
 def run_in_background(
@@ -63,39 +85,51 @@ def run_in_background(
 ) -> None:
     """
     Run a blocking task in a background thread.
-    Callbacks `on_success` and `on_error` are executed safely on the
-    main GTK UI thread via GLib.idle_add.
+    Callbacks `on_success` and `on_error` are retained off the worker closure
+    and executed/released safely on the main GTK UI thread via GLib.idle_add.
     """
-
-    def _worker() -> None:
-        try:
-            result = task(*args, **kwargs)
-            if on_success:
-                cb = on_success
-
-                def _safe_success(res: Any = result) -> bool:
-                    if _accepting_tasks:
-                        cb(res)
-                    return False
-
-                GLib.idle_add(_safe_success)
-        except Exception as e:
-            logger.exception("Background task failed: %s", e)
-            if on_error:
-                err_cb = on_error
-
-                def _safe_error(err: Exception = e) -> bool:
-                    if _accepting_tasks:
-                        err_cb(err)
-                    return False
-
-                GLib.idle_add(_safe_error)
+    global _callback_seq
 
     executor = _heavy_executor if heavy else _executor
     with _task_lock:
         if not _accepting_tasks:
             return
-        future = executor.submit(_worker)
+        callback_id: int | None = None
+        if on_success is not None or on_error is not None:
+            _callback_seq += 1
+            callback_id = _callback_seq
+            _pending_callbacks[callback_id] = (on_success, on_error)
+
+        def _worker(
+            _task: Callable[..., Any] = task,
+            _args: tuple[Any, ...] = args,
+            _kwargs: dict[str, Any] = kwargs,
+            _callback_id: int | None = callback_id,
+        ) -> None:
+            try:
+                result = _task(*_args, **_kwargs)
+            except Exception as e:
+                logger.exception("Background task failed: %s", e)
+                if _callback_id is not None:
+
+                    def _dispatch_error(cid: int = _callback_id, err: Exception = e) -> bool:
+                        return _deliver_callback(cid, False, err)
+
+                    GLib.idle_add(_dispatch_error)
+            else:
+                if _callback_id is not None:
+
+                    def _dispatch_success(cid: int = _callback_id, res: Any = result) -> bool:
+                        return _deliver_callback(cid, True, res)
+
+                    GLib.idle_add(_dispatch_success)
+
+        try:
+            future = executor.submit(_worker)
+        except Exception:
+            if callback_id is not None:
+                _pending_callbacks.pop(callback_id, None)
+            raise
         _pending_tasks.add(future)
         future.add_done_callback(_forget_task)
 

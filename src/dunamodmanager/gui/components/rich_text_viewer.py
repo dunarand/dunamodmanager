@@ -1444,6 +1444,7 @@ class RichTextView(Gtk.TextView):
         self._load_generation += 1
         gen = self._load_generation
         target_path = Path(path)
+        parser = self.parser
 
         def _task() -> tuple[str, list[FormattedSpan] | None]:
             p = target_path.resolve()
@@ -1451,7 +1452,7 @@ class RichTextView(Gtk.TextView):
                 logger.warning("Markdown file does not exist: %s", p)
                 return f"Document not found: {p.name}", None
             content = p.read_text(encoding="utf-8", errors="replace")
-            return content, self.parser.parse(content, markdown=True)
+            return content, parser.parse(content, markdown=True)
 
         def _on_success(res: tuple[str, list[FormattedSpan] | None]) -> None:
             if self._cleaned_up or self._load_generation != gen:
@@ -1658,6 +1659,7 @@ class RichTextContainer(Gtk.Overlay):
         self._load_generation += 1
         gen = self._load_generation
         target_path = Path(path)
+        parser = self.parser
 
         def _task() -> tuple[str, list[FormattedSpan] | None]:
             p = target_path.resolve()
@@ -1665,7 +1667,7 @@ class RichTextContainer(Gtk.Overlay):
                 logger.warning("Markdown file does not exist: %s", p)
                 return f"Document not found: {p.name}", None
             content = p.read_text(encoding="utf-8", errors="replace")
-            return content, self.parser.parse(content, markdown=True)
+            return content, parser.parse(content, markdown=True)
 
         def _on_success(res: tuple[str, list[FormattedSpan] | None]) -> None:
             if self._cleaned_up or self._load_generation != gen:
@@ -1759,9 +1761,10 @@ class RichTextContainer(Gtk.Overlay):
         self._load_generation += 1
         gen = self._load_generation
         raw = text or ""
+        parser = self.parser
 
         def _task() -> list[FormattedSpan]:
-            return self.parser.parse(raw)
+            return parser.parse(raw)
 
         def _on_success(spans: list[FormattedSpan]) -> None:
             if self._cleaned_up or self._load_generation != gen:

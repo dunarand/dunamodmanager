@@ -44,6 +44,45 @@ def test_build_setup_propagates_failures_and_preserves_tags(tmp_path, monkeypatc
         assert "2001" in (tmp_path / "Dockerfile.uid").read_text()
 
 
+def test_build_setup_uses_buildx_load_and_forwards_cache_and_build_args(tmp_path, monkeypatch):
+    calls = []
+
+    def execute(command, **kwargs):
+        label = kwargs["log_path"].stem
+        calls.append((label, command))
+        kwargs["log_path"].write_text("")
+        return 0, ""
+
+    monkeypatch.setattr(docker_build, "run_command", execute)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "docker_build.py",
+            "--image",
+            "test:cached",
+            "--uid-image",
+            "test:cached-uid",
+            "--log-dir",
+            str(tmp_path),
+            "--cache-from",
+            "type=gha,scope=dmm-dev-image",
+            "--cache-to",
+            "type=gha,mode=max,scope=dmm-dev-image",
+            "--build-arg",
+            "APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu",
+        ],
+    )
+    assert docker_build.main() == 0
+    base_cmd = dict(calls)["base-build"]
+    assert base_cmd[:4] == ["docker", "buildx", "build", "--load"]
+    assert "--cache-from" in base_cmd and "type=gha,scope=dmm-dev-image" in base_cmd
+    assert "--cache-to" in base_cmd and "type=gha,mode=max,scope=dmm-dev-image" in base_cmd
+    assert "--build-arg" in base_cmd
+    assert "APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in base_cmd
+    assert base_cmd[-1] == "."
+
+
 def test_image_prerequisites_fail_instead_of_skip(monkeypatch):
     # Load only the prerequisite fixture; never import application fixtures or
     # execute a real Docker subprocess in the tooling lane.
