@@ -59,7 +59,7 @@ jobs:
           sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev \
             libgirepository-2.0-dev libgtk-4-dev libadwaita-1-dev \
             gir1.2-gtk-4.0 gir1.2-adw-1 just xvfb libgtk-4-bin
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.15"
           enable-cache: true
