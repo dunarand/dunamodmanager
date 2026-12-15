@@ -6,11 +6,14 @@ on:
   pull_request:
     paths:
       - 'docker/**'
+      - '.dockerignore'
       - 'tests/docker/**'
       - 'pyproject.toml'
       - '.python-version'
       - 'uv.lock'
       - 'src/dunamodmanager/**'
+      - '!src/dunamodmanager/configs/plugins/**'
+      - '!src/dunamodmanager/translations/**'
       - 'scripts/docker_*.py'
       - 'scripts/qa.py'
       - 'tests/conftest.py'
@@ -19,6 +22,22 @@ on:
       - '.github/workflows/release.yml'
   push:
     branches: ['master', 'main']
+    paths:
+      - 'docker/**'
+      - '.dockerignore'
+      - 'tests/docker/**'
+      - 'pyproject.toml'
+      - '.python-version'
+      - 'uv.lock'
+      - 'src/dunamodmanager/**'
+      - '!src/dunamodmanager/configs/plugins/**'
+      - '!src/dunamodmanager/translations/**'
+      - 'scripts/docker_*.py'
+      - 'scripts/qa.py'
+      - 'tests/conftest.py'
+      - 'Justfile'
+      - '.github/workflows/docker.yml'
+      - '.github/workflows/release.yml'
 
 permissions:
   contents: read

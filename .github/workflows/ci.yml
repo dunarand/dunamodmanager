@@ -15,8 +15,199 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changes & Guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      full: ${{ steps.classify.outputs.full }}
+      plugins: ${{ steps.classify.outputs.plugins }}
+      i18n: ${{ steps.classify.outputs.i18n }}
+      packaging: ${{ steps.classify.outputs.packaging }}
+      wiki: ${{ steps.classify.outputs.wiki }}
+      wiki_service: ${{ steps.classify.outputs.wiki_service }}
+      run_i18n: ${{ steps.classify.outputs.run_i18n }}
+      run_packaging: ${{ steps.classify.outputs.run_packaging }}
+      run_scoped: ${{ steps.classify.outputs.run_scoped }}
+      run_wiki: ${{ steps.classify.outputs.run_wiki }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - name: Checkout exact event revision with comparison history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Protected files guard
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python scripts/check_protected_paths.py --base "$PR_BASE" --head "$PR_HEAD"
+
+      - name: Classify changed paths into CI lanes
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          head_sha="${PR_HEAD:-$EVENT_SHA}"
+          python scripts/ci_changes.py \
+            --event "$EVENT_NAME" \
+            --base "$PR_BASE" \
+            --before "$PUSH_BEFORE" \
+            --head "$head_sha" \
+            --github-output "$GITHUB_OUTPUT"
+
+  i18n:
+    name: Translation Audit
+    needs: changes
+    if: needs.changes.outputs.run_i18n == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+
+      - name: Audit translation catalogs and markup rules
+        run: |
+          uv run --isolated --no-project --python "3.14" --with pyyaml \
+            python scripts/i18n.py audit --strict
+          python scripts/lint_rules.py
+
+  wiki:
+    name: Wiki Link Validation
+    needs: changes
+    if: needs.changes.outputs.run_wiki == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+
+      - name: Verify wiki rendering and relative link rewrites
+        run: |
+          uv run --isolated --no-project --python "3.14" --with pytest --with pyyaml \
+            pytest -o filterwarnings=default scripts/tests/test_sync_wiki.py
+
+  packaging:
+    name: Packaging Metadata
+    needs: changes
+    if: needs.changes.outputs.run_packaging == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install shell and metadata validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck appstream desktop-file-utils
+
+      - name: Run shared packaging QA profile
+        run: python3 scripts/qa.py --keep-going --profile packaging --log-dir .pytest_cache/qa/packaging
+
+      - name: Retain packaging QA logs on success or failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-packaging
+          path: .pytest_cache/qa/packaging/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  scoped:
+    name: Plugin & Scoped QA
+    needs: changes
+    if: needs.changes.outputs.run_scoped == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install minimal Python build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc pkg-config python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-glib-2.0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+
+      - name: Verify lockfile and install locked test dependencies
+        run: |
+          uv lock --check
+          uv sync --frozen --extra test --python "3.14"
+
+      - name: Validate game plugin configs, translations, and runtime behavior
+        if: needs.changes.outputs.plugins == 'true'
+        run: |
+          uv run --frozen --python "3.14" python scripts/validate_plugin.py --all
+          uv run --frozen --python "3.14" python scripts/i18n.py audit --strict
+          uv run --frozen --python "3.14" python scripts/lint_rules.py
+          uv run --frozen --python "3.14" pytest tests/test_plugins.py tests/unit/core/test_tool_config_loading.py
+
+      - name: Validate bundled wiki service and sidebar parsing
+        if: needs.changes.outputs.wiki_service == 'true'
+        run: |
+          uv run --frozen --python "3.14" pytest tests/core/services/test_wiki_docs_service.py
+
+      - name: Validate wiki link rendering
+        if: needs.changes.outputs.wiki == 'true'
+        run: |
+          uv run --frozen --python "3.14" pytest scripts/tests/test_sync_wiki.py
+
   quality:
     name: QA (Python ${{ matrix.python-version }})
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
@@ -40,13 +231,6 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-
-      - name: Protected files guard
-        if: github.event_name == 'pull_request' && matrix.run-static-and-packaging
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/check_protected_paths.py --base "$PR_BASE" --head "$PR_HEAD"
 
       - name: Install native build, GUI, and metadata prerequisites
         env:
@@ -110,3 +294,40 @@ jobs:
           path: .pytest_cache/qa/ci/
           include-hidden-files: true
           if-no-files-found: ignore
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, i18n, wiki, packaging, scoped, quality]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required CI lanes passed
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          I18N_RESULT: ${{ needs.i18n.result }}
+          WIKI_RESULT: ${{ needs.wiki.result }}
+          PACKAGING_RESULT: ${{ needs.packaging.result }}
+          SCOPED_RESULT: ${{ needs.scoped.result }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          ROUTING_REASON: ${{ needs.changes.outputs.reason }}
+        run: |
+          echo "Routing summary: ${ROUTING_REASON:-unavailable}"
+          echo "Results: changes=$CHANGES_RESULT i18n=$I18N_RESULT wiki=$WIKI_RESULT packaging=$PACKAGING_RESULT scoped=$SCOPED_RESULT quality=$QUALITY_RESULT"
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Change detection or protected-paths guard failed ($CHANGES_RESULT)."
+            exit 1
+          fi
+          for pair in \
+            "i18n:$I18N_RESULT" \
+            "wiki:$WIKI_RESULT" \
+            "packaging:$PACKAGING_RESULT" \
+            "scoped:$SCOPED_RESULT" \
+            "quality:$QUALITY_RESULT"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::Required CI job '$job' ended with status '$res'."
+              exit 1
+            fi
+          done

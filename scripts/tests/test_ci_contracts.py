@@ -106,13 +106,26 @@ def test_release_waits_for_reusable_validation_of_event_revision():
     assert set(release["jobs"]["build-and-release"]["needs"]) == {"validate", "validate-docker"}
     assert release["jobs"]["validate-docker"]["uses"] == "./.github/workflows/docker.yml"
     jobs = ci["jobs"]
-    assert jobs
-    for job in jobs.values():
+    assert {"changes", "i18n", "wiki", "packaging", "scoped", "quality", "ci-gate"} <= set(jobs)
+    for history_job in ("changes", "quality"):
         checkouts = [
-            step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+            step
+            for step in jobs[history_job]["steps"]
+            if step.get("uses", "").startswith("actions/checkout@")
         ]
         assert checkouts
         assert all(step["with"]["fetch-depth"] == 0 for step in checkouts)
+    for name, job in jobs.items():
+        if name == "ci-gate":
+            continue
+        checkouts = [
+            step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+        ]
+        assert checkouts, f"CI job {name!r} must check out the exact event revision"
+        assert all(step["with"]["ref"] == "${{ github.sha }}" for step in checkouts)
+    gate = jobs["ci-gate"]
+    assert gate["if"] == "always()"
+    assert set(gate["needs"]) == set(jobs) - {"ci-gate"}
 
 
 def test_tooling_workflow_is_scoped_and_not_called_by_regular_ci():
@@ -128,6 +141,10 @@ def test_tooling_workflow_is_scoped_and_not_called_by_regular_ci():
             "install.sh",
             "uninstall.sh",
             "share/**",
+            "packaging/**",
+            "!packaging/**/*.md",
+            "docs/assets/dunamodmanager.png",
+            ".github/dependabot.yml",
             "src/dunamodmanager/core/services/dmm_update_service.py",
         } <= set(patterns)
         for contract in (
@@ -558,12 +575,26 @@ def test_appimage_build_uses_runtime_only_venv_and_blocks_dev_packages():
         assert package in build_script
 
 
-def test_docker_workflow_covers_all_merges_and_required_tag_images():
+def test_docker_workflow_scopes_push_and_pr_paths_and_keeps_tag_images_unfiltered():
     workflow = yaml.safe_load((ROOT / ".github/workflows/docker.yml").read_text())
     events = workflow.get("on", workflow.get(True))
     assert {"workflow_call", "workflow_dispatch", "push", "pull_request"} <= events.keys()
-    assert "paths" not in events["push"]
-    assert "tests/docker/**" in events["pull_request"]["paths"]
+    assert events["workflow_call"] is None
+    assert events["workflow_dispatch"] is None
+    pr_paths = events["pull_request"]["paths"]
+    push_paths = events["push"]["paths"]
+    assert push_paths == pr_paths
+    assert "tests/docker/**" in pr_paths
+    assert ".dockerignore" in pr_paths
+    assert "src/dunamodmanager/**" in pr_paths
+    # Negated exclusions must follow src/dunamodmanager/** so game plugin/translation
+    # commits do not trigger Docker QA while runtime code still does.
+    assert pr_paths.index("src/dunamodmanager/**") < pr_paths.index(
+        "!src/dunamodmanager/configs/plugins/**"
+    )
+    assert pr_paths.index("src/dunamodmanager/**") < pr_paths.index(
+        "!src/dunamodmanager/translations/**"
+    )
     jobs = workflow["jobs"]
     assert "if" not in jobs["environment"]
     assert jobs["images"]["if"] == "github.event_name != 'pull_request'"
@@ -633,8 +664,14 @@ def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_across_matr
     assert "apparmor_parser -r /etc/apparmor.d/bwrap" in apparmor_step["run"]
     assert "bwrap --unshare-user --unshare-net" in apparmor_step["run"]
 
-    guard_step = next(step for step in steps if step.get("name") == "Protected files guard")
-    assert "matrix.run-static-and-packaging" in guard_step["if"]
+    changes_steps = ci["jobs"]["changes"]["steps"]
+    guard_step = next(step for step in changes_steps if step.get("name") == "Protected files guard")
+    assert guard_step["if"] == "github.event_name == 'pull_request'"
+    classify_step = next(step for step in changes_steps if step.get("id") == "classify")
+    assert "scripts/ci_changes.py" in classify_step["run"]
+    assert changes_steps.index(guard_step) < changes_steps.index(classify_step)
+    assert job["needs"] == "changes"
+    assert job["if"] == "needs.changes.outputs.full == 'true'"
 
 
 def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows():

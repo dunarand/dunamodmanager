@@ -134,6 +134,7 @@ include = [
     "scripts/i18n.py",
     "scripts/validate_plugin.py",
     "scripts/check_protected_paths.py",
+    "scripts/ci_changes.py",
 ]
 exclude = [".venv", "tests"]
 reportMissingModuleSource = "none"
