@@ -1,0 +1,64 @@
+name: Sync Wiki
+
+on:
+  push:
+    branches: ["master", "main"]
+    paths:
+      - "docs/wiki/**"
+      - "scripts/sync_wiki.py"
+      - ".github/workflows/wiki-sync.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync docs/wiki to GitHub Wiki
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Checkout GitHub Wiki repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}.wiki
+          path: .wiki-repo
+          persist-credentials: true
+
+      - name: Render docs/wiki into wiki checkout
+        env:
+          REPO_SLUG: ${{ github.repository }}
+          SOURCE_REF: ${{ github.ref_name }}
+        run: |
+          python3 scripts/sync_wiki.py \
+            --source docs/wiki \
+            --target .wiki-repo \
+            --repo "$REPO_SLUG" \
+            --ref "$SOURCE_REF" \
+            --source-prefix docs/wiki
+
+      - name: Commit and push wiki updates
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          git -C .wiki-repo add -A
+          if git -C .wiki-repo diff --cached --quiet; then
+            echo "GitHub Wiki is already up to date."
+            exit 0
+          fi
+          git -C .wiki-repo config user.name "github-actions[bot]"
+          git -C .wiki-repo config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C .wiki-repo commit -m "Sync wiki from ${SOURCE_SHA:0:7}"
+          git -C .wiki-repo push
