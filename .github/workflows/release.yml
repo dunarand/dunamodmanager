@@ -26,6 +26,8 @@ jobs:
     name: Build & Publish Release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -219,6 +221,13 @@ jobs:
           for image in dist/appimage/release/*.AppImage; do
             APPIMAGE_EXTRACT_AND_RUN=1 "$image" --version
           done
+
+      - name: Attest Release Artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dunamodmanager-v${{ steps.release_meta.outputs.version }}.tar.gz
+            dist/appimage/release/dunamodmanager-v${{ steps.release_meta.outputs.version }}-x86_64.AppImage
 
       - name: Create GitHub Release
         env:

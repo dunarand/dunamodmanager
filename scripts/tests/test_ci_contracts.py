@@ -31,7 +31,11 @@ def test_only_release_publication_job_has_write_permissions(release_workflow):
     assert release_workflow["permissions"] == {"contents": "read"}
     jobs = release_workflow["jobs"]
     publish = jobs["build-and-release"]
-    assert publish["permissions"] == {"contents": "write"}
+    assert publish["permissions"] == {
+        "contents": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
     for name, job in jobs.items():
         if name != "build-and-release":
             assert job.get("permissions", release_workflow["permissions"]) == {"contents": "read"}
@@ -903,3 +907,35 @@ def test_nexus_upload_steps_enforce_manual_main_files_and_single_changelog(relea
     changelog_uploads = [step for step in uploads if "changelog" in step["with"]]
     assert len(changelog_uploads) == 1
     assert changelog_uploads[0]["with"]["mod_id"] == "${{ vars.NEXUSMODS_MOD_ID }}"
+
+
+def test_release_attests_tarball_and_appimage_before_publication(release_workflow):
+    steps = release_workflow["jobs"]["build-and-release"]["steps"]
+    tarball_index = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Build Release Tarball"
+    )
+    appimage_index = next(i for i, step in enumerate(steps) if "AppImage" in step.get("name", ""))
+    attest_index = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("uses", "").startswith("actions/attest-build-provenance@")
+    )
+    publish_index = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Create GitHub Release"
+    )
+    assert tarball_index < attest_index
+    assert appimage_index < attest_index
+    assert attest_index < publish_index
+
+    attest_step = steps[attest_index]
+    sha = attest_step["uses"].split("@", 1)[1]
+    assert re.fullmatch(r"[0-9a-f]{40}", sha), (
+        f"Attestation action must be SHA-pinned: {attest_step}"
+    )
+    subjects = [
+        line.strip() for line in attest_step["with"]["subject-path"].splitlines() if line.strip()
+    ]
+    assert subjects == [
+        "dunamodmanager-v${{ steps.release_meta.outputs.version }}.tar.gz",
+        "dist/appimage/release/dunamodmanager-v${{ steps.release_meta.outputs.version }}-x86_64.AppImage",
+    ]
