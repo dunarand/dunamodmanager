@@ -24,6 +24,11 @@ from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.dependency_graph.actions import GraphActionsHandler
+from dunamodmanager.gui.dependency_graph.sandbox import (
+    SandboxPreflightResult,
+    SandboxPreflightStatus,
+    check_webkit_sandbox,
+)
 from dunamodmanager.gui.dependency_graph.view import DependencyGraphView
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup, sanitize_display_text
@@ -35,9 +40,29 @@ class DependencyGraphWindow(Adw.Window):
     """Window displaying interactive mod dependency graph."""
 
     _instance: Any = None
+    _sandbox_verified: bool = False
+    _preflight_in_progress: bool = False
 
     @classmethod
-    def open(
+    def _present_unavailable_dialog(cls, parent_window: Any, message: str) -> None:
+        dialog = Adw.AlertDialog.new(translate("ui.dependency_graph.title"), message)
+        dialog.add_response("close", translate("ui.common.close"))
+        dialog.set_close_response("close")
+        dialog.present(parent_window)
+
+    @classmethod
+    def _format_sandbox_error(cls, result: SandboxPreflightResult) -> str:
+        if result.status is SandboxPreflightStatus.MISSING_TOOLS:
+            return translate("ui.dependency_graph.sandbox_missing_tools", tools=result.detail)
+        if result.status is SandboxPreflightStatus.USERNS_BLOCKED:
+            return translate("ui.dependency_graph.sandbox_blocked")
+        return translate(
+            "ui.dependency_graph.sandbox_check_failed",
+            detail=result.detail or result.status.value,
+        )
+
+    @classmethod
+    def _create_or_focus_window(
         cls,
         game_name: str,
         mod_manager: ModManager,
@@ -45,17 +70,6 @@ class DependencyGraphWindow(Adw.Window):
         parent_window: Any = None,
         isolated_view: bool = False,
     ) -> Any:
-        """Open or focus the singleton DependencyGraphWindow instance."""
-        if os.environ.get("DMM_DISABLE_DEPENDENCY_GRAPH") == "1":
-            dialog = Adw.AlertDialog.new(
-                translate("ui.dependency_graph.title"),
-                translate("ui.dependency_graph.runtime_unavailable"),
-            )
-            dialog.add_response("close", translate("ui.common.close"))
-            dialog.set_close_response("close")
-            dialog.present(parent_window)
-            return None
-
         if cls._instance is not None:
             inst = cls._instance
             inst.game_name = game_name
@@ -84,6 +98,71 @@ class DependencyGraphWindow(Adw.Window):
         )
         win.present()
         return win
+
+    @classmethod
+    def open(
+        cls,
+        game_name: str,
+        mod_manager: ModManager,
+        focus_mod_uid: str | None = None,
+        parent_window: Any = None,
+        isolated_view: bool = False,
+    ) -> Any:
+        """Open or focus the singleton DependencyGraphWindow instance."""
+        if os.environ.get("DMM_DISABLE_DEPENDENCY_GRAPH") == "1":
+            cls._present_unavailable_dialog(
+                parent_window,
+                translate("ui.dependency_graph.runtime_unavailable"),
+            )
+            return None
+
+        if (
+            cls._instance is not None
+            or cls._sandbox_verified
+            or os.environ.get("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS") == "1"
+        ):
+            return cls._create_or_focus_window(
+                game_name=game_name,
+                mod_manager=mod_manager,
+                focus_mod_uid=focus_mod_uid,
+                parent_window=parent_window,
+                isolated_view=isolated_view,
+            )
+
+        if cls._preflight_in_progress:
+            return None
+
+        cls._preflight_in_progress = True
+
+        def _on_success(result: SandboxPreflightResult) -> None:
+            cls._preflight_in_progress = False
+            if result.is_available:
+                cls._sandbox_verified = True
+                cls._create_or_focus_window(
+                    game_name=game_name,
+                    mod_manager=mod_manager,
+                    focus_mod_uid=focus_mod_uid,
+                    parent_window=parent_window,
+                    isolated_view=isolated_view,
+                )
+                return
+            logger.warning(
+                "WebKit sandbox preflight failed (%s): %s",
+                result.status.value,
+                result.detail,
+            )
+            cls._present_unavailable_dialog(parent_window, cls._format_sandbox_error(result))
+
+        def _on_error(exc: Exception) -> None:
+            cls._preflight_in_progress = False
+            logger.warning("WebKit sandbox preflight raised unexpectedly: %s", exc)
+            cls._present_unavailable_dialog(
+                parent_window,
+                translate("ui.dependency_graph.sandbox_check_failed", detail=str(exc)),
+            )
+
+        run_in_background(check_webkit_sandbox, _on_success, _on_error)
+        return None
 
     def __init__(
         self,
