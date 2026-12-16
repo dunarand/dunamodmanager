@@ -314,6 +314,13 @@ class DependencyGraphView(Gtk.Box):
             script = f"window.searchNode({q_esc}, {cycle_js});"
             self.webview.evaluate_javascript(script, -1, None, None, None, None, None)
 
+    def handle_escape(self) -> None:
+        """Clear graph interaction state without dismissing the containing window."""
+        if self._is_loaded:
+            self.webview.evaluate_javascript(
+                "window.handleEscape();", -1, None, None, None, None, None
+            )
+
     def zoom_in(self) -> None:
         if self._is_loaded:
             self.webview.evaluate_javascript("window.zoomIn();", -1, None, None, None, None, None)

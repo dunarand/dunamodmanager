@@ -746,12 +746,8 @@
 
       window.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
-          hideContextMenu();
-          if (isIsolatedView) {
-            setIsolatedView(false);
-          } else {
-            clearSelection();
-          }
+          e.preventDefault();
+          window.handleEscape();
         } else if ((e.key === 'i' || e.key === 'I') && !e.ctrlKey && !e.altKey && !e.metaKey) {
           if (!ctxMenuEl.style.display.includes('block')) {
             const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
@@ -1089,6 +1085,14 @@
         }
       });
     }
+
+    window.handleEscape = function() {
+      hideContextMenu();
+      if (isIsolatedView) {
+        setIsolatedView(false);
+      }
+      clearSelection();
+    };
 
     function clearSelection() {
       selectedNode = null;

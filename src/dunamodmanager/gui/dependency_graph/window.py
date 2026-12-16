@@ -7,7 +7,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import (
@@ -26,7 +26,6 @@ from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.dependency_graph.actions import GraphActionsHandler
 from dunamodmanager.gui.dependency_graph.view import DependencyGraphView
 from dunamodmanager.gui.utils.async_helpers import run_in_background
-from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup, sanitize_display_text
 
 logger = logging.getLogger(__name__)
@@ -115,7 +114,10 @@ class DependencyGraphWindow(Adw.Window):
         self.set_title(translate("ui.dependency_graph.title"))
         self.set_default_size(1000, 680)
         self.set_size_request(640, 480)
-        bind_escape_to_close(self)
+        key_controller = Gtk.EventControllerKey()
+        key_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        key_controller.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_controller)
 
         # Toast Overlay wrapper
         self.toast_overlay = Adw.ToastOverlay()
@@ -329,6 +331,18 @@ class DependencyGraphWindow(Adw.Window):
         self._subscribe_to_events()
 
         self._refresh_graph(silent=False)
+
+    def _on_key_pressed(
+        self,
+        _controller: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        _state: Gdk.ModifierType,
+    ) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.graph_view.handle_escape()
+            return True
+        return False
 
     def _on_metrics_updated(self, metrics: dict[str, Any]) -> None:
         nodes = metrics.get("nodes", 0) or metrics.get("totalNodes", 0)
