@@ -301,12 +301,13 @@ class DevHarness:
             if self._scenario_monitor_thread.is_alive():
                 if not self._scenario_monitor_stop.is_set():
                     return
-                self._scenario_monitor_thread.join(timeout=1.0)
             self._scenario_monitor_thread = None
 
-        self._scenario_monitor_stop.clear()
+        stop_event = threading.Event()
+        self._scenario_monitor_stop = stop_event
         self._scenario_monitor_thread = threading.Thread(
             target=self._scenario_monitor_loop,
+            args=(stop_event,),
             name="DMM-ScenarioMonitor",
             daemon=True,
         )
@@ -322,11 +323,12 @@ class DevHarness:
             if not thread.is_alive():
                 self._scenario_monitor_thread = None
 
-    def _scenario_monitor_loop(self) -> None:
+    def _scenario_monitor_loop(self, stop_event: threading.Event | None = None) -> None:
         """Periodic background monitor loop checking for scenario changes across processes."""
+        local_stop = stop_event if stop_event is not None else self._scenario_monitor_stop
         try:
-            while not self._scenario_monitor_stop.wait(0.01):
-                if self._scenario_monitor_stop.is_set() or not self._scenario_runtime_enabled:
+            while not local_stop.wait(0.01):
+                if local_stop.is_set() or not self._scenario_runtime_enabled:
                     break
                 try:
                     self.sync_scenario_runtime()

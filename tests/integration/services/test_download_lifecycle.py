@@ -66,8 +66,10 @@ class QueuePass:
 @pytest.fixture
 def manager(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "get_game_download_dir", lambda _: tmp_path)
-    # Disable timed scheduling; individual tests drive actual scheduler passes.
+    # Stop the background scheduler loop; individual tests drive actual scheduler passes.
     dm = DownloadManager(max_concurrent=0, max_retries=0)
+    dm.stop()
+    dm._stop_event = threading.Event()
     yield dm
     dm.stop()
 

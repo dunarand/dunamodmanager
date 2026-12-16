@@ -89,9 +89,12 @@ class ProfileDraftSession:
         """Discard all in-memory changes and restore original states."""
         self.draft_states = dict(self.original_states)
 
-    def mark_saved(self) -> None:
-        """Mark current draft states as the new baseline after saving to DB."""
-        self.original_states = dict(self.draft_states)
+    def mark_saved(self, saved_states: dict[str, str] | None = None) -> None:
+        """Mark persisted draft states as the new baseline after saving to DB."""
+        if saved_states is None:
+            self.original_states = dict(self.draft_states)
+        else:
+            self.original_states = dict(saved_states)
 
     def export_states_for_db(self) -> list[dict[str, str]]:
         """Export draft states as rows for mod_profile_states table."""

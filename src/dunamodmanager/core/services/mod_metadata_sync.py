@@ -892,15 +892,20 @@ def parse_and_fetch_mods(
                     item: tuple[
                         str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None
                     ],
-                ) -> tuple[
-                    str,
-                    dict[str, Any] | None,
-                    list[dict[str, Any]] | None,
-                    list[dict[str, Any]] | None,
-                    dict[str, Any] | None,
-                    set[str],
-                    Exception | str | None,
-                ]:
+                ) -> (
+                    tuple[
+                        str,
+                        dict[str, Any] | None,
+                        list[dict[str, Any]] | None,
+                        list[dict[str, Any]] | None,
+                        dict[str, Any] | None,
+                        set[str],
+                        Exception | str | None,
+                    ]
+                    | None
+                ):
+                    if cancel_token and cancel_token.is_set():
+                        return None
                     m_id, _n, _f, w_exist, ex_files = item
                     o_files = (
                         ex_files
@@ -918,18 +923,25 @@ def parse_and_fetch_mods(
                     return m_id, d, f, fu, w_exist, o_fids, e
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
-                    for (
-                        mod_uid,
-                        data,
-                        files,
-                        file_updates,
-                        was_existing,
-                        old_fids,
-                        err,
-                    ) in executor.map(_ts_worker, thunderstore_to_fetch):
+                    futures = [executor.submit(_ts_worker, item) for item in thunderstore_to_fetch]
+                    for future in concurrent.futures.as_completed(futures):
                         if cancel_token and cancel_token.is_set():
                             logger.info("parse_and_fetch_mods cancelled by user")
+                            for pending_future in futures:
+                                pending_future.cancel()
                             break
+                        worker_res = future.result()
+                        if worker_res is None:
+                            continue
+                        (
+                            mod_uid,
+                            data,
+                            files,
+                            file_updates,
+                            was_existing,
+                            old_fids,
+                            err,
+                        ) = worker_res
                         completed_fetch += 1
                         outcomes[mod_uid] = _persist_fetched_mod_result(
                             game_domain,
