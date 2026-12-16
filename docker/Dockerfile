@@ -107,16 +107,18 @@ RUN uv export --all-extras --no-emit-project --frozen --project /tmp/build -o /t
     && /opt/venv/bin/python -c "import sys, gi, cairo; assert sys.version_info[:2] == (3, 14); gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); gi.require_version('WebKit', '6.0'); gi.require_foreign('cairo'); from gi.repository import Gtk, Adw, WebKit" \
     && /opt/runtime-venv/bin/python -c "import sys, gi, cairo; assert sys.version_info[:2] == (3, 14); gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); gi.require_version('WebKit', '6.0'); gi.require_foreign('cairo'); from gi.repository import Gtk, Adw, WebKit" \
     && sha256sum /tmp/build/uv.lock > /etc/dmm-docker/uv.lock.sha256 \
-    && sha256sum /tmp/build/pyproject.toml > /etc/dmm-docker/pyproject.toml.sha256
+    && sha256sum /tmp/build/pyproject.toml > /etc/dmm-docker/pyproject.toml.sha256 \
+    && rm -rf /tmp/build/requirements.txt /tmp/build/runtime-requirements.txt /root/.cache/uv \
+    && chown -R dev:dev /opt/venv /opt/runtime-venv /etc/dmm-docker \
+    && chmod -R a+rwX /opt/venv /etc/dmm-docker \
+    && chmod -R a+rX /opt/runtime-venv
 
 COPY src /tmp/build/src
 COPY docs/wiki /tmp/build/docs/wiki
 
-RUN uv pip install --python /opt/venv/bin/python --no-deps --no-build-isolation /tmp/build \
+RUN su -s /bin/sh dev -c 'umask 000 && UV_CACHE_DIR=/tmp/uv-cache uv pip install --python /opt/venv/bin/python --no-deps --no-build-isolation /tmp/build && rm -rf /tmp/uv-cache' \
     && rm -rf /tmp/build \
-    && chown -R dev:dev /opt/venv /opt/runtime-venv /etc/dmm-docker \
-    && chmod -R a+rwX /opt/venv /etc/dmm-docker \
-    && chmod -R a+rX /opt/runtime-venv
+    && chmod -R a+rwX /opt/venv/lib/python3.14/site-packages/dunamodmanager* /opt/venv/bin/dmm /opt/venv/bin/dunamodmanager /opt/venv/share/doc/dunamodmanager
 
 # Image gate support contains harnesses only: no application src or editable metadata.
 COPY docker/scenarios /opt/dmm-support/docker/scenarios

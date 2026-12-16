@@ -203,8 +203,18 @@ jobs:
             --cache-from type=gha,scope=dmm-dev-image \
             --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu \
             -f docker/Dockerfile -t dmm-release-dev .
+          gtk4_version=$(docker run --rm --network none --entrypoint dpkg-query dmm-release-dev -W -f='${Version}' libgtk-4-1)
+          docker buildx build --load \
+            --target gtk-artifact \
+            --cache-from type=gha,scope=dmm-appimage-gtk \
+            --cache-to type=gha,mode=max,scope=dmm-appimage-gtk,compression=zstd \
+            --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu \
+            --build-arg GTK4_VERSION="$gtk4_version" \
+            -f packaging/appimage/Dockerfile -t dmm-release-gtk packaging/appimage
           docker build -f packaging/appimage/Dockerfile \
-            --build-arg DMM_DEV_IMAGE=dmm-release-dev -t dmm-release-appimage packaging/appimage
+            --build-arg DMM_DEV_IMAGE=dmm-release-dev \
+            --build-arg GTK_ARTIFACT_IMAGE=dmm-release-gtk \
+            -t dmm-release-appimage packaging/appimage
           mkdir -p dist/appimage/tools dist/appimage/release
           curl -fsSL -o dist/appimage/tools/appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage

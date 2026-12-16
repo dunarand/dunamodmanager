@@ -150,7 +150,7 @@ jobs:
           .venv/bin/python scripts/docker_build.py --image "$DMM_DOCKER_IMAGE" \
             --uid-image "$DMM_DOCKER_UID_IMAGE" --log-dir .pytest_cache/qa/docker-build \
             --cache-from type=gha,scope=dmm-dev-image \
-            --cache-to type=gha,mode=max,scope=dmm-dev-image \
+            --cache-to type=gha,mode=max,scope=dmm-dev-image,compression=zstd \
             --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu
       - name: Required real-image tests (includes lifecycle gate once)
         run: .venv/bin/python scripts/qa.py --profile docker-images --log-dir .pytest_cache/qa/docker-images

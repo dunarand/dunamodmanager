@@ -407,6 +407,8 @@ if name == 'curl':
 elif args[0] == 'build' or args[:2] == ['buildx', 'build']:
     if os.environ['FAILURE'] == 'build':
         raise SystemExit(19)
+elif args[0] == 'run' and '--entrypoint' in args and 'dpkg-query' in args:
+    print('4.14.5+ds-0ubuntu0.1')
 elif args[0] == 'run':
     image = Path('dist/appimage/release/dunamodmanager-v1.2.3-x86_64.AppImage')
     image.write_text('#!/bin/sh\\nprintf "fixture version\\\\n"\\n')
@@ -437,7 +439,11 @@ elif args[0] == 'run':
         timeout=20,
     )
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
-    launches = [call for call in calls if call[:2] == ["docker", "run"]]
+    launches = [
+        call
+        for call in calls
+        if call[:2] == ["docker", "run"] and "/src/packaging/appimage/build.sh" in call
+    ]
     if failure:
         assert result.returncode != 0
         assert not launches
@@ -448,6 +454,13 @@ elif args[0] == 'run':
         assert result.returncode == 0, result.stderr
         assert len(launches) == 1
         assert launches[0][launches[0].index("--network") + 1] == "none"
+        gtk_builds = [
+            call
+            for call in calls
+            if call[:3] == ["docker", "buildx", "build"] and "gtk-artifact" in call
+        ]
+        assert len(gtk_builds) == 1
+        assert "GTK4_VERSION=4.14.5+ds-0ubuntu0.1" in gtk_builds[0]
 
 
 def test_release_rejects_appstream_stage_mismatch(tmp_path, release_workflow):
@@ -744,7 +757,7 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
         step for step in image_steps if "scripts/docker_build.py" in step.get("run", "")
     )
     assert "--cache-from type=gha,scope=dmm-dev-image" in build_step["run"]
-    assert "--cache-to type=gha,mode=max,scope=dmm-dev-image" in build_step["run"]
+    assert "--cache-to type=gha,mode=max,scope=dmm-dev-image,compression=zstd" in build_step["run"]
     assert "--build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in build_step["run"]
 
     release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
@@ -758,6 +771,13 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
     )
     appimage_step = next(step for step in release_steps if "AppImage" in step.get("name", ""))
     assert "--cache-from type=gha,scope=dmm-dev-image" in appimage_step["run"]
+    assert "--target gtk-artifact" in appimage_step["run"]
+    assert "--cache-from type=gha,scope=dmm-appimage-gtk" in appimage_step["run"]
+    assert (
+        "--cache-to type=gha,mode=max,scope=dmm-appimage-gtk,compression=zstd"
+        in appimage_step["run"]
+    )
+    assert "--build-arg GTK_ARTIFACT_IMAGE=dmm-release-gtk" in appimage_step["run"]
     assert "--build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in appimage_step["run"]
 
 
