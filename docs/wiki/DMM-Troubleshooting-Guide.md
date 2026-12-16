@@ -104,3 +104,57 @@ alone cannot validate a compositor- or GPU-specific fix.
 See GTK's [renderer, cache, and profiling documentation](https://docs.gtk.org/gtk4/running.html)
 for version-specific diagnostics. Keep renderer overrides local to the diagnostic
 launch instead of changing the whole desktop session.
+
+## Dependency Graph blocked by AppArmor or sandbox restrictions
+
+DMM's Dependency Graph uses WebKitGTK 6.0, which requires Bubblewrap
+(`/usr/bin/bwrap`) and `xdg-dbus-proxy` (`/usr/bin/xdg-dbus-proxy`) to sandbox
+its web process. Before opening the graph, DMM verifies that the sandbox can
+start so the application shows an informational dialog instead of crashing if
+your system blocks it. The Dependency Analyzer remains available regardless.
+
+### Affected distributions
+
+- **Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, and Ubuntu-based distributions** that
+  enforce `kernel.apparmor_restrict_unprivileged_userns = 1` without a default
+  AppArmor profile for `/usr/bin/bwrap` block WebKitGTK's sandbox out of the box
+  for AppImages and source/venv installations.
+- **Fedora, Arch Linux, and Debian** allow unprivileged user namespaces by
+  default and work out of the box as long as `bubblewrap` and `xdg-dbus-proxy`
+  are installed.
+
+### Allowing Bubblewrap in AppArmor (Ubuntu 24.04 / 26.04)
+
+DMM never modifies system security settings automatically. If you want to use
+the Dependency Graph on an affected Ubuntu system, you can apply a targeted
+AppArmor profile for `/usr/bin/bwrap` yourself:
+
+```bash
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+sudo systemctl reload apparmor
+```
+
+You can verify that Bubblewrap works before reopening the Dependency Graph:
+
+```bash
+bwrap --unshare-user --ro-bind / / -- true && echo "OK"
+```
+
+### Security tradeoff
+
+This profile keeps Ubuntu's global unprivileged user-namespace restriction
+enabled for other binaries and keeps WebKit's own web-process sandbox active,
+which is safer than setting `kernel.apparmor_restrict_unprivileged_userns=0`
+globally. Because `/usr/bin/bwrap` is a general-purpose user-space tool,
+granting it `userns` allows local processes that invoke `bwrap` to create user
+namespaces—similar to the default behavior on Fedora, Arch Linux, and Debian.
+You can remove `/etc/apparmor.d/bwrap` and reload AppArmor at any time to
+restore Ubuntu's original restriction.

@@ -1064,7 +1064,7 @@
       "title": "Dependency Graph",
       "runtime_unavailable": "The dependency graph is unavailable in this build. You can still inspect mod requirements in the Dependency Analyzer.",
       "sandbox_missing_tools": "The dependency graph cannot open because required WebKit sandbox tools are missing ({tools}). Install bubblewrap and xdg-dbus-proxy, or inspect mod requirements in the Dependency Analyzer.",
-      "sandbox_blocked": "The dependency graph cannot open because the system security policy blocked WebKit's Bubblewrap sandbox (for example, Ubuntu AppArmor user-namespace restrictions). You can still inspect mod requirements in the Dependency Analyzer, or allow /usr/bin/bwrap user namespaces in AppArmor.",
+      "sandbox_blocked": "The dependency graph cannot open because your system security policy blocked WebKit's Bubblewrap sandbox (expected by default on Ubuntu 24.04 / 26.04 AppArmor setups). You can still use the Dependency Analyzer, or see the Troubleshooting Guide for how to allow /usr/bin/bwrap in AppArmor.",
       "sandbox_check_failed": "The dependency graph could not verify WebKit sandbox support ({detail}). You can still inspect mod requirements in the Dependency Analyzer.",
       "search_placeholder": "Search graph mods (Enter for next)…",
       "sync_tooltip": "Fetch/Update upstream requirements for all mods",
