@@ -1,0 +1,28 @@
+title: "[Translation] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Discuss localization tooling, terminology, and future language support. Community translation submissions are paused during alpha while the i18n architecture is finalized; please hold new language catalogs and non-English translation updates until beta. English copy fixes and localization system improvements are welcome. See [contribution guidance](https://github.com/dunarand/dunamodmanager/blob/main/CONTRIBUTING.md#localization--translations).
+  - type: input
+    id: language
+    attributes:
+      label: Language or Locale
+      description: Enter the language or locale, or indicate that the topic concerns shared tooling.
+  - type: textarea
+    id: topic
+    attributes:
+      label: Topic and Context
+      description: Describe the terminology question, tooling concern, or future language support you want to discuss.
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: Examples and References
+      description: Include relevant catalog keys, English source text, screenshots, or related issues.
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Feedback Wanted
+      description: What would you like other contributors to help clarify?

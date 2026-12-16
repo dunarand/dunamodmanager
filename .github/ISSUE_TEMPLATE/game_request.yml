@@ -1,7 +1,8 @@
 name: New Game Support Request
 description: Request support for a new game in dunamodmanager
 title: "[Game Request]: "
-labels: ["game-support", "enhancement"]
+labels: ["game-support"]
+type: Feature
 body:
   - type: markdown
     attributes:

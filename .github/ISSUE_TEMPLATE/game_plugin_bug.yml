@@ -1,7 +1,8 @@
 name: Game Plugin Bug or Rule Update
 description: Report a bug or suggest improvements for an existing game plugin (game.yaml, troubleshoot.yaml, tools.yaml)
 title: "[Plugin]: "
-labels: ["game-plugin", "bug"]
+labels: ["game-plugin"]
+type: Bug
 body:
   - type: markdown
     attributes:
