@@ -83,12 +83,16 @@ class GraphBuilder:
             for m in local_mods
             if m.get("mod_uid")
             and (
-                m.get("status") in (ModStatus.ENABLED, ModStatus.STAGED)
-                or m.get("active_status") in (ModStatus.ENABLED, ModStatus.STAGED)
-                or (isinstance(m.get("status"), str) and "enabled" in m["status"].lower())
+                m.get("status") in (ModStatus.ENABLED, ModStatus.STAGED, ModStatus.ACTIVE_TOOL)
+                or m.get("active_status")
+                in (ModStatus.ENABLED, ModStatus.STAGED, ModStatus.ACTIVE_TOOL)
+                or (
+                    isinstance(m.get("status"), str)
+                    and any(w in m["status"].lower() for w in ("enabled", "active tool"))
+                )
                 or (
                     isinstance(m.get("active_status"), str)
-                    and "enabled" in m["active_status"].lower()
+                    and any(w in m["active_status"].lower() for w in ("enabled", "active tool"))
                 )
             )
         }
@@ -463,9 +467,18 @@ class GraphBuilder:
             lm_status = ModStatus.DOWNLOADED
             if items:
                 has_enabled = any(
-                    it.get("active_status") == ModStatus.ENABLED
-                    or (it.get("status") and "enabled" in str(it.get("status", "")).lower())
-                    or any(f.get("status") == ModStatus.ENABLED for f in it.get("files", []))
+                    it.get("active_status") in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+                    or (
+                        it.get("status")
+                        and any(
+                            w in str(it.get("status", "")).lower()
+                            for w in ("enabled", "active tool")
+                        )
+                    )
+                    or any(
+                        f.get("status") in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+                        for f in it.get("files", [])
+                    )
                     for it in items
                 )
                 has_disabled = any(

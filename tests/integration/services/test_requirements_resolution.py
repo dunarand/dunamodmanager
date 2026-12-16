@@ -1779,3 +1779,110 @@ def test_revert_offsite_mod_requirements_clears_overrides(isolated_db, request):
     assert res["from_cache"] is True
     assert manager.get_mod_requirements("test_game", offsite_uid) == []
     manager.api.get_mod_requirements.assert_not_called()
+
+
+def test_active_tool_dependency_is_exempt_from_downloaded_disabled(isolated_db, request):
+    """Required tools in the Active Tool state are satisfied and not flagged as disabled."""
+    from dunamodmanager.core.models.enums import ModStatus
+
+    manager = ModManager(db=isolated_db)
+    request.addfinalizer(manager.close)
+
+    parent_uid = _mod_identity(isolated_db, "test_game", "700")
+    active_tool_uid = _mod_identity(isolated_db, "test_game", "701")
+    grouped_tool_uid = _mod_identity(isolated_db, "test_game", "702")
+    disabled_tool_uid = _mod_identity(isolated_db, "test_game", "703")
+
+    isolated_db.save_mod_requirements(
+        "test_game",
+        parent_uid,
+        [
+            {
+                "req_mod_uid": active_tool_uid,
+                "req_mod_name": "Active Modding Tool",
+                "notes": "",
+                "url": "",
+                "is_external": False,
+            },
+            {
+                "req_mod_uid": grouped_tool_uid,
+                "req_mod_name": "Grouped Modding Tool",
+                "notes": "",
+                "url": "",
+                "is_external": False,
+            },
+            {
+                "req_mod_uid": disabled_tool_uid,
+                "req_mod_name": "Disabled Modding Tool",
+                "notes": "",
+                "url": "",
+                "is_external": False,
+            },
+        ],
+    )
+
+    mock_local_mods = [
+        {
+            "mod_uid": parent_uid,
+            "title": "Dependent Mod",
+            "status": ModStatus.ENABLED,
+            "active_status": ModStatus.ENABLED,
+            "files": [{"file_name": "dependent.zip", "status": ModStatus.ENABLED}],
+        },
+        {
+            "mod_uid": active_tool_uid,
+            "title": "Active Modding Tool",
+            "status": ModStatus.ACTIVE_TOOL,
+            "active_status": ModStatus.ACTIVE_TOOL,
+            "files": [{"file_name": "active_tool.zip", "status": ModStatus.ACTIVE_TOOL}],
+        },
+        {
+            "mod_uid": grouped_tool_uid,
+            "title": "Grouped Modding Tool",
+            "status": f"2 {ModStatus.ACTIVE_TOOL}",
+            "files": [{"file_name": "grouped_tool.zip", "status": ModStatus.ACTIVE_TOOL}],
+        },
+        {
+            "mod_uid": disabled_tool_uid,
+            "title": "Disabled Modding Tool",
+            "status": ModStatus.DISABLED,
+            "active_status": ModStatus.DISABLED,
+            "files": [{"file_name": "disabled_tool.zip", "status": ModStatus.DISABLED}],
+        },
+    ]
+
+    with patch.object(manager, "get_local_mods", return_value=mock_local_mods):
+        overview = manager.find_dependencies_overview("test_game")
+        flagged_uids = {item["req_mod_uid"] for item in overview["items"]}
+        assert active_tool_uid not in flagged_uids
+        assert grouped_tool_uid not in flagged_uids
+        assert flagged_uids == {disabled_tool_uid}
+        assert overview["items"][0]["is_downloaded"] is True
+        assert overview["affected_mods"] == [
+            {
+                "mod_uid": parent_uid,
+                "title": "Dependent Mod",
+                "missing": [],
+                "disabled": ["Disabled Modding Tool"],
+            }
+        ]
+
+        statuses = manager.get_dependency_status(
+            "test_game", parent_uid, local_mods=mock_local_mods
+        )
+        status_by_uid = {s["req_mod_uid"]: s["status"] for s in statuses}
+        assert status_by_uid[active_tool_uid] == "enabled"
+        assert status_by_uid[grouped_tool_uid] == "enabled"
+        assert status_by_uid[disabled_tool_uid] == "disabled"
+
+        issues = manager.validate_deployment_dependencies("test_game", staged_only=True)
+        assert [i["req_mod_uid"] for i in issues] == [disabled_tool_uid]
+
+        graph = manager.get_library_dependency_graph("test_game")
+        nodes_by_id = {n["id"]: n for n in graph["nodes"]}
+        assert nodes_by_id[active_tool_uid]["status"] == "enabled"
+        assert nodes_by_id[active_tool_uid]["is_enabled"] is True
+        assert nodes_by_id[grouped_tool_uid]["status"] == "enabled"
+        assert nodes_by_id[grouped_tool_uid]["is_enabled"] is True
+        assert nodes_by_id[disabled_tool_uid]["status"] == "disabled"
+        assert nodes_by_id[disabled_tool_uid]["is_enabled"] is False
