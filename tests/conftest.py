@@ -440,12 +440,20 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     if session.config.getoption("markexpr").split() == ["not", "gui"]:
         return
 
-    from scripts.test_display import headless_display, use_parent_namespaced_xvfb
+    from scripts.test_display import (
+        headless_display,
+        parent_namespaced_xvfb,
+        use_parent_namespaced_xvfb,
+    )
 
     try:
         workerinput = getattr(session.config, "workerinput", None)
         if isinstance(workerinput, dict) and (spec := workerinput.get("dmm_parent_xvfb")):
             use_parent_namespaced_xvfb(*spec)
+        if os.environ.get("DMM_PYTEST_REQUIRE_XVFB") == "1" and parent_namespaced_xvfb() is None:
+            raise RuntimeError(
+                "Use python -m scripts.pytest_xvfb to run Xvfb in private namespaces."
+            )
         stack.enter_context(headless_display())
     except (OSError, RuntimeError) as exc:
         session.config.stash[_DISPLAY_ERROR] = str(exc)

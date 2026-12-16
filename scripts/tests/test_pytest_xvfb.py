@@ -65,7 +65,8 @@ def test_supervisor_runs_pytest_child_while_xvfb_stays_alive(monkeypatch):
     assert pytest_xvfb._run_inside() == 0
     assert events == ["xvfb-start", "child-run", "xvfb-reap"]
     assert captured_cmd[3:] == ["host-tmp", "host-net", ":88", "-q", "tests/"]
-    assert captured_env["DMM_TEST_DISPLAY"] == "xvfb"
+    assert captured_env["DMM_PYTEST_REQUIRE_XVFB"] == "1"
+    assert "DMM_TEST_DISPLAY" not in captured_env
     assert os.environ.get("DISPLAY") == ":88"
 
 
@@ -135,7 +136,8 @@ def test_xdist_workers_receive_dedicated_xvfb_displays_and_fail_closed(monkeypat
     assert spawned == [":91", ":92"]
 
     # Simulate a fresh xdist worker process with cleared module globals and fail-closed env.
-    monkeypatch.setenv("DMM_TEST_DISPLAY", "xvfb")
+    monkeypatch.setenv("DMM_PYTEST_REQUIRE_XVFB", "1")
+    monkeypatch.delenv("DMM_TEST_DISPLAY", raising=False)
     monkeypatch.setattr(display_mod, "_XVFB_NAMESPACED", False)
     monkeypatch.setattr(display_mod, "_PARENT_XVFB_DISPLAY", None)
     monkeypatch.setattr(display_mod, "_PARENT_XVFB_NAMESPACES", None)

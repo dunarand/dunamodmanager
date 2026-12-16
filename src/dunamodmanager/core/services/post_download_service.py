@@ -266,8 +266,9 @@ class PostDownloadScheduler:
             self._worker_thread.join(timeout=timeout)
 
     def reset(self) -> None:
-        """Clear the pending queue without killing the worker thread."""
+        """Clear pending queue, cancelled-game state, and registered managers."""
         with self._lock:
+            self._game_generations.clear()
             if self._running:
                 while not self._queue.empty():
                     try:
@@ -275,6 +276,9 @@ class PostDownloadScheduler:
                     except queue.Empty:
                         break
                     self._queue.task_done()
+        with self._manager_condition:
+            self._manager = None
+            self._registered_managers.clear()
 
     def _process_event(
         self, event: DownloadCompleted, *, expected_generation: int | None = None

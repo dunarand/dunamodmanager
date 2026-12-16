@@ -32,9 +32,10 @@ def _run_inside() -> int:
         # Python/GTK/Xlib finalization before the X server is terminated.
         with test_display.headless_display():
             display = os.environ["DISPLAY"]
-            # Require child and xdist worker processes to fail closed rather than
-            # falling back to Broadway if Xvfb handoff is ever missing.
-            child_env = {**os.environ, "DMM_TEST_DISPLAY": "xvfb"}
+            # Require pytest child and xdist worker processes to fail closed rather
+            # than falling back to Broadway if Xvfb handoff is ever missing, without
+            # blocking non-pytest child processes that invoke headless_display().
+            child_env = {**os.environ, "DMM_PYTEST_REQUIRE_XVFB": "1"}
             completed = subprocess.run(
                 [
                     sys.executable,
@@ -142,6 +143,8 @@ def main() -> int:
                 "DBUS_SESSION_BUS_ADDRESS",
                 "--unsetenv",
                 "DMM_TEST_DISPLAY",
+                "--unsetenv",
+                "DMM_PYTEST_REQUIRE_XVFB",
                 *_qa_report_mount(),
                 "--",
                 sys.executable,
