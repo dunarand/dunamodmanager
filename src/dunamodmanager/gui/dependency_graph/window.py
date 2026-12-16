@@ -62,7 +62,9 @@ class DependencyGraphWindow(Adw.Window):
             inst.manager = mod_manager
             inst.parent_window = parent_window
             if isinstance(parent_window, Gtk.Window):
-                inst.set_transient_for(parent_window)
+                app = parent_window.get_application()
+                if app is not None and inst.get_application() is None:
+                    inst.set_application(app)
             inst.game_domain = get_game_domain(game_name)
             inst.sub_lbl.set_text(game_name)
             inst.sub_lbl.set_tooltip_text(game_name or None)
@@ -105,7 +107,9 @@ class DependencyGraphWindow(Adw.Window):
         self.focus_mod_uid = focus_mod_uid
         self.parent_window = parent_window
         if isinstance(parent_window, Gtk.Window):
-            self.set_transient_for(parent_window)
+            app = parent_window.get_application()
+            if app is not None:
+                self.set_application(app)
         self.isolated_view = isolated_view
         self.game_domain = get_game_domain(game_name)
 
