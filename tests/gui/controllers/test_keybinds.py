@@ -336,4 +336,78 @@ def test_keybinds_route_ctrl_f_and_escape_to_active_stack_view() -> None:
             win.destroy()
 
 
+def test_column_view_captures_space_for_mod_toggle() -> None:
+    """ColumnView registers a CAPTURE key controller that intercepts Space to toggle mods."""
+    mock_manager = MagicMock()
+    mock_manager.get_known_games.return_value = ["Test Game"]
+    mock_manager.get_local_mods.return_value = []
+
+    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
+        win = MainWindow()
+        try:
+            controllers = win.column_view.observe_controllers()
+            capture_key_controllers = [
+                controllers.get_item(i)
+                for i in range(controllers.get_n_items())
+                if isinstance(controllers.get_item(i), Gtk.EventControllerKey)
+                and controllers.get_item(i).get_propagation_phase() == Gtk.PropagationPhase.CAPTURE
+            ]
+            assert capture_key_controllers
+
+            item = ModItem(
+                mod_uid="2f0abcc2-fde1-5c63-9702-ba12f8faa684",
+                source="nexus",
+                provider_mod_id="123",
+                title="Test Mod",
+                status="Downloaded",
+                active_status="Downloaded",
+                group_id="123_Test Mod",
+            )
+            win.list_store.append(item)
+            win.selection_model.select_item(0, True)
+            win.stack.set_visible_child_name("list")
+
+            ctrl_key = capture_key_controllers[0]
+            with patch.object(win, "on_enable_mod") as mock_enable:
+                assert (
+                    win.mod_column_view._on_column_view_key_pressed(
+                        ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType(0)
+                    )
+                    is True
+                )
+                assert (
+                    win.mod_column_view._on_column_view_key_pressed(
+                        ctrl_key, Gdk.KEY_KP_Space, 0, Gdk.ModifierType(0)
+                    )
+                    is True
+                )
+                assert mock_enable.call_count == 2
+
+            # Interactive child controls (e.g. column header sort buttons or entries) keep Space
+            btn = Gtk.Button(label="Sort")
+            with (
+                patch.object(win, "get_focus", return_value=btn),
+                patch.object(win, "on_enable_mod") as mock_enable,
+            ):
+                assert (
+                    win.mod_column_view._on_column_view_key_pressed(
+                        ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType(0)
+                    )
+                    is False
+                )
+                mock_enable.assert_not_called()
+
+            # Modified Space is not intercepted
+            with patch.object(win, "on_enable_mod") as mock_enable:
+                assert (
+                    win.mod_column_view._on_column_view_key_pressed(
+                        ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType.CONTROL_MASK
+                    )
+                    is False
+                )
+                mock_enable.assert_not_called()
+        finally:
+            win.destroy()
+
+
 pytestmark = pytest.mark.usefixtures("test_plugin")

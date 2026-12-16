@@ -234,12 +234,12 @@ class KeybindsController(BaseController):
 
         # Single key actions when NOT typing in an entry:
         if not (ctrl or shift or alt):
-            if keyval == Gdk.KEY_space:
+            if keyval in (Gdk.KEY_space, Gdk.KEY_KP_Space):
                 selected = self._get_selected_mods()
                 if selected:
                     item = selected[0]
                     status = item.active_status if item.active_status != "Unknown" else item.status
-                    if status == ModStatus.ENABLED:
+                    if status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL):
                         self.window.on_disable_mod(None, GLib.Variant.new_string(item.group_id))
                     else:
                         self.window.on_enable_mod(None, GLib.Variant.new_string(item.group_id))
