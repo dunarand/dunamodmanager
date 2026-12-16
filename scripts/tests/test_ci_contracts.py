@@ -736,10 +736,24 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
     assert ".github/workflows/**" not in pr_paths
     assert {".github/workflows/docker.yml", ".github/workflows/release.yml"} <= set(pr_paths)
 
-    env_steps = workflow["jobs"]["environment"]["steps"]
+    env_job = workflow["jobs"]["environment"]
+    env_steps = env_job["steps"]
     qa_step = next(step for step in env_steps if "scripts/qa.py" in step.get("run", ""))
     assert "--xvfb" in qa_step["run"]
     assert "-n auto --dist worksteal" in qa_step["run"]
+    assert "${{ matrix.pytest-args }}" in qa_step["run"]
+    lanes = {
+        entry["lane"]: shlex.split(entry["pytest-args"])
+        for entry in env_job["strategy"]["matrix"]["include"]
+    }
+    assert set(lanes) == {"core", "benchmarks-ui"}
+    selected = lanes["benchmarks-ui"]
+    assert selected and all((ROOT / path).is_file() for path in selected)
+    assert lanes["core"] == [f"--ignore={path}" for path in selected]
+    upload_step = next(
+        step for step in env_steps if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert "${{ matrix.lane }}" in upload_step["with"]["name"]
     apparmor_step = next(
         step for step in env_steps if "/etc/apparmor.d/bwrap" in step.get("run", "")
     )
