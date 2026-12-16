@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,10 @@ class DependencyGraphView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
         self.set_hexpand(True)
         self.set_vexpand(True)
+
+        appdir = os.environ.get("APPDIR")
+        if appdir:
+            WebKit.WebContext.get_default().add_path_to_sandbox(appdir, True)
 
         self.webview = WebKit.WebView()
         self.webview.set_hexpand(True)

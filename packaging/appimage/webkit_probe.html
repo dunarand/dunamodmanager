@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>DMM WebKitGTK Probe</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background: #1e1e1e;
+      color: #f0f0f0;
+      padding: 20px;
+    }
+    canvas {
+      border: 1px solid #555;
+      display: block;
+      margin-top: 12px;
+    }
+  </style>
+</head>
+<body>
+  <h1 id="status">Running WebKitGTK probe...</h1>
+  <canvas id="probe-canvas" width="240" height="60"></canvas>
+  <script>
+    (function () {
+      const canvas = document.getElementById("probe-canvas");
+      let canvas2d = false;
+      try {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.fillStyle = "#4caf50";
+          ctx.fillRect(0, 0, 240, 60);
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "16px sans-serif";
+          ctx.fillText("Canvas 2D OK", 60, 36);
+          canvas2d = true;
+        }
+      } catch (err) {
+        canvas2d = false;
+      }
+
+      const payload = {
+        ok: true,
+        canvas2d: canvas2d,
+        href: window.location.href,
+        userAgent: navigator.userAgent,
+      };
+
+      const statusEl = document.getElementById("status");
+      if (
+        window.webkit &&
+        window.webkit.messageHandlers &&
+        window.webkit.messageHandlers.probe
+      ) {
+        statusEl.textContent = "Probe message sent to Python.";
+        window.webkit.messageHandlers.probe.postMessage(JSON.stringify(payload));
+      } else {
+        statusEl.textContent = "ERROR: window.webkit.messageHandlers.probe missing.";
+      }
+    })();
+  </script>
+</body>
+</html>

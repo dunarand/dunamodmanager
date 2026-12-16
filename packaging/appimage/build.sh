@@ -135,9 +135,14 @@ install -m755 "$recipe_dir/AppRun" "$app/AppRun"
 ln -s ../../AppRun "$app/usr/bin/dunamodmanager"
 install -m644 "$recipe_dir/$app_id.desktop" "$app/$app_id.desktop"
 cp "$share/icons/hicolor/scalable/apps/$app_id.svg" "$app/"
-mkdir -p "$share/doc/dunamodmanager"
+mkdir -p "$share/doc/dunamodmanager" "$share/dunamodmanager/webkit-probe"
 cp LICENSE THIRD_PARTY_LICENSES.md "$share/doc/dunamodmanager/"
 cp /opt/dmm-gtk/{ubuntu-version,gtk-window-null-surface.patch} "$share/doc/dunamodmanager/"
+install -m755 "$recipe_dir/webkit_probe.py" "$share/dunamodmanager/webkit-probe/webkit_probe.py"
+install -m644 "$recipe_dir/webkit_probe.html" "$share/dunamodmanager/webkit-probe/webkit_probe.html"
+gcc -shared -fPIC -O2 -Wall -Wextra \
+    -o "$lib/libdmm_webkit_reloc.so" \
+    "$recipe_dir/webkit_reloc_shim.c" -ldl
 # Exercise the relocated runtime and verify no dev/build packages were bundled.
 "$app/usr/bin/python3.14" -I -c "
 import importlib.metadata, sys, gi, cairo
