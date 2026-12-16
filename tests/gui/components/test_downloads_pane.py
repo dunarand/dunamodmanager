@@ -457,10 +457,11 @@ def test_downloads_pane_split_ratio() -> None:
             assert pane.paned.get_resize_start_child() is True
             assert pane.paned.get_resize_end_child() is True
 
-            # Test dynamic 50/50 split adjustment when pane height changes
-            with patch.object(pane, "get_height", return_value=800):
-                pane._on_height_changed(pane, None)
+            # Test dynamic 50/50 split adjustment when paned bounds update
+            with patch.object(pane.paned, "get_height", return_value=800):
+                pane._on_paned_bounds_changed(pane.paned, None)
                 assert pane.paned.get_position() == 400
+                assert pane._user_adjusted_split is False
 
             # If user manually moves the split, automatic 50/50 resizing ceases
             with patch.object(pane.paned, "get_height", return_value=800):
@@ -469,8 +470,8 @@ def test_downloads_pane_split_ratio() -> None:
                     assert pane._user_adjusted_split is True
 
             # Now when height changes, position remains untouched
-            with patch.object(pane, "get_height", return_value=1000):
-                pane._on_height_changed(pane, None)
+            with patch.object(pane.paned, "get_height", return_value=1000):
+                pane._on_paned_bounds_changed(pane.paned, None)
                 assert pane.paned.get_position() == 400
         finally:
             pane._on_destroy()

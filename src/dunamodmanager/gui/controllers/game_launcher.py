@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 from typing import TYPE_CHECKING, Any
@@ -137,6 +138,8 @@ class GameLauncher(BaseController):
         if not target_game:
             self.show_toast(translate("ui.controllers.game_launcher.no_game_selected"))
             return
+        self._launch_generation = getattr(self, "_launch_generation", 0) + 1
+        launch_gen = self._launch_generation
 
         def _launch() -> None:
             if target_id is None:
@@ -170,7 +173,10 @@ class GameLauncher(BaseController):
             ]
 
         def _success(result: tuple[list[str], list[OverrideEvaluationResult]]) -> None:
-            if not self._is_current(active_game):
+            if (
+                not self._is_current(active_game)
+                or getattr(self, "_launch_generation", 0) != launch_gen
+            ):
                 return
             unmanaged, missing = result
             if unmanaged:
@@ -185,7 +191,10 @@ class GameLauncher(BaseController):
                 _launch()
 
         def _error(err: Exception) -> None:
-            if self._is_current(active_game):
+            if (
+                self._is_current(active_game)
+                and getattr(self, "_launch_generation", 0) == launch_gen
+            ):
                 logger.debug("Failed checking pre-launch compatibility: %s", err)
                 _launch()
 
@@ -377,11 +386,16 @@ class GameLauncher(BaseController):
             return
         previous_target = plugin.active_launch_target
         plugin.active_launch_target = target_id
+        plugin_snapshot = (
+            dataclasses.replace(plugin, active_launch_target=target_id)
+            if dataclasses.is_dataclass(plugin) and not isinstance(plugin, type)
+            else plugin
+        )
         target = next((t for t in plugin.get_effective_launch_targets() if t.id == target_id), None)
         target_name = target.name if target else target_id
 
         def _task() -> None:
-            plugin_registry.save_plugin(plugin)
+            plugin_registry.save_plugin(plugin_snapshot)
 
         def _success(_res: None) -> None:
             if self._closed or plugin.active_launch_target != target_id:
@@ -650,6 +664,8 @@ class GameLauncher(BaseController):
             return self.manager.scan_game(game_name, deployment_root)
 
         def _success(count):
+            if self._closed:
+                return
             self._end_busy()
             if not self._is_current(game_name):
                 return
@@ -665,6 +681,8 @@ class GameLauncher(BaseController):
             )
 
         def _error(err):
+            if self._closed:
+                return
             self._end_busy()
             if not self._is_current(game_name):
                 return

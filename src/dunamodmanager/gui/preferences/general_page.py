@@ -1,6 +1,7 @@
 """General preferences page builder and event handlers."""
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -532,12 +533,20 @@ def on_github_token_changed(win: Any, entry: Adw.PasswordEntryRow, _pspec: Any) 
     win._github_token_debounce_id = GLib.timeout_add(350, _debounce_save)
 
 
-def cleanup_and_flush_general_page(win: Any) -> None:
-    """Cancel pending GLib timers and flush any debounced credential writes on window close."""
+def cleanup_and_flush_general_page(win: Any, *, close_manager_after: bool = False) -> bool:
+    """Cancel pending GLib timers and flush any debounced credential writes on window close.
+
+    When ``close_manager_after`` is True and pending writes are queued, closes
+    ``win.manager`` once those writes complete and returns True so the caller
+    defers closing the manager.
+    """
     idle_id = getattr(win, "_account_refresh_idle_id", None)
     if idle_id is not None:
         GLib.source_remove(idle_id)
         win._account_refresh_idle_id = None
+
+    pending_ops: list[Callable[[], Any]] = []
+    manager = win.manager
 
     api_timer = getattr(win, "_api_key_debounce_id", None)
     if api_timer:
@@ -546,11 +555,10 @@ def cleanup_and_flush_general_page(win: Any) -> None:
     pending_api = getattr(win, "_pending_api_key_save", None)
     win._pending_api_key_save = None
     if pending_api is not None:
-        manager = win.manager
         if pending_api:
-            run_in_background(lambda val=pending_api: manager.save_api_key(val), None, None)
+            pending_ops.append(lambda val=pending_api: manager.save_api_key(val))
         else:
-            run_in_background(manager.delete_api_key, None, None)
+            pending_ops.append(manager.delete_api_key)
 
     gh_timer = getattr(win, "_github_token_debounce_id", None)
     if gh_timer is not None:
@@ -559,11 +567,24 @@ def cleanup_and_flush_general_page(win: Any) -> None:
     pending_gh = getattr(win, "_pending_github_token_save", None)
     win._pending_github_token_save = None
     if pending_gh is not None:
-        manager = win.manager
         if pending_gh:
-            run_in_background(lambda val=pending_gh: manager.set_github_token(val), None, None)
+            pending_ops.append(lambda val=pending_gh: manager.set_github_token(val))
         else:
-            run_in_background(manager.delete_github_token, None, None)
+            pending_ops.append(manager.delete_github_token)
+
+    if not pending_ops:
+        return False
+
+    def _flush_all() -> None:
+        try:
+            for op in pending_ops:
+                op()
+        finally:
+            if close_manager_after and manager is not None:
+                manager.close()
+
+    run_in_background(_flush_all, None, None)
+    return close_manager_after
 
 
 def on_check_api_limits(win: Any, btn: Gtk.Button) -> None:

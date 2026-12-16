@@ -55,6 +55,13 @@ class MainWindowLayoutMixin:
             except Exception as e:
                 logger.debug("Failed to remove restore details idle source: %s", e)
             self._restore_details_idle_id = 0
+        map_handler_id = getattr(self, "_details_paned_map_handler_id", 0)
+        if map_handler_id != 0:
+            paned = getattr(self, "details_paned", None)
+            if paned is not None and paned.handler_is_connected(map_handler_id):
+                paned.disconnect(map_handler_id)
+            self._details_paned_map_handler_id = 0
+        self._pending_details_restore = False
 
     def _schedule_resize_settled_timer(self: Any) -> None:
         self._is_window_resizing = True
@@ -87,6 +94,19 @@ class MainWindowLayoutMixin:
         if pos >= 260:
             config.ui_state["sidebar_width"] = pos
 
+    def _ensure_details_paned_map_handler(self: Any) -> None:
+        if getattr(self, "_details_paned_map_handler_id", 0) != 0:
+            return
+        paned = getattr(self, "details_paned", None)
+        if paned is None or not hasattr(paned, "connect"):
+            return
+
+        def _on_details_paned_mapped(_widget: Gtk.Widget) -> None:
+            if getattr(self, "_pending_details_restore", False):
+                self._schedule_restore_details_position()
+
+        self._details_paned_map_handler_id = paned.connect("map", _on_details_paned_mapped)
+
     def _on_details_paned_position_changed(self: Any, paned: Gtk.Paned, _param: object) -> None:
         if getattr(self, "_is_programmatic_pane_positioning", False):
             return
@@ -94,6 +114,9 @@ class MainWindowLayoutMixin:
             return
         total_w = paned.get_width()
         if total_w <= 0:
+            return
+        if getattr(self, "_pending_details_restore", False):
+            self._restore_details_position()
             return
         # Preserve the preferred width during window resizes.
         last_total_w = getattr(self, "_last_stable_paned_width", None)
@@ -147,11 +170,14 @@ class MainWindowLayoutMixin:
             or self._pane_collapsed
             or not self._is_right_pane_visible()
         ):
+            self._pending_details_restore = False
+            self._is_programmatic_pane_positioning = False
             return False
         total_w = self.details_paned.get_width()
         saved_w = getattr(self, "_saved_preview_width", 350)
         target_w = max(MOD_DETAILS_MIN_WIDTH, saved_w)
         if total_w > 0:
+            self._pending_details_restore = False
             max_allowed = max(MOD_DETAILS_MIN_WIDTH, total_w - 360)
             target_w = min(target_w, max_allowed)
             if total_w > target_w:
@@ -160,6 +186,14 @@ class MainWindowLayoutMixin:
                     self.details_paned.set_position(total_w - target_w)
                 finally:
                     self._schedule_programmatic_position_reset()
+            else:
+                self._is_programmatic_pane_positioning = False
+        else:
+            # Paned is unmapped or not yet allocated; clear the programmatic latch so user
+            # drags are never permanently blocked and retry once details_paned allocates.
+            self._is_programmatic_pane_positioning = False
+            self._pending_details_restore = True
+            self._ensure_details_paned_map_handler()
         return False
 
     def _sync_right_pane_buttons(self: Any) -> None:

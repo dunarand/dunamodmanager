@@ -168,10 +168,12 @@ class PreferencesWindow(Adw.Window):
             self._appearance_controls.close()
         if self._owns_appearance and self._appearance_controller is not None:
             self._appearance_controller.close()
-        general_page.cleanup_and_flush_general_page(self)
+        deferred_close = general_page.cleanup_and_flush_general_page(
+            self, close_manager_after=self._owns_manager
+        )
         if PreferencesWindow._instance is self:
             PreferencesWindow._instance = None
-        if self._owns_manager:
+        if self._owns_manager and not deferred_close:
             self.manager.close()
         return False
 

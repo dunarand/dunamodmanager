@@ -14,6 +14,7 @@ from dunamodmanager.gui.controllers.base import (
     get_config,
 )
 from dunamodmanager.gui.models import ModItem
+from dunamodmanager.gui.utils.scroll_restore import ScrollRestorer
 
 if TYPE_CHECKING:
     pass
@@ -30,7 +31,13 @@ def _is_target_game_available(raw_game_id: str, plugin: Any, game_changed: bool)
     return not game_changed
 
 
-def _scroll_and_center_row(column_view: Any, row_index: int, total_items: int) -> None:
+def _scroll_and_center_row(
+    column_view: Any,
+    row_index: int,
+    total_items: int,
+    *,
+    restorer: ScrollRestorer | None = None,
+) -> None:
     """Scroll to row_index with focus and select flags, and center the row in viewport."""
     if not hasattr(column_view, "scroll_to"):
         return
@@ -57,28 +64,50 @@ def _scroll_and_center_row(column_view: Any, row_index: int, total_items: int) -
     if not vadj:
         return
 
-    def _apply_centered_adjustment() -> bool:
+    def _compute_centered(adj: Any) -> tuple[float, bool] | None:
+        upper = adj.get_upper()
+        page_size = adj.get_page_size()
+        if (
+            total_items > 0
+            and isinstance(page_size, (int, float))
+            and isinstance(upper, (int, float))
+            and page_size > 0
+            and upper > page_size
+        ):
+            row_height = upper / total_items
+            target_y = row_index * row_height
+            centered_val = max(
+                0.0,
+                min(upper - page_size, target_y + (row_height / 2.0) - (page_size / 2.0)),
+            )
+            return centered_val, True
+        return None
+
+    immediate = _compute_centered(vadj)
+    if immediate is not None:
         try:
-            upper = vadj.get_upper()
-            page_size = vadj.get_page_size()
-            if total_items > 0 and page_size > 0 and upper > page_size:
-                row_height = upper / total_items
-                target_y = row_index * row_height
-                centered_val = max(
-                    0.0,
-                    min(upper - page_size, target_y + (row_height / 2.0) - (page_size / 2.0)),
-                )
-                vadj.set_value(centered_val)
+            vadj.set_value(immediate[0])
         except Exception as err:
             logger.debug("Failed to center mod row in viewport: %s", err)
-        return False
 
-    _apply_centered_adjustment()
-    GLib.idle_add(_apply_centered_adjustment)
+    active_restorer = restorer if restorer is not None else ScrollRestorer()
+    active_restorer.restore(
+        vadj,
+        mapped=bool(getattr(column_view, "get_mapped", lambda: True)()),
+        target_fn=_compute_centered,
+    )
 
 
 class NavigationController(BaseController):
     """Encapsulates view navigation and mod selection routing for MainWindow."""
+
+    def __init__(self, window: Any) -> None:
+        super().__init__(window)
+        self._center_scroll_restorer = ScrollRestorer()
+
+    def cleanup(self) -> None:
+        """Cancel any pending scroll centering sources."""
+        self._center_scroll_restorer.cancel()
 
     def switch_to_mods(self) -> None:
         """Show the active game's mod list or its empty page."""
@@ -265,10 +294,16 @@ class NavigationController(BaseController):
                         or active_fn == mod_uid_str
                         or item.title.casefold() == mod_uid_str.casefold()
                     ):
+                        if hasattr(win, "mod_sync") and hasattr(
+                            win.mod_sync, "cancel_scroll_restore"
+                        ):
+                            win.mod_sync.cancel_scroll_restore()
                         win.selection_model.select_item(i, unselect_rest=True)
                         win.details_pane.bind_item(item)
                         win.column_view.grab_focus()
-                        _scroll_and_center_row(win.column_view, i, n)
+                        _scroll_and_center_row(
+                            win.column_view, i, n, restorer=self._center_scroll_restorer
+                        )
                         return True
 
             return False
@@ -277,7 +312,10 @@ class NavigationController(BaseController):
         if _try_focus_item():
             return
 
-        # Otherwise poll at 16ms (60 FPS) interval for async load completion (up to ~2s)
+        # Poll at 16ms intervals; do not burn through the post-load budget while
+        # progressive loading is still running on slower hardware.
+        pending_budget = [600]
+
         def _poll_scroll_to_mod(attempts_left: int = 120) -> bool:
             win._scroll_to_mod_source_id = 0
             if (
@@ -285,8 +323,15 @@ class NavigationController(BaseController):
                 or get_game_domain(get_active_game_id()).lower() != target_domain.lower()
             ):
                 return GLib.SOURCE_REMOVE
+            if wait_for_load and _load_pending():
+                if pending_budget[0] > 0:
+                    pending_budget[0] -= 1
+                    win._scroll_to_mod_source_id = GLib.timeout_add(
+                        16, _poll_scroll_to_mod, attempts_left
+                    )
+                    return GLib.SOURCE_REMOVE
             if _try_focus_item():
-                return False
+                return GLib.SOURCE_REMOVE
 
             if attempts_left > 0:
                 win._scroll_to_mod_source_id = GLib.timeout_add(
@@ -294,7 +339,7 @@ class NavigationController(BaseController):
                 )
             else:
                 self.show_toast(translate("ui.controllers.navigation.mod_not_available"))
-            return False
+            return GLib.SOURCE_REMOVE
 
         win._scroll_to_mod_source_id = GLib.timeout_add(16, _poll_scroll_to_mod, 120)
 
@@ -343,8 +388,10 @@ class NavigationController(BaseController):
             item_gid = str(getattr(item, "group_id", "") or "").strip()
             if item_mid == target_id or item_gid == target_id:
                 self._ensure_list_view_active()
+                if hasattr(win, "mod_sync") and hasattr(win.mod_sync, "cancel_scroll_restore"):
+                    win.mod_sync.cancel_scroll_restore()
                 win.selection_model.select_item(i, unselect_rest=True)
-                _scroll_and_center_row(win.column_view, i, n)
+                _scroll_and_center_row(win.column_view, i, n, restorer=self._center_scroll_restorer)
                 return True
 
         # Second attempt: check if mod exists in library store but is hidden by active filter/search
@@ -378,8 +425,12 @@ class NavigationController(BaseController):
                 item_gid = str(getattr(item, "group_id", "") or "").strip()
                 if item_mid == target_id or item_gid == target_id:
                     self._ensure_list_view_active()
+                    if hasattr(win, "mod_sync") and hasattr(win.mod_sync, "cancel_scroll_restore"):
+                        win.mod_sync.cancel_scroll_restore()
                     win.selection_model.select_item(i, unselect_rest=True)
-                    _scroll_and_center_row(win.column_view, i, n)
+                    _scroll_and_center_row(
+                        win.column_view, i, n, restorer=self._center_scroll_restorer
+                    )
                     return True
 
         return False

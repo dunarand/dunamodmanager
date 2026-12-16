@@ -438,7 +438,7 @@ def test_stale_queued_work_cancelled_on_filter_page_game_change_and_teardown(con
         view._on_destroy()
         assert view._destroyed
         assert view._render_idle_id == 0
-        assert view._scroll_restore_idle_id == 0
+        assert not view._scroll_restorer.is_active
         assert view._event_idle_sources == set()
         assert view._unsubscribers == []
         assert _mounted_cards(view) == []
@@ -754,7 +754,14 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         (short_read_more,) = [
             b for b in find_widgets(short_card, Gtk.Button) if b.get_label() == label
         ]
-        wait_until(lambda: read_more.get_mapped() and short_card.get_width() > 0)
+        wait_until(
+            lambda: (
+                read_more.get_mapped()
+                and read_more.get_width() > 0
+                and adj.get_upper() > adj.get_page_size() > 0
+                and short_card.get_width() > 0
+            )
+        )
         assert not short_read_more.get_mapped()
         assert adj.get_upper() > adj.get_page_size() > 0
         assert adj.get_value() == adj.get_lower()
@@ -794,6 +801,8 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         ok, cover_bounds = card.cover_stack.compute_bounds(card)
         assert ok and 0 < cover_bounds.get_width() < texture.get_width()
         assert 0 < cover_bounds.get_height() < texture.get_height()
+        ok, preview_bounds = scroller.compute_bounds(card)
+        assert ok
         ok, read_more_bounds = read_more.compute_bounds(card)
         assert ok
         if width == 900 and hasattr(Adw, "WrapBox"):

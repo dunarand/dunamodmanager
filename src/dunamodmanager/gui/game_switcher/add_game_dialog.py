@@ -304,15 +304,19 @@ class AddGameDialog(Adw.Window):
         if appid_str:
             request = artwork.begin(appid_str)
 
-            def _fetch_thumb(sid=appid_str) -> Gdk.Texture | None:
-                data = fetch_steam_app_thumbnail_bytes(sid)
-                if not data:
-                    return None
-                return create_scaled_texture_from_bytes(data, THUMB_WIDTH, THUMB_HEIGHT)
+            def _fetch_thumb(sid=appid_str) -> bytes | None:
+                return fetch_steam_app_thumbnail_bytes(sid)
 
-            def _on_thumb_loaded(tex: Gdk.Texture | None) -> None:
-                if not self._closed:
-                    artwork.complete(request, tex)
+            def _on_thumb_loaded(data: bytes | None) -> None:
+                if self._closed:
+                    return
+                tex: Gdk.Texture | None = None
+                if data:
+                    try:
+                        tex = create_scaled_texture_from_bytes(data, THUMB_WIDTH, THUMB_HEIGHT)
+                    except Exception as err:
+                        logger.debug("Failed creating scaled thumbnail for %s: %s", appid_str, err)
+                artwork.complete(request, tex)
 
             run_in_background(_fetch_thumb, _on_thumb_loaded, lambda _: _on_thumb_loaded(None))
 

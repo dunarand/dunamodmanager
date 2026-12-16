@@ -1301,15 +1301,22 @@ class DependencyAnalyzerPane(Gtk.Box):
             self._materialize_source = 0
             return False
         height = self.scrolled.get_height()
+        if height <= 0:
+            self._viewport_dirty = True
+            self._materialize_source = 0
+            return False
         root = self.get_root()
         focus = root.get_focus() if root is not None else None
         created = 0
         pending = False
+        skipped_unallocated = False
         for record in tuple(self._bound_records.values()):
             if record.spec is None or record.cell is None:
                 continue
             ok, bounds = record.cell.compute_bounds(self.scrolled)
             if not ok or record.cell.get_width() <= 1 or record.cell.get_height() <= 0:
+                if record.widget is None and record.cell.get_mapped():
+                    skipped_unallocated = True
                 continue
             wanted = bounds.get_y() < height * 2 and bounds.get_y() + bounds.get_height() > -height
             if not wanted and record.widget is not None:
@@ -1341,8 +1348,10 @@ class DependencyAnalyzerPane(Gtk.Box):
                 record.widget.measure(Gtk.Orientation.HORIZONTAL, -1)
                 record.widget.measure(Gtk.Orientation.VERTICAL, record.cell.get_width())
                 created += 1
-        if created:
+        if created or skipped_unallocated:
             self._viewport_dirty = True
+            if skipped_unallocated and not created and not pending:
+                self.row_list.queue_draw()
         if pending:
             return True
         self._materialize_source = 0

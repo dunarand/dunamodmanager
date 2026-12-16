@@ -1319,7 +1319,7 @@ class FilterPanel(Gtk.Box):
         self._on_clear_sql_query(notify=False)
         self._filter_cached_sets = None
         self.build_filter_panel_content()
-        GLib.idle_add(lambda: (self._notify_filter_changed(), GLib.SOURCE_REMOVE)[1])
+        self._notify_filter_changed()
 
     def _get_sql_query_text(self) -> str:
         """Retrieves user query text from the multi-line text buffer or fallback entry."""
@@ -1635,7 +1635,7 @@ class FilterPanel(Gtk.Box):
         self.exclude_can_be_updated = False
         self._filter_cached_sets = None
         self.build_filter_panel_content()
-        GLib.idle_add(lambda: (self._notify_filter_changed(), GLib.SOURCE_REMOVE)[1])
+        self._notify_filter_changed()
 
     def toggle_expand_all_filters(self, _btn: Gtk.Button | None = None) -> None:
         """Toggle expanding or collapsing all filter accordion groups."""

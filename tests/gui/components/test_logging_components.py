@@ -315,10 +315,12 @@ def test_logs_pane_keeps_scroll_position_when_reopened_with_new_messages(page):
 
         if page == 2:
             adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+            before_upper = adjustment.get_upper()
             pane.on_log_message("[INFO] Live message")
             wait_until(
                 lambda: (
                     "Live message" in buffer.get_text(*buffer.get_bounds(), False)
+                    and adjustment.get_upper() > before_upper
                     and adjustment.get_value()
                     == adjustment.get_upper() - adjustment.get_page_size()
                 )
@@ -330,7 +332,7 @@ def test_logs_pane_keeps_scroll_position_when_reopened_with_new_messages(page):
 
 def test_logs_pane_scroll_restore_tracks_incremental_height(monkeypatch) -> None:
     """Restoring scroll survives incremental TextView validation and cleans up once reached."""
-    from gi.repository import Gtk
+    from gi.repository import GLib, Gtk
 
     pane = LogsPane()
     pane.PAGE_SIZE = 80
@@ -350,6 +352,13 @@ def test_logs_pane_scroll_restore_tracks_incremental_height(monkeypatch) -> None
         pane._populate_current_page(preserve_scroll=True)
 
         fake_adj.set_upper(319)
+        assert fake_adj.get_value() == pytest.approx(19.0)
+
+        # Pump idle callbacks during the inter-frame gap; restore must stay armed.
+        ctx = GLib.MainContext.default()
+        for _ in range(10):
+            if not ctx.iteration(False):
+                break
         assert fake_adj.get_value() == pytest.approx(19.0)
 
         # Once full height is validated, scroll position is restored and stops overriding.

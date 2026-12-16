@@ -652,6 +652,10 @@ class ModDetailsPane(Gtk.Box):
         self._tree_saved_exclusions.clear()
         self._tree_pending_exclusions.clear()
         self._populate_file_tree_fn = None
+        if hasattr(self, "_tier_loading_delay"):
+            self._tier_loading_delay.cancel()
+        if hasattr(self, "_cover"):
+            self._cover.reset()
         if hasattr(self, "reqs_section") and hasattr(self.reqs_section, "_on_destroy"):
             self.reqs_section._on_destroy()
         connections = self._signal_connections
@@ -1325,7 +1329,20 @@ class ModDetailsPane(Gtk.Box):
             download_dir = config.get_game_download_dir(get_game_domain(game_name))
             from dunamodmanager.core.staging import get_mod_staging_dir
 
-            def _calc_batch_sizes(mods=selected_mods):
+            # Snapshot plain mod attributes on the main thread before entering worker.
+            mod_snapshots = [
+                (
+                    getattr(mod_item, "active_status", "") or ModStatus.DOWNLOADED,
+                    bool(mod_item.is_outdated),
+                    [dict(file_entry) for file_entry in (mod_item.files or ())],
+                    getattr(mod_item, "cached_staged_size", None),
+                    mod_item.mod_uid,
+                    mod_item.title,
+                )
+                for mod_item in selected_mods
+            ]
+
+            def _calc_batch_sizes(snapshots=mod_snapshots):
                 total_archived = 0
                 total_staged = 0
                 update_count = 0
@@ -1333,8 +1350,7 @@ class ModDetailsPane(Gtk.Box):
                 tool_count = 0
                 staged_count = 0
                 downloaded_count = 0
-                for mod_item in mods:
-                    status = getattr(mod_item, "active_status", "") or ModStatus.DOWNLOADED
+                for status, is_outdated, files_copy, cached_sz, m_uid, m_title in snapshots:
                     if status == ModStatus.ENABLED:
                         enabled_count += 1
                     elif status == ModStatus.ACTIVE_TOOL:
@@ -1344,9 +1360,9 @@ class ModDetailsPane(Gtk.Box):
                     else:
                         downloaded_count += 1
 
-                    if mod_item.is_outdated:
+                    if is_outdated:
                         update_count += 1
-                    for file_entry in mod_item.files:
+                    for file_entry in files_copy:
                         size = file_entry.get("file_size") or file_entry.get("size_in_bytes")
                         if size:
                             try:
@@ -1365,13 +1381,10 @@ class ModDetailsPane(Gtk.Box):
                         ModStatus.DISABLED,
                         ModStatus.STAGED,
                     ):
-                        sz = getattr(mod_item, "cached_staged_size", None)
-                        if sz is not None and sz > 0:
-                            total_staged += sz
+                        if cached_sz is not None and cached_sz > 0:
+                            total_staged += cached_sz
                         else:
-                            mod_dir = get_mod_staging_dir(
-                                game_name, mod_item.mod_uid, mod_item.title
-                            )
+                            mod_dir = get_mod_staging_dir(game_name, m_uid, m_title)
                             if mod_dir.exists():
                                 sz = get_directory_size(mod_dir)
                                 if sz > 0:

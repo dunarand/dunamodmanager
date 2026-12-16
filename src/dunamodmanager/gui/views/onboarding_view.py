@@ -34,6 +34,7 @@ class FirstRunOnboardingView(Gtk.Box):
         self.window = window
         self.set_vexpand(True)
         self._destroyed = False
+        self._scan_generation = 0
         self.connect("destroy", FirstRunOnboardingView._on_destroy)
         self.set_hexpand(True)
 
@@ -53,6 +54,7 @@ class FirstRunOnboardingView(Gtk.Box):
 
     def _on_destroy(self) -> None:
         self._destroyed = True
+        self._scan_generation += 1
 
     # ── 1. Welcome State ──────────────────────────────────────────────────────
 
@@ -199,24 +201,25 @@ class FirstRunOnboardingView(Gtk.Box):
 
     def _on_start_scan_clicked(self, _btn: Gtk.Button) -> None:
         self.stack.set_visible_child_name("scanning")
-
-        known: list[str] | None = None
+        self._scan_generation += 1
+        gen = self._scan_generation
         mgr = getattr(self.window, "manager", None)
-        if mgr and hasattr(mgr, "get_known_games"):
-            candidate_known = mgr.get_known_games()
-            if isinstance(candidate_known, list):
-                known = candidate_known
 
         def _task() -> list[dict[str, Any]]:
+            known: list[str] | None = None
+            if mgr and hasattr(mgr, "get_known_games"):
+                candidate_known = mgr.get_known_games()
+                if isinstance(candidate_known, list):
+                    known = candidate_known
             return get_discoverable_games(known_games=known)
 
         def _on_success(apps: list[dict[str, Any]]) -> None:
-            if self._destroyed:
+            if self._destroyed or self._scan_generation != gen:
                 return
             self._display_scan_results(apps)
 
         def _on_error(err: Exception) -> None:
-            if self._destroyed:
+            if self._destroyed or self._scan_generation != gen:
                 return
             logger.error("Steam library scan failed: %s", err, exc_info=True)
             self.stack.set_visible_child_name("no_results")
@@ -288,13 +291,19 @@ class FirstRunOnboardingView(Gtk.Box):
         if appid_str:
             request = artwork.begin(appid_str)
 
-            def _fetch_thumb_task() -> Gdk.Texture | None:
-                data = fetch_steam_app_thumbnail_bytes(appid_str)
-                return Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)) if data else None
+            def _fetch_thumb_task() -> bytes | None:
+                return fetch_steam_app_thumbnail_bytes(appid_str)
 
-            def _on_thumb_loaded(texture: Gdk.Texture | None) -> None:
-                if not self._destroyed:
-                    artwork.complete(request, texture)
+            def _on_thumb_loaded(data: bytes | None) -> None:
+                if self._destroyed:
+                    return
+                texture: Gdk.Texture | None = None
+                if data:
+                    try:
+                        texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+                    except Exception as err:
+                        logger.debug("Failed decoding onboarding thumbnail %s: %s", appid_str, err)
+                artwork.complete(request, texture)
 
             run_in_background(_fetch_thumb_task, _on_thumb_loaded, lambda _: _on_thumb_loaded(None))
 

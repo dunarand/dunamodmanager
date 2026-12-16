@@ -1700,6 +1700,8 @@ class MainWindow(
         self._game_batch_tasks.clear()
         self.mod_sync.cleanup()
         self.update_checker.cleanup()
+        if hasattr(self, "navigation") and self.navigation and hasattr(self.navigation, "cleanup"):
+            self.navigation.cleanup()
         if hasattr(self, "mod_actions") and self.mod_actions:
             try:
                 self.mod_actions.cleanup()
@@ -2298,6 +2300,8 @@ class MainWindow(
             return
         game_id = getattr(self, "_bisection_scoping_game_id", None) or config.get_active_game_id()
         manager = self.manager
+        seq = getattr(self, "_scoping_tag_seq", 0) + 1
+        self._scoping_tag_seq = seq
 
         def _task() -> dict[str, list[Any]]:
             manager.add_mod_tags_batch(game_id, mod_uids, TAG_ALWAYS_INCLUDE)
@@ -2306,7 +2310,10 @@ class MainWindow(
             return {m_id: all_tags_map.get(m_id, []) for m_id in mod_uids}
 
         def _on_success(target_map: dict[str, list[Any]]) -> None:
-            if getattr(self, "_subscriptions_cleaned", False) is True:
+            if (
+                not is_window_game_current(self, game_id, config.get_active_game_id())
+                or getattr(self, "_scoping_tag_seq", 0) != seq
+            ):
                 return
             self.update_multiple_mod_tags_in_place(target_map)
             self.show_toast(
@@ -2329,6 +2336,8 @@ class MainWindow(
             return
         game_id = getattr(self, "_bisection_scoping_game_id", None) or config.get_active_game_id()
         manager = self.manager
+        seq = getattr(self, "_scoping_tag_seq", 0) + 1
+        self._scoping_tag_seq = seq
 
         def _task() -> dict[str, list[Any]]:
             manager.add_mod_tags_batch(game_id, mod_uids, TAG_NEVER_INCLUDE)
@@ -2338,7 +2347,10 @@ class MainWindow(
             return {m_id: all_tags_map.get(m_id, []) for m_id in mod_uids}
 
         def _on_success(target_map: dict[str, list[Any]]) -> None:
-            if getattr(self, "_subscriptions_cleaned", False) is True:
+            if (
+                not is_window_game_current(self, game_id, config.get_active_game_id())
+                or getattr(self, "_scoping_tag_seq", 0) != seq
+            ):
                 return
             self.update_multiple_mod_tags_in_place(target_map)
             self.show_toast(
@@ -2361,6 +2373,8 @@ class MainWindow(
             return
         game_id = getattr(self, "_bisection_scoping_game_id", None) or config.get_active_game_id()
         manager = self.manager
+        seq = getattr(self, "_scoping_tag_seq", 0) + 1
+        self._scoping_tag_seq = seq
 
         def _task() -> dict[str, list[Any]]:
             manager.remove_mod_tags_batch(game_id, mod_uids, TAG_ALWAYS_INCLUDE)
@@ -2370,7 +2384,10 @@ class MainWindow(
             return {m_id: all_tags_map.get(m_id, []) for m_id in mod_uids}
 
         def _on_success(target_map: dict[str, list[Any]]) -> None:
-            if getattr(self, "_subscriptions_cleaned", False) is True:
+            if (
+                not is_window_game_current(self, game_id, config.get_active_game_id())
+                or getattr(self, "_scoping_tag_seq", 0) != seq
+            ):
                 return
             self.update_multiple_mod_tags_in_place(target_map)
             self.show_toast(
@@ -2510,15 +2527,18 @@ class MainWindow(
             lambda err: logger.error("Failed loading viewed profile %s: %s", profile_id, err),
         )
 
-    def _on_save_viewed_profile_draft(self) -> None:
+    def _on_save_viewed_profile_draft(self, *, on_saved: Callable[[], None] | None = None) -> None:
         """Persist draft session states to mod_profile_states without deploying to disk."""
         session = self.profile_draft_session
         if not session or not session.is_dirty:
+            if on_saved is not None:
+                on_saved()
             return
         game_name = self.current_game or config.get_active_game_id()
         if not game_name:
             return
         domain = get_game_domain(game_name)
+        saved_snapshot = dict(session.draft_states)
         states = session.export_states_for_db()
         manager = self.manager
 
@@ -2528,10 +2548,12 @@ class MainWindow(
         def _on_saved(_res: Any) -> None:
             if getattr(self, "_subscriptions_cleaned", False) is True:
                 return
-            session.mark_saved()
+            session.mark_saved(saved_snapshot)
             if self.profile_draft_session is session:
                 self.update_profile_viewing_banner_dirty()
             self.show_toast(translate("ui.profiles.toasts.saved", name=session.profile_name))
+            if on_saved is not None:
+                on_saved()
 
         run_in_background(
             _save_task,
@@ -2549,7 +2571,12 @@ class MainWindow(
             return
 
         session = self.profile_draft_session
-        dirty_states = session.export_states_for_db() if (session and session.is_dirty) else None
+        saved_snapshot = dict(session.draft_states) if (session and session.is_dirty) else None
+        dirty_states = (
+            session.export_states_for_db()
+            if (session is not None and saved_snapshot is not None)
+            else None
+        )
         domain = get_game_domain(game_name)
         manager = self.manager
 
@@ -2562,13 +2589,14 @@ class MainWindow(
             return target_name
 
         def _on_prepared(target_name: str) -> None:
+            if session and saved_snapshot is not None:
+                session.mark_saved(saved_snapshot)
             if (
-                getattr(self, "_subscriptions_cleaned", False) is True
+                not is_window_game_current(self, game_name, config.get_active_game_id())
                 or self.viewed_profile_id != target_id
+                or self.profile_draft_session is not session
             ):
                 return
-            if session and dirty_states is not None:
-                session.mark_saved()
 
             def _on_switched() -> None:
                 self.viewed_profile_id = None

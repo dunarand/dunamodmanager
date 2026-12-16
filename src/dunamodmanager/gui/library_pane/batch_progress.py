@@ -211,7 +211,13 @@ class TaskProgressRow(Gtk.Box):
             self.item_label.set_text(item_name)
             self.item_label.set_tooltip_text(item_name)
 
-    def finish_progress(self, summary: str = "Complete", hide_delay_sec: int = 3) -> None:
+    def finish_progress(
+        self,
+        summary: str = "Complete",
+        hide_delay_sec: int = 3,
+        *,
+        generation: int | None = None,
+    ) -> None:
         """Complete progress and schedule row auto-removal."""
         self.stop_pulsing()
         self.progress_bar.set_fraction(1.0)
@@ -228,7 +234,7 @@ class TaskProgressRow(Gtk.Box):
         def _remove() -> bool:
             self._hide_timer_id = None
             if self.parent_widget:
-                self.parent_widget.remove_task(self.task_id)
+                self.parent_widget.remove_task(self.task_id, expected_generation=generation)
             return GLib.SOURCE_REMOVE
 
         self._hide_timer_id = GLib.timeout_add_seconds(hide_delay_sec, _remove)
@@ -306,7 +312,9 @@ class BatchProgressWidget(Gtk.Revealer):
         with self._task_lock:
             if self._downloads_monitor_closed:
                 return
-            generation = self._task_generations.get(task_id, 0)
+            generation = self._task_generations.get(task_id, 0) + 1
+            self._task_generations[task_id] = generation
+            self._last_task_update_times.pop(task_id, None)
 
         def _apply():
             with self._task_lock:
@@ -354,14 +362,13 @@ class BatchProgressWidget(Gtk.Revealer):
     def update_task(self, task_id: str, current: int, total: int, item_name: str = "") -> None:
         """Update progress on a specific named task with rate-limiting."""
         now = time.monotonic()
-        last_time = self._last_task_update_times.get(task_id, 0.0)
-        if total > 0 and current < total and (now - last_time) < 0.05:
-            return
-        self._last_task_update_times[task_id] = now
-
         with self._task_lock:
             if self._downloads_monitor_closed:
                 return
+            last_time = self._last_task_update_times.get(task_id, 0.0)
+            if total > 0 and current < total and (now - last_time) < 0.05:
+                return
+            self._last_task_update_times[task_id] = now
             generation = self._task_generations.get(task_id, 0)
 
         def _apply():
@@ -398,16 +405,19 @@ class BatchProgressWidget(Gtk.Revealer):
                     return GLib.SOURCE_REMOVE
             task = self._tasks.get(task_id)
             if task:
-                task.finish_progress(summary, hide_delay_sec=hide_delay_sec)
+                task.finish_progress(summary, hide_delay_sec=hide_delay_sec, generation=generation)
             return GLib.SOURCE_REMOVE
 
         GLib.idle_add(_apply)
 
-    def remove_task(self, task_id: str) -> None:
+    def remove_task(self, task_id: str, *, expected_generation: int | None = None) -> None:
         """Remove a task from display and hide container if empty."""
         with self._task_lock:
-            self._task_generations[task_id] = self._task_generations.get(task_id, 0) + 1
-        self._last_task_update_times.pop(task_id, None)
+            current_gen = self._task_generations.get(task_id, 0)
+            if expected_generation is not None and current_gen != expected_generation:
+                return
+            self._task_generations[task_id] = current_gen + 1
+            self._last_task_update_times.pop(task_id, None)
         task = self._tasks.pop(task_id, None)
         if task:
             task.stop_pulsing()
