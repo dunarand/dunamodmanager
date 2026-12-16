@@ -178,6 +178,49 @@ def test_restart_failure_keeps_manual_guidance_visible(monkeypatch) -> None:
         dialog.destroy()
 
 
+def test_dmm_update_dialog_constrains_width_for_long_post_update_backup_message() -> None:
+    """Long post-update backup messages wrap instead of widening past the default dialog width."""
+    release = DmmReleaseInfo(
+        version="1.2.0",
+        tag_name="v1.2.0",
+        release_date="2026-10-02T22:00:00Z",
+        changelog_markdown="## Changelog\n* Improvements",
+        is_newer=True,
+    )
+    dialog = DmmUpdateDialog(parent=None, release=release)
+    long_message = (
+        "Updated to 1.2.0. Your previous installation is saved at "
+        "/home/very-long-username/.local/share/dunamodmanager/"
+        "app.backup.1234567890abcdef/app. "
+        "You can remove that backup after verifying the update."
+    )
+    try:
+        dialog._on_update_success(
+            DmmUpdateResult(
+                success=True,
+                message=long_message,
+                needs_restart=True,
+                previous_version="1.0.0",
+                new_version="1.2.0",
+            )
+        )
+        default_width, _default_height = dialog.get_default_size()
+        min_width, nat_width, _, _ = dialog.measure(Gtk.Orientation.HORIZONTAL, -1)
+
+        assert dialog.status_label.get_text() == long_message
+        assert dialog.status_label.get_tooltip_text() == long_message
+        assert dialog.status_label.get_wrap() is True
+        assert dialog.status_label.get_wrap_mode() == Pango.WrapMode.WORD_CHAR
+        assert min_width <= default_width
+        assert nat_width <= default_width
+
+        dialog._handle_failure("Simulated error")
+        assert dialog.status_label.get_text() == ""
+        assert dialog.status_label.get_tooltip_text() is None
+    finally:
+        dialog.destroy()
+
+
 def test_dmm_update_dialog_exception_flow() -> None:
     """Test handling unexpected exceptions during update worker execution."""
     release = DmmReleaseInfo(

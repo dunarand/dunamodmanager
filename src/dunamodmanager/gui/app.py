@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,53 @@ if TYPE_CHECKING:
     from dunamodmanager.gui.main_window import MainWindow
 from dunamodmanager.gui.styles import apply_app_css
 from dunamodmanager.gui.symbolic_icons import register_symbolic_icons
+
+
+def _build_restart_argv(orig_argv: Sequence[str], executable: str) -> list[str]:
+    """Build execv argv for an interactive GUI restart, stripping service/one-shot args."""
+    if len(orig_argv) <= 1:
+        return [executable, "-m", "dunamodmanager.cli"]
+
+    args: list[str] = [executable]
+    skip_next = False
+    for token in orig_argv[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if token == "--gapplication-service":
+            continue
+        if token == "--focus":
+            skip_next = True
+            continue
+        if token.startswith("--focus="):
+            continue
+        if token.startswith(("nxm://", "ror2mm://")):
+            continue
+        args.append(token)
+    return args
+
+
+def _refresh_restart_cwd(executable: str) -> None:
+    """Avoid keeping the restarted process's working directory inside a moved update backup."""
+    exe_path = Path(executable)
+    if exe_path.parent.name != "bin" or exe_path.parent.parent.name != ".venv":
+        return
+    app_root = exe_path.parent.parent.parent
+    if not app_root.is_dir():
+        return
+    try:
+        cwd = Path.cwd()
+    except OSError:
+        cwd = None
+    if cwd is None or (
+        cwd.parent.parent == app_root.parent
+        and cwd.parent.name.startswith(f"{app_root.name}.backup.")
+        and cwd.name == app_root.name
+    ):
+        try:
+            os.chdir(app_root)
+        except OSError:
+            logger.debug("Could not switch working directory to %s before restart", app_root)
 
 
 class DunaModManagerApp(Adw.Application):
@@ -94,7 +142,8 @@ class DunaModManagerApp(Adw.Application):
                 self._teardown_runtime()
         if self._restart_requested and not status and not self.exit_code:
             try:
-                os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+                _refresh_restart_cwd(sys.executable)
+                os.execv(sys.executable, _build_restart_argv(sys.orig_argv, sys.executable))
             except OSError:
                 logger.exception("Failed to restart application automatically")
                 self.exit_code = 1

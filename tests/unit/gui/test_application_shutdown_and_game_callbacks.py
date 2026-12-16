@@ -2,6 +2,7 @@
 
 import threading
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -159,6 +160,94 @@ def test_update_restart_replaces_process_only_after_runtime_drains(
         failed_flush.assert_called_once()
         assert calls[-2:] == ["manager close", "nexus close"]
         assert "exec" not in calls
+
+
+@pytest.mark.parametrize(
+    ("orig_tail", "expected_tail"),
+    [
+        (
+            ["-m", "dunamodmanager.cli", "--gapplication-service"],
+            ["-m", "dunamodmanager.cli"],
+        ),
+        (
+            ["-m", "dunamodmanager.cli", "-v", "--gapplication-service"],
+            ["-m", "dunamodmanager.cli", "-v"],
+        ),
+        (
+            ["-I", "-m", "dunamodmanager.cli", "--gapplication-service"],
+            ["-I", "-m", "dunamodmanager.cli"],
+        ),
+        (
+            ["-m", "dunamodmanager.cli", "nxm://test_game/mods/42/files/99"],
+            ["-m", "dunamodmanager.cli"],
+        ),
+        (
+            ["-m", "dunamodmanager.cli", "ror2mm://v1/install/test_game/pkg/1.0.0/"],
+            ["-m", "dunamodmanager.cli"],
+        ),
+        (
+            ["-m", "dunamodmanager.cli", "--focus", "mod_42"],
+            ["-m", "dunamodmanager.cli"],
+        ),
+        (
+            ["-m", "dunamodmanager.cli", "--focus=mod_42"],
+            ["-m", "dunamodmanager.cli"],
+        ),
+    ],
+)
+def test_update_restart_strips_service_and_oneshot_launch_arguments(
+    monkeypatch, running_app, orig_tail, expected_tail
+):
+    app, window, _, _ = running_app
+    dialog = SimpleNamespace(_closed=False, get_transient_for=lambda: window)
+    recorded: list[tuple[str, list[str]]] = []
+
+    def gtk_run(_app, _argv):
+        DmmUpdateDialog._on_btn_restart_clicked(dialog, None)
+        return 0
+
+    def execv(executable, argv):
+        recorded.append((executable, list(argv)))
+
+    monkeypatch.setattr(application.Adw.Application, "run", gtk_run)
+    monkeypatch.setattr(application.os, "execv", execv)
+    monkeypatch.setattr(application.sys, "orig_argv", [application.sys.executable, *orig_tail])
+
+    assert app.run([]) == 0
+    assert recorded == [(application.sys.executable, [application.sys.executable, *expected_tail])]
+
+
+def test_update_restart_moves_cwd_out_of_backup_directory(monkeypatch, running_app, tmp_path):
+    app, window, _, _ = running_app
+    dialog = SimpleNamespace(_closed=False, get_transient_for=lambda: window)
+    app_root = tmp_path / "app"
+    venv_python = app_root / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("", encoding="utf-8")
+    backup_app = tmp_path / "app.backup.abc123" / "app"
+    backup_app.mkdir(parents=True)
+
+    cwd_at_exec: list[Path] = []
+
+    def gtk_run(_app, _argv):
+        DmmUpdateDialog._on_btn_restart_clicked(dialog, None)
+        return 0
+
+    def execv(_executable, _argv):
+        cwd_at_exec.append(Path.cwd())
+
+    monkeypatch.chdir(backup_app)
+    monkeypatch.setattr(application.Adw.Application, "run", gtk_run)
+    monkeypatch.setattr(application.os, "execv", execv)
+    monkeypatch.setattr(application.sys, "executable", str(venv_python))
+    monkeypatch.setattr(
+        application.sys,
+        "orig_argv",
+        [str(venv_python), "-m", "dunamodmanager.cli", "--gapplication-service"],
+    )
+
+    assert app.run([]) == 0
+    assert cwd_at_exec == [app_root]
 
 
 def test_startup_cleanup_database_closes_after_worker_drains(monkeypatch, running_app):
