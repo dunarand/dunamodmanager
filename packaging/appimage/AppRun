@@ -15,8 +15,7 @@ if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ]; then
         fi
     done
 fi
-# Prototype branch: enable Dependency Graph by default; override with DMM_DISABLE_DEPENDENCY_GRAPH=1.
-export DMM_DISABLE_DEPENDENCY_GRAPH="${DMM_DISABLE_DEPENDENCY_GRAPH:-0}"
+# Relocate bundled WebKitGTK helpers and injected bundle inside the mounted AppImage.
 export DMM_WEBKIT_EXEC_DIR="$bundle/usr/lib/webkitgtk-6.0"
 export WEBKIT_INJECTED_BUNDLE_PATH="$bundle/usr/lib/webkitgtk-6.0/injected-bundle"
 if [ "${DMM_DISABLE_WEBKIT_SHIM:-0}" != "1" ]; then
@@ -30,8 +29,4 @@ pixbuf="$bundle/usr/lib/gdk-pixbuf-2.0/2.10.0"
 escaped=$(printf '%s' "$pixbuf" | sed 's/[\\&|]/\\&/g')
 sed "s|@DMM_PIXBUF_DIR@|$escaped|g" "$pixbuf/loaders.cache.in" > "$cache"
 export GDK_PIXBUF_MODULE_FILE="$cache"
-if [ "${DMM_WEBKIT_PROBE:-0}" = "1" ]; then
-    "$bundle/usr/bin/python3.14" -I "$bundle/usr/share/dunamodmanager/webkit-probe/webkit_probe.py" "$@"
-else
-    "$bundle/usr/bin/python3.14" -I -m dunamodmanager.cli "$@"
-fi
+"$bundle/usr/bin/python3.14" -I -m dunamodmanager.cli "$@"

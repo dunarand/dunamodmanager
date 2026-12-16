@@ -173,6 +173,18 @@ void *g_subprocess_launcher_spawnv(void *launcher, const char *const *argv, void
         fprintf(stderr, "[webkit-reloc] spawnv exec: %s\n", argc > 0 ? new_argv[0] : "(empty)");
     }
 
+    /* Strip LD_PRELOAD from spawned child processes (such as bwrap and xdg-dbus-proxy)
+     * so sandboxed helpers that do not mount the AppImage library dir do not emit
+     * harmless ld.so preload warnings. */
+    typedef void (*unsetenv_fn_t)(void *, const char *);
+    static unsetenv_fn_t real_unsetenv = NULL;
+    if (!real_unsetenv) {
+        real_unsetenv = (unsetenv_fn_t)dlsym(RTLD_NEXT, "g_subprocess_launcher_unsetenv");
+    }
+    if (real_unsetenv && launcher) {
+        real_unsetenv(launcher, "LD_PRELOAD");
+    }
+
     void *res = real_fn(launcher, new_argv, error);
     for (size_t i = 0; i < argc; i++) free(owned[i]);
     free(owned);
