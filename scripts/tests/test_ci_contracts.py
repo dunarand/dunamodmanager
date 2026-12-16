@@ -227,6 +227,9 @@ def test_docker_workflow_provisions_host_tools_for_each_qa_lane():
     assert {
         "gir1.2-gtk-4.0",
         "gir1.2-adw-1",
+        "adwaita-icon-theme",
+        "hicolor-icon-theme",
+        "fontconfig",
         "xvfb",
         "bubblewrap",
         "dbus-daemon",
@@ -689,6 +692,15 @@ def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_in_parallel
     assert "apparmor_parser -r /etc/apparmor.d/bwrap" in apparmor_step["run"]
     assert "bwrap --unshare-user --unshare-net" in apparmor_step["run"]
     assert "-n auto --dist worksteal" in steps[qa_index]["run"]
+    assert {
+        "gir1.2-gtk-4.0",
+        "gir1.2-adw-1",
+        "adwaita-icon-theme",
+        "hicolor-icon-theme",
+        "fontconfig",
+        "xvfb",
+        "bubblewrap",
+    } <= apt_install_packages(steps[:qa_index])
 
     changes_steps = ci["jobs"]["changes"]["steps"]
     guard_step = next(step for step in changes_steps if step.get("name") == "Protected files guard")

@@ -123,6 +123,45 @@ def test_parent_owned_xvfb_validates_namespaces_and_reuses_display_without_spawn
     assert test_display.parent_namespaced_xvfb() is None
 
 
+def test_spawn_namespaced_xvfb_allocates_distinct_displays_and_reaps_each_server(monkeypatch):
+    with pytest.raises(RuntimeError, match="scripts.pytest_xvfb"):
+        with test_display.spawn_namespaced_xvfb():
+            pytest.fail("must not spawn without parent namespace verification")
+
+    original = test_display.subprocess.Popen
+    processes = []
+    displays = iter(["91", "92"])
+
+    def launch(command, **kwargs):
+        number = next(displays)
+        process = original(
+            [
+                sys.executable,
+                "-c",
+                "import os, sys, threading; "
+                f"os.write(int(sys.argv[1]), b'{number}\\n'); threading.Event().wait()",
+                command[2],
+            ],
+            **kwargs,
+        )
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(
+        test_display, "display_namespace_ids", lambda: ("private-tmp", "private-net")
+    )
+    monkeypatch.setattr(test_display.shutil, "which", lambda name: name if name == "Xvfb" else None)
+    monkeypatch.setattr(test_display.subprocess, "Popen", launch)
+
+    test_display.use_parent_namespaced_xvfb("tmp", "net", ":77")
+    with test_display.spawn_namespaced_xvfb() as first, test_display.spawn_namespaced_xvfb() as second:
+        assert first == ":91"
+        assert second == ":92"
+        assert all(proc.poll() is None for proc in processes)
+    assert len(processes) == 2
+    assert all(proc.poll() is not None for proc in processes)
+
+
 def test_early_server_exit_is_reported_and_cleaned(monkeypatch):
     original = test_display.subprocess.Popen
     processes = []

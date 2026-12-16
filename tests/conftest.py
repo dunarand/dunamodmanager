@@ -409,11 +409,21 @@ _BACKGROUND_DRAIN_TIMEOUT = 5.0
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node: Any) -> None:
-    """Forward the supervisor-owned namespaced Xvfb handoff to xdist worker processes."""
-    from scripts.test_display import parent_namespaced_xvfb
+    """Provision a dedicated controller-owned Xvfb display for each xdist worker process."""
+    from scripts.test_display import parent_namespaced_xvfb, spawn_namespaced_xvfb
 
-    if (spec := parent_namespaced_xvfb()) is not None:
+    if (spec := parent_namespaced_xvfb()) is None:
+        return
+    node_config = getattr(node, "config", None)
+    if node_config is not None and node_config.getoption("markexpr").split() == ["not", "gui"]:
+        return
+    host_tmp, host_network, _controller_display = spec
+    stack = node_config.stash.get(_DISPLAY_STACK, None) if node_config is not None else None
+    if stack is None:
         node.workerinput["dmm_parent_xvfb"] = spec
+        return
+    worker_display = stack.enter_context(spawn_namespaced_xvfb())
+    node.workerinput["dmm_parent_xvfb"] = (host_tmp, host_network, worker_display)
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
