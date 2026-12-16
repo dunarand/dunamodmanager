@@ -56,6 +56,7 @@ class LogsPane(Gtk.Box):
         self._drain_source_id = 0
         self._export_source_id = 0
         self._scroll_restore_source_id = 0
+        self._scroll_restore_changed_handler_id = 0
         self._logs_mapped = False
         self._closed = False
         self.connect("map", self._on_logs_mapped)
@@ -387,6 +388,13 @@ class LogsPane(Gtk.Box):
         if self._scroll_restore_source_id:
             GLib.source_remove(self._scroll_restore_source_id)
             self._scroll_restore_source_id = 0
+        adj = self.scroll.get_vadjustment()
+        if self._scroll_restore_changed_handler_id:
+            if adj is not None and adj.handler_is_connected(
+                self._scroll_restore_changed_handler_id
+            ):
+                adj.disconnect(self._scroll_restore_changed_handler_id)
+            self._scroll_restore_changed_handler_id = 0
 
     def _populate_current_page(self, *, preserve_scroll: bool = False) -> None:
         """Populates the text view buffer with current page entries."""
@@ -408,21 +416,39 @@ class LogsPane(Gtk.Box):
             adj.set_value(0)
             return
 
+        observed_upper = adj.get_upper()
+
+        def apply_scroll() -> bool:
+            max_value = max(adj.get_lower(), adj.get_upper() - adj.get_page_size())
+            target = max_value if scroll_position is None else min(scroll_position, max_value)
+            adj.set_value(target)
+            return scroll_position is not None and max_value >= scroll_position
+
+        def on_adjustment_changed(_adj: Gtk.Adjustment) -> None:
+            nonlocal observed_upper
+            observed_upper = adj.get_upper()
+            if apply_scroll():
+                self._cancel_scroll_restore()
+
         def restore_scroll() -> bool:
+            nonlocal observed_upper
+            current_upper = adj.get_upper()
+            reached = apply_scroll()
+            if not reached and current_upper != observed_upper:
+                observed_upper = current_upper
+                return GLib.SOURCE_CONTINUE
             self._scroll_restore_source_id = 0
-            if scroll_position is None:
-                adj.set_value(adj.get_upper() - adj.get_page_size())
-            else:
-                adj.set_value(scroll_position)
+            self._cancel_scroll_restore()
             return GLib.SOURCE_REMOVE
 
-        # The text view resets its adjustment while laying out the new buffer.
+        # GtkTextView validates lines incrementally and resets its adjustment while laying out.
         if self.get_mapped():
+            self._scroll_restore_changed_handler_id = adj.connect("changed", on_adjustment_changed)
             self._scroll_restore_source_id = GLib.idle_add(
                 restore_scroll, priority=GLib.PRIORITY_LOW
             )
         else:
-            restore_scroll()
+            apply_scroll()
 
     def _rebuild_buffer(self, *, preserve_scroll: bool = False) -> None:
         """Clears and re-inserts matching lines from raw log history."""
