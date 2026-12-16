@@ -154,7 +154,10 @@ def test_spawn_namespaced_xvfb_allocates_distinct_displays_and_reaps_each_server
     monkeypatch.setattr(test_display.subprocess, "Popen", launch)
 
     test_display.use_parent_namespaced_xvfb("tmp", "net", ":77")
-    with test_display.spawn_namespaced_xvfb() as first, test_display.spawn_namespaced_xvfb() as second:
+    with (
+        test_display.spawn_namespaced_xvfb() as first,
+        test_display.spawn_namespaced_xvfb() as second,
+    ):
         assert first == ":91"
         assert second == ":92"
         assert all(proc.poll() is None for proc in processes)
