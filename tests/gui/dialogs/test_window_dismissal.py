@@ -348,7 +348,8 @@ def test_dependency_graph_window_escape_and_header(dummy_parent):
         parent_window=dummy_parent,
     )
     try:
-        assert win.get_transient_for() is dummy_parent
+        assert win.parent_window is dummy_parent
+        assert win.get_transient_for() is None
         header = _find_header_bar(win)
         assert header is not None
         assert header.get_show_end_title_buttons() is True
