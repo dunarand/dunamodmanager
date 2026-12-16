@@ -48,6 +48,11 @@
     <name>dunarand</name>
   </developer>
   <releases>
+    <release type="development" version="0.1.2" date="2026-12-16">
+      <description>
+        <p>Stability and concurrency fixes across downloads, file watchers, GTK layout, FOMOD previews, mod list keybinds, and release provenance.</p>
+      </description>
+    </release>
     <release type="development" version="0.1.1" date="2026-12-15">
       <description>
         <p>Patch release reloading the session D-Bus configuration on install, update, and uninstall, plus documentation updates.</p>

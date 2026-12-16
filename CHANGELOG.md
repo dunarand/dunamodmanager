@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-16
+
+### Added
+
+- Show preset available tags during onboarding Steam discovery.
+- GitHub artifact build provenance attestations for release artifacts.
+
+### Fixed
+
+- Resolved concurrency races in downloads, file watchers, cache, and cleanup.
+- Hardened incremental GTK layout, `LogsPane` scroll restore, and async lifecycles.
+- Stabilized FOMOD preview sizing and skipped redundant re-renders.
+- Support multi-selection batch actions and `Space` key toggle in mod list keybinds.
+- Treat active tools as enabled dependencies during dependency resolution.
+- Wrapped update dialog status text and sanitized restart `argv`.
+
 ## [0.1.1] - 2026-12-15
 
 ### Fixed
