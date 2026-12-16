@@ -678,14 +678,29 @@ def test_game_switcher_resizes_cards_and_search_from_layout_controls(monkeypatch
     def cards() -> list[GameCard]:
         return find_widgets(pane.cards_container, GameCard)
 
-    def bounds(card: Gtk.Widget):
+    def bounds_or_none(card: Gtk.Widget):
         found, result = card.compute_bounds(pane)
-        assert found
+        return result if found else None
+
+    def bounds(card: Gtk.Widget):
+        result = bounds_or_none(card)
+        assert result is not None
         return result
 
     try:
         Gtk.Widget.set_visible(window, True)
-        wait_until(lambda: len(cards()) == 3 and cards()[-1].get_width() > 0)
+
+        def _initial_two_column_settled() -> bool:
+            current = cards()
+            if len(current) != 3 or current[-1].get_width() <= 0:
+                return False
+            b1, b2, b3 = (bounds_or_none(c) for c in current)
+            b_search = bounds_or_none(pane.search_entry)
+            if not (b1 and b2 and b3 and b_search):
+                return False
+            return b1.get_y() == b2.get_y() < b3.get_y() and b_search.get_x() == b1.get_x()
+
+        wait_until(_initial_two_column_settled)
         first, second, third = cards()
         assert bounds(first).get_y() == bounds(second).get_y() < bounds(third).get_y()
         assert bounds(pane.search_entry).get_x() == bounds(first).get_x()
@@ -697,12 +712,25 @@ def test_game_switcher_resizes_cards_and_search_from_layout_controls(monkeypatch
         medium_width = first.get_width()
         medium_banner_height = first.banner_box.get_height()
         assert pane.activate_action("games_view.card_size", GLib.Variant.new_string("small"))
-        wait_until(lambda: 0 < first.get_width() < medium_width)
+        wait_until(
+            lambda: (
+                0 < first.get_width() < medium_width
+                and (b1 := bounds_or_none(first)) is not None
+                and (b3 := bounds_or_none(third)) is not None
+                and b1.get_y() == b3.get_y()
+            )
+        )
         assert first.banner_box.get_height() < medium_banner_height
         assert bounds(first).get_y() == bounds(third).get_y()
 
         assert pane.activate_action("games_view.max_columns", GLib.Variant.new_string("2"))
-        wait_until(lambda: bounds(first).get_y() < bounds(third).get_y())
+        wait_until(
+            lambda: (
+                (b1 := bounds_or_none(first)) is not None
+                and (b3 := bounds_or_none(third)) is not None
+                and b1.get_y() < b3.get_y()
+            )
+        )
         assert bounds(first).get_y() == bounds(second).get_y()
         assert pane.search_entry.get_width() > first.get_width()
 
@@ -710,7 +738,9 @@ def test_game_switcher_resizes_cards_and_search_from_layout_controls(monkeypatch
         wait_until(
             lambda: (
                 cards() == [second]
-                and bounds(pane.search_entry).get_width() == bounds(second).get_width()
+                and (bs := bounds_or_none(pane.search_entry)) is not None
+                and (b2 := bounds_or_none(second)) is not None
+                and bs.get_width() == b2.get_width()
             )
         )
 
@@ -720,7 +750,14 @@ def test_game_switcher_resizes_cards_and_search_from_layout_controls(monkeypatch
         wait_until(
             lambda: (
                 len(cards()) == 3
-                and bounds(pane.search_entry).get_width() == bounds(first).get_width()
+                and window.get_width() <= 650
+                and first.get_width() > medium_width
+                and (bs := bounds_or_none(pane.search_entry)) is not None
+                and (b1 := bounds_or_none(first)) is not None
+                and (b2 := bounds_or_none(second)) is not None
+                and (b3 := bounds_or_none(third)) is not None
+                and bs.get_width() == b1.get_width()
+                and b1.get_y() < b2.get_y() < b3.get_y()
             )
         )
         assert first.get_width() > medium_width
@@ -978,6 +1015,7 @@ def test_game_switcher_manage_mods_and_switch_game_navigate_to_modlist(
     win = MainWindow()
     try:
         Gtk.Widget.set_visible(win, True)
+        wait_until(win.get_mapped)
         _drain_glib()
         expected_page = "list" if has_mods else "empty"
         assert win.stack.get_visible_child_name() == expected_page
@@ -985,7 +1023,7 @@ def test_game_switcher_manage_mods_and_switch_game_navigate_to_modlist(
         switcher_row = win.nav_list.get_row_at_index(0)
         assert switcher_row is not None
         win.nav_list.select_row(switcher_row)
-        _drain_glib()
+        wait_until(lambda: len(win.game_switcher_pane._cards) == 2)
         assert win.stack.get_visible_child_name() == "game_switcher"
 
         cards_by_id = {card.game_id: card for card in win.game_switcher_pane._cards}

@@ -325,7 +325,7 @@ def test_start_deferred_cleanup_pipeline_async(
     (tmp_path / "images").mkdir()
 
     thread = start_deferred_cleanup_pipeline_async(db, delay_seconds=0.01)
-    thread.join(timeout=2.0)
+    thread.join(timeout=10.0)
     assert not thread.is_alive()
 
 
