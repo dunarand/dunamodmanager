@@ -11,9 +11,9 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import GamePluginsChanged, GameSelected, event_bus
 from dunamodmanager.core.i18n import translate, translate_plural
-from dunamodmanager.core.plugins.detection import detect_game_plugin_data
+from dunamodmanager.core.plugins.detection import detect_game_plugin_data, get_discoverable_games
 from dunamodmanager.core.plugins.registry import plugin_registry
-from dunamodmanager.core.steam import fetch_steam_app_thumbnail_bytes, find_all_steam_apps
+from dunamodmanager.core.steam import fetch_steam_app_thumbnail_bytes
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.components.artwork import Artwork
 from dunamodmanager.gui.preferences.dialogs.custom_game import AddCustomGameDialog
@@ -200,8 +200,15 @@ class FirstRunOnboardingView(Gtk.Box):
     def _on_start_scan_clicked(self, _btn: Gtk.Button) -> None:
         self.stack.set_visible_child_name("scanning")
 
+        known: list[str] | None = None
+        mgr = getattr(self.window, "manager", None)
+        if mgr and hasattr(mgr, "get_known_games"):
+            candidate_known = mgr.get_known_games()
+            if isinstance(candidate_known, list):
+                known = candidate_known
+
         def _task() -> list[dict[str, Any]]:
-            return find_all_steam_apps()
+            return get_discoverable_games(known_games=known)
 
         def _on_success(apps: list[dict[str, Any]]) -> None:
             if self._destroyed:
@@ -240,17 +247,31 @@ class FirstRunOnboardingView(Gtk.Box):
 
     def _create_game_result_row(self, app: dict[str, Any]) -> Adw.ActionRow:
         row = Adw.ActionRow()
+        row.set_use_markup(True)
         row.set_title(safe_markup_escape(app["name"]))
 
-        appid_str = str(app.get("appid", ""))
-        path_str = str(app.get("path", ""))
+        appid_str = str(app.get("appid") or "")
+        path_str = str(app.get("path") or "")
 
-        badge_text = translate("ui.onboarding.steam_app_badge", appid=appid_str)
-        subtitle_markup = (
-            f"<span size='small'>{safe_markup_escape(badge_text)}</span>\n"
-            f"<span size='x-small' alpha='75%'><tt>{safe_markup_escape(path_str)}</tt></span>"
-        )
-        row.set_subtitle(subtitle_markup)
+        badges: list[str] = []
+        if app.get("preset_matched"):
+            preset_lbl = translate("ui.game_switcher.add_game_dialog.preset_badge")
+            badges.append(
+                f"<span size='small' weight='bold' foreground='#26a269'>"
+                f"{safe_markup_escape(preset_lbl)}</span>"
+            )
+        if appid_str:
+            badge_text = translate("ui.onboarding.steam_app_badge", appid=appid_str)
+            badges.append(f"<span size='small'>{safe_markup_escape(badge_text)}</span>")
+
+        subtitle_parts: list[str] = []
+        if badges:
+            subtitle_parts.append(" • ".join(badges))
+        if path_str:
+            subtitle_parts.append(
+                f"<span size='x-small' alpha='75%'><tt>{safe_markup_escape(path_str)}</tt></span>"
+            )
+        row.set_subtitle("\n".join(subtitle_parts))
 
         fallback = icons.create_symbolic_icon(icons.GAME, ["dim-label"])
         fallback.set_halign(Gtk.Align.CENTER)
@@ -290,10 +311,13 @@ class FirstRunOnboardingView(Gtk.Box):
         return row
 
     def _on_manage_game_clicked(self, app: dict[str, Any]) -> None:
+        existing_plugin = app.get("plugin")
         path = Path(app["path"])
 
         def _task() -> Any:
-            plugin = detect_game_plugin_data(path)
+            plugin = (
+                existing_plugin if existing_plugin is not None else detect_game_plugin_data(path)
+            )
             plugin_registry.save_plugin(plugin)
             return plugin
 

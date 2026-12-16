@@ -456,9 +456,7 @@ def test_first_run_game_save_reaches_library(
         "dunamodmanager.core.plugins.detection.find_steam_app_by_path",
         lambda _: steam_app if scan_steam else None,
     )
-    monkeypatch.setattr(
-        "dunamodmanager.gui.views.onboarding_view.find_all_steam_apps", lambda: [steam_app]
-    )
+    monkeypatch.setattr("dunamodmanager.core.steam.find_all_steam_apps", lambda: [steam_app])
     monkeypatch.setattr(
         "dunamodmanager.gui.views.onboarding_view.fetch_steam_app_thumbnail_bytes", lambda _: None
     )
