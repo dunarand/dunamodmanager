@@ -337,8 +337,8 @@ def test_ignored_dependency_close_request_confirms_unsaved_changes(dummy_parent,
         selector.destroy()
 
 
-def test_dependency_graph_window_dismissal_and_header(dummy_parent):
-    """Verify DependencyGraphWindow sets transient_for and closes on Escape key."""
+def test_dependency_graph_window_escape_and_header(dummy_parent):
+    """Escape clears graph interaction state and leaves the standalone window open."""
     mock_mgr = MagicMock()
     mock_mgr.get_library_dependency_graph.return_value = {"nodes": [], "edges": []}
     DependencyGraphWindow._instance = None
@@ -348,15 +348,25 @@ def test_dependency_graph_window_dismissal_and_header(dummy_parent):
         parent_window=dummy_parent,
     )
     try:
-        assert win.get_transient_for() is dummy_parent
+        assert win.parent_window is dummy_parent
+        assert win.get_transient_for() is None
         header = _find_header_bar(win)
         assert header is not None
         assert header.get_show_end_title_buttons() is True
 
-        with patch.object(win, "close") as mock_close:
+        with (
+            patch.object(win, "close") as mock_close,
+            patch.object(win.graph_view, "handle_escape") as handle_escape,
+        ):
             handled = _trigger_escape(win)
             assert handled is True
-            mock_close.assert_called_once()
+            handle_escape.assert_called_once_with()
+            mock_close.assert_not_called()
+            assert DependencyGraphWindow._instance is win
+
+        # The normal close action still dismisses the window and cleans up.
+        win.close()
+        assert DependencyGraphWindow._instance is None
     finally:
         win.destroy()
         DependencyGraphWindow._instance = None

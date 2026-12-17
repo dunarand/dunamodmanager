@@ -50,7 +50,8 @@ def test_dependency_graph_window_legend():
 
     parent = Gtk.Window()
     win = DependencyGraphWindow("Test Game", mock_mgr, parent_window=parent)
-    assert win.get_transient_for() is parent
+    assert win.parent_window is parent
+    assert win.get_transient_for() is None
 
     # Verify header eye toggle button is removed (hidden filter is inside the in-canvas HUD only)
     assert not hasattr(win, "toggle_hidden_tags_btn")
@@ -469,7 +470,8 @@ def test_dependency_graph_window_ellipsization_and_webkit_teardown(monkeypatch):
         parent_window=parent,
     )
     try:
-        assert win.get_transient_for() is parent
+        assert win.parent_window is parent
+        assert win.get_transient_for() is None
         assert win.sub_lbl.get_ellipsize() == Pango.EllipsizeMode.END
         assert win.inspector_label.get_ellipsize() == Pango.EllipsizeMode.END
 

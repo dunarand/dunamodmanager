@@ -355,6 +355,7 @@ class GameLogParserPane(Gtk.Box):
                 and self._current_game_id == game_id
                 and self._current_time_window == time_window
             ):
+                self.btn_refresh.set_sensitive(True)
                 return
 
         self._load_request_id += 1
@@ -364,6 +365,7 @@ class GameLogParserPane(Gtk.Box):
             if cached is not None:
                 self._current_game_id = game_id
                 self._current_time_window = time_window
+                self.btn_refresh.set_sensitive(True)
                 self._render_report(cached, retain_page=retain_page)
                 return
 

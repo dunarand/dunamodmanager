@@ -7,8 +7,13 @@ Ubuntu libraries; it does not require Python or Python bindings on the host.
 The build verifies the relocated interpreter before publishing the AppImage.
 It includes the Lucide symbolic icon theme and the Duna Mod Manager desktop icon.
 It uses the host's Fontconfig, installed fonts, and TLS certificate trust store.
-The Dependency Analyzer is available. Opening the WebKit dependency graph shows
-an unavailable dialog while portable graph support is under development.
+The Dependency Analyzer and WebKitGTK 6.0 Dependency Graph are both available.
+The bundle relocates its WebKitGTK helper processes and injected bundle at
+runtime and uses the host's `/usr/bin/bwrap` and `/usr/bin/xdg-dbus-proxy` for
+WebKit's web-process sandbox. On Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, and
+derivatives that restrict unprivileged user namespaces via AppArmor, opening
+the Dependency Graph requires a one-time Bubblewrap AppArmor profile; see
+[Dependency Graph sandbox restrictions](../../docs/wiki/DMM-Troubleshooting-Guide.md#dependency-graph-blocked-by-apparmor-or-sandbox-restrictions).
 
 ## Bundled GTK popup fix
 

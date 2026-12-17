@@ -20,9 +20,9 @@ from dunamodmanager.gui.controllers.base import (
 )
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer
+from dunamodmanager.gui.utils.scroll_restore import ScrollRestorer
 
 if TYPE_CHECKING:
-    from dunamodmanager.core.models.profile_draft import ProfileDraftSession
     from dunamodmanager.gui.main_window import MainWindow
 
 logger = logging.getLogger(__name__)
@@ -91,8 +91,9 @@ class ModSyncController(BaseController):
         self._load_debounce_source_id: int = 0
         self._progressive_load_source_id: int = 0
         self._finish_idle_source_id: int = 0
-        self._scroll_restore_idle_id: int = 0
+        self._scroll_restorer = ScrollRestorer()
         self._load_request_id: int = 0
+        self._mod_reload_seq: int = 0
         self._loading = False
         self._mod_index_by_group: dict[str, ModItem] = {}
         self._mod_index_by_id: dict[str, ModItem] = {}
@@ -102,8 +103,12 @@ class ModSyncController(BaseController):
         self._on_loaded_callbacks: list[Callable[[], None]] = []
         self._pending_mod_reloads: dict[
             tuple[str, str],
-            tuple[int, str | None, ProfileDraftSession | None, dict[str, str] | None],
+            list[Any],
         ] = {}
+
+    def cancel_scroll_restore(self) -> None:
+        """Cancel any pending vertical scroll restoration (e.g. when navigation takes focus)."""
+        self._scroll_restorer.cancel()
 
     @property
     def is_load_pending(self) -> bool:
@@ -169,7 +174,7 @@ class ModSyncController(BaseController):
 
         viewed_pid = getattr(self.window, "viewed_profile_id", None)
         draft_session = getattr(self.window, "profile_draft_session", None)
-        draft_states = draft_session.draft_states if draft_session else None
+        draft_states = draft_session.draft_states.copy() if draft_session is not None else None
         raw_ui_state = getattr(config, "ui_state", None)
         if isinstance(raw_ui_state, dict):
             raw_col = raw_ui_state.get("sort_column", "Status")
@@ -200,8 +205,17 @@ class ModSyncController(BaseController):
                 not self.window
                 or getattr(self.window, "_subscriptions_cleaned", False) is True
                 or current_request_id != self._load_request_id
-                or game_name != config.active_game_id
             ):
+                return
+            if (
+                game_name != config.active_game_id
+                or getattr(self.window, "viewed_profile_id", None) != viewed_pid
+                or getattr(self.window, "profile_draft_session", None) is not draft_session
+            ):
+                self._finish_loading()
+                return
+            if draft_session is not None and draft_session.draft_states != draft_states:
+                self.load_mods_from_db(immediate=True)
                 return
 
             # Clear focus if on column view to prevent GTK 4 jumping focus to row 0
@@ -392,9 +406,9 @@ class ModSyncController(BaseController):
             "_load_debounce_source_id",
             "_progressive_load_source_id",
             "_finish_idle_source_id",
-            "_scroll_restore_idle_id",
         ):
             self._remove_glib_source(attr)
+        self._scroll_restorer.cancel()
 
     def invalidate_pending_loads(self) -> None:
         """Invalidate in-flight DB workers and cancel pending progressive or finish work."""
@@ -439,27 +453,6 @@ class ModSyncController(BaseController):
 
         if hasattr(self.window, "downloads_pane") and self.window.downloads_pane:
             self.window.downloads_pane.ensure_polling()
-
-        # Preserve vertical scroll position to avoid jumping to top of list
-        if hasattr(self.window, "col_scroll"):
-            v_adj = self.window.col_scroll.get_vadjustment()
-            if v_adj:
-                self._remove_glib_source("_scroll_restore_idle_id")
-
-                def _restore_scroll() -> bool:
-                    self._scroll_restore_idle_id = 0
-                    if (
-                        not self.window
-                        or getattr(self.window, "_subscriptions_cleaned", False) is True
-                        or request_id != self._load_request_id
-                        or game_name != get_config().active_game_id
-                    ):
-                        return False
-                    max_val = max(0.0, v_adj.get_upper() - v_adj.get_page_size())
-                    v_adj.set_value(min(saved_scroll_pos, max_val))
-                    return False
-
-                self._scroll_restore_idle_id = GLib.idle_add(_restore_scroll)
 
         def _finalize_ui_and_emit() -> bool:
             self._finish_idle_source_id = 0
@@ -517,6 +510,22 @@ class ModSyncController(BaseController):
 
             if hasattr(self.window, "filter_panel") and self.window.filter_panel:
                 self.window.filter_panel.update_mod_count_header()
+
+            # Restore scroll after filter/selection updates and track incremental ColumnView layout.
+            if hasattr(self.window, "col_scroll") and self.window.col_scroll is not None:
+                col_scroll = self.window.col_scroll
+                is_mapped = bool(getattr(col_scroll, "get_mapped", lambda: True)())
+                self._scroll_restorer.restore(
+                    col_scroll,
+                    saved_scroll_pos,
+                    mapped=is_mapped,
+                    guard=lambda: (
+                        bool(self.window)
+                        and getattr(self.window, "_subscriptions_cleaned", False) is not True
+                        and request_id == self._load_request_id
+                        and game_name == get_config().active_game_id
+                    ),
+                )
 
             # Dispatch pending completion callbacks
             self._finish_loading()
@@ -606,15 +615,20 @@ class ModSyncController(BaseController):
 
         reload_key = (game_name, target_mod_uid)
         request = (self._load_request_id, viewed_pid, draft_session, draft_states)
-        if self._pending_mod_reloads.get(reload_key) == request:
+        existing_entry = self._pending_mod_reloads.get(reload_key)
+        if existing_entry is not None and existing_entry[0] == request:
+            # Coalesce rapid follow-up reloads while in flight, then chain one fresh read on settle.
+            existing_entry[2] = True
             return
-        self._pending_mod_reloads[reload_key] = request
+        self._mod_reload_seq += 1
+        entry: list[Any] = [request, self._mod_reload_seq, False]
+        self._pending_mod_reloads[reload_key] = entry
 
-        def _settle() -> bool:
-            if self._pending_mod_reloads.get(reload_key) is not request:
-                return False
+        def _settle() -> tuple[bool, bool]:
+            if self._pending_mod_reloads.get(reload_key) is not entry:
+                return False, False
             del self._pending_mod_reloads[reload_key]
-            return True
+            return True, bool(entry[2])
 
         def _task():
             manager = self.manager
@@ -626,8 +640,9 @@ class ModSyncController(BaseController):
             )
 
         def _success(mods: list[dict]):
+            settled, needs_rerun = _settle()
             if (
-                not _settle()
+                not settled
                 or getattr(self.window, "_subscriptions_cleaned", False) is True
                 or game_name != config.get_active_game_id()
                 or request[0] != self._load_request_id
@@ -635,8 +650,17 @@ class ModSyncController(BaseController):
                 or self.window.profile_draft_session is not draft_session
                 or (draft_session is not None and draft_session.draft_states != draft_states)
             ):
+                if (
+                    settled
+                    and needs_rerun
+                    and getattr(self.window, "_subscriptions_cleaned", False) is not True
+                    and game_name == config.get_active_game_id()
+                ):
+                    self.reload_mod_item(target_mod_uid)
                 return
             if not mods:
+                if needs_rerun:
+                    self.reload_mod_item(target_mod_uid)
                 return
 
             rebuilt_indices = False
@@ -686,9 +710,19 @@ class ModSyncController(BaseController):
                     if hasattr(self.window.details_pane, "bind_item"):
                         self.window.details_pane.bind_item(cur)
 
+            if needs_rerun:
+                self.reload_mod_item(target_mod_uid)
+
         def _error(err: Exception) -> None:
-            if _settle():
+            settled, needs_rerun = _settle()
+            if settled:
                 logger.error("Failed to reload mod item %s: %s", target_mod_uid, err, exc_info=True)
+                if (
+                    needs_rerun
+                    and getattr(self.window, "_subscriptions_cleaned", False) is not True
+                    and game_name == config.get_active_game_id()
+                ):
+                    self.reload_mod_item(target_mod_uid)
 
         run_in_background(_task, _success, _error)
 

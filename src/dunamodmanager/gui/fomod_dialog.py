@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import gi
 
@@ -10,8 +11,7 @@ from dunamodmanager.gui.utils.desktop import open_path
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-gi.require_version("Gdk", "4.0")
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk
 
 from dunamodmanager.core.fomod import (
     FOMODConfig,
@@ -23,11 +23,19 @@ from dunamodmanager.core.fomod import (
     resolve_case_insensitive_path,
 )
 from dunamodmanager.core.i18n import translate, translate_markup
+from dunamodmanager.core.image_normalizer import normalize_image_from_file
 from dunamodmanager.core.models.recipe import StagingRecipe
+from dunamodmanager.gui.components.artwork import Artwork
+from dunamodmanager.gui.components.rounded_image import RoundedAspectFrame, RoundedPicture
+from dunamodmanager.gui.constants import CARD_CORNER_RADIUS
 from dunamodmanager.gui.utils.async_helpers import run_in_background
+from dunamodmanager.gui.utils.image_helpers import pixbuf_to_texture
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape
 from dunamodmanager.gui.utils.text_overflow import configure_action_row_overflow
+
+if TYPE_CHECKING:
+    from gi.repository import GdkPixbuf
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +65,7 @@ class FOMODInstallerDialog(Adw.Window):
         self.file_states = file_states if file_states is not None else {}
         self._finished = False
         self._preview_request = 0
+        self._current_preview_plugin: FOMODPlugin | None = None
 
         self.set_title(translate("ui.fomod.title", mod_name=fomod_config.module_name))
         self.set_default_size(960, 640)
@@ -141,24 +150,45 @@ class FOMODInstallerDialog(Adw.Window):
         right_box.set_margin_start(8)
 
         # Preview Image Frame with double click to open via xdg-open
-        self.img_frame = Gtk.Frame()
+        self.img_frame = RoundedAspectFrame(
+            xalign=0.5,
+            yalign=0.5,
+            ratio=16.0 / 9.0,
+            obey_child=False,
+            radius=CARD_CORNER_RADIUS,
+        )
+        self.img_frame.set_hexpand(True)
+        self.img_frame.set_vexpand(False)
+        self.img_frame.set_valign(Gtk.Align.START)
+        self.img_frame.set_halign(Gtk.Align.FILL)
         self.img_frame.set_size_request(-1, 240)
-        img_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        img_box.set_valign(Gtk.Align.CENTER)
-        img_box.set_halign(Gtk.Align.CENTER)
+        self.img_frame.set_overflow(Gtk.Overflow.HIDDEN)
+        self.img_frame.add_css_class("card")
 
-        self.picture = Gtk.Picture()
-        self.picture.set_can_shrink(True)
-        self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
-        self.picture.set_size_request(240, 180)
-        self.picture.set_hexpand(True)
-        img_box.append(self.picture)
+        placeholder_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        placeholder_box.set_hexpand(True)
+        placeholder_box.set_vexpand(True)
+        placeholder_box.set_halign(Gtk.Align.FILL)
+        placeholder_box.set_valign(Gtk.Align.FILL)
 
         self.no_img_label = Gtk.Label(label=translate("ui.fomod.no_preview_image"))
         self.no_img_label.add_css_class("dim-label")
-        img_box.append(self.no_img_label)
+        self.no_img_label.set_valign(Gtk.Align.CENTER)
+        self.no_img_label.set_halign(Gtk.Align.CENTER)
+        self.no_img_label.set_hexpand(True)
+        self.no_img_label.set_vexpand(True)
+        placeholder_box.append(self.no_img_label)
 
-        self.img_frame.set_child(img_box)
+        self.picture = RoundedPicture(radius=CARD_CORNER_RADIUS)
+        self.picture.set_can_shrink(True)
+        self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.picture.set_hexpand(True)
+        self.picture.set_vexpand(True)
+        self.picture.set_halign(Gtk.Align.FILL)
+        self.picture.set_valign(Gtk.Align.FILL)
+
+        self._preview_artwork = Artwork(self.picture, placeholder_box)
+        self.img_frame.set_child(self._preview_artwork.stack)
 
         # Double click controller on preview frame
         img_click_gesture = Gtk.GestureClick.new()
@@ -462,14 +492,15 @@ class FOMODInstallerDialog(Adw.Window):
         self._update_nav_buttons(step_idx)
 
     def _update_preview(self, plugin: FOMODPlugin | None) -> None:
+        if plugin is not None and plugin is self._current_preview_plugin:
+            return
+        self._current_preview_plugin = None
         self._preview_request += 1
         request = self._preview_request
         self.current_preview_image_path = None
-        self.picture.set_paintable(None)
-        self.picture.set_visible(False)
-        self.no_img_label.set_visible(True)
         self.img_frame.set_tooltip_text(None)
         if not plugin:
+            self._preview_artwork.reset()
             self.desc_label.set_text(translate("ui.fomod.hover_preview"))
             return
 
@@ -486,26 +517,38 @@ class FOMODInstallerDialog(Adw.Window):
 
         image_path = plugin.image_path
         if not image_path:
+            self._current_preview_plugin = plugin
+            self._preview_artwork.reset()
             return
+        artwork_request = self._preview_artwork.begin(image_path)
         staging_dir = self.staging_dir
 
-        def load_preview() -> tuple[Path, Gdk.Texture] | None:
+        def load_preview() -> tuple[Path, GdkPixbuf.Pixbuf] | None:
             try:
                 root = staging_dir.resolve()
                 path = resolve_case_insensitive_path(root, image_path, directory_boundary=root)
                 if path and path.resolve().is_relative_to(root) and path.is_file():
-                    return path, Gdk.Texture.new_from_filename(str(path))
+                    pixbuf = normalize_image_from_file(path, target_w=960, target_h=540)
+                    if pixbuf is not None:
+                        return path, pixbuf
             except (OSError, RuntimeError, ValueError, GLib.Error) as error:
                 logger.debug("Could not load FOMOD preview %s: %s", image_path, error)
             return None
 
-        def show_preview(result: tuple[Path, Gdk.Texture] | None) -> None:
-            if self._finished or request != self._preview_request or result is None:
+        def show_preview(result: tuple[Path, GdkPixbuf.Pixbuf] | None) -> None:
+            if self._finished or request != self._preview_request:
                 return
-            self.current_preview_image_path, texture = result
-            self.picture.set_paintable(texture)
-            self.picture.set_visible(True)
-            self.no_img_label.set_visible(False)
+            self._current_preview_plugin = plugin
+            if result is None:
+                self._preview_artwork.complete(artwork_request, None)
+                return
+            path, pixbuf = result
+            texture = pixbuf_to_texture(pixbuf)
+            if texture is None:
+                self._preview_artwork.complete(artwork_request, None)
+                return
+            self.current_preview_image_path = path
+            self._preview_artwork.complete(artwork_request, texture)
             self.img_frame.set_tooltip_text(translate("ui.fomod.double_click_image_tooltip"))
 
         run_in_background(load_preview, show_preview)

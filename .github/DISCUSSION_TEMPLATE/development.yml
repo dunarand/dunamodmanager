@@ -1,0 +1,30 @@
+title: "[Development] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use Development to discuss implementation, architecture, game plugin design, and substantial changes before a pull request. Link any tracking issue. Use [Ideas](https://github.com/dunarand/dunamodmanager/discussions/categories/ideas) to explore user needs and possible features, and [Q&A](https://github.com/dunarand/dunamodmanager/discussions/categories/q-a) for help using DMM.
+  - type: textarea
+    id: context
+    attributes:
+      label: Goal and Context
+      description: Describe the technical problem and link relevant issues, discussions, or code.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Approach and Tradeoffs
+      description: Outline the design, affected components, alternatives, and compatibility concerns.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation Plan
+      description: How would you verify behavior, failure handling, and any migration or recovery needs?
+  - type: textarea
+    id: questions
+    attributes:
+      label: Open Questions
+      description: What feedback or decisions do you need before proceeding?

@@ -1,0 +1,19 @@
+title: "[General] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share your setup, modding experiences, introductions, or broad feedback here. For reproducible distro or bundled game profile test results, use [Compatibility Testing](https://github.com/dunarand/dunamodmanager/discussions/categories/compatibility-testing), including when all tests pass. Its structured reports provide evidence for the compatibility matrix.
+        For help, use [Q&A](https://github.com/dunarand/dunamodmanager/discussions/categories/q-a). Explore possible features in [Ideas](https://github.com/dunarand/dunamodmanager/discussions/categories/ideas); report bugs or concrete feature requests through [issues](https://github.com/dunarand/dunamodmanager/issues/new/choose).
+  - type: textarea
+    id: topic
+    attributes:
+      label: What Would You Like to Share?
+      description: Tell us about your experience, setup, or feedback.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and Links
+      description: Add relevant details, screenshots, or links if useful.

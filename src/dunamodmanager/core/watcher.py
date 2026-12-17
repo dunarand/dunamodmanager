@@ -109,13 +109,15 @@ class DirectoryWatcher:
         """Start watching directories for all managed games and plugins."""
         from dunamodmanager.core.plugins.registry import plugin_registry
 
-        self.stop(timeout=0)  # Clear existing monitors without waiting on GTK
+        self.stop(
+            timeout=0, shutdown_executor=False
+        )  # Clear existing monitors without overlapping workers
         self._watch_plugins_dir()
         for plugin in plugin_registry.get_all_plugins():
             if plugin.deployment_root:
                 self._watch_game_dirs(plugin.domain_name)
 
-    def stop(self, timeout: float = 2.0) -> bool:
+    def stop(self, timeout: float = 2.0, *, shutdown_executor: bool = True) -> bool:
         """Stop all monitors and report whether outstanding scans drained."""
         with self._notification_lock:
             self._generation += 1
@@ -125,9 +127,12 @@ class DirectoryWatcher:
                 for source_id in self._idle_source_ids:
                     GLib.source_remove(source_id)
                 self._idle_source_ids.clear()
-        if self._executor is not None:
+        if shutdown_executor and self._executor is not None:
             self._executor.shutdown(wait=False, cancel_futures=True)
             self._executor = None
+        else:
+            for future in list(self._pending_scans):
+                future.cancel()
         for m, hid in self._monitor_handlers:
             try:
                 if hid and m.handler_is_connected(hid):

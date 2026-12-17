@@ -46,6 +46,9 @@ class ProfileViewingBanner(Gtk.Box):
         self._active_profile_name: str = ""
         self._dirty_count: int = 0
         self._hide_timeout_id: int = 0
+        self._child_revealed_handler_id: int = self.revealer.connect(
+            "notify::child-revealed", self._on_child_revealed_changed
+        )
 
         self._build_content()
         self.connect("destroy", self._on_destroy)
@@ -61,6 +64,11 @@ class ProfileViewingBanner(Gtk.Box):
 
     def _on_destroy(self, *_args: Any) -> None:
         self.cleanup()
+        if self._child_revealed_handler_id and self.revealer.handler_is_connected(
+            self._child_revealed_handler_id
+        ):
+            self.revealer.disconnect(self._child_revealed_handler_id)
+            self._child_revealed_handler_id = 0
 
     def _build_content(self) -> None:
         """Construct banner layout and action buttons."""
@@ -160,10 +168,15 @@ class ProfileViewingBanner(Gtk.Box):
         self.lbl_info.set_markup(text)
 
     def hide_banner(self) -> None:
-        """Hide and collapse the viewing banner."""
+        """Hide and collapse the viewing banner once the revealer finishes closing."""
         self.cleanup()
         self.revealer.set_reveal_child(False)
-        self._hide_timeout_id = GLib.timeout_add(220, self._finalize_hide)
+        if not self.revealer.get_child_revealed():
+            self.set_visible(False)
+
+    def _on_child_revealed_changed(self, revealer: Gtk.Revealer, _pspec: Any) -> None:
+        if not revealer.get_reveal_child() and not revealer.get_child_revealed():
+            self.set_visible(False)
 
     def _finalize_hide(self) -> bool:
         self._hide_timeout_id = 0

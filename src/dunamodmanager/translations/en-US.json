@@ -160,6 +160,11 @@
           "disconnect_confirm_action": "Disconnect",
           "disconnect_failed": "Failed to disconnect Nexus Mods account: {error}"
         },
+        "app_updates": {
+          "title": "Application Updates",
+          "automatic_title": "Automatically check for application updates",
+          "automatic_subtitle": "Check for Duna Mod Manager updates and notify when available. Separate from mod updates; nothing is downloaded or installed automatically."
+        },
         "interface": {
           "title": "Interface & Startup",
           "description": "Configure application startup and view preferences.",
@@ -1063,6 +1068,9 @@
     "dependency_graph": {
       "title": "Dependency Graph",
       "runtime_unavailable": "The dependency graph is unavailable in this build. You can still inspect mod requirements in the Dependency Analyzer.",
+      "sandbox_missing_tools": "The dependency graph cannot open because required WebKit sandbox tools are missing ({tools}). Install bubblewrap and xdg-dbus-proxy, or inspect mod requirements in the Dependency Analyzer.",
+      "sandbox_blocked": "The dependency graph could not start WebKit's sandbox. System security restrictions (including Ubuntu 24.04 / 26.04 AppArmor policies) or unavailable runtime services can cause this. You can still use the Dependency Analyzer; see the Troubleshooting Guide for sandbox setup and diagnostics.",
+      "sandbox_check_failed": "The dependency graph could not verify WebKit sandbox support ({detail}). You can still inspect mod requirements in the Dependency Analyzer.",
       "search_placeholder": "Search graph mods (Enter for next)…",
       "sync_tooltip": "Fetch/Update upstream requirements for all mods",
       "zoom_in": "Zoom In",
@@ -3088,7 +3096,10 @@
       "language_changed": "Language changed to {lang}. Restart the application for all changes to take full effect."
     },
     "dmm_update": {
+      "appimage_manual": "In-app updates are not supported for AppImage installations yet. Open the release page and download the AppImage for your system. Close Duna Mod Manager, replace your existing AppImage, make it executable, and launch it again. If you use an external AppImage manager, update through that manager.",
       "badge_simulation_mode": "Simulation Mode",
+      "btn_open_release": "Open Release Page",
+      "btn_view_release": "View Release",
       "btn_later": "Later",
       "btn_restart": "Restart Duna Mod Manager",
       "btn_update_now": "Update Now",
@@ -3756,6 +3767,7 @@
     }
   },
   "app_update": {
+    "appimage_manual": "In-app updates are not supported for AppImage installations yet. Download the AppImage for your system from {url}, close Duna Mod Manager, replace your existing AppImage, make it executable, and launch it again. If you use an external AppImage manager, update through that manager.",
     "invalid_asset": "The release package has an invalid filename or download URL.",
     "missing_digest": "This release has no valid SHA-256 checksum. Check for updates again.",
     "digest_mismatch": "The downloaded package does not match the release checksum.",

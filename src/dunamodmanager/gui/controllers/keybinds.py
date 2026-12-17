@@ -15,6 +15,17 @@ class KeybindsController(BaseController):
     """Encapsulates keyboard shortcut handling and routing for MainWindow."""
 
     @staticmethod
+    def _target_variant(selected: list[Any]) -> GLib.Variant:
+        """Return the single mod group_id variant or 'BATCH' for multi-selection."""
+        return GLib.Variant.new_string(selected[0].group_id if len(selected) == 1 else "BATCH")
+
+    @staticmethod
+    def _is_item_enabled(item: Any) -> bool:
+        """Return True if the mod item's effective status is currently enabled."""
+        status = item.active_status if item.active_status != "Unknown" else item.status
+        return status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+
+    @staticmethod
     def _is_within_widget(widget: Any, container: Any) -> bool:
         """Return True if widget is container or a descendant of container."""
         current = widget
@@ -205,21 +216,23 @@ class KeybindsController(BaseController):
         if ctrl and not shift and not alt and keyval in (Gdk.KEY_b, Gdk.KEY_B):
             selected = self._get_selected_mods()
             if selected:
-                self.window.on_browse_staged(None, GLib.Variant.new_string(selected[0].group_id))
+                for item in selected:
+                    self.window.on_browse_staged(None, GLib.Variant.new_string(item.group_id))
                 return True
 
         # Ctrl + X: Open on Nexus
         if ctrl and not shift and not alt and keyval in (Gdk.KEY_x, Gdk.KEY_X):
             selected = self._get_selected_mods()
             if selected:
-                self.window.on_open_mod_page(None, GLib.Variant.new_string(selected[0].group_id))
+                for item in selected:
+                    self.window.on_open_mod_page(None, GLib.Variant.new_string(item.group_id))
                 return True
 
-        # Ctrl + S: Stage mod
+        # Ctrl + S: Stage mod(s)
         if ctrl and not shift and not alt and keyval in (Gdk.KEY_s, Gdk.KEY_S):
             selected = self._get_selected_mods()
             if selected:
-                self.window.on_stage_mod(None, GLib.Variant.new_string(selected[0].group_id))
+                self.window.on_stage_mod(None, self._target_variant(selected))
                 return True
 
         # Ctrl + I: Open Mod Properties
@@ -234,21 +247,20 @@ class KeybindsController(BaseController):
 
         # Single key actions when NOT typing in an entry:
         if not (ctrl or shift or alt):
-            if keyval == Gdk.KEY_space:
+            if keyval in (Gdk.KEY_space, Gdk.KEY_KP_Space):
                 selected = self._get_selected_mods()
                 if selected:
-                    item = selected[0]
-                    status = item.active_status if item.active_status != "Unknown" else item.status
-                    if status == ModStatus.ENABLED:
-                        self.window.on_disable_mod(None, GLib.Variant.new_string(item.group_id))
+                    target = self._target_variant(selected)
+                    if all(self._is_item_enabled(item) for item in selected):
+                        self.window.on_disable_mod(None, target)
                     else:
-                        self.window.on_enable_mod(None, GLib.Variant.new_string(item.group_id))
+                        self.window.on_enable_mod(None, target)
                     return True
 
             if keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
                 selected = self._get_selected_mods()
                 if selected:
-                    self.window.on_delete_mod(None, GLib.Variant.new_string(selected[0].group_id))
+                    self.window.on_delete_mod(None, self._target_variant(selected))
                     return True
 
         return False

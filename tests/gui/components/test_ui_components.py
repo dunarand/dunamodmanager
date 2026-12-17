@@ -496,8 +496,12 @@ def test_debounce_timer_start_and_debounce():
     assert called == ["second"]
 
 
-def test_adaptive_debounce_timer_isolated_and_burst():
+def test_adaptive_debounce_timer_isolated_and_burst(monkeypatch):
+    from dunamodmanager.gui.utils import async_helpers as async_mod
     from dunamodmanager.gui.utils.async_helpers import AdaptiveDebounceTimer
+
+    clock = [100.0]
+    monkeypatch.setattr(async_mod.time, "monotonic", lambda: clock[0])
 
     called = []
     timer = AdaptiveDebounceTimer(delay_ms=40, burst_threshold_ms=100, burst_streak_limit=3)
@@ -513,9 +517,11 @@ def test_adaptive_debounce_timer_isolated_and_burst():
     assert "call-1" in called
     assert not timer.is_active
 
-    # Rapid calls in succession reaching streak limit 3
+    # Rapid calls in succession within burst_threshold_ms reaching streak limit 3
+    clock[0] += 0.02
     timer.debounce(lambda: called.append("burst-1"))
     assert timer._streak_count == 2
+    clock[0] += 0.02
     timer.debounce(lambda: called.append("burst-2"))
     assert timer._streak_count == 3  # reaches limit, throttles with timeout_add
 

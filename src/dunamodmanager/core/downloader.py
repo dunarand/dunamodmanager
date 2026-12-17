@@ -558,6 +558,8 @@ class DownloadManager:
     def _process_queue(self) -> None:
         while not self._stop_event.wait(timeout=1.0):
             with self._lock:
+                if self._stop_event.is_set():
+                    return
                 active_count = len(self._workers)
 
                 # Start new jobs if we are below limit
@@ -586,11 +588,14 @@ class DownloadManager:
         with self._lock:
             for job in self.jobs:
                 job.cancel_event.set()
+            for _, event in self._workers.values():
+                event.set()
+        if self._worker_thread is not threading.current_thread() and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=timeout)
+        with self._lock:
             workers = list(self._workers.values())
             for _, event in workers:
                 event.set()
-        if self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=timeout)
         deadline = time.monotonic() + timeout
         for thread, _ in workers:
             if thread is not threading.current_thread() and thread.is_alive():
@@ -888,21 +893,26 @@ class DownloadManager:
                         if stream_err and not interrupt.is_set() and not self._stop_event.is_set():
                             raise stream_err
 
-                    if job.cancelled:
-                        return
-
-                    if job.paused or interrupt.is_set() or self._stop_event.is_set():
-                        if job.status != DownloadStatus.PAUSED:
-                            job.status = DownloadStatus.QUEUED
-                            job.paused = False
-                        job.speed_bytes_per_sec = 0.0
-                        if (
-                            job.status == DownloadStatus.PAUSED
-                            and job.start_time > 0
-                            and not job.pause_time
-                        ):
-                            job.pause_time = time.time()
-                        on_progress = job.on_progress
+                    with self._lock:
+                        if job.cancelled:
+                            return
+                        if job.paused or interrupt.is_set() or self._stop_event.is_set():
+                            if job.status != DownloadStatus.PAUSED:
+                                job.status = DownloadStatus.QUEUED
+                                job.paused = False
+                            job.speed_bytes_per_sec = 0.0
+                            if (
+                                job.status == DownloadStatus.PAUSED
+                                and job.start_time > 0
+                                and not job.pause_time
+                            ):
+                                job.pause_time = time.time()
+                            on_progress = job.on_progress
+                            interrupted = True
+                        else:
+                            on_progress = None
+                            interrupted = False
+                    if interrupted:
                         if on_progress:
                             on_progress(job)
                         return
@@ -950,18 +960,19 @@ class DownloadManager:
                 break
 
         except Exception as e:
-            if interrupt.is_set() or self._stop_event.is_set() or job.cancelled or job.paused:
-                logger.debug("Interrupted download for mod %s exited with: %s", job.mod_uid, e)
-                return
-            logger.error("Download failed: %s", e, exc_info=True)
-            job.status = DownloadStatus.ERROR
-            job.error_msg = sanitize_text(str(e))
-            job.speed_bytes_per_sec = 0.0
+            with self._lock:
+                if interrupt.is_set() or self._stop_event.is_set() or job.cancelled or job.paused:
+                    logger.debug("Interrupted download for mod %s exited with: %s", job.mod_uid, e)
+                    return
+                logger.error("Download failed: %s", e, exc_info=True)
+                job.status = DownloadStatus.ERROR
+                job.error_msg = sanitize_text(str(e))
+                job.speed_bytes_per_sec = 0.0
+                on_progress = job.on_progress
+                on_error = job.on_error
             self._persist_job_status(job, DownloadStatus.ERROR)
-            on_progress = job.on_progress
             if on_progress:
                 on_progress(job)
-            on_error = job.on_error
             if on_error:
                 on_error(job)
         else:

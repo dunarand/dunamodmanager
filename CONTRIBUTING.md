@@ -13,6 +13,8 @@ Please take a few moments to review these guidelines before submitting an issue 
 2. [Ways to Contribute](#ways-to-contribute)
    - [Reporting Bugs](#reporting-bugs)
    - [Requesting Features](#requesting-features)
+   - [Choosing a Discussion Category](#choosing-a-discussion-category)
+   - [Issue and Pull Request Template Checks](#issue-and-pull-request-template-checks)
    - [Authoring Game Plugins](#authoring-game-plugins)
    - [Localization & Translations](#localization--translations)
    - [Code Contributions](#code-contributions)
@@ -52,11 +54,55 @@ If you encounter a bug or unexpected crash:
 
 ### Requesting Features
 
-Have an idea to make dunamodmanager better?
+Use [Ideas](https://github.com/dunarand/dunamodmanager/discussions/categories/ideas) to explore a
+problem, compare possible approaches, or ask whether a capability would be useful. Use a
+**Feature Request issue** when you can describe a specific problem and the desired behavior clearly
+enough to track implementation. You do not need prior discussion or maintainer approval to file a
+concrete request.
 
-1. Open a new issue using the **[Feature Request](.github/ISSUE_TEMPLATE/feature_request.yml)**
+1. Search existing issues and discussions; add to an existing topic when it covers your request.
+2. Open a new issue using the **[Feature Request](.github/ISSUE_TEMPLATE/feature_request.yml)**
    template.
-2. Clearly explain the problem or use case and propose how the feature or UI should behave.
+3. Explain the problem or use case and the desired behavior. Link any earlier Ideas discussion so
+   decisions and alternatives remain discoverable; keep implementation progress in the issue.
+
+### Choosing a Discussion Category
+
+- **Ideas**: Explore possible features and alternatives before there is a concrete implementation
+  request. See [Requesting Features](#requesting-features) for when to open an issue.
+- **General**: Share your setup, modding experiences, introductions, and broad feedback. A casual
+  report that you enjoy using DMM belongs here.
+- **Compatibility Testing**: Record reproducible distro or bundled game profile test results,
+  including DMM version, environment, checks exercised, and outcomes. Use the structured form even
+  when every check passes. These reports provide evidence for the compatibility matrix; general
+  impressions belong in General. For a failure, also open or link a bug issue to track the fix.
+- **Q&A**: Ask for help using DMM or understanding configuration. Include what you tried and your
+  environment. Report confirmed defects through the bug issue forms.
+- **Development**: Discuss implementation plans, architecture, plugin design, and substantial
+  changes before a pull request. Link the relevant issue; use Ideas for exploring user needs.
+- **Translations**: Discuss localization tooling, terminology, and future language support.
+  Translation submissions remain paused during alpha; see
+  [Localization & Translations](#localization--translations).
+- **Announcements**: Maintainers publish release news, project updates, and actions for users.
+
+### Issue and Pull Request Template Checks
+
+Issue checks run when an issue is opened, edited, or reopened. Keep the issue form's field headings,
+fill in required answers, select listed dropdown options, and complete required pre-flight checks.
+If anything is missing, the workflow creates or updates one feedback comment. Edit the issue to
+resolve the feedback; issues are not automatically closed.
+
+Pull request checks run on opening, editing, reopening, new commits, and marking a draft ready.
+Complete the description, link related issues or write `None`, select at least one change type, and
+check the two unconditional Universal checklist items. The AI verification item and specialist
+checklists apply when relevant and remain part of human review. These checks apply to all authors,
+including automation; they verify template completion, not the truth of attestations.
+
+The workflows become active after they reach the default branch. Maintainers can require the
+`PR template` commit status in branch protection or a ruleset to block merges with incomplete
+templates. The workflow publishes that status on the PR's head commit and reads validation code
+and templates from the trusted base branch. Repository protection settings are configured
+separately.
 
 ### Authoring Game Plugins
 
@@ -119,13 +165,12 @@ provisioning and dependency syncing, and [just](https://just.systems/man/en/pack
 development and QA recipes.
 
 > [!WARNING]
-> Development checkouts use the environment's native GTK. On stable GTK versions
-> older than 4.18, check for the backport of GTK issue #6817, the popup surface
-> fix first listed in GTK 4.17.6. The AppImage builder applies this patch only to
-> its bundled library; it does not patch the ordinary development image or a
-> contributor's system. A newer rolling-release host or passing headless tests
-> does not establish that older GTK builds are unaffected. Include interactive
-> stage/unstage testing on the supported baseline. See
+> Development checkouts use the environment's native GTK. On stable GTK versions older than 4.18,
+> check for the backport of GTK issue #6817, the popup surface fix first listed in GTK 4.17.6. The
+> AppImage builder applies this patch only to its bundled library; it does not patch the ordinary
+> development image or a contributor's system. A newer rolling-release host or passing headless
+> tests does not establish that older GTK builds are unaffected. Include interactive stage/unstage
+> testing on the supported baseline. See
 > [GTK crash troubleshooting](docs/wiki/DMM-Troubleshooting-Guide.md#intermittent-crash-when-unstaging-a-mod-on-older-gtk).
 
 The lockfile provides Linux source distributions for PyGObject and pycairo. `uv sync --extra dev`
@@ -297,74 +342,63 @@ Before submitting a pull request, ensure all tests and quality checks pass local
 just qa --compact
 ```
 
-This read-only completion gate runs formatting/lint, architectural checks, strict
-catalog validation, plugin validation, type checks, and application tests. All
-`tests/docker/` tests are excluded, regardless of installed Docker/images. Use
-the dedicated Docker profiles below and `just test-scripts` for maintenance tests.
-Format only intended files with `just fmt <paths>`. Quote each path containing
-spaces, as in `just fmt "path with spaces/example.py"`.
-Use `just qa --compact --profile static` for intermediate
-checks; its result explicitly says tests were skipped. Forward pytest options
-after `--`, for example `just qa --compact -- -k 'alpha or beta'`. A narrowed run
-is reported as such. Use pytest directly for collection, fixture, or version
-queries. A test check requires a completed session and fresh JUnit results with
-at least one executed test case.
+This read-only completion gate runs formatting/lint, architectural checks, strict catalog
+validation, plugin validation, type checks, and application tests. All `tests/docker/` tests are
+excluded, regardless of installed Docker/images. Use the dedicated Docker profiles below and `just
+test-scripts` for maintenance tests. Format only intended files with `just fmt <paths>`. Quote each
+path containing spaces, as in `just fmt "path with spaces/example.py"`. Use `just qa --compact
+--profile static` for intermediate checks; its result explicitly says tests were skipped. Forward
+pytest options after `--`, for example `just qa --compact -- -k 'alpha or beta'`. A narrowed run is
+reported as such. Use pytest directly for collection, fixture, or version queries. A test check
+requires a completed session and fresh JUnit results with at least one executed test case.
 
-Use `just qa` to see pytest's live output. The same output is saved in the
-command log. `just qa --compact` prints a short test outcome and a failure
-excerpt when needed. The test deadline applies regardless of output mode.
+Use `just qa` to see pytest's live output. The same output is saved in the command log. `just qa
+--compact` prints a short test outcome and a failure excerpt when needed. The test deadline applies
+regardless of output mode.
 
-Use `just test-failed` to rerun cached failures. A test that passes on rerun is
-removed from pytest's cache. If no cached failures match, pytest exits with its
-no-tests-collected status (5).
+Use `just test-failed` to rerun cached failures. A test that passes on rerun is removed from
+pytest's cache. If no cached failures match, pytest exits with its no-tests-collected status (5).
 
-Each run writes `summary.json` beside its full logs. Each test check records its
-run-specific report path in the `junit` field. QA manages that report path.
-Relative artifact paths resolve from the directory where you invoke QA. Use
-`--json-summary "path with spaces/summary.json"` for an additional copy and
-`--compare-to PREVIOUS.json` to identify new, unchanged, and resolved
-diagnostics. Comparison requires matching scope and
-executed commands; parsing diagnostics is best effort and never changes failure
-status. Locations are preserved, so moving code can appear as resolved/new
-diagnostics; repeated errors at new call sites remain visible.
-`just qa --plan --profile ci` lists the selected commands, detected prerequisite
-problems, and expected artifact paths without running checks or creating files.
-The displayed `<run>` and `<session>` are placeholders for unique directory names.
-`--keep-going` runs available checks when a prerequisite is missing and returns
-a failure for the incomplete gate. The summary records the profile, forwarded
-pytest arguments, type-check exclusions, command durations and exit codes, and
-checks omitted by preflight or fail-fast behavior. A narrowed or static pass
-does not claim a full gate pass.
+Each run writes `summary.json` beside its full logs. Each test check records its run-specific report
+path in the `junit` field. QA manages that report path. Relative artifact paths resolve from the
+directory where you invoke QA. Use `--json-summary "path with spaces/summary.json"` for an
+additional copy and `--compare-to PREVIOUS.json` to identify new, unchanged, and resolved
+diagnostics. Comparison requires matching scope and executed commands; parsing diagnostics is best
+effort and never changes failure status. Locations are preserved, so moving code can appear as
+resolved/new diagnostics; repeated errors at new call sites remain visible. `just qa --plan
+--profile ci` lists the selected commands, detected prerequisite problems, and expected artifact
+paths without running checks or creating files. The displayed `<run>` and `<session>` are
+placeholders for unique directory names. `--keep-going` runs available checks when a prerequisite is
+missing and returns a failure for the incomplete gate. The summary records the profile, forwarded
+pytest arguments, type-check exclusions, command durations and exit codes, and checks omitted by
+preflight or fail-fast behavior. A narrowed or static pass does not claim a full gate pass.
 
-CI routes changes by path (`scripts/ci_changes.py`): scoped changes (such as translations,
-wiki pages, game plugins, or packaging metadata) run their dedicated lanes, while runtime,
-dependency, or test changes run the full matrix (Python 3.14 with `--profile ci` and Python 3.15
-with `--profile tests`). `ci` additionally requires ShellCheck, AppStream, and desktop-file-utils.
-Markdown changes are also checked with `rumdl`. Python dependencies come from
-`uv sync --frozen --extra dev` in each supported Python environment; native GTK/introspection build
-prerequisites are installed before syncing.
-Use `pytest -m 'not gui'` to select backend tests without starting a display.
-Tests in GUI directories are marked `gui`. Widget tests elsewhere must use
-`@pytest.mark.gui`. Other pytest selections can collect modules that initialize
-GTK on import, so pytest prepares one private display before collection and
-terminates it at session teardown. Broadway is the default. To run the QA gate
+CI routes changes by path (`scripts/ci_changes.py`): scoped changes (such as translations, wiki
+pages, game plugins, or packaging metadata) run their dedicated lanes, while runtime, dependency, or
+test changes run the full matrix (Python 3.14 with `--profile ci` and Python 3.15 with `--profile
+tests`). `ci` additionally requires ShellCheck, AppStream, and desktop-file-utils. Markdown changes
+are also checked with `rumdl`. Python dependencies come from `uv sync --frozen --extra dev` in each
+supported Python environment; native GTK/introspection build prerequisites are installed before
+syncing. Use `pytest -m 'not gui'` to select backend tests without starting a display. Tests in GUI
+directories are marked `gui`. Widget tests elsewhere must use `@pytest.mark.gui`. Other pytest
+selections can collect modules that initialize GTK on import, so pytest prepares one private display
+before collection and terminates it at session teardown. Broadway is the default. To run the QA gate
 with Xvfb, install Bubblewrap (`bwrap`) and Xvfb and opt in with:
 
 ```bash
 just qa --compact --xvfb
 ```
 
-The flag also works with `--profile tests` and `--profile ci`. It runs the test
-step inside Bubblewrap with a private `/tmp` and network namespace. QA still
-writes its logs, summary, and JUnit report to the usual paths. You can forward
-pytest selectors after `--`, for example
-`just qa --compact --xvfb --profile tests -- tests/gui`. Use
-`.venv/bin/python -m scripts.pytest_xvfb` when running pytest directly.
+The flag also works with `--profile tests` and `--profile ci`. It runs the test step inside
+Bubblewrap with a private `/tmp` and network namespace. QA still writes its logs, summary, and JUnit
+report to the usual paths. You can forward pytest selectors after `--`, for example `just qa
+--compact --xvfb --profile tests -- tests/gui`. Use `.venv/bin/python -m scripts.pytest_xvfb` when
+running pytest directly.
 
-Commands have a configurable per-command deadline (`--timeout`, default 900
-seconds). Complete logs are retained in `.pytest_cache/qa/`, including on failure;
-`--verbose` prints the interpreter, commands, and configured Pyright exclusions.
-Existing exclusions are diagnostic limitations, not proof those files are typed.
+Commands have a configurable per-command deadline (`--timeout`, default 900 seconds). Complete logs
+are retained in `.pytest_cache/qa/`, including on failure; `--verbose` prints the interpreter,
+commands, and configured Pyright exclusions. Existing exclusions are diagnostic limitations, not
+proof those files are typed.
 
 ### Run the Test Suite
 
@@ -377,8 +411,8 @@ the host compositor, preventing desktop hangs.*
 
 ### Run Developer Script Tests
 
-Default pytest and QA runs exclude QA/CI tooling tests. When changing maintenance
-tools or their validation contracts, opt in explicitly:
+Default pytest and QA runs exclude QA/CI tooling tests. When changing maintenance tools or their
+validation contracts, opt in explicitly:
 
 ```bash
 just test-scripts
@@ -392,9 +426,9 @@ validation contracts change, or on manual dispatch.
 
 ### Docker Environment QA
 
-All synthetic scenario/environment coverage stays in `tests/docker/`. Default
-`pytest` discovery excludes that directory; explicit `pytest tests/docker/`
-selects it, including the required-image tests, so prefer the profiles below.
+All synthetic scenario/environment coverage stays in `tests/docker/`. Default `pytest` discovery
+excludes that directory; explicit `pytest tests/docker/` selects it, including the required-image
+tests, so prefer the profiles below.
 
 ```bash
 # Daemon-free environment/simulation tests, Docker Ruff/Pyright/ShellCheck
@@ -410,27 +444,23 @@ just qa-docker-build --image "$DMM_DOCKER_IMAGE" \
 just qa-docker-images
 ```
 
-These map to `scripts/qa.py --profile docker` and `--profile docker-images`.
-Pass selectors after `--` to narrow a run within its Docker lane.
-Image QA runs the full lifecycle runner through pytest once, alongside mounted
-source provenance, differing-UID and failure/cleanup tests. Do not also run
-`just dev-integration` as part of the same gate; it is a standalone lifecycle
-command. Pass `--verbose` to show the Docker commands and setup details.
-Stress and benchmarks remain separate, explicitly opt-in commands.
-The differing-UID image is built during setup, never as a pytest side effect.
-Setup bounds base/UID builds to 1200/600 seconds and records image inspection
-and build timings; direct image-test Docker calls and runner operations also
-have deadlines. QA retains command logs, JSON durations and JUnit timings.
-Image-test lifecycle logs are retained under the run's `image-tests/` directory.
-Setup leaves its unique tags available for inspection; remove only your own tags
-when finished. Select a fresh log directory for each run you want to retain.
+These map to `scripts/qa.py --profile docker` and `--profile docker-images`. Pass selectors after
+`--` to narrow a run within its Docker lane. Image QA runs the full lifecycle runner through pytest
+once, alongside mounted source provenance, differing-UID and failure/cleanup tests. Do not also run
+`just dev-integration` as part of the same gate; it is a standalone lifecycle command. Pass
+`--verbose` to show the Docker commands and setup details. Stress and benchmarks remain separate,
+explicitly opt-in commands. The differing-UID image is built during setup, never as a pytest side
+effect. Setup bounds base/UID builds to 1200/600 seconds and records image inspection and build
+timings; direct image-test Docker calls and runner operations also have deadlines. QA retains
+command logs, JSON durations and JUnit timings. Image-test lifecycle logs are retained under the
+run's `image-tests/` directory. Setup leaves its unique tags available for inspection; remove only
+your own tags when finished. Select a fresh log directory for each run you want to retain.
 
-Application Ruff excludes `docker/`, `tests/docker/`, Docker command scripts,
-and `scripts/tests/`; the Docker profile owns the first three and the tooling
-workflow lints/tests `scripts/tests/`. Application CI owns installer ShellCheck
-and distribution metadata; Docker QA owns Docker ShellCheck. Application types
-still cover all `src/`, including the shared development harness; Docker QA also
-checks the harness together with its orchestrators and Docker command scripts.
+Application Ruff excludes `docker/`, `tests/docker/`, Docker command scripts, and `scripts/tests/`;
+the Docker profile owns the first three and the tooling workflow lints/tests `scripts/tests/`.
+Application CI owns installer ShellCheck and distribution metadata; Docker QA owns Docker
+ShellCheck. Application types still cover all `src/`, including the shared development harness;
+Docker QA also checks the harness together with its orchestrators and Docker command scripts.
 Architectural/catalog checks remain application-wide.
 
 Docker environment QA runs for relevant PRs, relevant `main`/`master` pushes (Docker, runtime,
@@ -441,23 +471,20 @@ complete Docker lane succeeding for `github.sha` of the tag event. Both checkout
 use that revision; an earlier green branch run cannot satisfy a release gate. QA-tooling regressions
 remain a separately triggered maintenance workflow.
 
-Image provenance has two distinct scopes: the offline CLI startup probes execute
-the image's baked `/opt/venv` application without a source mount. The smoke/GUI
-scenario lifecycle uses a read-only checkout mount and validates mounted-source
-startup, with a separate sentinel-change test proving import provenance. A
-mounted-source lifecycle pass does not establish baked-image GUI behavior. CI
+Image provenance has two distinct scopes: the offline CLI startup probes execute the image's baked
+`/opt/venv` application without a source mount. The smoke/GUI scenario lifecycle uses a read-only
+checkout mount and validates mounted-source startup, with a separate sentinel-change test proving
+import provenance. A mounted-source lifecycle pass does not establish baked-image GUI behavior. CI
 builds the image and mounts source from the same exact checked-out revision.
 
 #### Diagnosing Docker QA environment failures
 
-**Docker socket denied in a sandbox.** Run `docker version` in the same context
-as the failing check and again from a regular host terminal. If the server
-responds on the host but a sandboxed agent (for example, in Codex) gets
-`permission denied` or `operation not permitted` when connecting to
-`/var/run/docker.sock`, rerun from the host terminal or use an approved
-unsandboxed run. Sandboxes can also block the private Broadway display
-socket and D-Bus sockets. Those restrictions can affect GUI tests even in the
-daemon-free lane.
+**Docker socket denied in a sandbox.** Run `docker version` in the same context as the failing check
+and again from a regular host terminal. If the server responds on the host but a sandboxed agent
+(for example, in Codex) gets `permission denied` or `operation not permitted` when connecting to
+`/var/run/docker.sock`, rerun from the host terminal or use an approved unsandboxed run. Sandboxes
+can also block the private Broadway display socket and D-Bus sockets. Those restrictions can affect
+GUI tests even in the daemon-free lane.
 
 **Docker stop falls back to SIGKILL.** The Broadway shutdown test expects `143 false` for the
 container exit code and OOM flag. If it observes `137 false`, inspect the Docker daemon log, for
@@ -468,10 +495,10 @@ profiles before attributing it to AppArmor.
 [Docker AppArmor diagnostics](https://docs.docker.com/engine/security/apparmor/#debug-apparmor) ·
 [Upstream signal denial report](https://github.com/moby/moby/issues/47720)
 
-Keep the full QA log and record the host restriction with the result. Rerun on
-a host or CI runner that can deliver Docker stop signals. A pass for the
-in-container SIGTERM test verifies the application cleanup path, while the
-external `docker stop` case remains required for a complete image gate.
+Keep the full QA log and record the host restriction with the result. Rerun on a host or CI runner
+that can deliver Docker stop signals. A pass for the in-container SIGTERM test verifies the
+application cleanup path, while the external `docker stop` case remains required for a complete
+image gate.
 
 ### Code Formatting, Linting & Markdown
 
@@ -523,26 +550,26 @@ Verify compliance with codebase architectural invariants:
 just lint-rules
 ```
 
-`python scripts/lint_rules.py --audit-debt` is an inventory, not a validation pass.
-Unknown CLI flags and incomplete source scans fail rather than certify unchecked
-inputs. The AST rules cover documented syntactic cases; passing them does not
-replace review of ownership, trust boundaries, or failure behavior.
+`python scripts/lint_rules.py --audit-debt` is an inventory, not a validation pass. Unknown CLI
+flags and incomplete source scans fail rather than certify unchecked inputs. The AST rules cover
+documented syntactic cases; passing them does not replace review of ownership, trust boundaries, or
+failure behavior.
 
-Translation orphan scans are previews. Destructive pruning requires a complete
-scan and explicit repeated `--prune-key KEY` selections, for example:
+Translation orphan scans are previews. Destructive pruning requires a complete scan and explicit
+repeated `--prune-key KEY` selections, for example:
 
 ```bash
 just tr find-orphans
 just tr find-orphans --prune --prune-key ui.example.obsolete
 ```
 
-Review the selected keys first; unresolved dynamic references block pruning and
-a unique sibling backup preserves the original catalog. Do not retry a mutating
-command without checking whether its intended change already occurred.
+Review the selected keys first; unresolved dynamic references block pruning and a unique sibling
+backup preserves the original catalog. Do not retry a mutating command without checking whether its
+intended change already occurred.
 
 The test harness normally permits interpreter/plugin finalization. The explicit
-`DMM_TEST_FORCE_EXIT=1` escape hatch is reserved for diagnosing toolkit teardown
-hangs; it prints a warning and is not used by the completion gate or CI.
+`DMM_TEST_FORCE_EXIT=1` escape hatch is reserved for diagnosing toolkit teardown hangs; it prints a
+warning and is not used by the completion gate or CI.
 
 ### Dependency Management & Lockfile (`uv.lock`)
 
@@ -646,13 +673,11 @@ dependency, review its attribution alongside the bundled files.
 
 ## Release Stages
 
-Set the release stage in the `Development Status` classifier in `pyproject.toml`.
-The roadmap targets alpha from 0.1.0, beta from 0.5.0, and stable from 1.0.0.
-Release CI uses the classifier to determine the stage and verifies that the
-latest AppStream entry uses `development` for alpha or beta and `stable` for
-stable. Package versions use `X.Y.Z` and tags use `vX.Y.Z` in every stage.
+Set the release stage in the `Development Status` classifier in `pyproject.toml`. The roadmap
+targets alpha from 0.1.0, beta from 0.5.0, and stable from 1.0.0. Release CI uses the classifier to
+determine the stage and verifies that the latest AppStream entry uses `development` for alpha or
+beta and `stable` for stable. Package versions use `X.Y.Z` and tags use `vX.Y.Z` in every stage.
 
-GitHub publishes alpha and beta as prereleases and marks stable releases as
-Latest. The CLI reports the installed stage in `dmm --version`. The CLI and GUI
-updaters on alpha and beta can install newer published releases, including
-prereleases. Stable installations receive stable releases only.
+GitHub publishes alpha and beta as prereleases and marks stable releases as Latest. The CLI reports
+the installed stage in `dmm --version`. The CLI and GUI updaters on alpha and beta can install newer
+published releases, including prereleases. Stable installations receive stable releases only.

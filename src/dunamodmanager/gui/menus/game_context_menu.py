@@ -131,22 +131,56 @@ def build_game_context_menu(
         rect.height = 1
         popover.set_pointing_to(rect)
 
-    def _on_closed(p: Gtk.PopoverMenu) -> None:
-        def _do_unparent() -> bool:
-            try:
-                if p.get_parent():
-                    p.unparent()
-            except Exception as e:
-                logger.debug("Failed unparenting popover: %s", e)
-            return False
+    unparent_source_id = [0]
+    parent_destroy_hid = [0]
+    target_parent = parent_widget if parent_widget is not None else relative_to
 
-        GLib.timeout_add(200, _do_unparent)
+    def _disconnect_parent_destroy() -> None:
+        if target_parent is not None and parent_destroy_hid[0]:
+            hid = parent_destroy_hid[0]
+            parent_destroy_hid[0] = 0
+            if target_parent.handler_is_connected(hid):
+                target_parent.disconnect(hid)
+
+    def _cancel_unparent() -> None:
+        if unparent_source_id[0]:
+            sid = unparent_source_id[0]
+            unparent_source_id[0] = 0
+            try:
+                GLib.source_remove(sid)
+            except Exception as e:
+                logger.debug("Failed removing popover unparent idle source: %s", e)
+
+    def _do_unparent(p: Gtk.PopoverMenu) -> bool:
+        unparent_source_id[0] = 0
+        _disconnect_parent_destroy()
+        try:
+            if p.get_parent():
+                p.unparent()
+        except Exception as e:
+            logger.debug("Failed unparenting popover: %s", e)
+        return False
+
+    def _on_closed(p: Gtk.PopoverMenu) -> None:
+        _cancel_unparent()
+        if p.get_parent():
+            unparent_source_id[0] = GLib.idle_add(_do_unparent, p)
+        else:
+            _disconnect_parent_destroy()
+
+    def _on_popover_destroy(_p: Gtk.PopoverMenu) -> None:
+        _cancel_unparent()
+        _disconnect_parent_destroy()
 
     popover.connect("closed", _on_closed)
+    popover.connect("destroy", _on_popover_destroy)
 
-    target_parent = parent_widget if parent_widget is not None else relative_to
     if target_parent is not None:
         popover.set_parent(target_parent)
+        parent_destroy_hid[0] = target_parent.connect(
+            "destroy",
+            lambda _w: (_cancel_unparent(), popover.unparent() if popover.get_parent() else None),
+        )
 
     if launch_with_menu.get_n_items():
         install_wrapping_menu_rows(popover)

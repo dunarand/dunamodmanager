@@ -1887,6 +1887,86 @@ def uninstall_without_host_process_scan(env, *options, shutdown_code=":"):
     )
 
 
+@pytest.mark.parametrize("options", [("--purge",), ("--purge-all",), ("--keep-data",), ("--yes",)])
+def test_uninstall_cleans_database_locks_and_owned_backups_only_when_requested(
+    isolated_environment, options
+):
+    env = isolated_environment
+    data = Path(env["XDG_DATA_HOME"]) / "dunamodmanager"
+    data.mkdir()
+    for name in ("dmm.sqlite", "dunamodmanager.db"):
+        with sqlite3.connect(data / name):
+            pass
+        (data / f"{name}.cleanup.lock").touch()
+    for name, nested in (("app.backup.installer", False), ("app.backup.updater", True)):
+        backup = data / name
+        tree = backup / "app" if nested else backup
+        tree.mkdir(parents=True)
+        (tree / ".dmm_install_marker").write_text("dunamodmanager-install-v1\n")
+        (tree / "old-install").write_text("previous version")
+        if nested:
+            (backup / ".dmm_update_recovery.json").write_text("{}")
+    result = uninstall_without_host_process_scan(env, *options)
+    assert result.returncode == 0, result.stderr
+    if options[0].startswith("--purge"):
+        assert not data.exists()
+    else:
+        assert len(list(data.glob("*.cleanup.lock"))) == 2
+        assert len(list(data.glob("app.backup.*"))) == 2
+        assert (data / "app.backup.updater/app/old-install").read_text() == "previous version"
+
+
+@pytest.mark.parametrize("kind", ["unmarked", "wrong", "linked-marker", "unknown-contents"])
+def test_backup_cleanup_preserves_unconfirmed_contents(tmp_path, kind):
+    data = tmp_path / "data"
+    backup = data / "app.backup.previous"
+    tree = backup / "app" if kind == "unknown-contents" else backup
+    tree.mkdir(parents=True)
+    personal = backup / "personal"
+    personal.write_text("keep")
+    marker = tree / ".dmm_install_marker"
+    if kind == "wrong":
+        marker.write_text("unrelated")
+    elif kind == "linked-marker":
+        external = tmp_path / "marker"
+        external.write_text("dunamodmanager-install-v1\n")
+        marker.symlink_to(external)
+    elif kind == "unknown-contents":
+        marker.write_text("dunamodmanager-install-v1\n")
+    assert not uninstall_data.delete_backups(data)
+    assert personal.read_text() == "keep"
+
+
+@pytest.mark.parametrize("boundary", ["symlink", "mount", "EACCES"])
+def test_backup_cleanup_rejects_unsafe_paths_and_reports_io_failure(
+    tmp_path, monkeypatch, boundary
+):
+    data = tmp_path / "data"
+    backup = data / "app.backup.previous"
+    backup.mkdir(parents=True)
+    (backup / ".dmm_install_marker").write_text("dunamodmanager-install-v1\n")
+    if boundary == "symlink":
+        external = tmp_path / "external"
+        backup.rename(external)
+        backup.symlink_to(external, target_is_directory=True)
+        with pytest.raises(uninstall_data.UnsafeCleanupError):
+            uninstall_data.delete_backups(data)
+        assert (external / ".dmm_install_marker").exists()
+    elif boundary == "mount":
+        monkeypatch.setattr(uninstall_data, "mount_points", lambda: {backup / "mounted"})
+        with pytest.raises(uninstall_data.UnsafeCleanupError):
+            uninstall_data.delete_backups(data)
+    else:
+
+        def denied(path):
+            raise PermissionError(errno.EACCES, "permission denied", str(path))
+
+        monkeypatch.setattr(uninstall_data.shutil, "rmtree", denied)
+        monkeypatch.setattr(sys, "argv", ["uninstall_data", "backups", str(data), str(data)])
+        assert uninstall_data.main() == 1
+    assert backup.exists()
+
+
 @pytest.mark.parametrize("failure", ["metadata", "backup", "query", "restore", "EACCES", "ENOSPC"])
 def test_uninstall_preserves_application_and_can_retry_after_desktop_cleanup_failure(
     isolated_environment, installer_tools, tmp_path, failure

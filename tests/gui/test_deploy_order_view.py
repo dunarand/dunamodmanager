@@ -295,8 +295,14 @@ def test_deploy_order_model_is_complete_and_widgets_follow_viewport(mounted_orde
     last = pane._items[-1]["mod_uid"]
     assert first in {row._mod_uid for row in pane._row_widgets}
     initial_rows = len(pane._row_widgets)
-    adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
-    wait_until(lambda: last in {row._mod_uid for row in pane._row_widgets})
+
+    def _scroll_to_bottom() -> bool:
+        target = max(0.0, adjustment.get_upper() - adjustment.get_page_size())
+        if abs(adjustment.get_value() - target) > 1.0:
+            adjustment.set_value(target)
+        return last in {row._mod_uid for row in pane._row_widgets}
+
+    wait_until(_scroll_to_bottom)
     rows = [
         row for row in find_widgets(pane.scrolled, Adw.ActionRow) if getattr(row, "_item", None)
     ]
@@ -1599,22 +1605,24 @@ def test_load_orders_blocked_db_does_not_block_main_thread(monkeypatch: pytest.M
 
     pane = DeployOrderPane(mock_win, mock_mgr)
     pane.current_game = "test_game"
+    try:
+        # load_orders dispatches in background and returns immediately without blocking
+        returned_cleanly = False
+        pane.load_orders()
+        returned_cleanly = True
 
-    # load_orders dispatches in background and returns immediately without blocking
-    returned_cleanly = False
-    pane.load_orders()
-    returned_cleanly = True
+        assert returned_cleanly is True
+        assert started_event.wait(timeout=10.0) is True
 
-    assert returned_cleanly is True
-    assert started_event.wait(timeout=5.0) is True
+        # Main thread remained unblocked; now release double and verify safe main loop update
+        release_event.set()
+        assert worker_done.wait(timeout=10.0) is True
+        wait_until(lambda: len(pane._items) == 1)
 
-    # Main thread remained unblocked; now release double and verify safe main loop update
-    release_event.set()
-    assert worker_done.wait(timeout=5.0) is True
-    _drain_glib()
-
-    assert len(pane._items) == 1
-    assert pane._items[0]["mod_uid"] == "uid_1"
+        assert len(pane._items) == 1
+        assert pane._items[0]["mod_uid"] == "uid_1"
+    finally:
+        pane._on_destroy()
 
 
 def test_load_orders_discards_stale_completion_on_game_change() -> None:

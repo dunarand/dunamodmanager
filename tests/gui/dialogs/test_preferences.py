@@ -13,6 +13,26 @@ from tests.async_helpers import find_widgets
 from tests.preferences_helpers import select_preferences_tab
 
 
+def test_application_update_switch_changes_setting_and_reenables_checks():
+    config.auto_check_app_updates = True
+    config.enable_background_persistence()
+    parent = Gtk.Window()
+    parent.update_checker = MagicMock()
+    win = PreferencesWindow(manager=MagicMock(), transient_for=parent)
+    try:
+        assert win.auto_check_app_updates_switch.get_active()
+        win.auto_check_app_updates_switch.set_active(False)
+        assert config.auto_check_app_updates is False
+        parent.update_checker.check_for_dmm_updates_async.assert_not_called()
+        win.auto_check_app_updates_switch.set_active(True)
+        assert config.auto_check_app_updates is True
+        parent.update_checker.check_for_dmm_updates_async.assert_called_once_with(manual=False)
+    finally:
+        win.destroy()
+        parent.destroy()
+        config.flush_background_persistence()
+
+
 def test_preferences_window_initialization() -> None:
     """Check preference controls and their effects on application settings."""
     mock_manager = MagicMock()

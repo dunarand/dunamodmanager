@@ -1,0 +1,30 @@
+title: "[Question] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask for help using DMM or understanding its configuration. Search existing discussions and documentation first. Use the [bug issue forms](https://github.com/dunarand/dunamodmanager/issues/new/choose) for confirmed defects. After your question is resolved, mark the reply that answered it.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question and Goal
+      description: What are you trying to do, and where are you stuck?
+    validations:
+      required: true
+  - type: textarea
+    id: attempted
+    attributes:
+      label: What You Tried
+      description: Include relevant steps, documentation consulted, and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Where relevant, include DMM version, installation method, distro, desktop environment, and game or runtime.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs, Screenshots, or Configuration
+      description: Share relevant excerpts and review them for private information before posting.

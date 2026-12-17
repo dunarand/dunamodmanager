@@ -109,6 +109,7 @@ class AppConfig:
         self.focus_downloads_on_start: bool = True
         self.log_soft_wrap: bool = True
         self.log_retention: int | str = 5
+        self.auto_check_app_updates: bool = True
 
         # Smart update check preferences
         self.smart_update_enabled: bool = True
@@ -484,6 +485,7 @@ class AppConfig:
                 "focus_downloads_on_start": self.focus_downloads_on_start,
                 "log_soft_wrap": self.log_soft_wrap,
                 "log_retention": self.log_retention,
+                "auto_check_app_updates": self.auto_check_app_updates,
                 "smart_update_enabled": self.smart_update_enabled,
                 "smart_update_value": self.smart_update_value,
                 "smart_update_unit": self.smart_update_unit,

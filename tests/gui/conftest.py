@@ -16,6 +16,9 @@ def _warmup_gtk_display() -> None:
     from tests.async_helpers import wait_until
 
     apply_app_css()
+    settings = Gtk.Settings.get_default()
+    if settings is not None:
+        settings.set_property("gtk-enable-animations", False)
     window = Adw.Window(default_width=200, default_height=120)
     label = Gtk.Label(label="warmup")
     window.set_content(label)

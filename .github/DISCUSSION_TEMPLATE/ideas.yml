@@ -1,0 +1,31 @@
+title: "[Idea] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use Ideas to explore a problem, compare approaches, or find out whether others would use a capability. Search existing issues and discussions first and add to a matching topic.
+        If you already have a specific problem and clear desired behavior, open a [Feature Request issue](https://github.com/dunarand/dunamodmanager/issues/new?template=feature_request.yml) to track implementation. Prior discussion or approval is not required. When an idea becomes an issue, link both topics and track implementation in the issue.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Opportunity
+      description: Describe who would benefit and the situation that prompted this idea.
+    validations:
+      required: true
+  - type: textarea
+    id: approaches
+    attributes:
+      label: Possible Approaches
+      description: Share any possibilities, alternatives, or examples. An implementation plan is optional.
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Feedback Wanted
+      description: What would you like the community to help explore or decide?
+    validations:
+      required: true
+  - type: textarea
+    id: related
+    attributes:
+      label: Related Topics
+      description: Link related discussions or issues.

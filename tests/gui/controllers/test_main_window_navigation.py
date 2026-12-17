@@ -797,7 +797,12 @@ def test_details_stay_open_when_the_window_and_splitter_are_narrow(
         )
 
         paned.set_position(paned.get_width())
-        wait_until(lambda: paned.get_position() == paned.get_property("max-position"))
+        wait_until(
+            lambda: (
+                paned.get_position() == paned.get_property("max-position")
+                and right_pane.get_width() >= MOD_DETAILS_MIN_WIDTH
+            )
+        )
         assert right_pane.get_mapped()
         assert right_pane.get_width() >= MOD_DETAILS_MIN_WIDTH
         assert config.ui_state["preview_pane_visible"]

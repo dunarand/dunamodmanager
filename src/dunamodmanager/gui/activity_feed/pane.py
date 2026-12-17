@@ -53,6 +53,7 @@ from dunamodmanager.gui.symbolic_icons import (
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer
 from dunamodmanager.gui.utils.desktop import open_url
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup_escape
+from dunamodmanager.gui.utils.scroll_restore import ScrollRestorer
 from dunamodmanager.gui.utils.text_overflow import configure_label_overflow
 
 if TYPE_CHECKING:
@@ -680,7 +681,7 @@ class ActivityFeedPane(Gtk.Box):
         self._render_generation: int = 0
         self._render_idle_id: int = 0
         self._pending_render_state: dict[str, Any] | None = None
-        self._scroll_restore_idle_id: int = 0
+        self._scroll_restorer = ScrollRestorer()
         self._event_sources_lock = threading.RLock()
         self._event_idle_sources: set[int] = set()
         self._next_dismiss_token: int = 0
@@ -903,10 +904,7 @@ class ActivityFeedPane(Gtk.Box):
 
     def _cancel_pending_scroll_restore(self) -> None:
         """Cancel any queued scroll restoration callback."""
-        if self._scroll_restore_idle_id:
-            sid = self._scroll_restore_idle_id
-            self._scroll_restore_idle_id = 0
-            GLib.source_remove(sid)
+        self._scroll_restorer.cancel()
 
     def _cancel_dismiss_cleanup_sources(self) -> None:
         """Cancel any deferred dismissal suppression token cleanup sources."""
@@ -963,21 +961,12 @@ class ActivityFeedPane(Gtk.Box):
         self._cancel_pending_scroll_restore()
         if self._destroyed:
             return
-        completed = [False]
-
-        def _restore_scroll() -> bool:
-            completed[0] = True
-            if self._destroyed or render_generation != self._render_generation:
-                return False
-            self._scroll_restore_idle_id = 0
-            if vadj := self.scrolled.get_vadjustment():
-                max_scroll = max(0.0, vadj.get_upper() - vadj.get_page_size())
-                vadj.set_value(min(pos, max_scroll))
-            return False
-
-        sid = GLib.idle_add(_restore_scroll)
-        if isinstance(sid, int) and sid > 0 and not completed[0]:
-            self._scroll_restore_idle_id = sid
+        self._scroll_restorer.restore(
+            self.scrolled,
+            pos,
+            mapped=self.get_mapped(),
+            guard=lambda: not self._destroyed and render_generation == self._render_generation,
+        )
 
     def _on_destroy(self, *_args: Any) -> None:
         """Disconnect event bus subscriptions and cancel queued UI work on destroy."""
@@ -1211,6 +1200,10 @@ class ActivityFeedPane(Gtk.Box):
             self._clear_cards()
         generation = self._feed_generation + 1
         self._feed_generation = generation
+        if not game_id:
+            self._feed_loading = False
+            self._apply_feed_items([])
+            return
         self._feed_loading = True
 
         def loaded(items: list[dict[str, Any]]) -> None:
@@ -1469,14 +1462,17 @@ class ActivityFeedPane(Gtk.Box):
 
         def _success(_result: None) -> None:
             self._dismiss_all_in_flight = False
-            if self._destroyed or game_id != config.get_active_game_id():
+            if self._destroyed:
+                return
+            if game_id != config.get_active_game_id():
+                self.dismiss_all_btn.set_sensitive(bool(self._raw_items))
                 return
             self._current_page = 1
             self.reload_feed()
 
         def _failed(err: Exception) -> None:
             self._dismiss_all_in_flight = False
-            if not self._destroyed and game_id == config.get_active_game_id():
+            if not self._destroyed:
                 self.dismiss_all_btn.set_sensitive(bool(self._raw_items))
             logger.warning("Failed dismissing activities: %s", err)
             if not self._destroyed:

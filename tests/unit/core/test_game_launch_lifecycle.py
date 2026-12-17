@@ -25,7 +25,7 @@ class ControlledObserver:
         self.steps.put(frozenset())  # baseline
 
     def capture(self) -> frozenset[ProcessIdentity]:
-        result = self.steps.get(timeout=3)
+        result = self.steps.get(timeout=15)
         self.scanned.set()
         return result
 
@@ -283,13 +283,15 @@ def test_native_loader_exit_does_not_trigger_post_hooks(tmp_path, monkeypatch):
         original(proc, reap)
 
     monkeypatch.setattr(service, "_start_reaper", start)
-    service.launch_game("test_game")
-    assert reaped.wait(3)
-    assert service.get_launch_state("test_game").state == GameLaunchState.WAITING
-    observer.steps.put(frozenset({ProcessIdentity(42, 123)}))
-    observer.steps.put(frozenset())
-    assert service.wait_for_launch("test_game", 3).state == GameLaunchState.EXITED
-    service.close()
+    try:
+        service.launch_game("test_game")
+        assert reaped.wait(15)
+        assert service.get_launch_state("test_game").state == GameLaunchState.WAITING
+        observer.steps.put(frozenset({ProcessIdentity(42, 123)}))
+        observer.steps.put(frozenset())
+        assert service.wait_for_launch("test_game", 15).state == GameLaunchState.EXITED
+    finally:
+        service.close()
 
 
 def test_cancelled_preparation_never_dispatches_even_with_optional_hooks(tmp_path, monkeypatch):

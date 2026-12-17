@@ -257,4 +257,45 @@ def test_switch_to_mods_transitions_stack_before_sidebar_row_exists() -> None:
         win.stack.set_visible_child_name.assert_called_once_with("empty")
 
 
+def test_switch_to_mod_preserves_attempts_while_load_is_pending_and_cancels_scroll_restore(
+    monkeypatch,
+) -> None:
+    """Slow progressive loads do not exhaust post-load retries and focus cancels scroll restore."""
+    from dunamodmanager.gui.controllers import navigation
+
+    win = _create_mock_window()
+    win._scroll_to_mod_source_id = 0
+    win._search_query = ""
+    win.search_entry.get_text.return_value = ""
+    win.has_active_filters = False
+    win.mod_sync.is_load_pending = True
+    win.list_store = Gio.ListStore.new(ModItem)
+    win.selection_model = Gtk.MultiSelection.new(win.list_store)
+    monkeypatch.setattr(navigation, "get_active_game_id", lambda: "test_game")
+    scheduled: list[tuple[object, int]] = []
+    monkeypatch.setattr(
+        GLib,
+        "timeout_add",
+        lambda _delay, fn, attempts: scheduled.append((fn, attempts)) or len(scheduled),
+    )
+    item = ModItem(mod_uid="slow_mod", title="Slow Mod")
+
+    NavigationController(win).switch_to_mods_list("test_game", item.mod_uid)
+    assert len(scheduled) == 1
+    cb, attempts = scheduled[-1]
+    assert attempts == 120
+
+    # While load is still pending, polling does not decrement post-load attempts.
+    assert callable(cb)
+    assert cb(attempts) == GLib.SOURCE_REMOVE
+    assert scheduled[-1][1] == 120
+
+    # Once load finishes, focusing cancels mod_sync's scroll restore so it cannot clobber focus.
+    win.list_store.append(item)
+    win.mod_sync.is_load_pending = False
+    assert scheduled[-1][0](scheduled[-1][1]) == GLib.SOURCE_REMOVE
+    win.mod_sync.cancel_scroll_restore.assert_called_once()
+    assert win.selection_model.is_selected(0)
+
+
 pytestmark = pytest.mark.usefixtures("test_plugin")

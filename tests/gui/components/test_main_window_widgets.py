@@ -640,7 +640,10 @@ def test_sidebar_profile_split_button_actions_and_async_popover(monkeypatch) -> 
             win.current_game = "test_game"
             win.library_pane.games_section.refresh_game_list(known_games=["test_game"])
             # Bypass the headless window stubs so GTK can manage popover focus.
+            from tests.async_helpers import wait_until
+
             Gtk.Widget.set_visible(win, True)
+            wait_until(win.get_mapped)
             ctx = GLib.MainContext.default()
             while ctx.pending():
                 ctx.iteration(False)
@@ -655,8 +658,7 @@ def test_sidebar_profile_split_button_actions_and_async_popover(monkeypatch) -> 
 
             # Dropdown chevron opens popover and triggers async population
             win.profile_btn.popup()
-            while ctx.pending():
-                ctx.iteration(False)
+            wait_until(lambda: win._profile_popover.get_visible() and len(pending_callbacks) == 1)
 
             assert win._profile_popover.get_visible() is True
             assert len(pending_callbacks) == 1

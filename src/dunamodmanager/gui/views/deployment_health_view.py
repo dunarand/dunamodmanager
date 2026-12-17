@@ -419,6 +419,11 @@ class DeploymentHealthPane(Gtk.Box):
             def _apply_game_change() -> bool:
                 if self._destroyed:
                     return False
+                active_game = config.get_active_game_id()
+                if game_id and active_game and game_id != active_game:
+                    return False
+                if game_id and self._current_game and game_id == self._current_game:
+                    return False
                 if game_id:
                     self.current_game = game_id
                 return self._reset_to_initial()

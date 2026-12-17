@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import gi
@@ -15,6 +16,9 @@ from dunamodmanager.gui.models import ModItem  # noqa: E402
 from tests.async_helpers import wait_until  # noqa: E402
 from tests.gui.controllers.helpers import create_mock_window  # noqa: E402
 
+# Preserve the real entry point before the GUI fixture disables startup checks.
+_check_application_updates = UpdateCheckController.check_for_dmm_updates_async
+
 
 def _create_mock_window(selected_mods=None, mod_item=None):
     return create_mock_window(
@@ -22,6 +26,99 @@ def _create_mock_window(selected_mods=None, mod_item=None):
         mod_item=mod_item,
         immediate_load_mods=True,
     )
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("manual", [False, True])
+def test_application_update_preference_preserves_manual_checks(enabled, manual):
+    from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
+
+    win = _create_mock_window()
+    controller = UpdateCheckController(win)
+    cfg = SimpleNamespace(auto_check_app_updates=enabled)
+    release = DmmReleaseInfo("99.0.0", "v99.0.0", "", "", is_newer=True)
+    win.manager.check_for_dmm_updates.return_value = release
+
+    def dispatch(task, on_success, on_error):
+        on_success(task())
+
+    with (
+        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
+        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
+        patch("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog") as dialog,
+    ):
+        _check_application_updates(controller, manual=manual)
+        if manual:
+            win.manager.check_for_dmm_updates.assert_called_once_with(force=True)
+            dialog.return_value.present.assert_called_once()
+        elif enabled:
+            win.manager.check_for_dmm_updates.assert_called_once_with(force=False)
+            win.toast_overlay.add_toast.assert_called_once()
+        else:
+            win.manager.check_for_dmm_updates.assert_not_called()
+            win.toast_overlay.add_toast.assert_not_called()
+            dialog.assert_not_called()
+
+
+@pytest.mark.parametrize("simulated", [False, True])
+def test_application_update_result_after_disable_is_suppressed(simulated):
+    from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
+
+    win = _create_mock_window()
+    controller = UpdateCheckController(win)
+    cfg = SimpleNamespace(auto_check_app_updates=True)
+    release = DmmReleaseInfo("99.0.0", "v99.0.0", "", "", is_newer=True, is_simulated=simulated)
+    win.manager.check_for_dmm_updates.return_value = release
+    pending = []
+
+    def dispatch(task, on_success, on_error):
+        pending.append((task(), on_success))
+
+    with (
+        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
+        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
+        patch("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog") as dialog,
+    ):
+        _check_application_updates(controller)
+        cfg.auto_check_app_updates = False
+        result, complete = pending.pop()
+        complete(result)
+        win.toast_overlay.add_toast.assert_not_called()
+        dialog.assert_not_called()
+        cfg.auto_check_app_updates = True
+        _check_application_updates(controller)
+        result, complete = pending.pop()
+        complete(result)
+        assert win.manager.check_for_dmm_updates.call_count == 2
+        if simulated:
+            dialog.return_value.present.assert_called_once()
+        else:
+            win.toast_overlay.add_toast.assert_called_once()
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_application_update_network_failure(manual):
+    win = _create_mock_window()
+    controller = UpdateCheckController(win)
+    cfg = SimpleNamespace(auto_check_app_updates=not manual)
+    win.manager.check_for_dmm_updates.side_effect = OSError("connection dropped")
+
+    def dispatch(task, on_success, on_error):
+        try:
+            result = task()
+        except OSError as err:
+            on_error(err)
+        else:
+            on_success(result)
+
+    with (
+        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
+        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
+    ):
+        _check_application_updates(controller, manual=manual)
+    win.manager.check_for_dmm_updates.assert_called_once_with(force=manual)
+    assert win.show_toast.call_count == int(manual)
+    win.toast_overlay.add_toast.assert_not_called()
 
 
 def test_cleanup_removes_source():

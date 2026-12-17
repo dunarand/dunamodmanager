@@ -40,6 +40,13 @@ class VersionActionsMixin(ControllerAccessMixin):
         prev_status = getattr(item, "active_status", None) or getattr(item, "status", "")
         prev_file = item.active_file_name
         mod_uid, title = item.mod_uid, item.title
+        version_gens = getattr(self, "_version_switch_gens", None)
+        if version_gens is None:
+            version_gens = {}
+            self._version_switch_gens = version_gens
+        switch_key = (game_name, str(mod_uid))
+        switch_gen = version_gens.get(switch_key, 0) + 1
+        version_gens[switch_key] = switch_gen
 
         def _task():
             return manager.set_active_version(
@@ -53,7 +60,10 @@ class VersionActionsMixin(ControllerAccessMixin):
 
         def _success(res):
             self._end_busy()
-            if not is_window_game_current(self.window, game_name, get_active_game_id()):
+            if (
+                not is_window_game_current(self.window, game_name, get_active_game_id())
+                or version_gens.get(switch_key) != switch_gen
+            ):
                 return
             if isinstance(res, dict):
                 prev_f = res.get("previous_file")
@@ -77,7 +87,10 @@ class VersionActionsMixin(ControllerAccessMixin):
 
         def _error(err):
             self._end_busy()
-            if not is_window_game_current(self.window, game_name, get_active_game_id()):
+            if (
+                not is_window_game_current(self.window, game_name, get_active_game_id())
+                or version_gens.get(switch_key) != switch_gen
+            ):
                 return
             self.show_toast(
                 translate("ui.controllers.mod_actions.versioning.change_failed", error=str(err))

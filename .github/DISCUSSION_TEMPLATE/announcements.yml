@@ -1,0 +1,23 @@
+title: "[Announcement] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Maintainers use Announcements for release news and project updates. For community experiences use General; for help use Q&A. Link the published release or related tracking issue where applicable.
+  - type: textarea
+    id: update
+    attributes:
+      label: Announcement
+      description: Explain what changed, who is affected, and when it takes effect.
+    validations:
+      required: true
+  - type: textarea
+    id: actions
+    attributes:
+      label: Actions for Users or Contributors
+      description: Describe any installation, upgrade, migration, or participation steps, if needed.
+  - type: textarea
+    id: references
+    attributes:
+      label: References and Feedback
+      description: Link release notes, documentation, issues, and the best place for follow-up questions.

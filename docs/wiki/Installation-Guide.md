@@ -196,6 +196,15 @@ sha256sum -c "${archive}.sha256" &&
   (cd "dunamodmanager-${tag}" && ./install.sh)
 ```
 
+To verify cryptographic build provenance for a downloaded release tarball or AppImage with the
+[GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify dunamodmanager-vX.Y.Z.tar.gz \
+  --repo dunarand/dunamodmanager \
+  --signer-workflow dunarand/dunamodmanager/.github/workflows/release.yml
+```
+
 ### Method 3: Local Git Checkout
 
 Install Git if you want to inspect the source or develop locally.

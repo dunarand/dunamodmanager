@@ -5,6 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        Use Compatibility Testing for reproducible distro or bundled game profile test results, including successful tests. Use [General](https://github.com/dunarand/dunamodmanager/discussions/categories/general) for sharing setups, experiences, and broad feedback without structured test results. These reports provide evidence for the compatibility matrix. If a test exposes a bug, also open or link an [issue](https://github.com/dunarand/dunamodmanager/issues/new/choose) to track the fix.
+
         Report what worked as well as what failed. For a game test, use one bundled game profile and one runtime per report, and fill in the game fields below. For a distro-only test, skip the game fields.
 
   - type: dropdown

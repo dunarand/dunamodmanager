@@ -365,8 +365,17 @@ class DeployOrderPane(Gtk.Box):
 
         # Auto-refresh on game switch
         def _on_game_selected(ev: GameSelected) -> None:
+            target_game = getattr(ev, "game_id", "")
+
             def _apply() -> bool:
-                self._on_game_selected_evt(ev.game_id)
+                if self._is_destroyed:
+                    return GLib.SOURCE_REMOVE
+                active_game = config.get_active_game_id()
+                if target_game and active_game and target_game != active_game:
+                    return GLib.SOURCE_REMOVE
+                if target_game and target_game == self.current_game:
+                    return GLib.SOURCE_REMOVE
+                self._on_game_selected_evt(target_game)
                 return GLib.SOURCE_REMOVE
 
             GLib.idle_add(_apply)
@@ -1011,6 +1020,7 @@ class DeployOrderPane(Gtk.Box):
         painted_seq = self._painted_viewport_seq
         height = self.scrolled.get_height()
         if height <= 0:
+            self._viewport_dirty = True
             self._materialize_source = 0
             return False
         overscan = height * 0.5
@@ -1018,6 +1028,7 @@ class DeployOrderPane(Gtk.Box):
         focus = root.get_focus() if isinstance(root, Gtk.Window) else None
         visible_needed: list[tuple[Gtk.ListItem, OrderListItem]] = []
         overscan_needed: list[tuple[Gtk.ListItem, OrderListItem]] = []
+        skipped_unallocated = False
 
         for cell, record in tuple(self._bound_cells.items()):
             if record.item is None:
@@ -1027,6 +1038,8 @@ class DeployOrderPane(Gtk.Box):
                 continue
             ok, bounds = box.compute_bounds(self.scrolled)
             if not ok or box.get_width() <= 1 or box.get_height() <= 0:
+                if box.get_mapped() and getattr(cell, "_mod_row", None) is None:
+                    skipped_unallocated = True
                 continue
             top_y = bounds.get_y()
             bottom_y = top_y + bounds.get_height()
@@ -1057,7 +1070,11 @@ class DeployOrderPane(Gtk.Box):
             if pending:
                 break
 
-        self._viewport_dirty = bool(created or pending or self._viewport_seq != painted_seq)
+        self._viewport_dirty = bool(
+            created or pending or skipped_unallocated or self._viewport_seq != painted_seq
+        )
+        if skipped_unallocated and not created and not pending:
+            self.order_list.queue_draw()
         if pending:
             return True
         self._materialize_source = 0

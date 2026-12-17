@@ -58,7 +58,7 @@ class MemoryLogFilter(logging.Filter):
         super().__init__()
         self._last_rss: int | None = None
         self._last_heap: int | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def reset(self) -> None:
         with self._lock:

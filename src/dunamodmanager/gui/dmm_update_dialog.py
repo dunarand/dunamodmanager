@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Callable
+from urllib.parse import quote
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from dunamodmanager.core.i18n import translate, translate_markup
 from dunamodmanager.core.services.dmm_update_service import (
@@ -46,6 +47,7 @@ class DmmUpdateDialog(Adw.Window):
         self.manager = manager
         self.on_updated_callback = on_updated_callback
         self._update_service = DmmUpdateService()
+        self._manual_appimage_update = self._update_service.is_appimage()
         self._updating = False
         self._closed = False
 
@@ -142,29 +144,49 @@ class DmmUpdateDialog(Adw.Window):
 
         # Status and Progress Area (Left)
         status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, hexpand=True)
+        status_box.set_valign(Gtk.Align.CENTER)
         self.spinner = Gtk.Spinner(visible=False)
+        self.spinner.set_valign(Gtk.Align.CENTER)
         status_box.append(self.spinner)
 
-        self.status_label = Gtk.Label(xalign=0)
+        self.status_label = Gtk.Label(
+            xalign=0,
+            hexpand=True,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+            max_width_chars=36,
+        )
         self.status_label.add_css_class("dim-label")
         status_box.append(self.status_label)
         bottom_box.append(status_box)
 
         # Buttons (Right) - Explicit widget instance attributes
         self.btn_later = Gtk.Button(label=translate("ui.dmm_update.btn_later", default="Later"))
+        self.btn_later.set_valign(Gtk.Align.CENTER)
         self.btn_later.connect("clicked", lambda _b: self.close())
         bottom_box.append(self.btn_later)
 
-        self.btn_update = Gtk.Button(
-            label=translate("ui.dmm_update.btn_update_now", default="Update Now")
-        )
+        self.btn_update: Gtk.Button
+        if self._manual_appimage_update:
+            self._set_status_text(translate("ui.dmm_update.appimage_manual"))
+            self.btn_update = Gtk.LinkButton(
+                uri=f"https://github.com/{self._update_service.repo}/releases/tag/"
+                f"{quote(self.release.tag_name, safe='')}",
+                label=translate("ui.dmm_update.btn_open_release"),
+            )
+        else:
+            self.btn_update = Gtk.Button(
+                label=translate("ui.dmm_update.btn_update_now", default="Update Now")
+            )
+            self.btn_update.connect("clicked", self._on_btn_update_clicked)
+        self.btn_update.set_valign(Gtk.Align.CENTER)
         self.btn_update.add_css_class("suggested-action")
-        self.btn_update.connect("clicked", self._on_btn_update_clicked)
         bottom_box.append(self.btn_update)
 
         self.btn_restart = Gtk.Button(
             label=translate("ui.dmm_update.btn_restart", default="Restart Duna Mod Manager")
         )
+        self.btn_restart.set_valign(Gtk.Align.CENTER)
         self.btn_restart.add_css_class("suggested-action")
         self.btn_restart.set_visible(False)
         self.btn_restart.connect("clicked", self._on_btn_restart_clicked)
@@ -189,8 +211,15 @@ class DmmUpdateDialog(Adw.Window):
         self._updating = False
         self._closed = True
 
+    def _set_status_text(self, text: str) -> None:
+        """Update the wrapped status label and expose full text via tooltip."""
+        self.status_label.set_text(text)
+        self.status_label.set_tooltip_text(text if text else None)
+
     def _on_btn_update_clicked(self, _btn: Gtk.Button) -> None:
         """Dispatches update execution to background thread."""
+        if self._manual_appimage_update:
+            return
         self._updating = True
         self.set_deletable(False)
         self.banner.set_revealed(False)
@@ -198,7 +227,7 @@ class DmmUpdateDialog(Adw.Window):
         self.btn_later.set_sensitive(False)
         self.spinner.set_visible(True)
         self.spinner.start()
-        self.status_label.set_text(
+        self._set_status_text(
             translate("ui.dmm_update.status_preparing", default="Preparing update...")
         )
 
@@ -209,7 +238,7 @@ class DmmUpdateDialog(Adw.Window):
 
                 def _apply_progress() -> bool:
                     if not self._closed:
-                        self.status_label.set_text(msg)
+                        self._set_status_text(msg)
                     return GLib.SOURCE_REMOVE
 
                 GLib.idle_add(_apply_progress)
@@ -236,7 +265,7 @@ class DmmUpdateDialog(Adw.Window):
 
         self.spinner.stop()
         self.spinner.set_visible(False)
-        self.status_label.set_text(result.message or translate("ui.dmm_update.status_complete"))
+        self._set_status_text(result.message or translate("ui.dmm_update.status_complete"))
         self.btn_update.set_visible(False)
         self.btn_later.set_sensitive(True)
         self.btn_later.set_visible(not result.needs_restart)
@@ -265,7 +294,7 @@ class DmmUpdateDialog(Adw.Window):
         self.btn_update.set_visible(True)
         self.btn_update.set_sensitive(True)
         self.btn_later.set_sensitive(True)
-        self.status_label.set_text("")
+        self._set_status_text("")
         banner_title = translate(
             "ui.dmm_update.error_banner",
             default="Update failed: {message}",
@@ -282,7 +311,7 @@ class DmmUpdateDialog(Adw.Window):
         if self._closed:
             return
         parent = self.get_transient_for()
-        app = parent.get_application() if parent is not None else None
+        app = (parent.get_application() if parent is not None else None) or self.get_application()
         if isinstance(app, DunaModManagerApp):
             logger.info("Restarting Duna Mod Manager following update...")
             app.request_restart()

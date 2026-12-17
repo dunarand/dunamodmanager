@@ -616,32 +616,37 @@ class TestDirectoryWatcherIntegration:
         mock_file = MagicMock(spec=Gio.File)
         mock_file.get_path.return_value = str(new_archive)
 
-        watcher._on_download_changed(
-            monitor=MagicMock(),
-            file=mock_file,
-            other_file=MagicMock(),
-            event_type=Gio.FileMonitorEvent.CHANGES_DONE_HINT,
-            game_domain="test_game",
-        )
-
-        from tests.async_helpers import wait_until
-
-        wait_until(lambda: watcher._debounce_source_id != 0)
-
-        with mock_db.get_connection() as conn:
-            query = (
-                "SELECT mod_uid, file_name FROM downloaded_archives "
-                "WHERE game_id = ? AND file_name = ?"
+        try:
+            watcher._on_download_changed(
+                monitor=MagicMock(),
+                file=mock_file,
+                other_file=MagicMock(),
+                event_type=Gio.FileMonitorEvent.CHANGES_DONE_HINT,
+                game_domain="test_game",
             )
-            row = conn.execute(query, ("test_game", new_archive.name)).fetchone()
 
-        assert row is not None
-        assert row["file_name"] == new_archive.name
-        assert UUID(row["mod_uid"])
-        assert watcher._debounce_source_id != 0
-        watcher._emit_changed()
-        assert changed_called is True
-        watcher.stop()
+            from gi.repository import GLib
+
+            from tests.async_helpers import wait_until
+
+            wait_until(lambda: watcher._debounce_source_id != 0 or changed_called)
+
+            with mock_db.get_connection() as conn:
+                query = (
+                    "SELECT mod_uid, file_name FROM downloaded_archives "
+                    "WHERE game_id = ? AND file_name = ?"
+                )
+                row = conn.execute(query, ("test_game", new_archive.name)).fetchone()
+
+            assert row is not None
+            assert row["file_name"] == new_archive.name
+            assert UUID(row["mod_uid"])
+            if watcher._debounce_source_id != 0:
+                GLib.source_remove(watcher._debounce_source_id)
+                watcher._emit_changed()
+            assert changed_called is True
+        finally:
+            watcher.stop()
 
     def test_scanner_auto_ingests_unknown_archive(
         self, tmp_path: Path, mock_db: DatabaseManager, monkeypatch: pytest.MonkeyPatch

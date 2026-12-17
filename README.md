@@ -192,6 +192,15 @@ Both install-script methods verify the release tarball against its published SHA
 installing into `~/.local/share/dunamodmanager/app`, and set up the desktop launcher, mod manager
 URL handlers, and the `dmm` command. They run as your user and use no Git checkout.
 
+To verify cryptographic build provenance for a downloaded release tarball or AppImage (whether
+obtained from GitHub Releases or Nexus Mods), use the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify dunamodmanager-vX.Y.Z.tar.gz \
+  --repo dunarand/dunamodmanager \
+  --signer-workflow dunarand/dunamodmanager/.github/workflows/release.yml
+```
+
 Use `--channel stable` for stable releases only. Stable is the default when you omit the channel.
 Replace `--channel preview` with `--tag vX.Y.Z` to install a specific published release. See the
 [Installation Guide](docs/wiki/Installation-Guide.md) for non-interactive options and details.

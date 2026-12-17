@@ -1119,6 +1119,8 @@ def wait_for_viewport(pane):
     def complete():
         if tuple(pane.visible_model) != records or pane.row_list.get_height() <= 0:
             return False
+        has_spec_records = any(record.spec is not None for record in records)
+        observed_materialized = False
         for record in records:
             if record.spec is None or record.cell is None or not record.cell.get_mapped():
                 continue
@@ -1127,13 +1129,16 @@ def wait_for_viewport(pane):
                 ok
                 and bounds.get_y() < pane.scrolled.get_height()
                 and bounds.get_y() + bounds.get_height() > 0
-                and (
+            ):
+                if (
                     record.widget is None
                     or not record.widget.get_mapped()
                     or record.widget.get_height() <= 0
-                )
-            ):
-                return False
+                ):
+                    return False
+                observed_materialized = True
+        if has_spec_records and not observed_materialized:
+            return False
         return True
 
     if complete() and not pane._viewport_dirty and not pane._materialize_source:
@@ -1143,7 +1148,14 @@ def wait_for_viewport(pane):
     try:
         clock.begin_updating()
         pane.row_list.queue_allocate()
-        wait_until(lambda: bool(painted) and painted[-1])
+        wait_until(
+            lambda: (
+                bool(painted)
+                and painted[-1]
+                and not pane._viewport_dirty
+                and not pane._materialize_source
+            )
+        )
     finally:
         clock.end_updating()
         clock.disconnect(handler)
@@ -1377,8 +1389,14 @@ def test_virtual_rows_release_offscreen_widgets_and_rebind_current_actions(
     first_widget = first.widget
     assert 0 < sum(record.widget is not None for record in records) < len(records)
     adjustment = pane.scrolled.get_vadjustment()
-    adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
-    wait_until(lambda: first.widget is None and is_ready(last))
+
+    def _scroll_to_bottom() -> bool:
+        target = max(0.0, adjustment.get_upper() - adjustment.get_page_size())
+        if abs(adjustment.get_value() - target) > 1.0:
+            adjustment.set_value(target)
+        return first.widget is None and is_ready(last)
+
+    wait_until(_scroll_to_bottom)
     ignored = MagicMock()
     monkeypatch.setattr(pane, "_on_ignore_clicked", ignored)
     click_tooltip(last.widget, "ui.dependency_analyzer.row.ignore_tooltip")

@@ -39,7 +39,7 @@ def run_in_background_sync(
             on_success(result)
 
 
-def wait_until(predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
+def wait_until(predicate: Callable[[], bool], *, timeout: float = 10.0) -> None:
     if predicate():
         return
     loop = GLib.MainLoop()

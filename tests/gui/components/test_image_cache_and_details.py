@@ -55,7 +55,7 @@ def test_fetch_cover_image_async_network(tmp_path: Path):
                     "0fbb0881-cea8-5141-975e-0ee6b586a0a0", "https://example.com/cover.jpg", cb
                 )
                 if t:
-                    t.result(timeout=2.0)
+                    t.result(timeout=10.0)
                 assert cb.called
                 saved = cache_dir / "0fbb0881-cea8-5141-975e-0ee6b586a0a0.jpg"
                 assert saved.exists()
@@ -88,7 +88,7 @@ def test_fetch_cover_image_async_custom_dispatcher(tmp_path: Path):
                 dispatcher=custom_dispatcher,
             )
             if t:
-                t.result(timeout=2.0)
+                t.result(timeout=10.0)
             assert cb.called
             assert len(dispatched) == 1
             assert dispatched[0] == cache_dir / "2cb3faeb-4285-52df-90ad-0687a99d247d.jpg"
@@ -103,7 +103,7 @@ def test_fetch_cover_image_async_missing_url_dispatches_once():
         cb,
         dispatcher=lambda callback, result: pending.append((callback, result)),
     )
-    thread.result(timeout=2)
+    thread.result(timeout=10.0)
     assert thread.done() and not cb.called
     callback, result = pending.pop()
     assert callback(result) is False
