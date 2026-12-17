@@ -12,6 +12,46 @@ from dunamodmanager.core.state import StateManager
 from dunamodmanager.core.utils.atomic_io import atomic_write_json
 
 
+@pytest.mark.parametrize("saved", [None, True, False])
+def test_application_update_preference_load_and_persist(tmp_path: Path, saved) -> None:
+    settings = tmp_path / "preferences"
+    settings.mkdir()
+    path = settings / "settings.json"
+    path.write_text(json.dumps({} if saved is None else {"auto_check_app_updates": saved}))
+    state = StateManager(tmp_path / "runtime")
+    cfg = AppConfig(config_dir=settings, state_manager=state)
+    assert cfg.auto_check_app_updates is (True if saved is None else saved)
+    try:
+        for enabled in (False, True):
+            cfg.enable_background_persistence()
+            cfg.auto_check_app_updates = enabled
+            cfg.save_settings()
+            cfg.flush_background_persistence()
+            reloaded = AppConfig(config_dir=settings, state_manager=state)
+            assert reloaded.auto_check_app_updates is enabled
+    finally:
+        cfg.flush_background_persistence()
+
+
+@pytest.mark.parametrize("error_number", [13, 28])
+def test_application_update_preference_failed_save_preserves_file(tmp_path, error_number):
+    cfg = AppConfig(
+        config_dir=tmp_path / "preferences", state_manager=StateManager(tmp_path / "state")
+    )
+    cfg.auto_check_app_updates = False
+    cfg.save_settings()
+    previous = cfg.settings_path.read_bytes()
+    cfg.auto_check_app_updates = True
+    with patch(
+        "dunamodmanager.core.config.atomic_write_json",
+        side_effect=OSError(error_number, "write failed"),
+    ):
+        cfg.save_settings()
+    assert cfg.settings_path.read_bytes() == previous
+    cfg.load_settings()
+    assert cfg.auto_check_app_updates is False
+
+
 @pytest.mark.parametrize("read_only", [False, True])
 def test_game_directories_reject_paths_outside_root(tmp_path, test_plugin, read_only):
     cfg = AppConfig(

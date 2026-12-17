@@ -160,6 +160,11 @@
           "disconnect_confirm_action": "Disconnect",
           "disconnect_failed": "Failed to disconnect Nexus Mods account: {error}"
         },
+        "app_updates": {
+          "title": "Application Updates",
+          "automatic_title": "Automatically check for application updates",
+          "automatic_subtitle": "Check for Duna Mod Manager updates and notify when available. Separate from mod updates; nothing is downloaded or installed automatically."
+        },
         "interface": {
           "title": "Interface & Startup",
           "description": "Configure application startup and view preferences.",

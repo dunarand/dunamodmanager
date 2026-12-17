@@ -8,6 +8,7 @@
     "focus_downloads_on_start": true,
     "log_soft_wrap": true,
     "log_retention": 5,
+    "auto_check_app_updates": true,
     "smart_update_enabled": true,
     "smart_update_value": 2,
     "smart_update_unit": "years",

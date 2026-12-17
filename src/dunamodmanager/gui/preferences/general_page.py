@@ -216,6 +216,30 @@ def build_general_page(win: Any) -> None:
     win.startup_view_combo.connect("notify::selected", _on_startup_view_changed)
     startup_group.add(win.startup_view_combo)
 
+    app_updates_group = make_plain_preferences_group(
+        title=translate("ui.preferences.general.app_updates.title"),
+    )
+    general_page.add(app_updates_group)
+    win.auto_check_app_updates_switch = Adw.SwitchRow(
+        title=translate("ui.preferences.general.app_updates.automatic_title"),
+        subtitle=translate("ui.preferences.general.app_updates.automatic_subtitle"),
+    )
+    win.auto_check_app_updates_switch.set_active(config.auto_check_app_updates)
+
+    def _on_app_updates_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
+        config.auto_check_app_updates = switch.get_active()
+        config.save_settings()
+        parent = win.get_transient_for()
+        if (
+            config.auto_check_app_updates
+            and parent is not None
+            and hasattr(parent, "update_checker")
+        ):
+            parent.update_checker.check_for_dmm_updates_async(manual=False)
+
+    win.auto_check_app_updates_switch.connect("notify::active", _on_app_updates_changed)
+    app_updates_group.add(win.auto_check_app_updates_switch)
+
     # Directories
     dir_group = make_plain_preferences_group(
         title=translate("ui.preferences.general.directories.title"),

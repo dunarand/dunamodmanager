@@ -1021,6 +1021,9 @@ class UpdateCheckController(BaseController):
 
     def check_for_dmm_updates_async(self, manual: bool = False) -> None:
         """Checks upstream GitHub for Duna Mod Manager application updates."""
+        if self._is_window_closed() or (not manual and not get_config().auto_check_app_updates):
+            return
+
         from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
         from dunamodmanager.gui.dmm_update_dialog import DmmUpdateDialog
 
@@ -1028,7 +1031,7 @@ class UpdateCheckController(BaseController):
             return self.manager.check_for_dmm_updates(force=manual)
 
         def on_success(release: DmmReleaseInfo | None) -> None:
-            if self._is_window_closed():
+            if self._is_window_closed() or (not manual and not get_config().auto_check_app_updates):
                 return
             if release and release.is_newer:
                 if manual or release.is_simulated:
