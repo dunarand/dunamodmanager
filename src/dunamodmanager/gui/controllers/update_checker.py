@@ -1024,7 +1024,7 @@ class UpdateCheckController(BaseController):
         if self._is_window_closed() or (not manual and not get_config().auto_check_app_updates):
             return
 
-        from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
+        from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo, DmmUpdateService
         from dunamodmanager.gui.dmm_update_dialog import DmmUpdateDialog
 
         def worker() -> DmmReleaseInfo | None:
@@ -1046,7 +1046,11 @@ class UpdateCheckController(BaseController):
                         version=release.version,
                     )
                 )
-                toast.set_button_label(translate("ui.dmm_update.btn_update_now", default="Update"))
+                toast.set_button_label(
+                    translate("ui.dmm_update.btn_view_release")
+                    if DmmUpdateService.is_appimage()
+                    else translate("ui.dmm_update.btn_update_now", default="Update")
+                )
                 toast.connect(
                     "button-clicked",
                     lambda _t: DmmUpdateDialog(

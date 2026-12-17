@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 bundle=$(dirname -- "$(readlink -f -- "$0")")
+# Also identify direct execution of an extracted bundle without runtime variables.
+export DMM_APPIMAGE=1
 export GI_TYPELIB_PATH="$bundle/usr/lib/girepository-1.0"
 export GIO_MODULE_DIR="$bundle/usr/lib/gio/modules"
 export GSETTINGS_SCHEMA_DIR="$bundle/usr/share/glib-2.0/schemas"

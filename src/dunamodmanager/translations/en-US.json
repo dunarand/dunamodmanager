@@ -3096,7 +3096,10 @@
       "language_changed": "Language changed to {lang}. Restart the application for all changes to take full effect."
     },
     "dmm_update": {
+      "appimage_manual": "In-app updates are not supported for AppImage installations yet. Open the release page and download the AppImage for your system. Close Duna Mod Manager, replace your existing AppImage, make it executable, and launch it again. If you use an external AppImage manager, update through that manager.",
       "badge_simulation_mode": "Simulation Mode",
+      "btn_open_release": "Open Release Page",
+      "btn_view_release": "View Release",
       "btn_later": "Later",
       "btn_restart": "Restart Duna Mod Manager",
       "btn_update_now": "Update Now",
@@ -3764,6 +3767,7 @@
     }
   },
   "app_update": {
+    "appimage_manual": "In-app updates are not supported for AppImage installations yet. Download the AppImage for your system from {url}, close Duna Mod Manager, replace your existing AppImage, make it executable, and launch it again. If you use an external AppImage manager, update through that manager.",
     "invalid_asset": "The release package has an invalid filename or download URL.",
     "missing_digest": "This release has no valid SHA-256 checksum. Check for updates again.",
     "digest_mismatch": "The downloaded package does not match the release checksum.",

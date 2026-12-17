@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Callable
+from urllib.parse import quote
 
 import gi
 
@@ -46,6 +47,7 @@ class DmmUpdateDialog(Adw.Window):
         self.manager = manager
         self.on_updated_callback = on_updated_callback
         self._update_service = DmmUpdateService()
+        self._manual_appimage_update = self._update_service.is_appimage()
         self._updating = False
         self._closed = False
 
@@ -164,12 +166,21 @@ class DmmUpdateDialog(Adw.Window):
         self.btn_later.connect("clicked", lambda _b: self.close())
         bottom_box.append(self.btn_later)
 
-        self.btn_update = Gtk.Button(
-            label=translate("ui.dmm_update.btn_update_now", default="Update Now")
-        )
+        self.btn_update: Gtk.Button
+        if self._manual_appimage_update:
+            self._set_status_text(translate("ui.dmm_update.appimage_manual"))
+            self.btn_update = Gtk.LinkButton(
+                uri=f"https://github.com/{self._update_service.repo}/releases/tag/"
+                f"{quote(self.release.tag_name, safe='')}",
+                label=translate("ui.dmm_update.btn_open_release"),
+            )
+        else:
+            self.btn_update = Gtk.Button(
+                label=translate("ui.dmm_update.btn_update_now", default="Update Now")
+            )
+            self.btn_update.connect("clicked", self._on_btn_update_clicked)
         self.btn_update.set_valign(Gtk.Align.CENTER)
         self.btn_update.add_css_class("suggested-action")
-        self.btn_update.connect("clicked", self._on_btn_update_clicked)
         bottom_box.append(self.btn_update)
 
         self.btn_restart = Gtk.Button(
@@ -207,6 +218,8 @@ class DmmUpdateDialog(Adw.Window):
 
     def _on_btn_update_clicked(self, _btn: Gtk.Button) -> None:
         """Dispatches update execution to background thread."""
+        if self._manual_appimage_update:
+            return
         self._updating = True
         self.set_deletable(False)
         self.banner.set_revealed(False)

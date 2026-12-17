@@ -135,6 +135,7 @@ class DmmInstallType(StrEnum):
     MANUAL_CLONE = "manual_clone"  # Custom user git clone
     TARBALL = "tarball"  # Extracted release tarball (no .git)
     DEVELOPMENT = "development"  # Working tree with uncommitted changes or dev branch
+    APPIMAGE = "appimage"  # Mounted or extracted AppImage bundle
 
 
 @dataclass(frozen=True)
@@ -288,8 +289,20 @@ class DmmUpdateService:
             data_home = Path.home() / ".local" / "share"
         return data_home
 
+    @staticmethod
+    def is_appimage() -> bool:
+        """Recognize AppImage runtime variables and direct extracted AppRun execution.
+
+        This is a conservative update guard, not validation of an image path.
+        """
+        return os.environ.get("DMM_APPIMAGE") == "1" or bool(
+            os.environ.get("APPIMAGE") or os.environ.get("APPDIR")
+        )
+
     def detect_install_type(self) -> DmmInstallType:
         """Determines how DMM is installed in the local environment."""
+        if self.is_appimage():
+            return DmmInstallType.APPIMAGE
         git_dir = self.app_root / ".git"
         if not git_dir.exists():
             return DmmInstallType.TARBALL
@@ -509,6 +522,14 @@ class DmmUpdateService:
     ) -> DmmUpdateResult:
         """Applies an approved release update to the running installation."""
         previous_version = self.current_version
+        if self.is_appimage():
+            return DmmUpdateResult(
+                success=False,
+                message=translate(
+                    "app_update.appimage_manual", url=f"https://github.com/{self.repo}/releases"
+                ),
+                previous_version=previous_version,
+            )
         if release.is_simulated:
             logger.info("Executing simulated DMM update...")
             if on_progress:
