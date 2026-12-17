@@ -63,8 +63,8 @@ for arg in "$@"; do
             echo
             echo "Options:"
             echo "  -y, --yes             Unattended mode (removes app & desktop integrations, preserves user data unless --purge is specified)"
-            echo "  --purge, --purge-all  Remove owned data, caches, databases, staging, and downloads (disable mods first)"
-            echo "  --keep-data           Preserve all user configuration, database, and staging data"
+            echo "  --purge, --purge-all  Remove owned data, caches, databases, staging, downloads, and app backups (disable mods first)"
+            echo "  --keep-data           Preserve user configuration, database, staging data, and app backups"
             echo "  -h, --help            Show this help message"
             exit 0
             ;;
@@ -298,6 +298,7 @@ DELETE_DATABASE=false
 DELETE_STAGING=false
 DELETE_LOGS=false
 DELETE_DOWNLOADS=false
+DELETE_BACKUPS=false
 CLEANUP_INCOMPLETE=false
 CUSTOM_STAGING_DIRS=()
 CUSTOM_DOWNLOAD_DIRS=()
@@ -309,6 +310,7 @@ if [ "$PURGE_ALL" = true ]; then
     DELETE_STAGING=true
     DELETE_LOGS=true
     DELETE_DOWNLOADS=true
+    DELETE_BACKUPS=true
 elif [ "$NON_INTERACTIVE" != true ]; then
     printf 'Select data to delete (unselected data is preserved):\n'
     printf '  [1] Configuration and plugins: %s\n' "$CONFIG_DIR"
@@ -317,6 +319,7 @@ elif [ "$NON_INTERACTIVE" != true ]; then
     printf '  [4] Staging (default and configured custom locations)\n'
     printf '  [5] Application logs: %s\n' "$LOGS_DIR"
     printf '  [6] Downloads (default and configured custom locations)\n'
+    printf '  [7] Previous application installation backups\n'
     printf '  [A] All above   [N] Keep all (default)\n'
     selection=""
     prompt_read "Enter comma-separated numbers, A, or N: " selection
@@ -324,7 +327,7 @@ elif [ "$NON_INTERACTIVE" != true ]; then
     if [ "$selection" = a ] || [ "$selection" = all ]; then
         confirmation=""
         prompt_read "Delete all listed data including downloaded archives? [y/N]: " confirmation
-        if [[ "${confirmation:-}" =~ ^[yY]([eE][sS])?$ ]]; then selection=1,2,3,4,5,6; else selection=n; fi
+        if [[ "${confirmation:-}" =~ ^[yY]([eE][sS])?$ ]]; then selection=1,2,3,4,5,6,7; else selection=n; fi
     fi
     IFS=',' read -r -a choices <<< "$selection"
     for choice in "${choices[@]}"; do
@@ -334,6 +337,7 @@ elif [ "$NON_INTERACTIVE" != true ]; then
             3) DELETE_DATABASE=true ;;
             4) DELETE_STAGING=true ;;
             5) DELETE_LOGS=true ;;
+            7) DELETE_BACKUPS=true ;;
             6)
                 confirmation=""
                 prompt_read "Delete archives in default and configured download locations? [y/N]: " confirmation
@@ -415,6 +419,9 @@ if [ "$DELETE_DOWNLOADS" = true ]; then
         if [ "$location" != "$DOWNLOADS_DIR" ]; then run_data_cleanup downloads "$location"; fi
     done
 fi
+if [ "$DELETE_BACKUPS" = true ]; then
+    run_data_cleanup backups "$DATA_DIR"
+fi
 if [ "$CLEANUP_INCOMPLETE" = true ]; then
     warn "Some unrecognized or shared data was preserved. Keeping configuration and database for recovery."
 else
@@ -422,6 +429,7 @@ else
     if [ "$DELETE_DATABASE" = true ]; then
         rm -f -- "$DB_FILE_SQLITE" "$DB_FILE_SQLITE-wal" "$DB_FILE_SQLITE-shm" "$DB_FILE_SQLITE-journal"
         rm -f -- "$DB_FILE_LEGACY" "$DB_FILE_LEGACY-wal" "$DB_FILE_LEGACY-shm" "$DB_FILE_LEGACY-journal"
+        rm -f -- "$DB_FILE_SQLITE.cleanup.lock" "$DB_FILE_LEGACY.cleanup.lock"
     fi
 fi
 if [ "$DELETE_STATE" = true ]; then rm -rf -- "$STATE_DIR"; fi
