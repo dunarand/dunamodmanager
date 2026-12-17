@@ -28,7 +28,9 @@ _OPTIONS = (_SYSTEM, _ARTWORK, *THEME_PRESETS)
 class AnalyticsThemeSelection(GObject.Object):
     """Resolve the selected palette once and notify both views on the main loop."""
 
-    changed = GObject.Signal(arg_types=(bool,))
+    __gsignals__ = {
+        "changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
+    }
 
     def __init__(self) -> None:
         super().__init__()

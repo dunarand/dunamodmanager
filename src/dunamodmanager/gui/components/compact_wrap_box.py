@@ -4,6 +4,8 @@ from collections.abc import Iterator
 
 from gi.repository import Gdk, Gtk
 
+from dunamodmanager.gui.utils.gtk_types import OrientationValue
+
 
 class CompactWrapBox(Gtk.Widget):
     """Pack children at their natural widths and wrap each row independently."""
@@ -45,7 +47,7 @@ class CompactWrapBox(Gtk.Widget):
     def do_get_request_mode(self) -> Gtk.SizeRequestMode:
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
-    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+    def do_measure(self, orientation: OrientationValue, for_size: int) -> tuple[int, int, int, int]:
         if orientation == Gtk.Orientation.HORIZONTAL:
             minimum = natural = 0
             for child in self._visible_children():

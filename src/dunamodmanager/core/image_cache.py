@@ -275,7 +275,7 @@ def local_cover_update(mod_uid: str, source_image: Path | str) -> Iterator[Path]
 def _dispatch(
     callback: Callable[[Path | None], None],
     result: Path | None,
-    dispatcher: Callable[[Callable[..., Any], Any], Any] | None,
+    dispatcher: Callable[[Callable[[Path | None], bool], Path | None], object] | None,
 ) -> None:
     def deliver(value: Path | None) -> bool:
         callback(value)
@@ -293,7 +293,7 @@ def fetch_cover_image_async(
     mod_uid: str,
     picture_url: str | None,
     callback: Callable[[Path | None], None],
-    dispatcher: Callable[[Callable[..., Any], Any], Any] | None = None,
+    dispatcher: Callable[[Callable[[Path | None], bool], Path | None], object] | None = None,
 ) -> Future[None]:
     """Resolve disk/local/remote covers entirely off the GTK thread.
 

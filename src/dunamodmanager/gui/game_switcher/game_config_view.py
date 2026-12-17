@@ -45,6 +45,7 @@ from dunamodmanager.gui.game_switcher.game_config_widgets import (
 )
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import reveal_in_file_manager
+from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import (
     make_plain_action_row,
     make_plain_preferences_group,
@@ -77,7 +78,7 @@ class _FixedCoverPicture(RoundedPicture):
         self._fixed_height = height
         self.set_size_request(width, height)
 
-    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+    def do_measure(self, orientation: OrientationValue, for_size: int) -> tuple[int, int, int, int]:
         if orientation == Gtk.Orientation.HORIZONTAL:
             return self._fixed_width, self._fixed_width, -1, -1
         return self._fixed_height, self._fixed_height, -1, -1

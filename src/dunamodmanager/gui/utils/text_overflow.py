@@ -11,6 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk, Pango  # type: ignore
 
+from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import safe_markup_escape, sanitize_display_text
 
 ELLIPSIZE_END = Pango.EllipsizeMode.END
@@ -101,7 +102,7 @@ class _WrappingMenuLabel(Gtk.Label):
     def do_get_request_mode(self) -> Gtk.SizeRequestMode:
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
-    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+    def do_measure(self, orientation: OrientationValue, for_size: int) -> tuple[int, int, int, int]:
         if orientation == Gtk.Orientation.HORIZONTAL:
             minimum, natural, _, _ = Gtk.Label.do_measure(self, orientation, -1)
             return minimum, natural, -1, -1

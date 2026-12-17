@@ -74,10 +74,9 @@ class KeybindsController(BaseController):
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
 
         focus_widget = self.window.get_focus()
-        is_typing = isinstance(
-            focus_widget,
-            (Gtk.Editable, Gtk.TextView, Gtk.Entry, Gtk.SearchEntry),
-        )
+        is_typing = (
+            isinstance(focus_widget, Gtk.Widget) and focus_widget.__gtype__.is_a(Gtk.Editable)
+        ) or isinstance(focus_widget, Gtk.TextView)
         is_modlist_view = self._is_modlist_view()
         active_search_entry = self._get_active_search_entry()
         in_active_search = active_search_entry is not None and self._is_within_widget(

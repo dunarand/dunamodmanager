@@ -14,6 +14,7 @@ from dunamodmanager.core.i18n import translate as t
 from dunamodmanager.core.models import ModStatus
 from dunamodmanager.core.utils.search import score_search_match
 from dunamodmanager.gui import symbolic_icons as icons
+from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape
 from dunamodmanager.gui.utils.mod_display import (
@@ -194,7 +195,7 @@ class _ResultsLayout(Gtk.LayoutManager):
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
     def do_measure(
-        self, widget: Gtk.Widget, orientation: Gtk.Orientation, for_size: int
+        self, widget: Gtk.Widget, orientation: OrientationValue, for_size: int
     ) -> tuple[int, int, int, int]:
         child = widget.get_first_child()
         if child is None or not child.should_layout():

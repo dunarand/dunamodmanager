@@ -27,6 +27,7 @@ from dunamodmanager.gui.constants import LOADING_INDICATOR_DELAY_MS
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer, run_in_background
 from dunamodmanager.gui.utils.desktop import open_url
+from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import (
     make_plain_toast,
@@ -80,7 +81,7 @@ class AspectBannerFrame(Gtk.AspectFrame):
         super().__init__(**kwargs)
 
     def do_measure(
-        self, orientation: Gtk.Orientation, for_size: int = -1
+        self, orientation: OrientationValue, for_size: int = -1
     ) -> tuple[int, int, int, int]:
         min_s, nat_s, _, _ = Gtk.AspectFrame.do_measure(self, orientation, for_size)
         if orientation == Gtk.Orientation.VERTICAL and for_size > 0:
