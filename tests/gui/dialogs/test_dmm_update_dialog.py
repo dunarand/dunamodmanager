@@ -11,6 +11,44 @@ from dunamodmanager.gui.dmm_update_dialog import DmmUpdateDialog
 from tests.async_helpers import find_widgets
 
 
+@pytest.mark.parametrize("indicator", ["APPIMAGE", "APPDIR", "DMM_APPIMAGE"])
+@pytest.mark.parametrize("simulated", [False, True])
+def test_appimage_release_action_opens_manual_download_without_installing(
+    monkeypatch, indicator: str, simulated: bool
+) -> None:
+    for name in ("APPIMAGE", "APPDIR", "DMM_APPIMAGE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(indicator, "1" if indicator == "DMM_APPIMAGE" else "/missing/bundle")
+    release = DmmReleaseInfo("1.2.0", "v1.2.0", "", "Release notes", is_simulated=simulated)
+    manager = MagicMock()
+    callback = MagicMock()
+    dispatch = MagicMock()
+    monkeypatch.setattr(dmm_update_dialog, "run_in_background", dispatch)
+    dialog = DmmUpdateDialog(None, release, manager=manager, on_updated_callback=callback)
+    opened = []
+
+    def capture_link(button):
+        opened.append(button.get_uri())
+        return True
+
+    try:
+        assert isinstance(dialog.btn_update, Gtk.LinkButton)
+        dialog.btn_update.connect("activate-link", capture_link)
+        dialog.btn_update.emit("clicked")
+        assert opened == ["https://github.com/dunarand/dunamodmanager/releases/tag/v1.2.0"]
+        assert "In-app updates are not supported" in dialog.status_label.get_text()
+        assert dialog.btn_update.get_label() == "Open Release Page"
+        assert dialog.btn_later.get_sensitive()
+        assert not dialog.btn_restart.get_visible()
+        assert not dialog.spinner.get_visible()
+        manager.apply_dmm_update.assert_not_called()
+        dispatch.assert_not_called()
+        callback.assert_not_called()
+        dialog.close()
+    finally:
+        dialog.destroy()
+
+
 def test_dmm_update_dialog_init_simulated() -> None:
     """Test initializing DmmUpdateDialog with simulated release info."""
     release = DmmReleaseInfo(
@@ -174,6 +212,49 @@ def test_restart_failure_keeps_manual_guidance_visible(monkeypatch) -> None:
         assert dialog.get_visible()
         assert dialog.banner.get_revealed()
         assert "restart the app manually" in dialog.banner.get_title()
+    finally:
+        dialog.destroy()
+
+
+def test_dmm_update_dialog_constrains_width_for_long_post_update_backup_message() -> None:
+    """Long post-update backup messages wrap instead of widening past the default dialog width."""
+    release = DmmReleaseInfo(
+        version="1.2.0",
+        tag_name="v1.2.0",
+        release_date="2026-10-02T22:00:00Z",
+        changelog_markdown="## Changelog\n* Improvements",
+        is_newer=True,
+    )
+    dialog = DmmUpdateDialog(parent=None, release=release)
+    long_message = (
+        "Updated to 1.2.0. Your previous installation is saved at "
+        "/home/very-long-username/.local/share/dunamodmanager/"
+        "app.backup.1234567890abcdef/app. "
+        "You can remove that backup after verifying the update."
+    )
+    try:
+        dialog._on_update_success(
+            DmmUpdateResult(
+                success=True,
+                message=long_message,
+                needs_restart=True,
+                previous_version="1.0.0",
+                new_version="1.2.0",
+            )
+        )
+        default_width, _default_height = dialog.get_default_size()
+        min_width, nat_width, _, _ = dialog.measure(Gtk.Orientation.HORIZONTAL, -1)
+
+        assert dialog.status_label.get_text() == long_message
+        assert dialog.status_label.get_tooltip_text() == long_message
+        assert dialog.status_label.get_wrap() is True
+        assert dialog.status_label.get_wrap_mode() == Pango.WrapMode.WORD_CHAR
+        assert min_width <= default_width
+        assert nat_width <= default_width
+
+        dialog._handle_failure("Simulated error")
+        assert dialog.status_label.get_text() == ""
+        assert dialog.status_label.get_tooltip_text() is None
     finally:
         dialog.destroy()
 

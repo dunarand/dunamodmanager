@@ -338,11 +338,60 @@ def delete_downloads(root: Path, data_dir: Path, staging_roots: list[Path] | Non
     return True
 
 
+def delete_backups(data_dir: Path) -> bool:
+    """Remove marked installer trees and updater containers, preserving unknown data."""
+    complete = True
+    owned = []
+    for backup in sorted(data_dir.glob("app.backup.*")):
+        safe_root(backup, data_dir)
+        if not backup.is_dir():
+            print(f"Preserving unrecognized application backup: {backup}", file=sys.stderr)
+            complete = False
+            continue
+        reject_mounted_contents(backup)
+        # The installer moves the old tree directly; the updater wraps it in
+        # a container with recovery metadata. A name alone never proves ownership.
+        tree = backup
+        marker = tree / ".dmm_install_marker"
+        if not marker.exists() and not marker.is_symlink():
+            tree = backup / "app"
+            marker = tree / ".dmm_install_marker"
+        safe_root(tree, data_dir)
+        if (
+            not marker.is_file()
+            or marker.is_symlink()
+            or marker.read_bytes().rstrip(b"\n") != b"dunamodmanager-install-v1"
+            or (
+                tree != backup
+                and any(
+                    child.name not in {"app", ".dmm_update_recovery.json"}
+                    or (child.name != "app" and (child.is_symlink() or not child.is_file()))
+                    for child in backup.iterdir()
+                )
+            )
+        ):
+            print(f"Preserving unrecognized application backup: {backup}", file=sys.stderr)
+            complete = False
+            continue
+        owned.append(backup)
+    for backup in owned:
+        print(f"Removing previous application backup: {backup}")
+        shutil.rmtree(backup)
+    return complete
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=("discover", "check-deployments", "check-downloads", "staging", "downloads"),
+        choices=(
+            "discover",
+            "check-deployments",
+            "check-downloads",
+            "staging",
+            "downloads",
+            "backups",
+        ),
     )
     parser.add_argument("data_dir", type=Path)
     parser.add_argument("paths", nargs="+", type=Path)
@@ -359,6 +408,8 @@ def main() -> int:
                 check_downloads(path, args.data_dir, args.staging_root)
         elif args.command == "staging":
             return 0 if delete_staging(args.paths[0], args.data_dir) else 2
+        elif args.command == "backups":
+            return 0 if delete_backups(args.data_dir) else 2
         else:
             return 0 if delete_downloads(args.paths[0], args.data_dir, args.staging_root) else 2
     except (OSError, ValueError, TypeError, sqlite3.Error, ImportError) as error:

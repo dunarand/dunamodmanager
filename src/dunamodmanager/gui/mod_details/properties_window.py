@@ -8,7 +8,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gio, Gtk, Pango
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import DependenciesUpdated, event_bus
@@ -33,6 +33,7 @@ from dunamodmanager.gui.utils.markup import (
     sanitize_display_text,
 )
 from dunamodmanager.gui.utils.mod_display import EXTERNAL_OR_MISSING_STATUS
+from dunamodmanager.gui.utils.scroll_restore import ScrollRestorer
 from dunamodmanager.gui.utils.text_overflow import (
     TextKind,
     configure_action_row_overflow,
@@ -157,7 +158,9 @@ class ModPropertiesWindow(Adw.Window):
         self.game_name = config.get_active_game_id()
         self._load_generation = 0
         self._pending_cover_image: Path | None = None
-        self._suppress_deps_event: bool = False
+        self._suppress_deps_event_count: int = 0
+        self._deps_scroll_restorer = ScrollRestorer()
+        self._req_override_seq: dict[str, int] = {}
         display_title = sanitize_display_text(item.title)
         window_title_str = translate(
             "ui.mod_details.properties_window.title",
@@ -517,6 +520,17 @@ class ModPropertiesWindow(Adw.Window):
 
         texture_cache.load_cover_async(mod_uid, pic_url, loaded, 480, 270)
 
+    @property
+    def _suppress_deps_event(self) -> bool:
+        return self._suppress_deps_event_count > 0
+
+    @_suppress_deps_event.setter
+    def _suppress_deps_event(self, value: bool) -> None:
+        if value:
+            self._suppress_deps_event_count += 1
+        else:
+            self._suppress_deps_event_count = max(0, self._suppress_deps_event_count - 1)
+
     def set_item(self, item: ModItem, default_tab: str | None = None) -> None:
         """Update window contents to display another mod."""
         self._load_generation += 1
@@ -528,6 +542,8 @@ class ModPropertiesWindow(Adw.Window):
         self._deps_page_loaded = False
         self._current_load_task_id += 1
         self._deps_loading_delay.cancel()
+        self._deps_scroll_restorer.cancel()
+        self._req_override_seq.clear()
 
         display_title = sanitize_display_text(item.title)
         window_title_str = translate(
@@ -1221,6 +1237,7 @@ class ModPropertiesWindow(Adw.Window):
         self._closed = True
         self._load_generation += 1
         self._deps_loading_delay.cancel()
+        self._deps_scroll_restorer.cancel()
         if ModPropertiesWindow._instance is self:
             ModPropertiesWindow._instance = None
         if self._unsub_deps is not None:
@@ -1386,18 +1403,13 @@ class ModPropertiesWindow(Adw.Window):
                 self.deps_content.remove(child)
             self._render_dependencies_page(self.deps_content, data)
 
-            if saved_vpos is not None:
-
-                def _restore_scroll():
-                    if self._closed or task_id != self._current_load_task_id:
-                        return False
-                    if hasattr(self, "deps_scrolled") and self.deps_scrolled:
-                        v_adj = self.deps_scrolled.get_vadjustment()
-                        if v_adj:
-                            v_adj.set_value(saved_vpos)
-                    return False
-
-                GLib.idle_add(_restore_scroll)
+            if saved_vpos is not None and hasattr(self, "deps_scrolled") and self.deps_scrolled:
+                self._deps_scroll_restorer.restore(
+                    self.deps_scrolled,
+                    saved_vpos,
+                    mapped=bool(getattr(self.deps_scrolled, "get_mapped", lambda: True)()),
+                    guard=lambda: not self._closed and task_id == self._current_load_task_id,
+                )
 
         def _on_fetch_error(err: Exception) -> None:
             logger.error("Failed loading dependencies page: %s", err, exc_info=True)
@@ -1457,22 +1469,29 @@ class ModPropertiesWindow(Adw.Window):
         def _apply_tier(val: int | None) -> None:
             m_id = str(self.item.mod_uid)
             g_name = self.game_name
+            gen = self._load_generation
+            self._suppress_deps_event = True
 
             def _worker() -> None:
-                self._suppress_deps_event = True
-                try:
-                    if val is not None:
-                        self.manager.set_framework_override(g_name, m_id, val)
-                    else:
-                        self.manager.remove_framework_override(g_name, m_id)
-                finally:
-                    self._suppress_deps_event = False
+                if val is not None:
+                    self.manager.set_framework_override(g_name, m_id, val)
+                else:
+                    self.manager.remove_framework_override(g_name, m_id)
 
             def _done(_res: Any) -> None:
+                self._suppress_deps_event = False
+                if self._closed or self._load_generation != gen:
+                    return
                 self.item.invalidate_requirements_cache()
                 self._load_dependencies_page_async()
 
-            run_in_background(_worker, _done)
+            def _err(err: Exception) -> None:
+                self._suppress_deps_event = False
+                logger.error("Failed updating classification override: %s", err, exc_info=True)
+                if not self._closed:
+                    self._show_toast(str(err))
+
+            run_in_background(_worker, _done, _err)
 
         def _on_core_toggled(switch: Adw.SwitchRow, _pspec: Any) -> None:
             nonlocal _updating_switches
@@ -1802,6 +1821,8 @@ class ModPropertiesWindow(Adw.Window):
                         game_name = self.game_name
                         mod_uid = self.item.mod_uid
                         gen = self._load_generation
+                        seq = self._req_override_seq.get(r_id, 0) + 1
+                        self._req_override_seq[r_id] = seq
                         self._suppress_deps_event = True
 
                         def _task() -> None:
@@ -1815,7 +1836,11 @@ class ModPropertiesWindow(Adw.Window):
 
                         def _done(_res: Any) -> None:
                             self._suppress_deps_event = False
-                            if self._closed or self._load_generation != gen:
+                            if (
+                                self._closed
+                                or self._load_generation != gen
+                                or self._req_override_seq.get(r_id) != seq
+                            ):
                                 return
                             self.item.invalidate_requirements_cache()
                             sub = orig_sub

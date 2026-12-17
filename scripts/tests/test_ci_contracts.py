@@ -31,7 +31,11 @@ def test_only_release_publication_job_has_write_permissions(release_workflow):
     assert release_workflow["permissions"] == {"contents": "read"}
     jobs = release_workflow["jobs"]
     publish = jobs["build-and-release"]
-    assert publish["permissions"] == {"contents": "write"}
+    assert publish["permissions"] == {
+        "contents": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
     for name, job in jobs.items():
         if name != "build-and-release":
             assert job.get("permissions", release_workflow["permissions"]) == {"contents": "read"}
@@ -227,6 +231,9 @@ def test_docker_workflow_provisions_host_tools_for_each_qa_lane():
     assert {
         "gir1.2-gtk-4.0",
         "gir1.2-adw-1",
+        "adwaita-icon-theme",
+        "hicolor-icon-theme",
+        "fontconfig",
         "xvfb",
         "bubblewrap",
         "dbus-daemon",
@@ -400,6 +407,8 @@ if name == 'curl':
 elif args[0] == 'build' or args[:2] == ['buildx', 'build']:
     if os.environ['FAILURE'] == 'build':
         raise SystemExit(19)
+elif args[0] == 'run' and '--entrypoint' in args and 'dpkg-query' in args:
+    print('4.14.5+ds-0ubuntu0.1')
 elif args[0] == 'run':
     image = Path('dist/appimage/release/dunamodmanager-v1.2.3-x86_64.AppImage')
     image.write_text('#!/bin/sh\\nprintf "fixture version\\\\n"\\n')
@@ -430,7 +439,11 @@ elif args[0] == 'run':
         timeout=20,
     )
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
-    launches = [call for call in calls if call[:2] == ["docker", "run"]]
+    launches = [
+        call
+        for call in calls
+        if call[:2] == ["docker", "run"] and "/src/packaging/appimage/build.sh" in call
+    ]
     if failure:
         assert result.returncode != 0
         assert not launches
@@ -441,6 +454,13 @@ elif args[0] == 'run':
         assert result.returncode == 0, result.stderr
         assert len(launches) == 1
         assert launches[0][launches[0].index("--network") + 1] == "none"
+        gtk_builds = [
+            call
+            for call in calls
+            if call[:3] == ["docker", "buildx", "build"] and "gtk-artifact" in call
+        ]
+        assert len(gtk_builds) == 1
+        assert "GTK4_VERSION=4.14.5+ds-0ubuntu0.1" in gtk_builds[0]
 
 
 def test_release_rejects_appstream_stage_mismatch(tmp_path, release_workflow):
@@ -689,6 +709,15 @@ def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_in_parallel
     assert "apparmor_parser -r /etc/apparmor.d/bwrap" in apparmor_step["run"]
     assert "bwrap --unshare-user --unshare-net" in apparmor_step["run"]
     assert "-n auto --dist worksteal" in steps[qa_index]["run"]
+    assert {
+        "gir1.2-gtk-4.0",
+        "gir1.2-adw-1",
+        "adwaita-icon-theme",
+        "hicolor-icon-theme",
+        "fontconfig",
+        "xvfb",
+        "bubblewrap",
+    } <= apt_install_packages(steps[:qa_index])
 
     changes_steps = ci["jobs"]["changes"]["steps"]
     guard_step = next(step for step in changes_steps if step.get("name") == "Protected files guard")
@@ -707,10 +736,24 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
     assert ".github/workflows/**" not in pr_paths
     assert {".github/workflows/docker.yml", ".github/workflows/release.yml"} <= set(pr_paths)
 
-    env_steps = workflow["jobs"]["environment"]["steps"]
+    env_job = workflow["jobs"]["environment"]
+    env_steps = env_job["steps"]
     qa_step = next(step for step in env_steps if "scripts/qa.py" in step.get("run", ""))
     assert "--xvfb" in qa_step["run"]
     assert "-n auto --dist worksteal" in qa_step["run"]
+    assert "${{ matrix.pytest-args }}" in qa_step["run"]
+    lanes = {
+        entry["lane"]: shlex.split(entry["pytest-args"])
+        for entry in env_job["strategy"]["matrix"]["include"]
+    }
+    assert set(lanes) == {"core", "benchmarks-ui"}
+    selected = lanes["benchmarks-ui"]
+    assert selected and all((ROOT / path).is_file() for path in selected)
+    assert lanes["core"] == [f"--ignore={path}" for path in selected]
+    upload_step = next(
+        step for step in env_steps if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert "${{ matrix.lane }}" in upload_step["with"]["name"]
     apparmor_step = next(
         step for step in env_steps if "/etc/apparmor.d/bwrap" in step.get("run", "")
     )
@@ -728,7 +771,7 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
         step for step in image_steps if "scripts/docker_build.py" in step.get("run", "")
     )
     assert "--cache-from type=gha,scope=dmm-dev-image" in build_step["run"]
-    assert "--cache-to type=gha,mode=max,scope=dmm-dev-image" in build_step["run"]
+    assert "--cache-to type=gha,mode=max,scope=dmm-dev-image,compression=zstd" in build_step["run"]
     assert "--build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in build_step["run"]
 
     release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
@@ -742,6 +785,13 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
     )
     appimage_step = next(step for step in release_steps if "AppImage" in step.get("name", ""))
     assert "--cache-from type=gha,scope=dmm-dev-image" in appimage_step["run"]
+    assert "--target gtk-artifact" in appimage_step["run"]
+    assert "--cache-from type=gha,scope=dmm-appimage-gtk" in appimage_step["run"]
+    assert (
+        "--cache-to type=gha,mode=max,scope=dmm-appimage-gtk,compression=zstd"
+        in appimage_step["run"]
+    )
+    assert "--build-arg GTK_ARTIFACT_IMAGE=dmm-release-gtk" in appimage_step["run"]
     assert "--build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in appimage_step["run"]
 
 
@@ -891,3 +941,35 @@ def test_nexus_upload_steps_enforce_manual_main_files_and_single_changelog(relea
     changelog_uploads = [step for step in uploads if "changelog" in step["with"]]
     assert len(changelog_uploads) == 1
     assert changelog_uploads[0]["with"]["mod_id"] == "${{ vars.NEXUSMODS_MOD_ID }}"
+
+
+def test_release_attests_tarball_and_appimage_before_publication(release_workflow):
+    steps = release_workflow["jobs"]["build-and-release"]["steps"]
+    tarball_index = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Build Release Tarball"
+    )
+    appimage_index = next(i for i, step in enumerate(steps) if "AppImage" in step.get("name", ""))
+    attest_index = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("uses", "").startswith("actions/attest-build-provenance@")
+    )
+    publish_index = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Create GitHub Release"
+    )
+    assert tarball_index < attest_index
+    assert appimage_index < attest_index
+    assert attest_index < publish_index
+
+    attest_step = steps[attest_index]
+    sha = attest_step["uses"].split("@", 1)[1]
+    assert re.fullmatch(r"[0-9a-f]{40}", sha), (
+        f"Attestation action must be SHA-pinned: {attest_step}"
+    )
+    subjects = [
+        line.strip() for line in attest_step["with"]["subject-path"].splitlines() if line.strip()
+    ]
+    assert subjects == [
+        "dunamodmanager-v${{ steps.release_meta.outputs.version }}.tar.gz",
+        "dist/appimage/release/dunamodmanager-v${{ steps.release_meta.outputs.version }}-x86_64.AppImage",
+    ]

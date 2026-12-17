@@ -114,3 +114,34 @@ def test_profile_draft_session_mark_saved_and_export():
     session.mark_saved()
     assert not session.is_dirty
     assert session.dirty_count == 0
+
+
+def test_mark_saved_snapshot_preserves_concurrent_draft_edits() -> None:
+    """Passing the saved snapshot preserves edits toggled while an async DB write was in flight."""
+    session = ProfileDraftSession(
+        "test_game",
+        "prof-1",
+        "Alt Profile",
+        initial_states={
+            "mod_a.zip": {
+                "status": ModStatus.DOWNLOADED,
+                "mod_uid": "6dcf3a00-ca67-5330-b45d-a0288305979e",
+            },
+            "mod_b.zip": {
+                "status": ModStatus.DOWNLOADED,
+                "mod_uid": "ff716cc2-9b3b-5723-b580-64a9d0b232e7",
+            },
+        },
+    )
+    session.toggle_mod("mod_a.zip")
+    saved_snapshot = dict(session.draft_states)
+
+    # User edits mod_b while mod_a's save is still executing in the background.
+    session.toggle_mod("mod_b.zip")
+    session.mark_saved(saved_snapshot)
+
+    assert session.is_dirty is True
+    assert session.dirty_count == 1
+    assert session.original_states["mod_a.zip"] == ModStatus.ENABLED
+    assert session.original_states["mod_b.zip"] == ModStatus.DOWNLOADED
+    assert session.draft_states["mod_b.zip"] == ModStatus.ENABLED

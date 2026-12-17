@@ -126,9 +126,13 @@ class PostDownloadScheduler:
         self._processing_manager: ContextVar[Any] = ContextVar(
             "post_download_manager", default=None
         )
-        self._queue: queue.Queue[tuple[DownloadCompleted, int] | None] = queue.Queue()
+        self._queue: queue.Queue[tuple[DownloadCompleted, int, int] | None] = queue.Queue()
         self._game_generations: dict[str, int] = {}
+        self._reset_generation: int = 0
+        self._inflight_count: int = 0
         self._lock = threading.Lock()
+        self._idle_event = threading.Event()
+        self._idle_event.set()
         self._running = True
 
         # Subscribe to DownloadCompleted domain events
@@ -198,7 +202,13 @@ class PostDownloadScheduler:
         if event.removed and event.domain_name:
             self.cancel_game(event.domain_name)
 
-    def _is_game_stale(self, game_domain: str, expected_generation: int | None = None) -> bool:
+    def _is_game_stale(
+        self,
+        game_domain: str,
+        expected_generation: int | None = None,
+        *,
+        expected_reset_generation: int | None = None,
+    ) -> bool:
         from dunamodmanager.core.downloader import downloader
         from dunamodmanager.core.plugins.registry import plugin_registry
 
@@ -209,6 +219,11 @@ class PostDownloadScheduler:
         if plugin is not None and not plugin.is_configured:
             return True
         with self._lock:
+            if (
+                expected_reset_generation is not None
+                and self._reset_generation != expected_reset_generation
+            ):
+                return True
             current_gen = self._game_generations.get(normalized, 0)
         if expected_generation is not None and current_gen != expected_generation:
             return True
@@ -222,7 +237,9 @@ class PostDownloadScheduler:
             if self._running:
                 normalized = normalize_game_domain(event.game_domain)
                 generation = self._game_generations.get(normalized, 0)
-                self._queue.put((event, generation))
+                self._inflight_count += 1
+                self._idle_event.clear()
+                self._queue.put((event, generation, self._reset_generation))
 
     def shutdown(self) -> None:
         """Gracefully stop the background worker thread."""
@@ -247,16 +264,24 @@ class PostDownloadScheduler:
             if item is None:
                 self._queue.task_done()
                 break
-            event, expected_generation = item
+            event, expected_generation, expected_reset_gen = item
 
             try:
-                self._process_event(event, expected_generation=expected_generation)
+                self._process_event(
+                    event,
+                    expected_generation=expected_generation,
+                    expected_reset_generation=expected_reset_gen,
+                )
             except Exception as e:
                 logger.error(
                     f"Error processing post-download event for mod {event.mod_uid}: {e}",
                     exc_info=True,
                 )
             finally:
+                with self._lock:
+                    self._inflight_count = max(0, self._inflight_count - 1)
+                    if self._inflight_count == 0:
+                        self._idle_event.set()
                 self._queue.task_done()
 
     def stop(self, timeout: float = 1.0) -> None:
@@ -265,21 +290,43 @@ class PostDownloadScheduler:
         if self._worker_thread is not threading.current_thread():
             self._worker_thread.join(timeout=timeout)
 
-    def reset(self) -> None:
-        """Clear the pending queue without killing the worker thread."""
+    def reset(self, timeout: float = 5.0) -> None:
+        """Clear pending queue, cancelled-game state, and registered managers."""
         with self._lock:
+            self._reset_generation += 1
+            for domain in list(self._game_generations):
+                self._game_generations[domain] += 1
             if self._running:
                 while not self._queue.empty():
                     try:
-                        self._queue.get_nowait()
+                        drained = self._queue.get_nowait()
                     except queue.Empty:
                         break
+                    if drained is not None:
+                        self._inflight_count = max(0, self._inflight_count - 1)
                     self._queue.task_done()
+                if self._inflight_count == 0:
+                    self._idle_event.set()
+        if self._worker_thread is not threading.current_thread():
+            self._idle_event.wait(timeout=timeout)
+        with self._lock:
+            self._game_generations.clear()
+        with self._manager_condition:
+            self._manager = None
+            self._registered_managers.clear()
 
     def _process_event(
-        self, event: DownloadCompleted, *, expected_generation: int | None = None
+        self,
+        event: DownloadCompleted,
+        *,
+        expected_generation: int | None = None,
+        expected_reset_generation: int | None = None,
     ) -> None:
-        if self._is_game_stale(event.game_domain, expected_generation):
+        if self._is_game_stale(
+            event.game_domain,
+            expected_generation,
+            expected_reset_generation=expected_reset_generation,
+        ):
             logger.info(
                 "Skipping post-download processing for %s in %s: game is blocked or removed.",
                 event.mod_uid,

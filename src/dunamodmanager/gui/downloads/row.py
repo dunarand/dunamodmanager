@@ -57,6 +57,8 @@ class DownloadRow(Gtk.ListBoxRow):
         self.on_click = on_click
         self._get_manager = get_manager
         self._on_retry_succeeded = on_retry_succeeded
+        self._destroyed = False
+        self.connect("destroy", self._on_row_destroy)
         self.set_focusable(True)
         self.set_activatable(True)
         self.connect("activate", self._on_row_activated)
@@ -238,6 +240,9 @@ class DownloadRow(Gtk.ListBoxRow):
         self._prev_is_completed: bool | None = None
         self.update(job)
 
+    def _on_row_destroy(self, *_args: Any) -> None:
+        self._destroyed = True
+
     def _sync_column_groups(
         self,
         _row: Gtk.ListBoxRow,
@@ -262,7 +267,8 @@ class DownloadRow(Gtk.ListBoxRow):
 
             def _task() -> str | None:
                 if get_manager is not None:
-                    return get_manager().get_mod_browser_url(game_domain, mod_uid)
+                    manager = get_manager()
+                    return manager.get_mod_browser_url(game_domain, mod_uid) if manager else None
                 from dunamodmanager.core.manager import ModManager
 
                 with ModManager() as temp_manager:
@@ -375,64 +381,69 @@ class DownloadRow(Gtk.ListBoxRow):
 
             job.on_complete = _on_retried_complete
 
-        def _task():
-            if downloader.is_game_blocked(self.job.game_domain) is True:
-                return False, translate("ui.game_config.delete_downloads_busy")
+        game_domain = self.job.game_domain
+        mod_uid = self.job.mod_uid
+        file_id = self.job.file_id
+        existing_url = self.job.url
+        needs_db = self.job.database is None
+        needs_dl_dir = self.job.download_dir is None
+
+        def _task() -> tuple[bool, str, dict[str, Any]]:
+            if downloader.is_game_blocked(game_domain) is True:
+                return False, translate("ui.game_config.delete_downloads_busy"), {}
             manager = get_manager()
-            if self.job.database is None:
-                self.job.database = manager.db
-            if self.job.download_dir is None:
-                dl_dir = manager.config.get_game_download_dir(self.job.game_domain)
+            if manager is None:
+                return False, "", {}
+            updates: dict[str, Any] = {}
+            if needs_db:
+                updates["database"] = manager.db
+            if needs_dl_dir:
+                dl_dir = manager.config.get_game_download_dir(game_domain)
                 if isinstance(dl_dir, Path):
-                    self.job.download_dir = dl_dir
-            if self.job.url:
-                _ensure_completion_handler(self.job)
-                try:
-                    downloader.retry_job(self.job)
-                except GameDownloadInProgressError:
-                    return False, translate("ui.game_config.delete_downloads_busy")
-                return True, ""
+                    updates["download_dir"] = dl_dir
+            if existing_url:
+                return True, "", updates
 
             api_key = manager.get_api_key()
             if not api_key:
                 return (
                     False,
                     translate("ui.downloads.row.missing_api_key"),
+                    {},
                 )
 
             try:
                 from dunamodmanager.core.api import nexus_client
 
-                identity = manager.get_mod_identity(self.job.game_domain, self.job.mod_uid)
+                identity = manager.get_mod_identity(game_domain, mod_uid)
                 if identity.source != ModSourceType.NEXUS or not identity.provider_mod_id:
                     raise ValueError(translate("ui.downloads.row.provider_url_required"))
-                self.job.reference = ProviderModReference(
+                updates["reference"] = ProviderModReference(
                     identity.game_domain,
                     identity.source,
                     str(identity.provider_mod_id),
                 )
                 links_data = nexus_client.get_download_link(
-                    identity.game_domain, identity.provider_mod_id, self.job.file_id
+                    identity.game_domain, identity.provider_mod_id, file_id
                 )
                 if not links_data:
                     return (
                         False,
                         translate("ui.downloads.row.no_download_links"),
+                        {},
                     )
                 new_url = links_data[0].get("URI")
                 if not new_url:
                     return (
                         False,
                         translate("ui.downloads.row.missing_uri"),
+                        {},
                     )
                 validate_download_destination(new_url, ModSourceType.NEXUS)
-
-                self.job.url = new_url
-                _ensure_completion_handler(self.job)
-                downloader.retry_job(self.job)
-                return True, ""
+                updates["url"] = new_url
+                return True, "", updates
             except GameDownloadInProgressError:
-                return False, translate("ui.game_config.delete_downloads_busy")
+                return False, translate("ui.game_config.delete_downloads_busy"), {}
             except Exception as e:
                 logger.debug("Failed to get download link: %s", e)
                 err_str = sanitize_text(str(e))
@@ -440,12 +451,34 @@ class DownloadRow(Gtk.ListBoxRow):
                     return (
                         False,
                         translate("ui.downloads.row.premium_required"),
+                        {},
                     )
-                return False, translate("ui.downloads.row.download_link_failed", error=err_str)
+                return (
+                    False,
+                    translate("ui.downloads.row.download_link_failed", error=err_str),
+                    updates,
+                )
 
-        def _success(result: tuple[bool, str]):
+        def _success(result: tuple[bool, str, dict[str, Any]]):
+            if self._destroyed:
+                return
             btn.set_sensitive(True)
-            ok, msg = result
+            ok, msg, updates = result
+            if "database" in updates and self.job.database is None:
+                self.job.database = updates["database"]
+            if "download_dir" in updates and self.job.download_dir is None:
+                self.job.download_dir = updates["download_dir"]
+            if "reference" in updates:
+                self.job.reference = updates["reference"]
+            if ok:
+                if "url" in updates:
+                    self.job.url = updates["url"]
+                _ensure_completion_handler(self.job)
+                try:
+                    downloader.retry_job(self.job)
+                except GameDownloadInProgressError:
+                    ok = False
+                    msg = translate("ui.game_config.delete_downloads_busy")
             if ok:
                 if self._on_retry_succeeded is not None:
                     self._on_retry_succeeded()
@@ -462,6 +495,8 @@ class DownloadRow(Gtk.ListBoxRow):
                     root_win.toast_overlay.add_toast(make_plain_toast(safe_msg, timeout=5))
 
         def _error(err: Exception):
+            if self._destroyed:
+                return
             btn.set_sensitive(True)
             self.status_lbl.set_text(self.job.status)
             if self.job.status == DownloadStatus.ERROR:

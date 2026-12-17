@@ -421,6 +421,10 @@ def test_profiles_dialog_save_viewed_profile():
 
     dlg._on_save_clicked("p_alt", "Alternative")
     parent._on_save_viewed_profile_draft.assert_called_once()
+    on_saved = parent._on_save_viewed_profile_draft.call_args.kwargs["on_saved"]
+    # Refresh waits until the async profile save completes rather than racing the DB write.
+    dlg.refresh_profiles.assert_not_called()
+    on_saved()
     dlg.refresh_profiles.assert_called_once()
     # Ensure overwrite dialog was not presented and active loadout was not saved
     mgr.save_current_loadout_to_profile.assert_not_called()

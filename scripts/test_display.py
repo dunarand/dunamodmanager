@@ -11,7 +11,7 @@ import threading
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import IO, Iterator
 
 _STARTUP_TIMEOUT = 10.0
 _STOP_TIMEOUT = 2.0
@@ -121,6 +121,59 @@ def _apply_display_environment(settings: dict[str, str | None]) -> Iterator[None
                 os.environ[key] = value
 
 
+def _start_xvfb(executable: str, resources: ExitStack, server: ExitStack, stderr: IO[bytes]) -> str:
+    with ExitStack() as pipe:
+        read_fd, write_fd = os.pipe()
+        resources.callback(os.close, read_fd)
+        pipe.callback(os.close, write_fd)
+        process = subprocess.Popen(
+            [
+                executable,
+                "-displayfd",
+                str(write_fd),
+                "-screen",
+                "0",
+                "1280x1024x24",
+                "-nolisten",
+                "tcp",
+            ],
+            pass_fds=(write_fd,),
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+        )
+        server.callback(_reap, process)
+    return _xvfb_display(process, read_fd, time.monotonic() + _STARTUP_TIMEOUT)
+
+
+def _format_server_error(name: str, exc: Exception, stderr: IO[bytes]) -> RuntimeError:
+    size = stderr.seek(0, os.SEEK_END)
+    stderr.seek(max(0, size - _STDERR_TAIL))
+    diagnostic = stderr.read().decode(errors="replace").strip()
+    message = f"{name} failed to start: {exc}"
+    if diagnostic:
+        message += f". Server stderr (tail): {diagnostic!r}"
+    return RuntimeError(message)
+
+
+@contextmanager
+def spawn_namespaced_xvfb() -> Iterator[str]:
+    """Start a dedicated Xvfb in verified private namespaces and yield its DISPLAY."""
+    if not _XVFB_NAMESPACED or _PARENT_XVFB_NAMESPACES is None:
+        raise RuntimeError("Use python -m scripts.pytest_xvfb to run Xvfb in private namespaces.")
+    _verify_private_namespaces(*_PARENT_XVFB_NAMESPACES)
+    executable = shutil.which("Xvfb")
+    if not executable:
+        raise RuntimeError("GUI tests require Xvfb on PATH")
+
+    with tempfile.TemporaryFile() as stderr, ExitStack() as resources, ExitStack() as server:
+        try:
+            display = _start_xvfb(executable, resources, server, stderr)
+        except (RuntimeError, OSError) as exc:
+            server.close()
+            raise _format_server_error("Xvfb", exc, stderr) from exc
+        yield display
+
+
 @contextmanager
 def headless_display() -> Iterator[None]:
     """Expose a private display only once ready and reap the server on exit."""
@@ -157,29 +210,7 @@ def headless_display() -> Iterator[None]:
     with tempfile.TemporaryFile() as stderr, ExitStack() as resources, ExitStack() as server:
         try:
             if backend == "xvfb":
-                with ExitStack() as pipe:
-                    read_fd, write_fd = os.pipe()
-                    resources.callback(os.close, read_fd)
-                    pipe.callback(os.close, write_fd)
-                    process = subprocess.Popen(
-                        [
-                            executable,
-                            "-displayfd",
-                            str(write_fd),
-                            "-screen",
-                            "0",
-                            "1280x1024x24",
-                            "-nolisten",
-                            "tcp",
-                        ],
-                        pass_fds=(write_fd,),
-                        stdout=subprocess.DEVNULL,
-                        stderr=stderr,
-                    )
-                    server.callback(_reap, process)
-                settings["DISPLAY"] = _xvfb_display(
-                    process, read_fd, time.monotonic() + _STARTUP_TIMEOUT
-                )
+                settings["DISPLAY"] = _start_xvfb(executable, resources, server, stderr)
             else:
                 directory = resources.enter_context(
                     tempfile.TemporaryDirectory(prefix="dmm-test-display-")
@@ -196,13 +227,7 @@ def headless_display() -> Iterator[None]:
                 settings.update(XDG_RUNTIME_DIR=directory, BROADWAY_DISPLAY=":1")
         except (RuntimeError, OSError) as exc:
             server.close()
-            size = stderr.seek(0, os.SEEK_END)
-            stderr.seek(max(0, size - _STDERR_TAIL))
-            diagnostic = stderr.read().decode(errors="replace").strip()
-            message = f"{name} failed to start: {exc}"
-            if diagnostic:
-                message += f". Server stderr (tail): {diagnostic!r}"
-            raise RuntimeError(message) from exc
+            raise _format_server_error(name, exc, stderr) from exc
 
         with _apply_display_environment(settings):
             yield

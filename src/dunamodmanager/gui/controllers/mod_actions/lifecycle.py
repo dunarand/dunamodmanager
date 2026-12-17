@@ -175,6 +175,12 @@ class LifecycleActionsMixin(ControllerAccessMixin):
     def _lifecycle_context_current(self, game_name: str) -> bool:
         return is_window_game_current(self.window, game_name, get_active_game_id())
 
+    def _live_deployment_context_current(self, game_name: str) -> bool:
+        return (
+            self._lifecycle_context_current(game_name)
+            and getattr(self.window, "is_viewing_inactive_profile", False) is not True
+        )
+
     def _resolve_lifecycle_items(self, target_id: str, action_name: str) -> list[ModItem]:
         valid_items = [i for i in self._resolve_target_items(target_id) if i.active_file_name]
         if target_id == "BATCH":
@@ -623,6 +629,8 @@ class LifecycleActionsMixin(ControllerAccessMixin):
     def _start_async_collision_check(self, game_name: str) -> bool:
         """Perform automated collision scan in background worker and update UI asynchronously."""
         self._collision_debounce_source_id = 0
+        self._collision_check_generation = getattr(self, "_collision_check_generation", 0) + 1
+        scan_gen = self._collision_check_generation
         manager = self.manager
         conflict_service = getattr(manager, "conflict_service", None)
         db = getattr(manager, "db", None) if not conflict_service else None
@@ -641,7 +649,10 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 ephemeral_service.close()
 
         def _success(report):
-            if getattr(self.window, "_subscriptions_cleaned", False) is True:
+            if (
+                getattr(self.window, "_subscriptions_cleaned", False) is True
+                or getattr(self, "_collision_check_generation", 0) != scan_gen
+            ):
                 return
             active_gid = get_active_game_id()
             if active_gid and get_game_domain(active_gid) != get_game_domain(game_name):
@@ -2068,7 +2079,7 @@ class LifecycleActionsMixin(ControllerAccessMixin):
 
         def _proceed():
             nonlocal confirmation
-            if not self._lifecycle_context_current(game_name) or cancel_token.is_set():
+            if not self._live_deployment_context_current(game_name) or cancel_token.is_set():
                 _cancel_enable()
                 return
             self._begin_busy()
@@ -2307,7 +2318,7 @@ class LifecycleActionsMixin(ControllerAccessMixin):
         file_names = {it.active_file_name for it in valid_items if it.active_file_name}
 
         def _do_execute_disable():
-            if not self._lifecycle_context_current(game_name):
+            if not self._live_deployment_context_current(game_name):
                 return
             self._begin_busy()
             cancel_token = threading.Event()
@@ -2502,7 +2513,7 @@ class LifecycleActionsMixin(ControllerAccessMixin):
         file_names = {it.active_file_name for it in valid_items if it.active_file_name}
 
         def _do_execute_unstage():
-            if not self._lifecycle_context_current(game_name):
+            if not self._live_deployment_context_current(game_name):
                 return
             self._begin_busy()
 

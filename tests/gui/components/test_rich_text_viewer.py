@@ -1013,7 +1013,7 @@ def test_alert_block_parsing_and_widget():
 def test_alert_code_block_preserves_code_and_scrolls_only_when_needed(
     width, needs_horizontal_scroll
 ):
-    from gi.repository import GLib, Gtk
+    from gi.repository import Gtk
 
     from dunamodmanager.gui.components.rich_text_viewer import (
         AlertBlockWidget,
@@ -1044,12 +1044,19 @@ def test_alert_code_block_preserves_code_and_scrolls_only_when_needed(
 
         _, height, _, _ = alert.measure(Gtk.Orientation.VERTICAL, width)
         alert.allocate(width, height, -1, None)
-        context = GLib.MainContext.default()
-        for _ in range(64):
-            if not context.iteration(False):
-                break
-
         adjustment = scroller.get_hadjustment()
+        from tests.async_helpers import wait_until
+
+        wait_until(
+            lambda: (
+                adjustment.get_page_size() > 0
+                and (
+                    adjustment.get_upper() > adjustment.get_page_size()
+                    if needs_horizontal_scroll
+                    else True
+                )
+            )
+        )
         assert adjustment.get_page_size() > 0
         adjustment.set_value(adjustment.get_upper())
         assert (adjustment.get_value() > 0) == needs_horizontal_scroll

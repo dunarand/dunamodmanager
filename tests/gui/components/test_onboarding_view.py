@@ -4,9 +4,11 @@ from unittest.mock import MagicMock, patch
 
 from gi.repository import Gtk  # type: ignore
 
+from dunamodmanager.core.i18n import translate
 from dunamodmanager.gui.library_pane.games_section import GamesSection
 from dunamodmanager.gui.library_pane.tools_section import ToolsSection
 from dunamodmanager.gui.views.onboarding_view import FirstRunOnboardingView
+from tests.async_helpers import widget_markup_label
 
 
 def test_onboarding_view_initial_state() -> None:
@@ -130,3 +132,99 @@ def test_onboarding_view_result_row_uncached_thumbnail() -> None:
         assert row.get_title() == "Synthetic Game"
         assert hasattr(row, "btn_manage")
         assert isinstance(row.btn_manage, Gtk.Button)
+
+
+def test_onboarding_view_scan_shows_preset_available_badges() -> None:
+    mock_window = MagicMock()
+    mock_window.manager.get_known_games.return_value = []
+    view = FirstRunOnboardingView(window=mock_window)
+
+    discovered = [
+        {
+            "appid": "1001",
+            "name": "Synthetic Preset Game",
+            "path": "/path/to/preset_game",
+            "preset_matched": True,
+        },
+        {
+            "appid": None,
+            "name": "Synthetic Custom Game",
+            "path": "/path/to/custom_game",
+            "preset_matched": False,
+        },
+    ]
+
+    def fake_run_in_background(task, success, error=None):
+        try:
+            result = task()
+        except Exception as exc:
+            if error:
+                error(exc)
+            return
+        success(result)
+
+    with (
+        patch(
+            "dunamodmanager.gui.views.onboarding_view.run_in_background",
+            side_effect=fake_run_in_background,
+        ),
+        patch(
+            "dunamodmanager.gui.views.onboarding_view.get_discoverable_games",
+            return_value=discovered,
+        ) as mock_discover,
+        patch(
+            "dunamodmanager.gui.views.onboarding_view.fetch_steam_app_thumbnail_bytes",
+            return_value=None,
+        ),
+    ):
+        view._on_start_scan_clicked(MagicMock())
+
+    mock_discover.assert_called_once_with(known_games=[])
+    assert view.stack.get_visible_child_name() == "results"
+
+    rows: list[Gtk.Widget] = []
+    child = view.results_list.get_first_child()
+    while child:
+        rows.append(child)
+        child = child.get_next_sibling()
+    assert len(rows) == 2
+
+    preset_badge = translate("ui.game_switcher.add_game_dialog.preset_badge")
+    preset_subtitle = widget_markup_label(rows[0], "subtitle")
+    assert preset_badge in preset_subtitle
+    assert "foreground='#26a269'" in preset_subtitle
+    assert "1001" in preset_subtitle
+
+    plain_subtitle = widget_markup_label(rows[1], "subtitle")
+    assert preset_badge not in plain_subtitle
+    assert "None" not in plain_subtitle
+    assert "/path/to/custom_game" in plain_subtitle
+
+
+def test_onboarding_view_scan_error_transitions_to_no_results() -> None:
+    mock_window = MagicMock()
+    mock_window.manager.get_known_games.return_value = []
+    view = FirstRunOnboardingView(window=mock_window)
+
+    def fake_run_in_background(task, success, error=None):
+        try:
+            result = task()
+        except Exception as exc:
+            if error:
+                error(exc)
+            return
+        success(result)
+
+    with (
+        patch(
+            "dunamodmanager.gui.views.onboarding_view.run_in_background",
+            side_effect=fake_run_in_background,
+        ),
+        patch(
+            "dunamodmanager.gui.views.onboarding_view.get_discoverable_games",
+            side_effect=OSError("steam scan failed"),
+        ),
+    ):
+        view._on_start_scan_clicked(MagicMock())
+
+    assert view.stack.get_visible_child_name() == "no_results"

@@ -110,19 +110,22 @@ def _extract_local_mod_status(local_mod: dict[str, Any] | None) -> str:
     act_st = local_mod.get("active_status")
     if act_st:
         act_lower = str(act_st).lower()
-        if "enabled" in act_lower:
+        if "enabled" in act_lower or ModStatus.ACTIVE_TOOL.value.lower() in act_lower:
             return ModStatus.ENABLED
         if "disabled" in act_lower or "staged" in act_lower:
             return ModStatus.DISABLED
     if local_mod.get("files"):
-        if any(f.get("status") == ModStatus.ENABLED for f in local_mod["files"]):
+        if any(
+            f.get("status") in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+            for f in local_mod["files"]
+        ):
             return ModStatus.ENABLED
         if any(
             f.get("status") in (ModStatus.DISABLED, ModStatus.STAGED) for f in local_mod["files"]
         ):
             return ModStatus.DISABLED
     st_raw = str(local_mod.get("status") or "").lower()
-    if "enabled" in st_raw:
+    if "enabled" in st_raw or ModStatus.ACTIVE_TOOL.value.lower() in st_raw:
         return ModStatus.ENABLED
     if "disabled" in st_raw or "staged" in st_raw:
         return ModStatus.DISABLED
@@ -616,10 +619,19 @@ class RequirementChecker:
                 m
                 for m in local_mods
                 if (
-                    m.get("status") in (ModStatus.ENABLED, ModStatus.DISABLED, ModStatus.STAGED)
+                    m.get("status")
+                    in (
+                        ModStatus.ENABLED,
+                        ModStatus.DISABLED,
+                        ModStatus.STAGED,
+                        ModStatus.ACTIVE_TOOL,
+                    )
                     or (
                         isinstance(m.get("status"), str)
-                        and any(w in m["status"].lower() for w in ("enabled", "disabled", "staged"))
+                        and any(
+                            w in m["status"].lower()
+                            for w in ("enabled", "disabled", "staged", "active tool")
+                        )
                     )
                 )
             ]

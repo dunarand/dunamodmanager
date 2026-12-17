@@ -80,6 +80,81 @@ def context(monkeypatch):
     return manager, window
 
 
+def test_activity_feed_without_selected_game_shows_empty_state(context, monkeypatch):
+    manager, window = context
+    monkeypatch.setattr(config, "get_active_game_id", lambda: "")
+    dispatch = MagicMock()
+    monkeypatch.setattr(module, "run_in_background", dispatch)
+
+    # Each pane represents a new launch with the same empty selection.
+    for _ in range(2):
+        view = module.ActivityFeedPane(window)
+        host = Adw.Window()
+        host.set_content(view)
+        try:
+            Gtk.Widget.set_visible(host, True)
+            wait_until(view.get_mapped)
+            view.reload_feed()
+            assert view.stack.get_visible_child_name() == "empty"
+            assert _mounted_uids(view) == []
+            assert not view.dismiss_all_btn.get_sensitive()
+            assert not view.filter_container.get_visible()
+            assert not view.pager.get_visible()
+            assert not view._feed_loading
+        finally:
+            view._on_destroy()
+            host.destroy()
+
+    dispatch.assert_not_called()
+    manager.get_activity_feed.assert_not_called()
+
+
+def test_clearing_game_selection_discards_pending_feed_and_can_reload(context, monkeypatch):
+    manager, window = context
+    monkeypatch.setattr(config, "get_active_game_id", lambda: "test_game")
+    row = _activity()
+    manager.get_activity_feed.return_value = [row]
+    view = module.ActivityFeedPane(window)
+    jobs = []
+    try:
+        view.reload_feed()
+        _drain_pending_render(view)
+        assert _mounted_uids(view) == [row["activity_uid"]]
+
+        monkeypatch.setattr(
+            module,
+            "run_in_background",
+            lambda task, on_success=None, on_error=None: jobs.append((task, on_success)),
+        )
+        view.reload_feed()
+        assert len(jobs) == 1
+        manager.get_activity_feed.reset_mock()
+        monkeypatch.setattr(config, "get_active_game_id", lambda: "")
+        view.reload_feed()
+        assert len(jobs) == 1
+        manager.get_activity_feed.assert_not_called()
+        assert not view._feed_loading
+        assert view.stack.get_visible_child_name() == "empty"
+        assert _mounted_uids(view) == []
+        assert view._raw_items == []
+        assert not view.dismiss_all_btn.get_sensitive()
+
+        monkeypatch.setattr(config, "get_active_game_id", lambda: "test_game")
+        jobs[0][1]([row])
+        assert view.stack.get_visible_child_name() == "empty"
+        assert _mounted_uids(view) == []
+        view.reload_feed()
+        assert len(jobs) == 2
+        task, loaded = jobs[1]
+        loaded(task())
+        _drain_pending_render(view)
+        manager.get_activity_feed.assert_called_once_with("test_game")
+        assert _mounted_uids(view) == [row["activity_uid"]]
+        assert view.dismiss_all_btn.get_sensitive()
+    finally:
+        view._on_destroy()
+
+
 def test_activity_feed_pane_render_and_actions(context):
     manager, window = context
     row = _activity()
@@ -438,7 +513,7 @@ def test_stale_queued_work_cancelled_on_filter_page_game_change_and_teardown(con
         view._on_destroy()
         assert view._destroyed
         assert view._render_idle_id == 0
-        assert view._scroll_restore_idle_id == 0
+        assert not view._scroll_restorer.is_active
         assert view._event_idle_sources == set()
         assert view._unsubscribers == []
         assert _mounted_cards(view) == []
@@ -754,7 +829,14 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         (short_read_more,) = [
             b for b in find_widgets(short_card, Gtk.Button) if b.get_label() == label
         ]
-        wait_until(lambda: read_more.get_mapped() and short_card.get_width() > 0)
+        wait_until(
+            lambda: (
+                read_more.get_mapped()
+                and read_more.get_width() > 0
+                and adj.get_upper() > adj.get_page_size() > 0
+                and short_card.get_width() > 0
+            )
+        )
         assert not short_read_more.get_mapped()
         assert adj.get_upper() > adj.get_page_size() > 0
         assert adj.get_value() == adj.get_lower()
@@ -794,6 +876,8 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         ok, cover_bounds = card.cover_stack.compute_bounds(card)
         assert ok and 0 < cover_bounds.get_width() < texture.get_width()
         assert 0 < cover_bounds.get_height() < texture.get_height()
+        ok, preview_bounds = scroller.compute_bounds(card)
+        assert ok
         ok, read_more_bounds = read_more.compute_bounds(card)
         assert ok
         if width == 900 and hasattr(Adw, "WrapBox"):

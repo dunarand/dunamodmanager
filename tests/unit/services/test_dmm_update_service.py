@@ -91,6 +91,36 @@ def test_simulate_update(update_service: DmmUpdateService) -> None:
     assert len(progress_calls) == 3
 
 
+@pytest.mark.parametrize("indicator", ["APPIMAGE", "APPDIR", "DMM_APPIMAGE"])
+@pytest.mark.parametrize("simulated", [False, True])
+def test_appimage_update_requires_manual_replacement_without_filesystem_work(
+    update_service: DmmUpdateService, monkeypatch, indicator: str, simulated: bool
+) -> None:
+    for name in ("APPIMAGE", "APPDIR", "DMM_APPIMAGE"):
+        monkeypatch.delenv(name, raising=False)
+    # Stale/unavailable paths must still yield manual guidance before source preflight.
+    monkeypatch.setenv(indicator, "1" if indicator == "DMM_APPIMAGE" else "/missing/bundle")
+    release = DmmReleaseInfo("1.2.0", "v1.2.0", "", "", is_simulated=simulated)
+    progress = MagicMock()
+    with (
+        patch.object(Path, "exists", side_effect=PermissionError("read-only bundle")),
+        patch.object(update_service, "_apply_staged_update") as staged_update,
+        patch.object(update_service, "_apply_git_update") as git_update,
+    ):
+        assert update_service.detect_install_type() == DmmInstallType.APPIMAGE
+        result = update_service.apply_update(release, on_progress=progress)
+
+    assert not result.success
+    assert not result.needs_restart
+    assert result.previous_version == "1.0.0"
+    assert "AppImage" in result.message
+    assert "https://github.com/dunarand/dunamodmanager/releases" in result.message
+    assert "package manager" not in result.message
+    staged_update.assert_not_called()
+    git_update.assert_not_called()
+    progress.assert_not_called()
+
+
 def test_update_cache_respects_ttl(update_service: DmmUpdateService, tmp_path, monkeypatch) -> None:
     """Test that cached release info within TTL avoids repeated HTTP requests."""
     cached_data = {

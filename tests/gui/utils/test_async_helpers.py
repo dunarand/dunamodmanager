@@ -20,7 +20,7 @@ def test_run_in_background_safe_success_returns_false() -> None:
 
     with patch("gi.repository.GLib.idle_add", side_effect=mock_idle_add):
         run_in_background(lambda: "success_result", on_success=on_success)
-        done_event.wait(timeout=2.0)
+        assert done_event.wait(timeout=10.0)
 
     assert len(captured_cbs) == 1
     res = captured_cbs[0]()
@@ -45,7 +45,7 @@ def test_run_in_background_safe_error_returns_false() -> None:
 
     with patch("gi.repository.GLib.idle_add", side_effect=mock_idle_add):
         run_in_background(_failing_task, on_error=on_error)
-        done_event.wait(timeout=2.0)
+        assert done_event.wait(timeout=10.0)
 
     assert len(captured_cbs) == 1
     res = captured_cbs[0]()

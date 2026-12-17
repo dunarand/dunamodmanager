@@ -7,7 +7,7 @@ from dunamodmanager.core.cache.memory_cache import MemoryCache
 
 
 def test_memory_cache():
-    cache = MemoryCache(max_items=3, default_ttl_sec=1.0)
+    cache = MemoryCache(max_items=3, default_ttl_sec=60.0)
     cache.set("k1", "v1")
     cache.set("k2", "v2")
     assert cache.get("k1") == "v1"

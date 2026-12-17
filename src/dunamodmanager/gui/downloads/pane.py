@@ -1,6 +1,7 @@
 """Downloads pane widget containing the active download queue and download history."""
 
 import logging
+import threading
 from typing import Any
 
 import gi
@@ -42,12 +43,14 @@ class DownloadsPane(Gtk.Box):
         self._history_columns = DownloadRow.create_column_groups()
         self.manager = manager
         self._owns_manager = False
+        self._manager_lock = threading.Lock()
         self._history_generation = 0
         self._stats_generation = 0
         self._closed = False
         self._poll_source_id: int = 0
         self._stats_timer_id: int = 0
         self._user_adjusted_split: bool = False
+        self._programmatic_split: bool = False
 
         self.header_bar = Adw.HeaderBar()
         self.header_bar.set_show_start_title_buttons(False)
@@ -62,7 +65,7 @@ class DownloadsPane(Gtk.Box):
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
         self.paned.set_vexpand(True)
         self.paned.connect("notify::position", self._on_paned_position_changed)
-        self.connect("notify::height", self._on_height_changed)
+        self.paned.connect("notify::max-position", self._on_paned_bounds_changed)
 
         # -----------------------------
         # Top Pane: Downloads Queue
@@ -214,16 +217,18 @@ class DownloadsPane(Gtk.Box):
         self._schedule_stats_update()
 
     def _on_destroy(self, *_args: Any) -> None:
-        self._closed = True
+        with self._manager_lock:
+            self._closed = True
+            manager = self.manager if self._owns_manager else None
+            if self._owns_manager:
+                self.manager = None
+                self._owns_manager = False
         unsub = getattr(self, "_plugins_unsub", None)
         if unsub is not None:
             self._plugins_unsub = None
             unsub()
         self.stop_polling()
-        if self._owns_manager and self.manager is not None:
-            manager = self.manager
-            self.manager = None
-            self._owns_manager = False
+        if manager is not None:
             for attr in ("nexus_client", "thunderstore_service", "db"):
                 resource = getattr(manager, attr, None)
                 if resource is not None and hasattr(resource, "close"):
@@ -232,12 +237,15 @@ class DownloadsPane(Gtk.Box):
                     except Exception:
                         logger.debug("Failed closing standalone downloads %s", attr, exc_info=True)
 
-    def _get_manager(self) -> ModManager:
+    def _get_manager(self) -> ModManager | None:
         """Resolve standalone ownership from a worker, after UI construction."""
-        if self.manager is None:
-            self.manager = ModManager()
-            self._owns_manager = True
-        return self.manager
+        with self._manager_lock:
+            if self._closed:
+                return None
+            if self.manager is None:
+                self.manager = ModManager()
+                self._owns_manager = True
+            return self.manager
 
     def start_polling(self) -> None:
         if not self._closed and self._poll_source_id == 0:
@@ -255,17 +263,30 @@ class DownloadsPane(Gtk.Box):
             self._stats_timer_id = 0
 
     def _on_paned_position_changed(self, paned: Gtk.Paned, _param: object) -> None:
+        if self._programmatic_split:
+            return
         total_h = paned.get_height()
         pos = paned.get_position()
         if total_h > 0 and pos > 0 and abs(pos - total_h // 2) > 10:
             self._user_adjusted_split = True
 
-    def _on_height_changed(self, _widget: Gtk.Widget, _param: object) -> None:
-        if self._user_adjusted_split:
+    def _on_paned_bounds_changed(self, paned: Gtk.Paned, _param: object) -> None:
+        if self._user_adjusted_split or self._closed:
             return
-        total_h = self.get_height()
-        if total_h > 0:
-            self.paned.set_position(total_h // 2)
+        paned_h = paned.get_height()
+        if paned_h <= 0:
+            return
+        min_pos = int(paned.get_property("min-position"))
+        max_pos = int(paned.get_property("max-position"))
+        target = paned_h // 2
+        if max_pos >= min_pos and max_pos > 0:
+            target = max(min_pos, min(max_pos, target))
+        if abs(paned.get_position() - target) > 1:
+            self._programmatic_split = True
+            try:
+                paned.set_position(target)
+            finally:
+                self._programmatic_split = False
 
     def _on_poll(self) -> bool:
         if self._closed:
@@ -305,8 +326,13 @@ class DownloadsPane(Gtk.Box):
                     translate("ui.downloads.toasts.clear_history_failed", error=str(err))
                 )
 
+        def _clear_history_task() -> None:
+            manager = self._get_manager()
+            if manager is not None:
+                manager.db.clear_all_download_history()
+
         run_in_background(
-            lambda: self._get_manager().db.clear_all_download_history(),
+            _clear_history_task,
             cleared,
             failed,
         )
@@ -350,11 +376,15 @@ class DownloadsPane(Gtk.Box):
         self._stats_generation += 1
         generation = self._stats_generation
 
-        def loaded(stats: tuple[int, int]) -> None:
-            if generation == self._stats_generation and not self._closed:
+        def _load_stats() -> tuple[int, int] | None:
+            manager = self._get_manager()
+            return manager.db.get_download_history_stats() if manager is not None else None
+
+        def loaded(stats: tuple[int, int] | None) -> None:
+            if stats is not None and generation == self._stats_generation and not self._closed:
                 self._apply_history_stats(stats)
 
-        run_in_background(lambda: self._get_manager().db.get_download_history_stats(), loaded)
+        run_in_background(_load_stats, loaded)
 
     def _apply_history_stats(self, stats: tuple[int, int]) -> None:
         total_count, total_bytes = stats
@@ -409,12 +439,14 @@ class DownloadsPane(Gtk.Box):
 
         def task():
             manager = self._get_manager()
+            if manager is None:
+                return None
             return manager.db.get_download_history_stats(), manager.db.get_download_history(
                 limit=50
             )
 
         def loaded(result):
-            if generation != self._history_generation or self._closed:
+            if result is None or generation != self._history_generation or self._closed:
                 return
             stats, history_rows = result
             self._apply_history_stats(stats)
@@ -500,15 +532,22 @@ class DownloadsPane(Gtk.Box):
             _remove_widget(row)
             del self.history_rows[key]
 
+        def _delete_archive() -> None:
+            manager = self._get_manager()
+            if manager is not None:
+                manager.db.delete_downloaded_archive_by_id(
+                    job.game_domain, job.mod_uid, job.file_id
+                )
+
         run_in_background(
-            lambda: self._get_manager().db.delete_downloaded_archive_by_id(
-                job.game_domain, job.mod_uid, job.file_id
-            ),
+            _delete_archive,
             lambda _result: self._schedule_stats_update() if not self._closed else None,
         )
         downloader.remove_job(job.mod_uid, job.file_id, job.game_domain)
 
     def _on_retry_succeeded(self) -> None:
+        if self._closed:
+            return
         self.reload_history()
         self.update_ui()
 

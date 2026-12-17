@@ -11,9 +11,9 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import GamePluginsChanged, GameSelected, event_bus
 from dunamodmanager.core.i18n import translate, translate_plural
-from dunamodmanager.core.plugins.detection import detect_game_plugin_data
+from dunamodmanager.core.plugins.detection import detect_game_plugin_data, get_discoverable_games
 from dunamodmanager.core.plugins.registry import plugin_registry
-from dunamodmanager.core.steam import fetch_steam_app_thumbnail_bytes, find_all_steam_apps
+from dunamodmanager.core.steam import fetch_steam_app_thumbnail_bytes
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.components.artwork import Artwork
 from dunamodmanager.gui.preferences.dialogs.custom_game import AddCustomGameDialog
@@ -34,6 +34,7 @@ class FirstRunOnboardingView(Gtk.Box):
         self.window = window
         self.set_vexpand(True)
         self._destroyed = False
+        self._scan_generation = 0
         self.connect("destroy", FirstRunOnboardingView._on_destroy)
         self.set_hexpand(True)
 
@@ -53,6 +54,7 @@ class FirstRunOnboardingView(Gtk.Box):
 
     def _on_destroy(self) -> None:
         self._destroyed = True
+        self._scan_generation += 1
 
     # ── 1. Welcome State ──────────────────────────────────────────────────────
 
@@ -199,17 +201,25 @@ class FirstRunOnboardingView(Gtk.Box):
 
     def _on_start_scan_clicked(self, _btn: Gtk.Button) -> None:
         self.stack.set_visible_child_name("scanning")
+        self._scan_generation += 1
+        gen = self._scan_generation
+        mgr = getattr(self.window, "manager", None)
 
         def _task() -> list[dict[str, Any]]:
-            return find_all_steam_apps()
+            known: list[str] | None = None
+            if mgr and hasattr(mgr, "get_known_games"):
+                candidate_known = mgr.get_known_games()
+                if isinstance(candidate_known, list):
+                    known = candidate_known
+            return get_discoverable_games(known_games=known)
 
         def _on_success(apps: list[dict[str, Any]]) -> None:
-            if self._destroyed:
+            if self._destroyed or self._scan_generation != gen:
                 return
             self._display_scan_results(apps)
 
         def _on_error(err: Exception) -> None:
-            if self._destroyed:
+            if self._destroyed or self._scan_generation != gen:
                 return
             logger.error("Steam library scan failed: %s", err, exc_info=True)
             self.stack.set_visible_child_name("no_results")
@@ -240,17 +250,31 @@ class FirstRunOnboardingView(Gtk.Box):
 
     def _create_game_result_row(self, app: dict[str, Any]) -> Adw.ActionRow:
         row = Adw.ActionRow()
+        row.set_use_markup(True)
         row.set_title(safe_markup_escape(app["name"]))
 
-        appid_str = str(app.get("appid", ""))
-        path_str = str(app.get("path", ""))
+        appid_str = str(app.get("appid") or "")
+        path_str = str(app.get("path") or "")
 
-        badge_text = translate("ui.onboarding.steam_app_badge", appid=appid_str)
-        subtitle_markup = (
-            f"<span size='small'>{safe_markup_escape(badge_text)}</span>\n"
-            f"<span size='x-small' alpha='75%'><tt>{safe_markup_escape(path_str)}</tt></span>"
-        )
-        row.set_subtitle(subtitle_markup)
+        badges: list[str] = []
+        if app.get("preset_matched"):
+            preset_lbl = translate("ui.game_switcher.add_game_dialog.preset_badge")
+            badges.append(
+                f"<span size='small' weight='bold' foreground='#26a269'>"
+                f"{safe_markup_escape(preset_lbl)}</span>"
+            )
+        if appid_str:
+            badge_text = translate("ui.onboarding.steam_app_badge", appid=appid_str)
+            badges.append(f"<span size='small'>{safe_markup_escape(badge_text)}</span>")
+
+        subtitle_parts: list[str] = []
+        if badges:
+            subtitle_parts.append(" • ".join(badges))
+        if path_str:
+            subtitle_parts.append(
+                f"<span size='x-small' alpha='75%'><tt>{safe_markup_escape(path_str)}</tt></span>"
+            )
+        row.set_subtitle("\n".join(subtitle_parts))
 
         fallback = icons.create_symbolic_icon(icons.GAME, ["dim-label"])
         fallback.set_halign(Gtk.Align.CENTER)
@@ -267,13 +291,19 @@ class FirstRunOnboardingView(Gtk.Box):
         if appid_str:
             request = artwork.begin(appid_str)
 
-            def _fetch_thumb_task() -> Gdk.Texture | None:
-                data = fetch_steam_app_thumbnail_bytes(appid_str)
-                return Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)) if data else None
+            def _fetch_thumb_task() -> bytes | None:
+                return fetch_steam_app_thumbnail_bytes(appid_str)
 
-            def _on_thumb_loaded(texture: Gdk.Texture | None) -> None:
-                if not self._destroyed:
-                    artwork.complete(request, texture)
+            def _on_thumb_loaded(data: bytes | None) -> None:
+                if self._destroyed:
+                    return
+                texture: Gdk.Texture | None = None
+                if data:
+                    try:
+                        texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+                    except Exception as err:
+                        logger.debug("Failed decoding onboarding thumbnail %s: %s", appid_str, err)
+                artwork.complete(request, texture)
 
             run_in_background(_fetch_thumb_task, _on_thumb_loaded, lambda _: _on_thumb_loaded(None))
 
@@ -290,10 +320,13 @@ class FirstRunOnboardingView(Gtk.Box):
         return row
 
     def _on_manage_game_clicked(self, app: dict[str, Any]) -> None:
+        existing_plugin = app.get("plugin")
         path = Path(app["path"])
 
         def _task() -> Any:
-            plugin = detect_game_plugin_data(path)
+            plugin = (
+                existing_plugin if existing_plugin is not None else detect_game_plugin_data(path)
+            )
             plugin_registry.save_plugin(plugin)
             return plugin
 

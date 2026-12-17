@@ -11,6 +11,7 @@ from gi.repository import Adw, GLib, Gtk  # type: ignore # noqa: E402
 from dunamodmanager.core.manager import ModManager  # noqa: E402
 from dunamodmanager.gui.main_window import MainWindow  # noqa: E402
 from dunamodmanager.gui.models import ModItem  # noqa: E402
+from tests.async_helpers import wait_until  # noqa: E402
 
 
 def test_mod_item_multiversion_is_outdated():
@@ -136,10 +137,12 @@ def test_main_window_context_menu_actions(monkeypatch):
 
             # Dependency Actions verification
             with patch(
-                "dunamodmanager.gui.dependency_graph.DependencyGraphWindow.present"
-            ) as mock_graph_present:
+                "dunamodmanager.gui.dependency_graph.DependencyGraphWindow.open"
+            ) as mock_graph_open:
                 win.on_view_dependency_graph(None, GLib.Variant.new_string("100_Test Mod"))
-                assert mock_graph_present.called
+                mock_graph_open.assert_called_once()
+                assert mock_graph_open.call_args.kwargs["focus_mod_uid"] == item.mod_uid
+                assert mock_graph_open.call_args.kwargs["parent_window"] is win
 
             with patch(
                 "dunamodmanager.gui.mod_details.ModPropertiesWindow.open"
@@ -151,8 +154,29 @@ def test_main_window_context_menu_actions(monkeypatch):
         win.destroy()
 
 
-def test_dependency_graph_window_singleton():
+def test_dependency_graph_window_singleton(monkeypatch):
+    from gi.repository import WebKit
+
     from dunamodmanager.gui.dependency_graph import DependencyGraphWindow
+    from dunamodmanager.gui.dependency_graph import window as graph_window
+    from dunamodmanager.gui.dependency_graph.sandbox import (
+        SandboxPreflightResult,
+        SandboxPreflightStatus,
+    )
+
+    cls = DependencyGraphWindow
+    cls._take_pending_request()
+    monkeypatch.setattr(cls, "_instance", None)
+    monkeypatch.setattr(cls, "_preflight_in_progress", False)
+    monkeypatch.setattr(cls, "_sandbox_verified", False)
+    monkeypatch.delenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", raising=False)
+    monkeypatch.delenv("DMM_DISABLE_DEPENDENCY_GRAPH", raising=False)
+    monkeypatch.setattr(
+        graph_window,
+        "check_webkit_sandbox",
+        lambda: SandboxPreflightResult(SandboxPreflightStatus.AVAILABLE),
+    )
+    monkeypatch.setattr(WebKit.WebView, "load_uri", lambda *_args: None)
 
     Adw.init()
     mock_mgr = MagicMock()
@@ -161,17 +185,19 @@ def test_dependency_graph_window_singleton():
         "edges": [],
     }
 
-    win1 = DependencyGraphWindow.open("Test Game", mock_mgr)
-    assert DependencyGraphWindow._instance is win1
-
-    win2 = DependencyGraphWindow.open(
-        "Test Game", mock_mgr, focus_mod_uid="2f0abcc2-fde1-5c63-9702-ba12f8faa684"
-    )
-    assert win2 is win1
-    assert win1.focus_mod_uid == "2f0abcc2-fde1-5c63-9702-ba12f8faa684"
-
-    win1.close()
-    assert DependencyGraphWindow._instance is None
+    try:
+        assert cls.open("test_game", mock_mgr) is None
+        wait_until(lambda: cls._instance is not None)
+        win1 = cls._instance
+        win2 = cls.open("test_game", mock_mgr, focus_mod_uid="test_mod")
+        assert win2 is win1
+        assert win1.focus_mod_uid == "test_mod"
+        win1.close()
+        assert cls._instance is None
+    finally:
+        if cls._instance is not None:
+            cls._instance.close()
+        cls._take_pending_request()
 
 
 def test_active_filter_chip():

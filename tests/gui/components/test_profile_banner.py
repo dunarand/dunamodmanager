@@ -33,12 +33,12 @@ def test_profile_viewing_banner_callbacks() -> None:
     banner.btn_return.emit("clicked")
     on_return.assert_called_once()
 
-    # Hide banner
+    # Hide banner collapses revealer and hides once child-revealed settles (no wall-clock timers)
     banner.hide_banner()
     assert not banner.revealer.get_reveal_child()
-    assert banner._hide_timeout_id != 0
-    banner.cleanup()
     assert banner._hide_timeout_id == 0
+    assert not banner.get_visible()
+    banner.cleanup()
 
 
 def test_profile_viewing_banner_does_not_double_escape_special_characters() -> None:
@@ -58,8 +58,10 @@ def test_profile_viewing_banner_does_not_double_escape_special_characters() -> N
     assert "&apos;" not in rendered_dirty
 
     banner.hide_banner()
-    assert banner._hide_timeout_id != 0
-    # Re-showing cancels pending hide timeout
+    assert not banner.revealer.get_reveal_child()
+    assert not banner.get_visible()
+    # Re-showing restores visibility cleanly
     banner.show_banner("p_special", "Bob's & Alice's", "Main & Default", dirty_count=0)
-    assert banner._hide_timeout_id == 0
+    assert banner.get_visible()
+    assert banner.revealer.get_reveal_child()
     banner.cleanup()

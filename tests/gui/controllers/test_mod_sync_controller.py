@@ -29,7 +29,7 @@ def _pump_sync_idle(
     while (
         view._populate_idle_source_id != 0
         or getattr(controller, "_finish_idle_source_id", 0) != 0
-        or getattr(controller, "_scroll_restore_idle_id", 0) != 0
+        or (hasattr(controller, "_scroll_restorer") and controller._scroll_restorer.is_active)
         or ctx.pending()
     ) and ticks < max_ticks:
         ctx.iteration(False)

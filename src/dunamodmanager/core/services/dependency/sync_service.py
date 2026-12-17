@@ -300,7 +300,9 @@ class RequirementsSyncService:
         completed_count = 0
         lock = threading.Lock()
 
-        def _fetch_single(mod: dict[str, Any]) -> tuple[bool, str, str | None]:
+        def _fetch_single(mod: dict[str, Any]) -> tuple[bool, str, str | None] | None:
+            if cancel_token and cancel_token.is_set():
+                return None
             m_id = str(mod["mod_uid"])
             m_title = mod.get("title") or f"Mod {m_id}"
             try:
@@ -315,7 +317,10 @@ class RequirementsSyncService:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             future_to_mod = {executor.submit(_fetch_single, mod): mod for mod in mods_to_sync}
             for future in concurrent.futures.as_completed(future_to_mod):
-                ok, title, err_msg = future.result()
+                result = future.result()
+                if result is None:
+                    continue
+                ok, title, err_msg = result
                 with lock:
                     completed_count += 1
                     if ok:

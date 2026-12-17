@@ -165,7 +165,9 @@ class TagsDialog(Adw.Window):
         super().__init__(**kwargs)
         TagsDialog._instance = self
         self._closed = False
+        self._refresh_generation = 0
         self.connect("close-request", self._on_dialog_close)
+        self.connect("destroy", self._on_dialog_destroy)
 
         self.game_name = game_name
         self.manager = manager
@@ -313,43 +315,56 @@ class TagsDialog(Adw.Window):
             cb()
         return False
 
+    def _on_dialog_destroy(self, *_args: Any) -> None:
+        self._closed = True
+        self._refresh_generation += 1
+        if TagsDialog._instance is self:
+            TagsDialog._instance = None
+        self.on_tags_updated = None
+
     def show_toast(self, message: str) -> None:
         self.toast_overlay.add_toast(make_plain_toast(message, timeout=3))
 
     def refresh_tags(self) -> None:
         """Load all game tags and active mod tags."""
+        self._refresh_generation += 1
+        gen = self._refresh_generation
+        game_name = self.game_name
+        mod_uids = list(self.mod_uids)
+        mod_uid = self.mod_uid
+        manager = self.manager
 
         def _task():
-            all_tags = self.manager.get_tags(self.game_name)
+            all_tags = manager.get_tags(game_name)
             assigned_ids: set[str] = set()
             all_assigned_ids: set[str] = set()
-            if self.mod_uids:
+            if mod_uids:
                 all_tag_ids = {str(t["tag_id"]) for t in all_tags}
-                all_mod_tags = self.manager.get_all_mod_tags(self.game_name)
+                all_mod_tags = manager.get_all_mod_tags(game_name)
                 per_mod: dict[str, set[str]] = {}
-                for m_id in self.mod_uids:
+                for m_id in mod_uids:
                     mod_tags = all_mod_tags.get(m_id, [])
                     per_mod[m_id] = {str(t.get("tag_id", "")) for t in mod_tags}
                     assigned_ids.update(per_mod[m_id])
 
                 for tid in all_tag_ids:
-                    if all(tid in per_mod.get(m_id, set()) for m_id in self.mod_uids):
+                    if all(tid in per_mod.get(m_id, set()) for m_id in mod_uids):
                         all_assigned_ids.add(tid)
-            elif self.mod_uid:
-                assigned_tags = self.manager.get_tags_for_mod(self.game_name, self.mod_uid)
+            elif mod_uid:
+                assigned_tags = manager.get_tags_for_mod(game_name, mod_uid)
                 assigned_ids = {str(t["tag_id"]) for t in assigned_tags}
                 all_assigned_ids = set(assigned_ids)
             return all_tags, assigned_ids, all_assigned_ids
 
         def _success(result):
-            if self._closed:
+            if self._closed or self._refresh_generation != gen:
                 return
             all_tags, assigned_ids, all_assigned_ids = result
             self._render_tags(all_tags, assigned_ids, all_assigned_ids)
 
         def _error(err):
             logger.error(f"Failed to load tags: {err}")
-            if self._closed:
+            if self._closed or self._refresh_generation != gen:
                 return
             self.show_toast(translate("ui.tags.toasts.load_error", error=err))
 
@@ -628,10 +643,12 @@ class TagsDialog(Adw.Window):
                 return
             new_desc = desc_row.get_text().strip()
             new_col = chosen_color[0]
+            game_name = self.game_name
+            manager = self.manager
 
             def _task():
-                self.manager.update_tag(
-                    self.game_name,
+                manager.update_tag(
+                    game_name,
                     tag_id,
                     name=None if is_system else new_name,
                     color=new_col,
@@ -640,6 +657,8 @@ class TagsDialog(Adw.Window):
 
             def _success(_):
                 edit_win.close()
+                if self._closed or self.game_name != game_name:
+                    return
                 self.show_toast(translate("ui.tags.toasts.updated", name=new_name))
                 inf = self._rows_by_tag_id.get(tag_id)
                 if inf:
@@ -664,6 +683,8 @@ class TagsDialog(Adw.Window):
                     self.on_tags_updated()
 
             def _error(err):
+                if self._closed:
+                    return
                 self.show_toast(translate("ui.tags.toasts.update_failed", error=err))
 
             run_in_background(_task, _success, _error)
@@ -682,28 +703,40 @@ class TagsDialog(Adw.Window):
         color = self._selected_color
         self.tag_name_entry.set_text("")
         self.tag_desc_entry.set_text("")
+        game_name = self.game_name
+        target_ids = (
+            list(self.mod_uids) if self.mod_uids else ([self.mod_uid] if self.mod_uid else [])
+        )
+        manager = self.manager
 
         def _task():
-            tid = self.manager.create_tag(self.game_name, name, color=color, description=desc)
-            target_ids = self.mod_uids or ([self.mod_uid] if self.mod_uid else [])
+            tid = manager.create_tag(game_name, name, color=color, description=desc)
             if target_ids:
-                self.manager.add_mod_tags_batch(self.game_name, target_ids, tid)
+                manager.add_mod_tags_batch(game_name, target_ids, tid)
 
         def _success(_res):
+            if self._closed or self.game_name != game_name:
+                return
             self.show_toast(translate("ui.tags.toasts.created", name=name))
             self.refresh_tags()
             if self.on_tags_updated:
                 self.on_tags_updated()
 
         def _error(err):
+            if self._closed:
+                return
             self.show_toast(translate("ui.tags.toasts.create_failed", error=err))
 
         run_in_background(_task, _success, _error)
 
     def _on_tag_toggled(self, active: bool, tag_id: str, tag_name: str) -> None:
-        target_ids = self.mod_uids or ([self.mod_uid] if self.mod_uid else [])
+        target_ids = (
+            list(self.mod_uids) if self.mod_uids else ([self.mod_uid] if self.mod_uid else [])
+        )
         if not target_ids:
             return
+        game_name = self.game_name
+        manager = self.manager
 
         logger.info(
             "TagsDialog: toggling tag '%s' (id=%s) active=%s for %d mods: %s",
@@ -716,17 +749,19 @@ class TagsDialog(Adw.Window):
 
         def _task():
             if active:
-                self.manager.add_mod_tags_batch(self.game_name, target_ids, tag_id)
+                manager.add_mod_tags_batch(game_name, target_ids, tag_id)
                 if tag_id == "system_adult":
                     for mid in target_ids:
-                        self.manager.set_mod_adult_status(self.game_name, mid, True)
+                        manager.set_mod_adult_status(game_name, mid, True)
             else:
-                self.manager.remove_mod_tags_batch(self.game_name, target_ids, tag_id)
+                manager.remove_mod_tags_batch(game_name, target_ids, tag_id)
                 if tag_id == "system_adult":
                     for mid in target_ids:
-                        self.manager.set_mod_adult_status(self.game_name, mid, False)
+                        manager.set_mod_adult_status(game_name, mid, False)
 
         def _success(_res):
+            if self._closed or self.game_name != game_name:
+                return
             st = (
                 translate("ui.tags.status_assigned")
                 if active
@@ -749,6 +784,8 @@ class TagsDialog(Adw.Window):
 
         def _error(err):
             logger.error("TagsDialog: failed to toggle tag '%s' (id=%s): %s", tag_name, tag_id, err)
+            if self._closed:
+                return
             self.show_toast(translate("ui.tags.toasts.update_failed", error=err))
 
         run_in_background(_task, _success, _error)

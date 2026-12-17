@@ -387,6 +387,11 @@ class ModColumnView(Gtk.Box):
             )
         self.column_view.add_controller(context_shortcuts)
 
+        key_capture = Gtk.EventControllerKey.new()
+        key_capture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        key_capture.connect("key-pressed", self._on_column_view_key_pressed)
+        self.column_view.add_controller(key_capture)
+
         bg_click_gesture = Gtk.GestureClick.new()
         bg_click_gesture.set_button(1)
         bg_click_gesture.connect("pressed", self._on_col_scroll_clicked)
@@ -944,6 +949,38 @@ class ModColumnView(Gtk.Box):
             return False
         self.on_right_click(list_item, coords=(point.x, point.y))
         return True
+
+    def _on_column_view_key_pressed(
+        self,
+        controller: Gtk.EventControllerKey,
+        keyval: int,
+        keycode: int,
+        state: Gdk.ModifierType,
+    ) -> bool:
+        """Intercept Space before GtkColumnView's built-in row-selection handler."""
+        if keyval not in (Gdk.KEY_space, Gdk.KEY_KP_Space):
+            return False
+        if state & (
+            Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.ALT_MASK
+        ):
+            return False
+        root = self.column_view.get_root()
+        focus = root.get_focus() if root and hasattr(root, "get_focus") else None
+        if isinstance(
+            focus,
+            (
+                Gtk.Editable,
+                Gtk.TextView,
+                Gtk.Button,
+                Gtk.Switch,
+                Gtk.CheckButton,
+                Gtk.MenuButton,
+            ),
+        ):
+            return False
+        if self.window and hasattr(self.window, "_on_key_pressed"):
+            return bool(self.window._on_key_pressed(controller, keyval, keycode, state))
+        return False
 
     def on_right_click(
         self,

@@ -1,13 +1,14 @@
 import logging
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import (
@@ -24,21 +25,99 @@ from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.dependency_graph.actions import GraphActionsHandler
+from dunamodmanager.gui.dependency_graph.sandbox import (
+    SandboxPreflightResult,
+    SandboxPreflightStatus,
+    check_webkit_sandbox,
+)
 from dunamodmanager.gui.dependency_graph.view import DependencyGraphView
 from dunamodmanager.gui.utils.async_helpers import run_in_background
-from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup, sanitize_display_text
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _GraphOpenRequest:
+    game_name: str
+    mod_manager: ModManager
+    focus_mod_uid: str | None
+    parent_window: Any
+    isolated_view: bool
 
 
 class DependencyGraphWindow(Adw.Window):
     """Window displaying interactive mod dependency graph."""
 
     _instance: Any = None
+    _sandbox_verified: bool = False
+    _preflight_in_progress: bool = False
+    _pending_request: _GraphOpenRequest | None = None
+    _pending_cleanup: Callable[[], None] | None = None
 
     @classmethod
-    def open(
+    def _take_pending_request(cls) -> _GraphOpenRequest | None:
+        request, cls._pending_request = cls._pending_request, None
+        cleanup, cls._pending_cleanup = cls._pending_cleanup, None
+        if cleanup is not None:
+            cleanup()
+        if (
+            request is not None
+            and isinstance(request.parent_window, Gtk.Window)
+            and request.parent_window not in Gtk.Window.get_toplevels()
+        ):
+            return None
+        return request
+
+    @classmethod
+    def _queue_request(cls, request: _GraphOpenRequest) -> None:
+        cls._take_pending_request()
+        cls._pending_request = request
+        parent = request.parent_window
+        handlers: list[int] = []
+
+        def _cancel(*_args: Any) -> bool:
+            if cls._pending_request is request:
+                cls._take_pending_request()
+            return False
+
+        def _game_selected(event: GameSelected) -> None:
+            if event.game_id != request.game_name:
+                _cancel()
+
+        unsubscribe = event_bus.subscribe(GameSelected, _game_selected, dispatch_to_ui=True)
+        if isinstance(parent, Gtk.Window):
+            handlers.append(parent.connect("close-request", _cancel))
+            handlers.append(parent.connect("destroy", _cancel))
+
+        def _cleanup() -> None:
+            unsubscribe()
+            for handler in handlers:
+                if parent.handler_is_connected(handler):
+                    parent.disconnect(handler)
+
+        cls._pending_cleanup = _cleanup
+
+    @classmethod
+    def _present_unavailable_dialog(cls, parent_window: Any, message: str) -> None:
+        dialog = Adw.AlertDialog.new(translate("ui.dependency_graph.title"), message)
+        dialog.add_response("close", translate("ui.common.close"))
+        dialog.set_close_response("close")
+        dialog.present(parent_window)
+
+    @classmethod
+    def _format_sandbox_error(cls, result: SandboxPreflightResult) -> str:
+        if result.status is SandboxPreflightStatus.MISSING_TOOLS:
+            return translate("ui.dependency_graph.sandbox_missing_tools", tools=result.detail)
+        if result.status is SandboxPreflightStatus.STARTUP_FAILED:
+            return translate("ui.dependency_graph.sandbox_blocked")
+        return translate(
+            "ui.dependency_graph.sandbox_check_failed",
+            detail=result.detail or result.status.value,
+        )
+
+    @classmethod
+    def _create_or_focus_window(
         cls,
         game_name: str,
         mod_manager: ModManager,
@@ -46,24 +125,15 @@ class DependencyGraphWindow(Adw.Window):
         parent_window: Any = None,
         isolated_view: bool = False,
     ) -> Any:
-        """Open or focus the singleton DependencyGraphWindow instance."""
-        if os.environ.get("DMM_DISABLE_DEPENDENCY_GRAPH") == "1":
-            dialog = Adw.AlertDialog.new(
-                translate("ui.dependency_graph.title"),
-                translate("ui.dependency_graph.runtime_unavailable"),
-            )
-            dialog.add_response("close", translate("ui.common.close"))
-            dialog.set_close_response("close")
-            dialog.present(parent_window)
-            return None
-
         if cls._instance is not None:
             inst = cls._instance
             inst.game_name = game_name
             inst.manager = mod_manager
             inst.parent_window = parent_window
             if isinstance(parent_window, Gtk.Window):
-                inst.set_transient_for(parent_window)
+                app = parent_window.get_application()
+                if app is not None and inst.get_application() is None:
+                    inst.set_application(app)
             inst.game_domain = get_game_domain(game_name)
             inst.sub_lbl.set_text(game_name)
             inst.sub_lbl.set_tooltip_text(game_name or None)
@@ -83,6 +153,82 @@ class DependencyGraphWindow(Adw.Window):
         )
         win.present()
         return win
+
+    @classmethod
+    def open(
+        cls,
+        game_name: str,
+        mod_manager: ModManager,
+        focus_mod_uid: str | None = None,
+        parent_window: Any = None,
+        isolated_view: bool = False,
+    ) -> Any:
+        """Open or focus the singleton DependencyGraphWindow instance."""
+        if os.environ.get("DMM_DISABLE_DEPENDENCY_GRAPH") == "1":
+            cls._present_unavailable_dialog(
+                parent_window,
+                translate("ui.dependency_graph.runtime_unavailable"),
+            )
+            return None
+
+        if (
+            cls._instance is not None
+            or cls._sandbox_verified
+            or os.environ.get("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS") == "1"
+        ):
+            return cls._create_or_focus_window(
+                game_name=game_name,
+                mod_manager=mod_manager,
+                focus_mod_uid=focus_mod_uid,
+                parent_window=parent_window,
+                isolated_view=isolated_view,
+            )
+
+        cls._queue_request(
+            _GraphOpenRequest(game_name, mod_manager, focus_mod_uid, parent_window, isolated_view)
+        )
+        if cls._preflight_in_progress:
+            return None
+
+        cls._preflight_in_progress = True
+
+        def _on_success(result: SandboxPreflightResult) -> None:
+            cls._preflight_in_progress = False
+            request = cls._take_pending_request()
+            if request is None:
+                return
+            if result.is_available:
+                cls._sandbox_verified = True
+                cls._create_or_focus_window(
+                    game_name=request.game_name,
+                    mod_manager=request.mod_manager,
+                    focus_mod_uid=request.focus_mod_uid,
+                    parent_window=request.parent_window,
+                    isolated_view=request.isolated_view,
+                )
+                return
+            logger.warning(
+                "WebKit sandbox preflight failed (%s): %s",
+                result.status.value,
+                result.detail,
+            )
+            cls._present_unavailable_dialog(
+                request.parent_window, cls._format_sandbox_error(result)
+            )
+
+        def _on_error(exc: Exception) -> None:
+            cls._preflight_in_progress = False
+            request = cls._take_pending_request()
+            if request is None:
+                return
+            logger.warning("WebKit sandbox preflight raised unexpectedly: %s", exc)
+            cls._present_unavailable_dialog(
+                request.parent_window,
+                translate("ui.dependency_graph.sandbox_check_failed", detail=str(exc)),
+            )
+
+        run_in_background(check_webkit_sandbox, _on_success, _on_error)
+        return None
 
     def __init__(
         self,
@@ -106,7 +252,9 @@ class DependencyGraphWindow(Adw.Window):
         self.focus_mod_uid = focus_mod_uid
         self.parent_window = parent_window
         if isinstance(parent_window, Gtk.Window):
-            self.set_transient_for(parent_window)
+            app = parent_window.get_application()
+            if app is not None:
+                self.set_application(app)
         self.isolated_view = isolated_view
         self.game_domain = get_game_domain(game_name)
 
@@ -115,7 +263,10 @@ class DependencyGraphWindow(Adw.Window):
         self.set_title(translate("ui.dependency_graph.title"))
         self.set_default_size(1000, 680)
         self.set_size_request(640, 480)
-        bind_escape_to_close(self)
+        key_controller = Gtk.EventControllerKey()
+        key_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        key_controller.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_controller)
 
         # Toast Overlay wrapper
         self.toast_overlay = Adw.ToastOverlay()
@@ -329,6 +480,18 @@ class DependencyGraphWindow(Adw.Window):
         self._subscribe_to_events()
 
         self._refresh_graph(silent=False)
+
+    def _on_key_pressed(
+        self,
+        _controller: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        _state: Gdk.ModifierType,
+    ) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.graph_view.handle_escape()
+            return True
+        return False
 
     def _on_metrics_updated(self, metrics: dict[str, Any]) -> None:
         nodes = metrics.get("nodes", 0) or metrics.get("totalNodes", 0)

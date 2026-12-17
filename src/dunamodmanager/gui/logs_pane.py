@@ -22,6 +22,7 @@ from dunamodmanager.gui.components.logging.level_filter_bar import LogLevelFilte
 from dunamodmanager.gui.components.logging.pagination import LogPaginationBar
 from dunamodmanager.gui.components.logging.search_bar import LogSearchBar
 from dunamodmanager.gui.utils.async_helpers import run_in_background
+from dunamodmanager.gui.utils.scroll_restore import ScrollRestorer
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ class LogsPane(Gtk.Box):
         self._pending_lock = threading.Lock()
         self._drain_source_id = 0
         self._export_source_id = 0
-        self._scroll_restore_source_id = 0
+        self._scroll_restorer = ScrollRestorer()
         self._logs_mapped = False
         self._closed = False
         self.connect("map", self._on_logs_mapped)
@@ -261,6 +262,7 @@ class LogsPane(Gtk.Box):
         self._drain_logs(keep_position=True)
 
     def _on_logs_unmapped(self, _widget: Gtk.Widget) -> None:
+        self._cancel_scroll_restore()
         with self._pending_lock:
             self._logs_mapped = False
             if self._drain_source_id:
@@ -384,9 +386,7 @@ class LogsPane(Gtk.Box):
         self._populate_current_page()
 
     def _cancel_scroll_restore(self) -> None:
-        if self._scroll_restore_source_id:
-            GLib.source_remove(self._scroll_restore_source_id)
-            self._scroll_restore_source_id = 0
+        self._scroll_restorer.cancel()
 
     def _populate_current_page(self, *, preserve_scroll: bool = False) -> None:
         """Populates the text view buffer with current page entries."""
@@ -408,21 +408,13 @@ class LogsPane(Gtk.Box):
             adj.set_value(0)
             return
 
-        def restore_scroll() -> bool:
-            self._scroll_restore_source_id = 0
-            if scroll_position is None:
-                adj.set_value(adj.get_upper() - adj.get_page_size())
-            else:
-                adj.set_value(scroll_position)
-            return GLib.SOURCE_REMOVE
-
-        # The text view resets its adjustment while laying out the new buffer.
-        if self.get_mapped():
-            self._scroll_restore_source_id = GLib.idle_add(
-                restore_scroll, priority=GLib.PRIORITY_LOW
-            )
-        else:
-            restore_scroll()
+        # GtkTextView validates lines incrementally and resets its adjustment while laying out.
+        self._scroll_restorer.restore(
+            self.scroll,
+            scroll_position,
+            mapped=self.get_mapped(),
+            guard=lambda: not self._closed,
+        )
 
     def _rebuild_buffer(self, *, preserve_scroll: bool = False) -> None:
         """Clears and re-inserts matching lines from raw log history."""
@@ -509,9 +501,13 @@ class LogsPane(Gtk.Box):
         # Check if we should append to currently displayed page
         if self._current_page == total_pages or total <= self.PAGE_SIZE:
             self._insert_formatted_line(msg)
-            # Scroll to bottom
-            adj = self.scroll.get_vadjustment()
-            adj.set_value(adj.get_upper() - adj.get_page_size())
+            # Scroll to bottom as GtkTextView validates the newly inserted line.
+            self._scroll_restorer.restore(
+                self.scroll,
+                None,
+                mapped=self.get_mapped(),
+                guard=lambda: not self._closed,
+            )
         elif (
             self._current_page == total_pages - 1
             and len(self._filtered_lines) % self.PAGE_SIZE == 1

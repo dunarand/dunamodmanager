@@ -11,9 +11,11 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, Gtk
 
+from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate, translate_plural
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.models import ModStatus
+from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.symbolic_icons import create_symbolic_button_content
 from dunamodmanager.gui.utils.async_helpers import run_in_background
@@ -219,7 +221,13 @@ def confirm_and_switch_profile(
                     )
 
                 def _success(_res: Any) -> None:
-                    if main_win and hasattr(main_win, "finish_batch_task"):
+                    main_alive = main_win is not None and not _is_window_closed(main_win)
+                    parent_alive = not _is_window_closed(parent_window)
+                    if (
+                        main_win is not None
+                        and main_alive
+                        and hasattr(main_win, "finish_batch_task")
+                    ):
                         if cancel_token.is_set():
                             main_win.finish_batch_task(
                                 task_key,
@@ -230,24 +238,33 @@ def confirm_and_switch_profile(
                                 task_key,
                                 translate("ui.profiles.deploy_completed", name=target_profile_name),
                             )
-                    if _is_window_closed(parent_window):
+                    if not main_alive and not parent_alive:
                         return
-                    target_win: Any = main_win or parent_window
+                    target_win: Any = main_win if main_alive else parent_window
                     if target_win and hasattr(target_win, "show_toast"):
                         target_win.show_toast(
                             translate("ui.profiles.toasts.activated", name=target_profile_name)
                         )
-                    if target_win and hasattr(target_win, "viewed_profile_id"):
-                        target_win.viewed_profile_id = target_profile_id
-                    if target_win and hasattr(target_win, "profile_viewing_banner"):
-                        target_win.profile_viewing_banner.hide_banner()
-                    if on_switched:
-                        on_switched()
-                    if on_complete:
+                    active_game = config.get_active_game_id()
+                    same_game = not active_game or get_game_domain(active_game) == get_game_domain(
+                        game_name
+                    )
+                    if same_game:
+                        if target_win and hasattr(target_win, "viewed_profile_id"):
+                            target_win.viewed_profile_id = target_profile_id
+                        if target_win and hasattr(target_win, "profile_viewing_banner"):
+                            target_win.profile_viewing_banner.hide_banner()
+                        if on_switched:
+                            on_switched()
+                    if parent_alive and on_complete:
                         on_complete()
 
                 def _error(err: Any) -> None:
-                    if main_win and hasattr(main_win, "finish_batch_task"):
+                    if (
+                        main_win is not None
+                        and not _is_window_closed(main_win)
+                        and hasattr(main_win, "finish_batch_task")
+                    ):
                         main_win.finish_batch_task(task_key, translate("ui.common.error"))
                     if _is_window_closed(parent_window):
                         return
@@ -730,8 +747,9 @@ class ProfilesDialog(Adw.Window):
         if parent is not None and getattr(parent, "viewed_profile_id", None) == profile_id:
             if getattr(parent, "profile_draft_session", None):
                 if hasattr(parent, "_on_save_viewed_profile_draft"):
-                    parent._on_save_viewed_profile_draft()
-                    self.refresh_profiles()
+                    parent._on_save_viewed_profile_draft(
+                        on_saved=lambda: None if self._closed else self.refresh_profiles()
+                    )
                 return
 
         dialog = Adw.MessageDialog(

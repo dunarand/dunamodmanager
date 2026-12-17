@@ -366,6 +366,8 @@ class ModRequirementsSection(Gtk.Box):
             return
         self._cleaned_up = True
         self._bind_generation += 1
+        if hasattr(self, "_loading_delay"):
+            self._loading_delay.cancel()
         self._clear_requirement_rows()
 
         connections = self._signal_connections
@@ -1318,6 +1320,7 @@ class ModRequirementsSection(Gtk.Box):
         m_id = str(item.mod_uid)
         m_title = str(item.title or "")
         g_name = config.get_active_game_id()
+        gen = self._bind_generation
         self._btn_remove_reqs.set_sensitive(False)
 
         def _worker():
@@ -1326,8 +1329,11 @@ class ModRequirementsSection(Gtk.Box):
         def _on_remove_done(_res):
             if self._cleaned_up:
                 return
+            self._btn_remove_reqs.set_sensitive(True)
+            if config.get_active_game_id() != g_name:
+                return
             curr = self._get_current_item()
-            if curr and str(curr.mod_uid) == m_id:
+            if self._bind_generation == gen and curr and str(curr.mod_uid) == m_id:
                 curr.invalidate_requirements_cache()
                 curr.has_requirements_synced = False
                 self.reset_to_empty()
@@ -1337,7 +1343,16 @@ class ModRequirementsSection(Gtk.Box):
                     translate("ui.mod_details.toasts.removed_requirements", title=m_title)
                 )
 
-        run_in_background(_worker, on_success=_on_remove_done)
+        def _on_remove_error(err: Exception) -> None:
+            logger.error("Failed removing requirements for %s: %s", m_id, err, exc_info=True)
+            if self._cleaned_up:
+                return
+            self._btn_remove_reqs.set_sensitive(True)
+            root_win = self._get_root_window()
+            if root_win and hasattr(root_win, "show_toast"):
+                root_win.show_toast(str(err))
+
+        run_in_background(_worker, on_success=_on_remove_done, on_error=_on_remove_error)
 
     def _on_show_dependents_clicked(self, _btn: Gtk.Button) -> None:
         if self._cleaned_up:

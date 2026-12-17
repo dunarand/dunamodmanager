@@ -555,13 +555,21 @@ def test_download_manager_blocked_game_guards_and_purge(tmp_path) -> None:
                     self._calls += 1
                     return self._calls > 1
 
+                def is_set(self) -> bool:
+                    return False
+
                 def set(self) -> None:
                     pass
 
+            dm.stop()
+            orig_stop_event = dm._stop_event
             dm.max_concurrent = 1
             dm._stop_event = _OnePassEvent()  # type: ignore[assignment]
-            with patch.object(dm, "_download_worker") as worker_mock:
-                dm._process_queue()
+            try:
+                with patch.object(dm, "_download_worker") as worker_mock:
+                    dm._process_queue()
+            finally:
+                dm._stop_event = orig_stop_event
             worker_mock.assert_not_called()
             assert queued_job.status == DownloadStatus.QUEUED
             dm.jobs.remove(queued_job)

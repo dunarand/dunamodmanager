@@ -930,6 +930,57 @@ def test_post_download_scheduler_emits_no_idle_debug_poll_logs(caplog, mock_mana
     assert not any("poll timed out" in rec.getMessage().lower() for rec in caplog.records)
 
 
+def test_reset_post_download_scheduler_clears_cancelled_games_and_stale_managers():
+    """Resetting the singleton scheduler clears cancelled generations and old managers."""
+    from dunamodmanager.core.services.post_download_service import (
+        get_post_download_scheduler,
+        reset_post_download_scheduler,
+    )
+
+    stale_manager = MagicMock()
+    stale_manager.get_local_mods.return_value = []
+    scheduler = get_post_download_scheduler(stale_manager)
+    scheduler.cancel_game("test_game")
+
+    reset_post_download_scheduler()
+
+    parent_uid = _fixture_uid("50001")
+    fresh_manager = MagicMock()
+    fresh_manager.get_local_mods.return_value = [
+        {
+            "mod_uid": parent_uid,
+            "title": "Fresh Mod",
+            "active_file_name": "fresh_v1.zip",
+            "active_status": "Downloaded",
+            "files": [
+                {"file_name": "fresh_v1.zip", "status": "Downloaded"},
+                {"file_name": "fresh_v2.zip", "status": "Downloaded"},
+            ],
+        }
+    ]
+    fresh_manager.set_active_version.return_value = {
+        "active_file": "fresh_v2.zip",
+        "status": "Downloaded",
+    }
+
+    scheduler = get_post_download_scheduler(fresh_manager)
+    config.auto_switch_version_on_update = True
+    try:
+        event = DownloadCompleted(
+            game_domain="test_game",
+            mod_uid=parent_uid,
+            file_id="99999",
+            file_name="fresh_v2.zip",
+            file_path=Path("/tmp/fresh_v2.zip"),
+            title="Fresh Mod",
+        )
+        assert scheduler.handle_auto_version_switch(event) is True
+        stale_manager.get_local_mods.assert_not_called()
+        fresh_manager.set_active_version.assert_called_once()
+    finally:
+        scheduler.shutdown()
+
+
 def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 

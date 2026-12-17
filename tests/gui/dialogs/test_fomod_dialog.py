@@ -463,4 +463,96 @@ def test_fomod_markup_safety_focus_preview_and_shrinkable_panes(mock_parent_wind
         dialog.destroy()
 
 
+def test_fomod_preview_placeholder_and_image_keep_consistent_size(
+    mock_parent_window, sample_fomod_config, tmp_path: Path
+):
+    staging = tmp_path / "preview_size_test"
+    staging.mkdir()
+    (staging / "fomod").mkdir()
+    # Oversized portrait image that previously expanded Gtk.Picture beyond the placeholder
+    tall_img = staging / "fomod" / "red.jpg"
+    ImageSurface(FORMAT_ARGB32, 600, 1200).write_to_png(str(tall_img))
+
+    dialog = FOMODInstallerDialog(
+        parent=mock_parent_window,
+        fomod_config=sample_fomod_config,
+        staging_dir=staging,
+        on_install_callback=MagicMock(),
+    )
+
+    try:
+        # Placeholder state
+        dialog._update_preview(None)
+        assert dialog._preview_artwork.stack.get_visible_child_name() == "placeholder"
+        ph_min, ph_nat, _, _ = dialog.img_frame.measure(Gtk.Orientation.VERTICAL, 480)
+
+        # Loaded oversized portrait image state
+        plugin_with_img = sample_fomod_config.steps[0].groups[0].plugins[0]
+        with patch(
+            "dunamodmanager.gui.fomod_dialog.run_in_background",
+            side_effect=lambda worker, success: success(worker()),
+        ):
+            dialog._update_preview(plugin_with_img)
+
+        assert dialog._preview_artwork.stack.get_visible_child_name() == "picture"
+        paintable = dialog.picture.get_paintable()
+        assert paintable is not None
+        assert (paintable.get_intrinsic_width(), paintable.get_intrinsic_height()) == (960, 540)
+
+        img_min, img_nat, _, _ = dialog.img_frame.measure(Gtk.Orientation.VERTICAL, 480)
+        assert (img_min, img_nat) == (ph_min, ph_nat)
+
+        # Missing image falls back cleanly to placeholder with identical frame size
+        plugin_no_img = sample_fomod_config.steps[1].groups[0].plugins[0]
+        dialog._update_preview(plugin_no_img)
+        assert dialog._preview_artwork.stack.get_visible_child_name() == "placeholder"
+        reset_min, reset_nat, _, _ = dialog.img_frame.measure(Gtk.Orientation.VERTICAL, 480)
+        assert (reset_min, reset_nat) == (ph_min, ph_nat)
+    finally:
+        dialog.destroy()
+
+
+def test_fomod_clicking_already_selected_option_skips_preview_rerender(
+    mock_parent_window, sample_fomod_config, tmp_path: Path
+):
+    staging = tmp_path / "preview_rerender_test"
+    staging.mkdir()
+    (staging / "fomod").mkdir()
+    img_path = staging / "fomod" / "blue.jpg"
+    ImageSurface(FORMAT_ARGB32, 320, 180).write_to_png(str(img_path))
+
+    dialog = FOMODInstallerDialog(
+        parent=mock_parent_window,
+        fomod_config=sample_fomod_config,
+        staging_dir=staging,
+        on_install_callback=MagicMock(),
+    )
+
+    try:
+        plugin_blue = sample_fomod_config.steps[0].groups[0].plugins[1]
+        blue_btn = dialog._group_checkbuttons["Liveries"][1]
+        assert blue_btn.get_active() is False
+
+        with patch(
+            "dunamodmanager.gui.fomod_dialog.run_in_background",
+            side_effect=lambda worker, success: success(worker()),
+        ) as bg_mock:
+            blue_btn.set_active(True)
+            assert bg_mock.call_count == 1
+            assert dialog._preview_artwork.stack.get_visible_child_name() == "picture"
+            initial_paintable = dialog.picture.get_paintable()
+            assert initial_paintable is not None
+            initial_path = dialog.current_preview_image_path
+            assert initial_path is not None
+
+            # Simulate clicking/focusing the already-selected single-choice option again
+            dialog._update_preview(plugin_blue)
+            assert bg_mock.call_count == 1
+            assert dialog._preview_artwork.stack.get_visible_child_name() == "picture"
+            assert dialog.picture.get_paintable() is initial_paintable
+            assert dialog.current_preview_image_path == initial_path
+    finally:
+        dialog.destroy()
+
+
 pytestmark = pytest.mark.usefixtures("test_plugin")

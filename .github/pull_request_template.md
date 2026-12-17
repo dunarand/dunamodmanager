@@ -2,7 +2,7 @@
 <!-- Summarize the changes and motivation. If logs are relevant, use excerpts from ~/.local/share/dunamodmanager/logs/dmm_*.log or review an export from `dmm log export --out dmm-diagnostics.json` before sharing. -->
 
 ## Related Issues
-<!-- Link related issues (e.g., Closes #123, Fixes #456). -->
+<!-- Link related issues (e.g., Closes #123, Fixes #456), or write None for a standalone change. -->
 - Fixes #
 
 ## Type of Change
@@ -21,11 +21,10 @@
 
 ## Protected Files Notice
 
-The **Protected files guard** in Continuous Integration fails when a PR targeting
-`main` or `master` changes a path listed in `scripts/check_protected_paths.py`,
-including `.github/workflows/`. If your proposal needs a protected change, discuss
-the path and reason with a maintainer before opening a PR. Keep the protected
-change out of the ordinary PR and let maintainers coordinate its review and
+The **Protected files guard** in Continuous Integration fails when a PR targeting `main` or `master`
+changes a path listed in `scripts/check_protected_paths.py`, including `.github/workflows/`. If your
+proposal needs a protected change, discuss the path and reason with a maintainer before opening a
+PR. Keep the protected change out of the ordinary PR and let maintainers coordinate its review and
 application. The current guard has no PR approval exception.
 
 ---
@@ -37,7 +36,7 @@ application. The current guard has no PR approval exception.
 - [ ] Changes adhere to the project's code conventions and quality standards.
 - [ ] This PR leaves all paths listed in `scripts/check_protected_paths.py` untouched.
 - [ ] If AI coding assistance was used, all generated code has been manually inspected, tested, and
-      is fully understood by the author (no automated bot submissions).
+  is fully understood by the author (no automated bot submissions).
 
 ### For Python Code Changes (Bug Fixes, Features, Refactoring)
 
@@ -46,18 +45,18 @@ application. The current guard has no PR approval exception.
 
 - [ ] Automated tests added or updated for new or modified behavior.
 - [ ] The read-only completion gate passes (`just qa --compact`); tooling changes also pass the
-      opt-in maintenance suite (`just test-scripts`).
+  opt-in maintenance suite (`just test-scripts`).
 - [ ] Any narrowed/intermediate checks are identified; formatting fixes were limited to intended
-      paths.
+  paths.
 - [ ] Application type checks pass (`pyright` / `just types`).
 - [ ] Architectural and safety rules pass (`python scripts/lint_rules.py`).
 - [ ] **Thread Safety & UI Responsiveness**: Zero blocking I/O, SQLite queries, or network requests
-      on the main thread (dispatched via `run_in_background` or `GLib.idle_add`).
+  on the main thread (dispatched via `run_in_background` or `GLib.idle_add`).
 - [ ] **Pango Markup Safety**: User/path strings rendered in Pango XML are escaped with
-      `safe_markup_escape()` and use `<tt>` instead of `<code>`.
+  `safe_markup_escape()` and use `<tt>` instead of `<code>`.
 - [ ] **Zero Hardcoded UI Strings**: All user-facing strings are defined in
-      `src/dunamodmanager/translations/en-US.json` and rendered via `translate()` or
-      `translate_markup()`.
+  `src/dunamodmanager/translations/en-US.json` and rendered via `translate()` or
+  `translate_markup()`.
 
 </details>
 
@@ -67,11 +66,11 @@ application. The current guard has no PR approval exception.
 <summary>Click to view game plugin checklist</summary>
 
 - [ ] YAML files adhere to the plugin schema specification in `docs/wiki/Game-Config-Schema.md`.
-- [ ] Validated with
-      `python scripts/validate_plugin.py src/dunamodmanager/configs/plugins/<domain_name>/`.
+- [ ] Validated with `python scripts/validate_plugin.py
+  src/dunamodmanager/configs/plugins/<domain_name>/`.
 - [ ] Directory paths and staging roots are validated on Linux / Steam Proton.
 - [ ] `game_id` identifies the game by name and `domain_name` matches the Nexus Mods domain and
-      plugin directory name.
+  plugin directory name.
 - [ ] Tested mod installation and uninstallation locally with at least one sample mod.
 
 </details>

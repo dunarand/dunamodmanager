@@ -313,18 +313,24 @@ def fetch_cover_image_async(
             needs_validation = False
             if result is not None:
                 with _lock:
-                    info = result.stat()
-                    needs_validation = _validated_covers.get(result) != (
-                        info.st_mtime_ns,
-                        info.st_size,
-                    )
+                    if _revisions.get(mod_uid, 0) != revision:
+                        result = get_cached_cover_path(mod_uid)
+                    else:
+                        info = result.stat()
+                        needs_validation = _validated_covers.get(result) != (
+                            info.st_mtime_ns,
+                            info.st_size,
+                        )
             if result is not None and needs_validation and is_corrupted_image(result):
                 logger.warning("Cached cover for mod %s (%s) is invalid", mod_uid, result)
                 # Keep legacy artwork on disk if validation or a replacement fails.
                 result = None
             elif result is not None and needs_validation:
                 with _lock:
-                    _remember_validated_cover(result)
+                    if _revisions.get(mod_uid, 0) != revision:
+                        result = get_cached_cover_path(mod_uid)
+                    else:
+                        _remember_validated_cover(result)
             if result is None and resolved_url:
                 from dunamodmanager.core.dev import dev_harness
 

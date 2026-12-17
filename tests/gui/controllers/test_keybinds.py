@@ -336,4 +336,175 @@ def test_keybinds_route_ctrl_f_and_escape_to_active_stack_view() -> None:
             win.destroy()
 
 
+def test_column_view_captures_space_for_mod_toggle() -> None:
+    """ColumnView registers a CAPTURE key controller that intercepts Space to toggle mods."""
+    mock_manager = MagicMock()
+    mock_manager.get_known_games.return_value = ["Test Game"]
+    mock_manager.get_local_mods.return_value = []
+
+    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
+        win = MainWindow()
+        try:
+            controllers = win.column_view.observe_controllers()
+            capture_key_controllers = [
+                controllers.get_item(i)
+                for i in range(controllers.get_n_items())
+                if isinstance(controllers.get_item(i), Gtk.EventControllerKey)
+                and controllers.get_item(i).get_propagation_phase() == Gtk.PropagationPhase.CAPTURE
+            ]
+            assert capture_key_controllers
+
+            item = ModItem(
+                mod_uid="2f0abcc2-fde1-5c63-9702-ba12f8faa684",
+                source="nexus",
+                provider_mod_id="123",
+                title="Test Mod",
+                status="Downloaded",
+                active_status="Downloaded",
+                group_id="123_Test Mod",
+            )
+            win.list_store.append(item)
+            win.selection_model.select_item(0, True)
+            win.stack.set_visible_child_name("list")
+
+            ctrl_key = capture_key_controllers[0]
+            with patch.object(win, "on_enable_mod") as mock_enable:
+                assert (
+                    win.mod_column_view._on_column_view_key_pressed(
+                        ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType(0)
+                    )
+                    is True
+                )
+                assert (
+                    win.mod_column_view._on_column_view_key_pressed(
+                        ctrl_key, Gdk.KEY_KP_Space, 0, Gdk.ModifierType(0)
+                    )
+                    is True
+                )
+                assert mock_enable.call_count == 2
+
+            # Interactive child controls (e.g. column header sort buttons or entries) keep Space
+            btn = Gtk.Button(label="Sort")
+            with (
+                patch.object(win, "get_focus", return_value=btn),
+                patch.object(win, "on_enable_mod") as mock_enable,
+            ):
+                assert (
+                    win.mod_column_view._on_column_view_key_pressed(
+                        ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType(0)
+                    )
+                    is False
+                )
+                mock_enable.assert_not_called()
+
+            # Modified Space is not intercepted
+            with patch.object(win, "on_enable_mod") as mock_enable:
+                assert (
+                    win.mod_column_view._on_column_view_key_pressed(
+                        ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType.CONTROL_MASK
+                    )
+                    is False
+                )
+                mock_enable.assert_not_called()
+        finally:
+            win.destroy()
+
+
+def test_keybinds_support_multi_selection_batch_actions() -> None:
+    """Mod list keybinds operate on all selected mods using BATCH or per-mod dispatch."""
+    mock_manager = MagicMock()
+    mock_manager.get_known_games.return_value = ["Test Game"]
+    mock_manager.get_local_mods.return_value = []
+
+    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
+        win = MainWindow()
+        try:
+            item_a = ModItem(
+                mod_uid="11111111-1111-5111-8111-111111111111",
+                source="nexus",
+                provider_mod_id="101",
+                title="Test Mod A",
+                status="Downloaded",
+                active_status="Downloaded",
+                group_id="101_Test Mod A",
+            )
+            item_b = ModItem(
+                mod_uid="22222222-2222-5222-8222-222222222222",
+                source="nexus",
+                provider_mod_id="102",
+                title="Test Mod B",
+                status="Disabled",
+                active_status="Disabled",
+                group_id="102_Test Mod B",
+            )
+            win.list_store.append(item_a)
+            win.list_store.append(item_b)
+            win.selection_model.select_all()
+            win.stack.set_visible_child_name("list")
+            assert len(win._get_selected_mods()) == 2
+
+            ctrl_key = MagicMock()
+
+            # Space when none are enabled -> enable BATCH
+            with patch.object(win, "on_enable_mod") as mock_enable:
+                assert win._on_key_pressed(ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType(0)) is True
+                mock_enable.assert_called_once()
+                assert mock_enable.call_args[0][1].get_string() == "BATCH"
+
+            # Space with mixed state (one enabled, one disabled) -> enable BATCH
+            item_a._status = "Enabled"
+            item_a._active_status = "Enabled"
+            with patch.object(win, "on_enable_mod") as mock_enable:
+                assert win._on_key_pressed(ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType(0)) is True
+                mock_enable.assert_called_once()
+                assert mock_enable.call_args[0][1].get_string() == "BATCH"
+
+            # Space when all selected are enabled -> disable BATCH
+            item_b._status = "Enabled"
+            item_b._active_status = "Enabled"
+            with patch.object(win, "on_disable_mod") as mock_disable:
+                assert win._on_key_pressed(ctrl_key, Gdk.KEY_space, 0, Gdk.ModifierType(0)) is True
+                mock_disable.assert_called_once()
+                assert mock_disable.call_args[0][1].get_string() == "BATCH"
+
+            # Delete -> delete BATCH
+            with patch.object(win, "on_delete_mod") as mock_del:
+                assert win._on_key_pressed(ctrl_key, Gdk.KEY_Delete, 0, Gdk.ModifierType(0)) is True
+                mock_del.assert_called_once()
+                assert mock_del.call_args[0][1].get_string() == "BATCH"
+
+            # Ctrl + S -> stage BATCH
+            with patch.object(win, "on_stage_mod") as mock_stage:
+                assert (
+                    win._on_key_pressed(ctrl_key, Gdk.KEY_s, 0, Gdk.ModifierType.CONTROL_MASK)
+                    is True
+                )
+                mock_stage.assert_called_once()
+                assert mock_stage.call_args[0][1].get_string() == "BATCH"
+
+            # Ctrl + B -> browse staged for all selected mods
+            with patch.object(win, "on_browse_staged") as mock_browse:
+                assert (
+                    win._on_key_pressed(ctrl_key, Gdk.KEY_b, 0, Gdk.ModifierType.CONTROL_MASK)
+                    is True
+                )
+                assert [c.args[1].get_string() for c in mock_browse.call_args_list] == [
+                    item_a.group_id,
+                    item_b.group_id,
+                ]
+
+            # Ctrl + X -> open mod page for all selected mods
+            with patch.object(win, "on_open_mod_page") as mock_open_page:
+                assert (
+                    win._on_key_pressed(ctrl_key, Gdk.KEY_x, 0, Gdk.ModifierType.CONTROL_MASK)
+                    is True
+                )
+                assert [c.args[1].get_string() for c in mock_open_page.call_args_list] == [
+                    item_a.group_id,
+                    item_b.group_id,
+                ]
+        finally:
+            win.destroy()
+
+
 pytestmark = pytest.mark.usefixtures("test_plugin")

@@ -399,10 +399,28 @@ def cleanup_partial_downloads(
                     continue
 
                 try:
-                    p.unlink(missing_ok=True)
-                    removed += 1
+                    from dunamodmanager.core.download_resume import lock_partial
+
+                    lock_target: Path | None = None
                     if p.suffix.lower() == ".part":
-                        p.with_name(p.name + ".json").unlink(missing_ok=True)
+                        lock_target = p
+                    elif is_orphan_part_meta:
+                        lock_target = p.with_name(p.name[:-5])
+
+                    if lock_target is not None:
+                        with lock_partial(lock_target) as acquired:
+                            if not acquired:
+                                logger.debug("Skipping locked partial download: %s", p.name)
+                                continue
+                            if is_orphan_part_meta and lock_target.exists():
+                                continue
+                            p.unlink(missing_ok=True)
+                            removed += 1
+                            if p.suffix.lower() == ".part":
+                                p.with_name(p.name + ".json").unlink(missing_ok=True)
+                    else:
+                        p.unlink(missing_ok=True)
+                        removed += 1
                     logger.info("Cleaned uncleaned partial download file: %s", p.name)
                 except OSError as e:
                     logger.warning("Failed unlinking partial download file '%s': %s", p, e)

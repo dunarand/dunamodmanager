@@ -39,6 +39,7 @@ def test_child_rejects_unchanged_namespaces(monkeypatch, capsys):
 def test_supervisor_runs_pytest_child_while_xvfb_stays_alive(monkeypatch):
     events: list[str] = []
     captured_cmd: list[str] = []
+    captured_env: dict[str, str] = {}
 
     @contextmanager
     def fake_headless_display():
@@ -49,9 +50,10 @@ def test_supervisor_runs_pytest_child_while_xvfb_stays_alive(monkeypatch):
         finally:
             events.append("xvfb-reap")
 
-    def fake_run(cmd, *, check):
+    def fake_run(cmd, *, env, check):
         assert check is False
         captured_cmd.extend(cmd)
+        captured_env.update(env)
         events.append("child-run")
         return SimpleNamespace(returncode=0)
 
@@ -63,11 +65,14 @@ def test_supervisor_runs_pytest_child_while_xvfb_stays_alive(monkeypatch):
     assert pytest_xvfb._run_inside() == 0
     assert events == ["xvfb-start", "child-run", "xvfb-reap"]
     assert captured_cmd[3:] == ["host-tmp", "host-net", ":88", "-q", "tests/"]
+    assert captured_env["DMM_PYTEST_REQUIRE_XVFB"] == "1"
+    assert "DMM_TEST_DISPLAY" not in captured_env
     assert os.environ.get("DISPLAY") == ":88"
 
 
-def test_xdist_worker_reuses_parent_xvfb_handoff_and_rejects_unisolated_namespaces(monkeypatch):
+def test_xdist_workers_receive_dedicated_xvfb_displays_and_fail_closed(monkeypatch):
     import importlib.util
+    from contextlib import ExitStack
     from pathlib import Path
 
     conftest_path = Path(__file__).resolve().parents[2] / "tests" / "conftest.py"
@@ -87,12 +92,52 @@ def test_xdist_worker_reuses_parent_xvfb_handoff_and_rejects_unisolated_namespac
         display_mod.subprocess, "Popen", lambda *a, **kw: pytest.fail("spawned nested server")
     )
 
-    display_mod.use_parent_namespaced_xvfb("tmp", "net", ":88")
-    node = SimpleNamespace(workerinput={})
-    root_conftest.pytest_configure_node(node)
-    assert node.workerinput["dmm_parent_xvfb"] == ("tmp", "net", ":88")
+    spawned: list[str] = []
+    reaped: list[str] = []
+    next_displays = iter([":91", ":92"])
 
-    # Simulate a fresh xdist worker process with cleared module globals.
+    @contextmanager
+    def fake_spawn():
+        display = next(next_displays)
+        spawned.append(display)
+        try:
+            yield display
+        finally:
+            reaped.append(display)
+
+    monkeypatch.setattr(display_mod, "spawn_namespaced_xvfb", fake_spawn)
+
+    display_mod.use_parent_namespaced_xvfb("tmp", "net", ":88")
+    controller_stack = ExitStack()
+    controller_stash = pytest.Stash()
+    controller_stash[root_conftest._DISPLAY_STACK] = controller_stack
+    controller_config = SimpleNamespace(
+        stash=controller_stash,
+        getoption=lambda name: "" if name == "markexpr" else None,
+    )
+
+    node_a = SimpleNamespace(workerinput={}, config=controller_config)
+    node_b = SimpleNamespace(workerinput={}, config=controller_config)
+    root_conftest.pytest_configure_node(node_a)
+    root_conftest.pytest_configure_node(node_b)
+    assert node_a.workerinput["dmm_parent_xvfb"] == ("tmp", "net", ":91")
+    assert node_b.workerinput["dmm_parent_xvfb"] == ("tmp", "net", ":92")
+    assert spawned == [":91", ":92"]
+    assert reaped == []
+
+    # Non-GUI runs skip spawning per-worker Xvfb servers.
+    non_gui_config = SimpleNamespace(
+        stash=controller_stash,
+        getoption=lambda name: "not gui" if name == "markexpr" else None,
+    )
+    non_gui_node = SimpleNamespace(workerinput={}, config=non_gui_config)
+    root_conftest.pytest_configure_node(non_gui_node)
+    assert "dmm_parent_xvfb" not in non_gui_node.workerinput
+    assert spawned == [":91", ":92"]
+
+    # Simulate a fresh xdist worker process with cleared module globals and fail-closed env.
+    monkeypatch.setenv("DMM_PYTEST_REQUIRE_XVFB", "1")
+    monkeypatch.delenv("DMM_TEST_DISPLAY", raising=False)
     monkeypatch.setattr(display_mod, "_XVFB_NAMESPACED", False)
     monkeypatch.setattr(display_mod, "_PARENT_XVFB_DISPLAY", None)
     monkeypatch.setattr(display_mod, "_PARENT_XVFB_NAMESPACES", None)
@@ -102,16 +147,35 @@ def test_xdist_worker_reuses_parent_xvfb_handoff_and_rejects_unisolated_namespac
         stash=pytest.Stash(),
         add_cleanup=cleanups.append,
         getoption=lambda name: "" if name == "markexpr" else None,
-        workerinput=dict(node.workerinput),
+        workerinput=dict(node_a.workerinput),
     )
     try:
         root_conftest.pytest_sessionstart(SimpleNamespace(config=config))
         assert root_conftest._DISPLAY_ERROR not in config.stash
         assert os.environ["GDK_BACKEND"] == "x11"
-        assert os.environ["DISPLAY"] == ":88"
+        assert os.environ["DISPLAY"] == ":91"
         assert "BROADWAY_DISPLAY" not in os.environ
     finally:
         for cleanup in reversed(cleanups):
+            cleanup()
+
+    # A worker missing handoff must fail closed rather than falling back to Broadway.
+    monkeypatch.setattr(display_mod, "_XVFB_NAMESPACED", False)
+    monkeypatch.setattr(display_mod, "_PARENT_XVFB_DISPLAY", None)
+    monkeypatch.setattr(display_mod, "_PARENT_XVFB_NAMESPACES", None)
+
+    missing_cleanups: list[object] = []
+    missing_config = SimpleNamespace(
+        stash=pytest.Stash(),
+        add_cleanup=missing_cleanups.append,
+        getoption=lambda name: "" if name == "markexpr" else None,
+        workerinput={},
+    )
+    try:
+        root_conftest.pytest_sessionstart(SimpleNamespace(config=missing_config))
+        assert "scripts.pytest_xvfb" in missing_config.stash[root_conftest._DISPLAY_ERROR]
+    finally:
+        for cleanup in reversed(missing_cleanups):
             cleanup()
 
     # An unisolated worker must fail display validation rather than falling back to Broadway.
@@ -125,7 +189,7 @@ def test_xdist_worker_reuses_parent_xvfb_handoff_and_rejects_unisolated_namespac
         stash=pytest.Stash(),
         add_cleanup=bad_cleanups.append,
         getoption=lambda name: "" if name == "markexpr" else None,
-        workerinput=dict(node.workerinput),
+        workerinput=dict(node_a.workerinput),
     )
     try:
         root_conftest.pytest_sessionstart(SimpleNamespace(config=bad_config))
@@ -135,3 +199,6 @@ def test_xdist_worker_reuses_parent_xvfb_handoff_and_rejects_unisolated_namespac
     finally:
         for cleanup in reversed(bad_cleanups):
             cleanup()
+
+    controller_stack.close()
+    assert reaped == [":92", ":91"]

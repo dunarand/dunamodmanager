@@ -123,13 +123,7 @@ def test_dependencies_updated_event_refreshes_unsatisfied_cache() -> None:
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
 
-    with (
-        patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
-        patch(
-            "dunamodmanager.gui.main_window.GLib.timeout_add",
-            side_effect=lambda delay, fn: GLib.idle_add(fn),
-        ),
-    ):
+    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
         win = MainWindow()
         try:
             with patch.object(win, "_refresh_unsatisfied_ids") as mock_refresh:
@@ -138,13 +132,9 @@ def test_dependencies_updated_event_refreshes_unsatisfied_cache() -> None:
                         game_id="test_game", mod_uid="728820b3-46b9-57c8-9af0-0ebfc9ff5610"
                     )
                 )
-                # Process pending GLib idle tasks
-                ctx = GLib.MainContext.default()
-                count = 0
-                while ctx.pending() and count < 50:
-                    ctx.iteration(False)
-                    count += 1
+                from tests.async_helpers import wait_until
 
+                wait_until(lambda: mock_refresh.called)
                 mock_refresh.assert_called_once_with()
         finally:
             win.destroy()
@@ -184,6 +174,39 @@ def test_task_progress_row_downloads_keyboard_focusable_and_activatable() -> Non
     mock_win.navigation.switch_to_downloads.assert_not_called()
 
     row.stop_pulsing()
+
+
+def test_batch_progress_restart_invalidates_stale_hide_timer(monkeypatch) -> None:
+    """Restarting a task prevents a stale auto-hide timer from removing the new run."""
+    from dunamodmanager.gui.library_pane.batch_progress import BatchProgressWidget
+
+    hide_callbacks: list[object] = []
+    monkeypatch.setattr(GLib, "idle_add", lambda fn, *args: fn(*args) or 1)
+    monkeypatch.setattr(
+        GLib,
+        "timeout_add_seconds",
+        lambda _sec, fn, *args: hide_callbacks.append(fn) or len(hide_callbacks),
+    )
+    monkeypatch.setattr(GLib, "source_remove", lambda _sid: True)
+
+    widget = BatchProgressWidget(window=MagicMock())
+    try:
+        widget.start_task("sync", "First run", total=2)
+        widget.finish_task("sync", "Done", hide_delay_sec=3)
+        assert len(hide_callbacks) == 1
+        stale_hide = hide_callbacks[0]
+        assert callable(stale_hide)
+
+        # Restart the same task id before the stale hide timer fires.
+        widget.start_task("sync", "Second run", total=4)
+        assert "sync" in widget._tasks
+
+        # Firing the stale hide timer must not remove the restarted run.
+        stale_hide()
+        assert "sync" in widget._tasks
+        assert widget._tasks["sync"].title == "Second run"
+    finally:
+        widget._on_destroy()
 
 
 pytestmark = pytest.mark.usefixtures("test_plugin")

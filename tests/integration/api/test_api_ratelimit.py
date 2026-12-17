@@ -14,15 +14,15 @@ from dunamodmanager.core.api import (
 def test_cooldown_tracker():
     tracker = AntiAbuseCooldownTracker()
     key = "test:op:1"
-    assert tracker.is_action_allowed(key, cooldown_seconds=1.0) is True
-    assert tracker.get_cooldown_remaining(key, cooldown_seconds=1.0) == 0.0
+    assert tracker.is_action_allowed(key, cooldown_seconds=60.0) is True
+    assert tracker.get_cooldown_remaining(key, cooldown_seconds=60.0) == 0.0
 
     tracker.record_action(key)
-    assert tracker.is_action_allowed(key, cooldown_seconds=1.0) is False
-    assert tracker.get_cooldown_remaining(key, cooldown_seconds=1.0) > 0.0
+    assert tracker.is_action_allowed(key, cooldown_seconds=60.0) is False
+    assert tracker.get_cooldown_remaining(key, cooldown_seconds=60.0) > 0.0
 
     tracker.clear()
-    assert tracker.is_action_allowed(key, cooldown_seconds=1.0) is True
+    assert tracker.is_action_allowed(key, cooldown_seconds=60.0) is True
 
 
 @patch("dunamodmanager.core.api.get_api_key", return_value="fake_key")

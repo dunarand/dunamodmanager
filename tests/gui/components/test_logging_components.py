@@ -297,7 +297,13 @@ def test_logs_pane_keeps_scroll_position_when_reopened_with_new_messages(page):
         handler = clock.connect_after("after-paint", lambda *_: painted.append(True))
         try:
             stack.set_visible_child_name("logs")
-            wait_until(lambda: pane.get_mapped() and painted)
+            wait_until(
+                lambda: (
+                    pane.get_mapped()
+                    and painted
+                    and adjustment.get_upper() - adjustment.get_page_size() > 300
+                )
+            )
         finally:
             clock.disconnect(handler)
 
@@ -309,14 +315,59 @@ def test_logs_pane_keeps_scroll_position_when_reopened_with_new_messages(page):
 
         if page == 2:
             adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+            before_upper = adjustment.get_upper()
             pane.on_log_message("[INFO] Live message")
             wait_until(
                 lambda: (
                     "Live message" in buffer.get_text(*buffer.get_bounds(), False)
+                    and adjustment.get_upper() > before_upper
                     and adjustment.get_value()
                     == adjustment.get_upper() - adjustment.get_page_size()
                 )
             )
+    finally:
+        pane.cleanup()
+        window.destroy()
+
+
+def test_logs_pane_scroll_restore_tracks_incremental_height(monkeypatch) -> None:
+    """Restoring scroll survives incremental TextView validation and cleans up once reached."""
+    from gi.repository import GLib, Gtk
+
+    pane = LogsPane()
+    pane.PAGE_SIZE = 80
+    window = Gtk.Window(child=pane, default_width=850, default_height=400)
+    try:
+        for i in range(60):
+            pane.on_log_message(f"[INFO] Message entry {i}")
+        Gtk.Widget.set_visible(window, True)
+        adjustment = pane.scroll.get_vadjustment()
+        wait_until(lambda: adjustment.get_upper() - adjustment.get_page_size() > 300)
+        adjustment.set_value(250)
+        wait_until(lambda: adjustment.get_value() == 250)
+
+        # Simulate incremental TextView layout: upper starts just 19px above page_size.
+        fake_adj = Gtk.Adjustment(value=250, lower=0, upper=900, page_size=300)
+        monkeypatch.setattr(pane.scroll, "get_vadjustment", lambda: fake_adj)
+        pane._populate_current_page(preserve_scroll=True)
+
+        fake_adj.set_upper(319)
+        assert fake_adj.get_value() == pytest.approx(19.0)
+
+        # Pump idle callbacks during the inter-frame gap; restore must stay armed.
+        ctx = GLib.MainContext.default()
+        for _ in range(10):
+            if not ctx.iteration(False):
+                break
+        assert fake_adj.get_value() == pytest.approx(19.0)
+
+        # Once full height is validated, scroll position is restored and stops overriding.
+        fake_adj.set_upper(900)
+        assert fake_adj.get_value() == pytest.approx(250.0)
+
+        fake_adj.set_value(40.0)
+        fake_adj.set_upper(950)
+        assert fake_adj.get_value() == pytest.approx(40.0)
     finally:
         pane.cleanup()
         window.destroy()
