@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-17
+
+### Added
+
+- Enabled the interactive Dependency Graph in the AppImage via a WebKitGTK 6.0 relocation shim,
+  with a sandbox preflight check and Ubuntu AppArmor Bubblewrap troubleshooting guidance.
+- Added an automatic application update check preference in General Preferences.
+
+### Fixed
+
+- Guide AppImage users to the release page with manual replacement instructions when checking for
+  application updates.
+- Clear Dependency Graph selection on `Escape` instead of closing the window, and allow the graph
+  window to stack behind the main window.
+- Show an empty activity feed when no game is selected and discard stale pending feed queries.
+- Clean up SQLite WAL/SHM lock files and application backups during `uninstall.sh`.
+
 ## [0.1.2] - 2026-12-16
 
 ### Added
