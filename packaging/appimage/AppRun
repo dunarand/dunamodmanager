@@ -15,8 +15,12 @@ if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ]; then
         fi
     done
 fi
-# The prototype's WebKit helpers and sandbox are still being packaged.
-export DMM_DISABLE_DEPENDENCY_GRAPH=1
+# Relocate bundled WebKitGTK helpers and injected bundle inside the mounted AppImage.
+export DMM_WEBKIT_EXEC_DIR="$bundle/usr/lib/webkitgtk-6.0"
+export WEBKIT_INJECTED_BUNDLE_PATH="$bundle/usr/lib/webkitgtk-6.0/injected-bundle"
+if [ "${DMM_DISABLE_WEBKIT_SHIM:-0}" != "1" ]; then
+    export LD_PRELOAD="$bundle/usr/lib/libdmm_webkit_reloc.so${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
 # The cache contains absolute loader paths. Keep the generated file private
 # and clean it up after the application exits.
 cache=$(mktemp)

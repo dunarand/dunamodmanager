@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,19 @@ gi.require_version("JavaScriptCore", "6.0")
 from gi.repository import Gtk, WebKit
 
 logger = logging.getLogger(__name__)
+_REGISTERED_APPDIR_SANDBOX_PATHS: set[str] = set()
+
+
+def _ensure_appimage_sandbox_path() -> None:
+    """Register the AppImage mount directory once before WebKit spawns subprocesses."""
+    appdir = os.environ.get("APPDIR")
+    if not appdir:
+        return
+    resolved = str(Path(appdir).resolve())
+    if resolved in _REGISTERED_APPDIR_SANDBOX_PATHS:
+        return
+    WebKit.WebContext.get_default().add_path_to_sandbox(resolved, True)
+    _REGISTERED_APPDIR_SANDBOX_PATHS.add(resolved)
 
 
 class DependencyGraphView(Gtk.Box):
@@ -26,6 +40,8 @@ class DependencyGraphView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
         self.set_hexpand(True)
         self.set_vexpand(True)
+
+        _ensure_appimage_sandbox_path()
 
         self.webview = WebKit.WebView()
         self.webview.set_hexpand(True)
