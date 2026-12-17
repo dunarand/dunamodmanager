@@ -44,6 +44,7 @@ from dunamodmanager.gui.symbolic_icons import (
 )
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import open_path, open_url
+from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import safe_markup_escape
 
 logger = logging.getLogger(__name__)
@@ -191,7 +192,7 @@ class _ScaledImagePicture(Gtk.Picture):
     def do_get_request_mode(self) -> Gtk.SizeRequestMode:
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
-    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+    def do_measure(self, orientation: OrientationValue, for_size: int) -> tuple[int, int, int, int]:
         cap_w, cap_h = self._capped_natural_size()
         if cap_w <= 0 or cap_h <= 0:
             return 0, 0, -1, -1

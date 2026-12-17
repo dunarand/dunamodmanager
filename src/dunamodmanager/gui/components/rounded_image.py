@@ -17,6 +17,7 @@ gi.require_version("Gsk", "4.0")
 from gi.repository import Graphene, Gsk, Gtk
 
 from dunamodmanager.gui.constants import CARD_CORNER_RADIUS
+from dunamodmanager.gui.utils.gtk_types import OrientationValue
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,7 @@ class RoundedAspectFrame(Gtk.AspectFrame):
         )
         self._radius: float = float(radius)
 
-    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+    def do_measure(self, orientation: OrientationValue, for_size: int) -> tuple[int, int, int, int]:
         if orientation == Gtk.Orientation.VERTICAL and for_size >= 0 and not self.get_obey_child():
             # Older GTK measures only the child, so a placeholder without a paintable
             # can request less height than a loaded image.

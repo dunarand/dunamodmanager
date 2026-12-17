@@ -873,7 +873,7 @@ class GameSwitcherPane(Gtk.Box):
 
     def _on_breakpoint_changed(self, _bin: Adw.BreakpointBin, _property: Any) -> None:
         current = self.breakpoint_bin.get_current_breakpoint()
-        columns = self._breakpoints[current] if current in self._breakpoints else 1
+        columns = self._breakpoints.get(current, 1) if current is not None else 1
         if columns != self._columns:
             self._columns = columns
             if self._view_mode == "grid":

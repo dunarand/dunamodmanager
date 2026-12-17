@@ -206,7 +206,8 @@ def test_main_window_empty_space_click_unselects() -> None:
         win.destroy()
 
 
-def test_keybinds_do_not_intercept_ctrl_shortcuts_while_typing() -> None:
+@pytest.mark.parametrize("input_type", [Gtk.Entry, Gtk.SpinButton, Gtk.EditableLabel, Gtk.TextView])
+def test_keybinds_do_not_intercept_ctrl_shortcuts_while_typing(input_type) -> None:
     """Modified view/mod/global shortcuts must not fire when focus is inside a text input."""
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["Test Game"]
@@ -226,7 +227,7 @@ def test_keybinds_do_not_intercept_ctrl_shortcuts_while_typing() -> None:
             win.selection_model.select_item(0, True)
             win.stack.set_visible_child_name("list")
 
-            entry = Gtk.Entry()
+            entry = input_type()
             ctrl_key = MagicMock()
 
             with (
@@ -336,7 +337,10 @@ def test_keybinds_route_ctrl_f_and_escape_to_active_stack_view() -> None:
             win.destroy()
 
 
-def test_column_view_captures_space_for_mod_toggle() -> None:
+@pytest.mark.parametrize(
+    "control_type", [Gtk.Button, Gtk.Entry, Gtk.SpinButton, Gtk.EditableLabel, Gtk.TextView]
+)
+def test_column_view_captures_space_for_mod_toggle(control_type) -> None:
     """ColumnView registers a CAPTURE key controller that intercepts Space to toggle mods."""
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["Test Game"]
@@ -384,7 +388,7 @@ def test_column_view_captures_space_for_mod_toggle() -> None:
                 assert mock_enable.call_count == 2
 
             # Interactive child controls (e.g. column header sort buttons or entries) keep Space
-            btn = Gtk.Button(label="Sort")
+            btn = control_type()
             with (
                 patch.object(win, "get_focus", return_value=btn),
                 patch.object(win, "on_enable_mod") as mock_enable,

@@ -966,10 +966,9 @@ class ModColumnView(Gtk.Box):
             return False
         root = self.column_view.get_root()
         focus = root.get_focus() if root and hasattr(root, "get_focus") else None
-        if isinstance(
+        if (isinstance(focus, Gtk.Widget) and focus.__gtype__.is_a(Gtk.Editable)) or isinstance(
             focus,
             (
-                Gtk.Editable,
                 Gtk.TextView,
                 Gtk.Button,
                 Gtk.Switch,

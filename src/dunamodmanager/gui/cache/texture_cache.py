@@ -269,7 +269,12 @@ class TextureCache:
                 return
             self.load_scaled_async(path, lambda texture: callback(path, texture), max_w, max_h)
 
-        fetch_cover_image_async(mod_uid, picture_url, resolved, dispatcher=GLib.idle_add)
+        fetch_cover_image_async(
+            mod_uid,
+            picture_url,
+            resolved,
+            dispatcher=lambda callback, result: GLib.idle_add(callback, result),
+        )
 
     def clear(self) -> None:
         """Clear all cached textures."""

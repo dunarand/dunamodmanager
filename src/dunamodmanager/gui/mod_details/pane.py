@@ -60,6 +60,7 @@ from dunamodmanager.gui.utils.desktop import (
     open_url,
     reveal_in_file_manager,
 )
+from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import make_plain_action_row
 from dunamodmanager.gui.utils.mod_display import mod_source_label
 from dunamodmanager.gui.utils.text_overflow import TextKind, configure_label_overflow
@@ -101,7 +102,7 @@ class ModDetailsPane(Gtk.Box):
     """
 
     def do_measure(
-        self, orientation: Gtk.Orientation, for_size: int = -1
+        self, orientation: OrientationValue, for_size: int = -1
     ) -> tuple[int, int, int, int]:
         min_s, nat_s, min_b, nat_b = Gtk.Box.do_measure(self, orientation, for_size)
         if not self.is_popup and orientation == Gtk.Orientation.HORIZONTAL:
