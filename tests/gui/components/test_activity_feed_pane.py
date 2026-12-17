@@ -80,6 +80,81 @@ def context(monkeypatch):
     return manager, window
 
 
+def test_activity_feed_without_selected_game_shows_empty_state(context, monkeypatch):
+    manager, window = context
+    monkeypatch.setattr(config, "get_active_game_id", lambda: "")
+    dispatch = MagicMock()
+    monkeypatch.setattr(module, "run_in_background", dispatch)
+
+    # Each pane represents a new launch with the same empty selection.
+    for _ in range(2):
+        view = module.ActivityFeedPane(window)
+        host = Adw.Window()
+        host.set_content(view)
+        try:
+            Gtk.Widget.set_visible(host, True)
+            wait_until(view.get_mapped)
+            view.reload_feed()
+            assert view.stack.get_visible_child_name() == "empty"
+            assert _mounted_uids(view) == []
+            assert not view.dismiss_all_btn.get_sensitive()
+            assert not view.filter_container.get_visible()
+            assert not view.pager.get_visible()
+            assert not view._feed_loading
+        finally:
+            view._on_destroy()
+            host.destroy()
+
+    dispatch.assert_not_called()
+    manager.get_activity_feed.assert_not_called()
+
+
+def test_clearing_game_selection_discards_pending_feed_and_can_reload(context, monkeypatch):
+    manager, window = context
+    monkeypatch.setattr(config, "get_active_game_id", lambda: "test_game")
+    row = _activity()
+    manager.get_activity_feed.return_value = [row]
+    view = module.ActivityFeedPane(window)
+    jobs = []
+    try:
+        view.reload_feed()
+        _drain_pending_render(view)
+        assert _mounted_uids(view) == [row["activity_uid"]]
+
+        monkeypatch.setattr(
+            module,
+            "run_in_background",
+            lambda task, on_success=None, on_error=None: jobs.append((task, on_success)),
+        )
+        view.reload_feed()
+        assert len(jobs) == 1
+        manager.get_activity_feed.reset_mock()
+        monkeypatch.setattr(config, "get_active_game_id", lambda: "")
+        view.reload_feed()
+        assert len(jobs) == 1
+        manager.get_activity_feed.assert_not_called()
+        assert not view._feed_loading
+        assert view.stack.get_visible_child_name() == "empty"
+        assert _mounted_uids(view) == []
+        assert view._raw_items == []
+        assert not view.dismiss_all_btn.get_sensitive()
+
+        monkeypatch.setattr(config, "get_active_game_id", lambda: "test_game")
+        jobs[0][1]([row])
+        assert view.stack.get_visible_child_name() == "empty"
+        assert _mounted_uids(view) == []
+        view.reload_feed()
+        assert len(jobs) == 2
+        task, loaded = jobs[1]
+        loaded(task())
+        _drain_pending_render(view)
+        manager.get_activity_feed.assert_called_once_with("test_game")
+        assert _mounted_uids(view) == [row["activity_uid"]]
+        assert view.dismiss_all_btn.get_sensitive()
+    finally:
+        view._on_destroy()
+
+
 def test_activity_feed_pane_render_and_actions(context):
     manager, window = context
     row = _activity()

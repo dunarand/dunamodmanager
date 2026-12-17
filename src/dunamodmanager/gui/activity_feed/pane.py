@@ -1200,6 +1200,10 @@ class ActivityFeedPane(Gtk.Box):
             self._clear_cards()
         generation = self._feed_generation + 1
         self._feed_generation = generation
+        if not game_id:
+            self._feed_loading = False
+            self._apply_feed_items([])
+            return
         self._feed_loading = True
 
         def loaded(items: list[dict[str, Any]]) -> None:
