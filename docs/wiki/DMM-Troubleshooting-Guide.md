@@ -109,9 +109,10 @@ launch instead of changing the whole desktop session.
 
 DMM's Dependency Graph uses WebKitGTK 6.0, which requires Bubblewrap
 (`/usr/bin/bwrap`) and `xdg-dbus-proxy` (`/usr/bin/xdg-dbus-proxy`) to sandbox
-its web process. Before opening the graph, DMM verifies that the sandbox can
-start so the application shows an informational dialog instead of crashing if
-your system blocks it. The Dependency Analyzer remains available regardless.
+its web process. Before opening the graph, DMM loads a local WebKit page in a
+disposable process using the same runtime and sandbox paths. If startup fails,
+the application shows an informational dialog. The Dependency Analyzer remains
+available regardless.
 
 ### Affected distributions
 
@@ -127,10 +128,13 @@ your system blocks it. The Dependency Analyzer remains available regardless.
 
 DMM never modifies system security settings automatically. If you want to use
 the Dependency Graph on an affected Ubuntu system, you can apply a targeted
-AppArmor profile for `/usr/bin/bwrap` yourself:
+AppArmor profile for `/usr/bin/bwrap` yourself. First check whether
+`/etc/apparmor.d/bwrap` already exists. If it does, preserve that policy and
+consult your distribution's instructions instead of replacing it. The following
+command refuses to overwrite an existing profile:
 
 ```bash
-sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+sudo sh -c 'set -C; cat > /etc/apparmor.d/bwrap' <<'EOF'
 abi <abi/4.0>,
 include <tunables/global>
 
@@ -139,14 +143,18 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
   include if exists <local/bwrap>
 }
 EOF
-sudo systemctl reload apparmor
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
 ```
 
 You can verify that Bubblewrap works before reopening the Dependency Graph:
 
 ```bash
-bwrap --unshare-user --ro-bind / / -- true && echo "OK"
+bwrap --unshare-user --unshare-net --unshare-pid --unshare-uts --unshare-ipc \
+  --ro-bind / / -- true && echo "OK"
 ```
+
+This command checks basic namespace support. Reopen the Dependency Graph to
+exercise WebKit's complete startup check, including its D-Bus proxy.
 
 ### Security tradeoff
 
@@ -156,5 +164,17 @@ which is safer than setting `kernel.apparmor_restrict_unprivileged_userns=0`
 globally. Because `/usr/bin/bwrap` is a general-purpose user-space tool,
 granting it `userns` allows local processes that invoke `bwrap` to create user
 namespaces—similar to the default behavior on Fedora, Arch Linux, and Debian.
-You can remove `/etc/apparmor.d/bwrap` and reload AppArmor at any time to
-restore Ubuntu's original restriction.
+
+To revoke the exception created above, unload it from the kernel **before**
+removing the file:
+
+```bash
+sudo apparmor_parser -R /etc/apparmor.d/bwrap && sudo rm /etc/apparmor.d/bwrap
+```
+
+Deleting the file and reloading AppArmor alone does not unload the active policy.
+Close DMM and any existing Bubblewrap processes before checking the restriction
+with a new `bwrap --unshare-user --ro-bind / / -- true` invocation. On the
+affected Ubuntu configuration, it should fail again. If you previously modified
+an existing profile, restore and reload that original policy instead of removing
+it.

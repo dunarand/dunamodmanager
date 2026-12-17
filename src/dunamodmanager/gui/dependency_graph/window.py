@@ -1,6 +1,7 @@
 import logging
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import gi
@@ -36,12 +37,66 @@ from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup, sanit
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class _GraphOpenRequest:
+    game_name: str
+    mod_manager: ModManager
+    focus_mod_uid: str | None
+    parent_window: Any
+    isolated_view: bool
+
+
 class DependencyGraphWindow(Adw.Window):
     """Window displaying interactive mod dependency graph."""
 
     _instance: Any = None
     _sandbox_verified: bool = False
     _preflight_in_progress: bool = False
+    _pending_request: _GraphOpenRequest | None = None
+    _pending_cleanup: Callable[[], None] | None = None
+
+    @classmethod
+    def _take_pending_request(cls) -> _GraphOpenRequest | None:
+        request, cls._pending_request = cls._pending_request, None
+        cleanup, cls._pending_cleanup = cls._pending_cleanup, None
+        if cleanup is not None:
+            cleanup()
+        if (
+            request is not None
+            and isinstance(request.parent_window, Gtk.Window)
+            and request.parent_window not in Gtk.Window.get_toplevels()
+        ):
+            return None
+        return request
+
+    @classmethod
+    def _queue_request(cls, request: _GraphOpenRequest) -> None:
+        cls._take_pending_request()
+        cls._pending_request = request
+        parent = request.parent_window
+        handlers: list[int] = []
+
+        def _cancel(*_args: Any) -> bool:
+            if cls._pending_request is request:
+                cls._take_pending_request()
+            return False
+
+        def _game_selected(event: GameSelected) -> None:
+            if event.game_id != request.game_name:
+                _cancel()
+
+        unsubscribe = event_bus.subscribe(GameSelected, _game_selected, dispatch_to_ui=True)
+        if isinstance(parent, Gtk.Window):
+            handlers.append(parent.connect("close-request", _cancel))
+            handlers.append(parent.connect("destroy", _cancel))
+
+        def _cleanup() -> None:
+            unsubscribe()
+            for handler in handlers:
+                if parent.handler_is_connected(handler):
+                    parent.disconnect(handler)
+
+        cls._pending_cleanup = _cleanup
 
     @classmethod
     def _present_unavailable_dialog(cls, parent_window: Any, message: str) -> None:
@@ -54,7 +109,7 @@ class DependencyGraphWindow(Adw.Window):
     def _format_sandbox_error(cls, result: SandboxPreflightResult) -> str:
         if result.status is SandboxPreflightStatus.MISSING_TOOLS:
             return translate("ui.dependency_graph.sandbox_missing_tools", tools=result.detail)
-        if result.status is SandboxPreflightStatus.USERNS_BLOCKED:
+        if result.status is SandboxPreflightStatus.STARTUP_FAILED:
             return translate("ui.dependency_graph.sandbox_blocked")
         return translate(
             "ui.dependency_graph.sandbox_check_failed",
@@ -129,6 +184,9 @@ class DependencyGraphWindow(Adw.Window):
                 isolated_view=isolated_view,
             )
 
+        cls._queue_request(
+            _GraphOpenRequest(game_name, mod_manager, focus_mod_uid, parent_window, isolated_view)
+        )
         if cls._preflight_in_progress:
             return None
 
@@ -136,14 +194,17 @@ class DependencyGraphWindow(Adw.Window):
 
         def _on_success(result: SandboxPreflightResult) -> None:
             cls._preflight_in_progress = False
+            request = cls._take_pending_request()
+            if request is None:
+                return
             if result.is_available:
                 cls._sandbox_verified = True
                 cls._create_or_focus_window(
-                    game_name=game_name,
-                    mod_manager=mod_manager,
-                    focus_mod_uid=focus_mod_uid,
-                    parent_window=parent_window,
-                    isolated_view=isolated_view,
+                    game_name=request.game_name,
+                    mod_manager=request.mod_manager,
+                    focus_mod_uid=request.focus_mod_uid,
+                    parent_window=request.parent_window,
+                    isolated_view=request.isolated_view,
                 )
                 return
             logger.warning(
@@ -151,13 +212,18 @@ class DependencyGraphWindow(Adw.Window):
                 result.status.value,
                 result.detail,
             )
-            cls._present_unavailable_dialog(parent_window, cls._format_sandbox_error(result))
+            cls._present_unavailable_dialog(
+                request.parent_window, cls._format_sandbox_error(result)
+            )
 
         def _on_error(exc: Exception) -> None:
             cls._preflight_in_progress = False
+            request = cls._take_pending_request()
+            if request is None:
+                return
             logger.warning("WebKit sandbox preflight raised unexpectedly: %s", exc)
             cls._present_unavailable_dialog(
-                parent_window,
+                request.parent_window,
                 translate("ui.dependency_graph.sandbox_check_failed", detail=str(exc)),
             )
 
