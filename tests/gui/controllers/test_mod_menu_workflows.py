@@ -106,8 +106,8 @@ def test_menu_groups_workflows_and_keeps_frequent_actions_direct(batch):
     ("status", "tool", "isolated", "expected"),
     [
         (ModStatus.DOWNLOADED, False, False, {"enable", "stage"}),
-        (ModStatus.DISABLED, False, False, {"enable", "stage", "unstage"}),
-        (ModStatus.STAGED, False, False, {"enable", "stage", "unstage"}),
+        (ModStatus.DISABLED, False, False, {"enable", "unstage"}),
+        (ModStatus.STAGED, False, False, {"enable", "unstage"}),
         (ModStatus.ENABLED, False, False, {"disable", "unstage"}),
         (ModStatus.DOWNLOADED, True, False, {"enable"}),
         (ModStatus.ACTIVE_TOOL, True, False, {"disable", "unstage"}),
@@ -148,6 +148,15 @@ def test_no_active_file_has_no_lifecycle_actions():
     assert not actions.intersection(
         {f"win.{a}_mod" for a in ("enable", "disable", "stage", "unstage")}
     )
+
+
+def test_menu_updates_staging_actions_after_status_changes():
+    item = make_mod("mod")
+    for status in (ModStatus.DOWNLOADED, ModStatus.DISABLED, ModStatus.DOWNLOADED):
+        item.update_file_status(item.active_file_name, status)
+        actions = {action for _, action, _ in build_menu([item])}
+        assert ("win.stage_mod" in actions) == (status == ModStatus.DOWNLOADED)
+        assert ("win.unstage_mod" in actions) == (status == ModStatus.DISABLED)
 
 
 @pytest.mark.parametrize(
@@ -203,6 +212,10 @@ def test_batch_state_actions_filter_targets_and_handle_completion(
     skipped = make_mod("skipped", ModStatus.ENABLED if action == "stage" else ModStatus.DOWNLOADED)
     isolated = make_mod("isolated", ModStatus.ACTIVE_TOOL, is_tool=True, is_isolated_tool=True)
     items = [eligible, skipped]
+    if action == "stage":
+        items.extend(
+            [make_mod("staged", ModStatus.STAGED), make_mod("disabled", ModStatus.DISABLED)]
+        )
     if action != "disable":
         items.append(isolated)
     window = MagicMock()
