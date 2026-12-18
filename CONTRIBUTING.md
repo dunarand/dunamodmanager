@@ -214,21 +214,44 @@ zypper install gcc pkg-config python3-devel cairo-devel glib2-devel \
 
 #### Headless GUI Tests
 
-Install `gtk4-broadwayd` for headless GUI tests (`libgtk-4-bin` on Ubuntu
-and Debian). The test server uses Unix sockets in a private runtime directory.
-Without a connected client, Broadway limits GTK frame updates to 1 Hz, which
-slows tests that wait for layout or paint.
-
-To opt into Xvfb, install `bwrap` and `Xvfb` and run from the checkout:
+Application test recipes (`just test`, `just test-gui`, and the related application
+test shortcuts) and application QA profiles use isolated Xvfb by default. Install
+Bubblewrap (`bwrap`) and Xvfb; on Ubuntu and Debian:
 
 ```bash
-.venv/bin/python -m scripts.pytest_xvfb tests/gui
+sudo apt install bubblewrap xvfb
+just test-gui
 ```
 
 The launcher runs pytest and Xvfb together in a private `/tmp` and a private
 network namespace. Localhost services started by the tests still work. Services
 on the host network and files in the host's `/tmp` are unavailable inside the
 launcher. It requires a Linux environment that allows Bubblewrap's namespaces.
+For direct Just runs, keep report and coverage destinations inside the checkout;
+other host paths are read-only and the launcher's `/tmp` is temporary. QA manages
+its own report mount and preserves its configured report destinations.
+Restricted containers, disabled user namespaces, or AppArmor policy can prevent
+startup even when the packages are installed. See the
+[Bubblewrap troubleshooting guidance](docs/wiki/DMM-Troubleshooting-Guide.md)
+for policy restrictions. The application CI jobs already install these tools and
+configure Bubblewrap permissions.
+
+If namespaces are unavailable, explicitly use the slower Broadway backend:
+
+```bash
+just test-broadway tests/gui
+just qa --compact --broadway --profile tests -- tests/gui
+```
+
+This fallback requires `gtk4-broadwayd` (`libgtk-4-bin` on Ubuntu and Debian).
+Its test server uses Unix sockets in a private runtime directory. Without a
+connected client, Broadway limits GTK frame updates to 1 Hz, so layout/paint tests
+can run much slower. An unavailable Xvfb sandbox reports failure instead of
+silently falling back. Native sandbox probes that require Xvfb are skipped on
+Broadway, so use the default launcher for full application validation.
+Direct `pytest` retains the Broadway path for compatibility;
+`pytest -m 'not gui'` needs neither display server nor Bubblewrap. Script-only
+tests (`just test-scripts`) also keep their existing plain-pytest entry point.
 
 #### Interface icons
 
@@ -382,18 +405,20 @@ supported Python environment; native GTK/introspection build prerequisites are i
 syncing. Use `pytest -m 'not gui'` to select backend tests without starting a display. Tests in GUI
 directories are marked `gui`. Widget tests elsewhere must use `@pytest.mark.gui`. Other pytest
 selections can collect modules that initialize GTK on import, so pytest prepares one private display
-before collection and terminates it at session teardown. Broadway is the default. To run the QA gate
-with Xvfb, install Bubblewrap (`bwrap`) and Xvfb and opt in with:
+before collection and terminates it at session teardown. Application QA profiles
+(`full`, `tests`, and `ci`) use isolated Xvfb by default:
 
 ```bash
-just qa --compact --xvfb
+just qa --compact
 ```
 
-The flag also works with `--profile tests` and `--profile ci`. It runs the test step inside
-Bubblewrap with a private `/tmp` and network namespace. QA still writes its logs, summary, and JUnit
-report to the usual paths. You can forward pytest selectors after `--`, for example `just qa
---compact --xvfb --profile tests -- tests/gui`. Use `.venv/bin/python -m scripts.pytest_xvfb` when
-running pytest directly.
+The test step runs inside Bubblewrap with a private `/tmp` and network namespace.
+QA still writes its logs, summary, and JUnit report to the usual paths. Forward
+pytest selectors after `--`, for example `just qa --compact --profile tests -- tests/gui`.
+The existing `--xvfb` flag remains supported and can also enable the launcher for
+the separate Docker environment profile; Docker image tests retain their existing
+runner. Use `--broadway` for the explicit compatibility fallback described above.
+Use `.venv/bin/python -m scripts.pytest_xvfb` when invoking the isolated launcher directly.
 
 Commands have a configurable per-command deadline (`--timeout`, default 900 seconds). Complete logs
 are retained in `.pytest_cache/qa/`, including on failure; `--verbose` prints the interpreter,

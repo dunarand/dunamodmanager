@@ -506,10 +506,12 @@ def build_steps(
     test_args: list[str],
     artifact_dir: Path,
     *,
-    xvfb: bool = False,
+    xvfb: bool | None = None,
 ) -> list[tuple[str, list[list[str]]]]:
     """One check selection contract used by local and reusable CI jobs."""
     steps: list[tuple[str, list[list[str]]]] = []
+    if xvfb is None:
+        xvfb = profile in APPLICATION_PROFILES
     pytest_command = [
         python,
         "-m",
@@ -719,7 +721,10 @@ def preflight_command(
                 "Unset DMM_TEST_FORCE_EXIT for completion checks. The tests require normal finalization."
             )
         if command[2] == XVFB_TEST_MODULE and not shutil.which("bwrap"):
-            return command, "--xvfb requires Bubblewrap (bwrap) on PATH."
+            return command, (
+                "Isolated Xvfb requires Bubblewrap (bwrap) on PATH. "
+                "Use --broadway for the slower GUI backend without namespaces."
+            )
         if profile != "docker-images":
             return command, None
         if not all(env.get(key) for key in ("DMM_DOCKER_IMAGE", "DMM_DOCKER_UID_IMAGE")):
@@ -1094,10 +1099,18 @@ def main() -> int:
         action="store_true",
         help="Print complete failure output without line-count truncation",
     )
-    parser.add_argument(
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument(
         "--xvfb",
         action="store_true",
-        help="Run application tests with Xvfb inside Bubblewrap (default: Broadway)",
+        default=None,
+        help="Run tests with isolated Xvfb (default for application profiles)",
+    )
+    display.add_argument(
+        "--broadway",
+        dest="xvfb",
+        action="store_false",
+        help="Use the slower Broadway GUI backend without Bubblewrap namespaces",
     )
     parser.add_argument("--keep-going", "-k", action="store_true")
     parser.add_argument(
@@ -1147,8 +1160,10 @@ def main() -> int:
                 "--skip-tests is only supported with the default full profile; use --profile"
             )
         args.profile = "static"
-    if args.xvfb and args.profile not in (APPLICATION_PROFILES | {"docker"}):
-        parser.error("--xvfb requires the full, tests, ci, or docker profile")
+    if args.xvfb is not None and args.profile not in (APPLICATION_PROFILES | {"docker"}):
+        parser.error("--xvfb/--broadway requires the full, tests, ci, or docker profile")
+    if args.xvfb is None:
+        args.xvfb = args.profile in APPLICATION_PROFILES
     if test_args and args.profile not in TEST_PROFILES:
         parser.error("pytest arguments require a profile that runs tests")
     root = Path(__file__).resolve().parent.parent
@@ -1270,6 +1285,8 @@ def main() -> int:
     python = str(candidate) if python_ready or args.profile != "packaging" else sys.executable
     python_ready = python_ready or args.profile == "packaging"
     env = os.environ.copy()
+    if args.xvfb is False and args.profile in APPLICATION_PROFILES | {"docker"}:
+        env["DMM_TEST_DISPLAY"] = "broadway"
     env.setdefault("GSK_RENDERER", "cairo")
     env.setdefault("GTK_A11Y", "test")
     env["PYTHONUNBUFFERED"] = "1"
@@ -1356,7 +1373,7 @@ def main() -> int:
         if args.profile in {"full", "static", "ci"}:
             print("[QA] Translation and plugin checks require PyYAML in the project environment.")
         if args.xvfb:
-            print("[QA] --xvfb requires Bubblewrap and namespace support. GUI tests require Xvfb.")
+            print("[QA] Isolated Xvfb requires Bubblewrap, Xvfb and namespace support.")
         elif args.profile in APPLICATION_PROFILES:
             print("[QA] Selected GUI tests require gtk4-broadwayd (libgtk-4-bin on Debian/Ubuntu).")
         if args.profile == "docker-images":

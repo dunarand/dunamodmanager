@@ -1,4 +1,4 @@
-"""The opt-in launcher fails before entering pytest if isolation is unavailable."""
+"""The GUI launcher fails before entering pytest if isolation is unavailable."""
 
 import os
 import sys
@@ -14,6 +14,15 @@ def test_missing_bubblewrap_reports_requirement(monkeypatch, capsys):
     monkeypatch.setattr(pytest_xvfb.shutil, "which", lambda name: None)
     assert pytest_xvfb.main() == 4
     assert "requires Bubblewrap" in capsys.readouterr().err
+
+
+def test_missing_xvfb_does_not_enter_sandbox(monkeypatch, capsys):
+    monkeypatch.setattr(
+        pytest_xvfb.shutil, "which", lambda name: "/fixture/bwrap" if name == "bwrap" else None
+    )
+    monkeypatch.setattr(pytest_xvfb.os, "execv", lambda *a: pytest.fail("entered sandbox"))
+    assert pytest_xvfb.main() == 4
+    assert "require Xvfb" in capsys.readouterr().err
 
 
 def test_unchanged_namespaces_prevent_pytest_start(monkeypatch, capsys):
