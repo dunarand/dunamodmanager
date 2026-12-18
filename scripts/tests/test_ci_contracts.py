@@ -143,6 +143,14 @@ def test_release_waits_for_reusable_validation_of_event_revision():
     assert set(gate["needs"]) == set(jobs) - {"ci-gate"}
 
 
+def test_tooling_workflow_cancels_only_superseded_pull_requests():
+    tooling = yaml.safe_load((ROOT / ".github/workflows/qa-tools.yml").read_text())
+    assert tooling["concurrency"] == {
+        "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
 def test_tooling_workflow_is_scoped_and_not_called_by_regular_ci():
     tooling = yaml.safe_load((ROOT / ".github/workflows/qa-tools.yml").read_text())
     events = tooling.get("on", tooling.get(True))
@@ -781,6 +789,12 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
     assert "--xvfb" in qa_step["run"]
     assert "-n auto --dist worksteal" in qa_step["run"]
     assert "${{ matrix.pytest-args }}" in qa_step["run"]
+    assert '--profile "$QA_PROFILE"' in qa_step["run"]
+    assert qa_step["env"]["QA_PROFILE"] == "${{ matrix.qa-profile }}"
+    assert env_job["strategy"]["fail-fast"] is False
+    assert {
+        entry["lane"]: entry["qa-profile"] for entry in env_job["strategy"]["matrix"]["include"]
+    } == {"core": "docker", "benchmarks-ui": "docker-tests"}
     lanes = {
         entry["lane"]: shlex.split(entry["pytest-args"])
         for entry in env_job["strategy"]["matrix"]["include"]

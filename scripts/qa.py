@@ -34,7 +34,8 @@ if TYPE_CHECKING:
 
 
 APPLICATION_PROFILES = {"full", "tests", "ci"}
-TEST_PROFILES = APPLICATION_PROFILES | {"docker", "docker-images"}
+DOCKER_ENVIRONMENT_PROFILES = {"docker", "docker-tests"}
+TEST_PROFILES = APPLICATION_PROFILES | DOCKER_ENVIRONMENT_PROFILES | {"docker-images"}
 NATIVE_PACKAGES = {
     "shellcheck": "shellcheck (Debian/Ubuntu) or ShellCheck (Fedora)",
     "appstreamcli": "appstream",
@@ -277,7 +278,7 @@ def _in_test_lane(path: Path, root: Path, profile: str) -> bool:
     image = root / IMAGE_TEST_MODULE
     if profile == "docker-images":
         return path == image
-    if profile == "docker":
+    if profile in DOCKER_ENVIRONMENT_PROFILES:
         return path.is_relative_to(docker) and path != image
     return path.is_relative_to(root / "tests") and not path.is_relative_to(docker)
 
@@ -309,6 +310,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if not config.getoption("file_or_dir"):
         config.args = {
             "docker": ["tests/docker/"],
+            "docker-tests": ["tests/docker/"],
             "docker-images": [str(IMAGE_TEST_MODULE)],
         }.get(profile, ["tests/"])
     if not config.getoption("pyargs"):
@@ -608,17 +610,14 @@ def build_steps(
                         ]
                     ],
                 ),
-                (
-                    "Docker environment tests (daemon-free)",
-                    [
-                        [
-                            *pytest_command,
-                            "--ignore=" + str(root / IMAGE_TEST_MODULE),
-                            *test_args,
-                        ]
-                    ],
-                ),
             ]
+        )
+    if profile in DOCKER_ENVIRONMENT_PROFILES:
+        steps.append(
+            (
+                "Docker environment tests (daemon-free)",
+                [[*pytest_command, "--ignore=" + str(root / IMAGE_TEST_MODULE), *test_args]],
+            )
         )
     if profile == "docker-images":
         steps.append(
@@ -1115,7 +1114,16 @@ def main() -> int:
     parser.add_argument("--keep-going", "-k", action="store_true")
     parser.add_argument(
         "--profile",
-        choices=("full", "static", "tests", "packaging", "ci", "docker", "docker-images"),
+        choices=(
+            "full",
+            "static",
+            "tests",
+            "packaging",
+            "ci",
+            "docker",
+            "docker-tests",
+            "docker-images",
+        ),
         default="full",
     )
     parser.add_argument(
@@ -1160,8 +1168,10 @@ def main() -> int:
                 "--skip-tests is only supported with the default full profile; use --profile"
             )
         args.profile = "static"
-    if args.xvfb is not None and args.profile not in (APPLICATION_PROFILES | {"docker"}):
-        parser.error("--xvfb/--broadway requires the full, tests, ci, or docker profile")
+    if args.xvfb is not None and args.profile not in (
+        APPLICATION_PROFILES | DOCKER_ENVIRONMENT_PROFILES
+    ):
+        parser.error("--xvfb/--broadway requires an application or Docker environment profile")
     if args.xvfb is None:
         args.xvfb = args.profile in APPLICATION_PROFILES
     if test_args and args.profile not in TEST_PROFILES:
@@ -1189,8 +1199,11 @@ def main() -> int:
     scope = {
         "profile": args.profile,
         "pytest_args": test_args,
-        "narrowed": narrowed_tests or args.profile in {"static", "tests", "packaging"},
-        "lane": "docker" if args.profile in {"docker", "docker-images"} else "application",
+        "narrowed": narrowed_tests
+        or args.profile in {"static", "tests", "packaging", "docker-tests"},
+        "lane": "docker"
+        if args.profile in DOCKER_ENVIRONMENT_PROFILES | {"docker-images"}
+        else "application",
         "tests_run": args.profile in TEST_PROFILES,
     }
 
@@ -1285,7 +1298,7 @@ def main() -> int:
     python = str(candidate) if python_ready or args.profile != "packaging" else sys.executable
     python_ready = python_ready or args.profile == "packaging"
     env = os.environ.copy()
-    if args.xvfb is False and args.profile in APPLICATION_PROFILES | {"docker"}:
+    if args.xvfb is False and args.profile in APPLICATION_PROFILES | DOCKER_ENVIRONMENT_PROFILES:
         env["DMM_TEST_DISPLAY"] = "broadway"
     env.setdefault("GSK_RENDERER", "cairo")
     env.setdefault("GTK_A11Y", "test")

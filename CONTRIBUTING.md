@@ -488,6 +488,13 @@ ShellCheck. Application types still cover all `src/`, including the shared devel
 Docker QA also checks the harness together with its orchestrators and Docker command scripts.
 Architectural/catalog checks remain application-wide.
 
+In the Docker CI matrix, the core lane runs the shared lint/type/shell checks once. The
+benchmark/UI lane uses `scripts/qa.py --profile docker-tests --xvfb` to run only its daemon-free
+tests, with the same test isolation, lane restrictions, and result verification. Both lanes
+must pass. Local `just qa-docker` continues to run the shared checks and environment tests.
+The tooling workflow cancels superseded runs only for the same pull request; push and manual
+runs remain independent.
+
 Application-only `main`/`master` pushes run three image smoke checks: baked-support imports, offline
 mounted-source CLI provenance, and baked GUI startup/shutdown. Application-only PRs use application
 CI. Docker, dependency, and harness changes run the complete daemon-free environment and real-image

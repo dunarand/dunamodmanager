@@ -95,11 +95,13 @@ jobs:
       matrix:
         include:
           - lane: core
+            qa-profile: docker
             pytest-args: >-
               --ignore=tests/docker/test_pane_benchmark_workloads.py
               --ignore=tests/docker/test_benchmark_accounting_regressions.py
               --ignore=tests/docker/test_application_interaction_benchmarks.py
           - lane: benchmarks-ui
+            qa-profile: docker-tests
             pytest-args: >-
               tests/docker/test_pane_benchmark_workloads.py
               tests/docker/test_benchmark_accounting_regressions.py
@@ -148,7 +150,9 @@ jobs:
           uv sync --frozen --extra dev --python "3.14"
 
       - name: Docker environment checks
-        run: .venv/bin/python scripts/qa.py --keep-going --profile docker --xvfb --log-dir .pytest_cache/qa/docker -- -n auto --dist worksteal ${{ matrix.pytest-args }}
+        env:
+          QA_PROFILE: ${{ matrix.qa-profile }}
+        run: .venv/bin/python scripts/qa.py --keep-going --profile "$QA_PROFILE" --xvfb --log-dir .pytest_cache/qa/docker -- -n auto --dist worksteal ${{ matrix.pytest-args }}
       - name: Retain environment timings and logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

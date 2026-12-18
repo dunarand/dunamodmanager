@@ -344,6 +344,30 @@ def record_test_results(env, name="test_example"):
     report.with_name("session-complete").touch()
 
 
+@pytest.mark.parametrize("tool", ["ruff", "pyright", "shellcheck"])
+def test_shared_docker_check_failure_still_fails_with_keep_going(tmp_path, monkeypatch, tool):
+    commands = []
+
+    def execute(command, **kwargs):
+        commands.append(command)
+        if qa._is_pytest_command(command):
+            record_test_results(kwargs["env"])
+        return (7, "shared check failed") if command[0] == tool else (0, "")
+
+    monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
+    monkeypatch.setattr(qa, "run_command", execute)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["qa.py", "--compact", "--keep-going", "--profile", "docker", "--log-dir", str(tmp_path)],
+    )
+    assert qa.main() == 7
+    assert any(qa._is_pytest_command(command) for command in commands)
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["exit_code"] == 7
+    assert any(check["status"] == "failed" for check in summary["checks"])
+
+
 def test_image_profile_forwards_selection_and_reports_narrowed_scope(tmp_path, monkeypatch):
     commands = []
     log_dir = tmp_path / "logs"
@@ -1047,6 +1071,8 @@ def test_normal_qa_mirrors_pytest_output_and_compact_keeps_it_in_the_log(
         ("tests", [], ["test_first", "test_second"]),
         ("tests", ["-k", "second", "-r", "a"], ["test_second"]),
         ("docker", [], ["test_environment", "test_other"]),
+        ("docker-tests", [], ["test_environment", "test_other"]),
+        ("docker-tests", ["tests/docker/test_environment.py"], ["test_environment"]),
         ("docker", ["tests/docker/test_environment.py::test_environment"], ["test_environment"]),
         ("docker-images", [], ["test_image_first", "test_image_second"]),
         ("docker-images", [f"{qa.IMAGE_TEST_MODULE}::test_image_second"], ["test_image_second"]),
@@ -1062,6 +1088,24 @@ def test_qa_executes_only_the_selected_tests(
     ] == names
 
 
+@pytest.mark.parametrize("outcome", ["pass", "fail", "empty"])
+def test_docker_tests_profile_runs_only_tests_and_preserves_failures(
+    qa_checkout, tmp_path, monkeypatch, outcome
+):
+    test = qa_checkout / "tests/docker/test_environment.py"
+    test.write_text(
+        "" if outcome == "empty" else f"def test_environment():\n    assert {outcome == 'pass'}\n"
+    )
+    log_dir = tmp_path / "logs"
+    code, check = invoke_qa(monkeypatch, "docker-tests", log_dir, str(test), qa_args=("--xvfb",))
+    assert (code == 0) is (outcome == "pass")
+    assert check["status"] == ("passed" if outcome == "pass" else "failed")
+    summary = json.loads((log_dir / "summary.json").read_text())
+    assert summary["checks"] == [check]
+    assert summary["scope"]["lane"] == "docker"
+    assert summary["scope"]["narrowed"] is True
+
+
 @pytest.mark.parametrize(
     ("profile", "selector", "inherited"),
     [
@@ -1069,6 +1113,8 @@ def test_qa_executes_only_the_selected_tests(
         ("tests", "tests/docker", False),
         ("tests", "scripts/tests/test_tool.py", True),
         ("docker", str(qa.IMAGE_TEST_MODULE), False),
+        ("docker-tests", str(qa.IMAGE_TEST_MODULE), False),
+        ("docker-tests", "tests/test_app.py", False),
         ("docker-images", "tests/docker", False),
     ],
 )
