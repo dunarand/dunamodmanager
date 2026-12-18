@@ -913,6 +913,57 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         host.destroy()
 
 
+@pytest.mark.parametrize("delayed", [False, True], ids=["before-layout", "after-layout"])
+def test_changelog_link_text_is_visible_on_first_open(context, monkeypatch, delayed):
+    from dunamodmanager.gui.components import rich_text_viewer
+
+    apply_app_css()
+    _, window = context
+    pending = []
+
+    def defer(task, on_success, on_error):
+        pending.append((task, on_success))
+
+    monkeypatch.setattr(rich_text_viewer, "run_in_background", defer)
+    card = module.ActivityFeedCard(_activity(), window, lambda *_: None)
+    host = Adw.Window(default_width=900, default_height=700, content=card)
+    Gtk.Widget.set_visible(host, True)
+    try:
+        wait_until(lambda: card.get_mapped() and card.get_width() > 0 and card.get_height() > 0)
+        description = (
+            "Thanks to a contributor "
+            "([url=https://example.org/profile/test]profile[/url]) for this update."
+        )
+        card._show_description("Release notes", description)
+        dialog = host.get_visible_dialog()
+        assert dialog is not None
+        (reader,) = find_widgets(dialog, rich_text_viewer.RichTextContainer)
+        if delayed:
+            wait_until(lambda: reader.get_mapped() and reader.get_height() > 0)
+        assert len(pending) == 1
+        task, on_success = pending.pop()
+        on_success(task())
+        (view,) = find_widgets(reader, rich_text_viewer.RichTextView)
+        wait_until(lambda: view.get_mapped() and view.get_width() > 0 and view.get_height() > 0)
+        # Exercise the same link focus that displays the destination on opening.
+        view.grab_focus()
+        wait_until(lambda: reader._url_label.get_mapped())
+        scroller = reader.get_child()
+        adjustment = scroller.get_vadjustment()
+        wait_until(lambda: adjustment.get_upper() <= adjustment.get_page_size())
+        start = view.get_buffer().get_start_iter()
+        wait_until(lambda: view.get_iter_location(start).height > 0)
+        location = view.get_iter_location(start)
+        visible = view.get_visible_rect()
+        assert visible.y <= location.y < visible.y + visible.height
+        assert adjustment.get_value() == adjustment.get_lower()
+        assert dialog.close()
+        wait_until(lambda: host.get_visible_dialog() is None)
+    finally:
+        card.cleanup()
+        host.destroy()
+
+
 def test_activity_feed_cards_and_rich_text_views_reclaimed_after_removal(context):
     """Verify removed cards release signal cycles, textures, and embedded RichTextViews."""
     import weakref

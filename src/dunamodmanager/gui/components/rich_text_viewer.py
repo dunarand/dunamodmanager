@@ -819,10 +819,36 @@ class RichTextView(Gtk.TextView):
         self._style_handler_ids: list[tuple[Adw.StyleManager, int]] = []
         self._cleaned_up: bool = False
         self.on_url_hover: Callable[[str | None], None] | None = None
+        self._layout_width: int = 0
+        self._resize_idle_id: int = 0
 
         self._init_tags()
         self._init_controllers()
         _connect_theme_listener(self, self._style_handler_ids)
+
+    def do_size_allocate(self, width: int, height: int, baseline: int) -> None:
+        Gtk.TextView.do_size_allocate(self, width, height, baseline)
+        # TextView can measure wrapped text before its first usable width is
+        # allocated. Re-measure afterward so stacked document blocks do not
+        # retain that height or leave the scroller with an invalid allocation.
+        if not self._cleaned_up and width != self._layout_width:
+            self._layout_width = width
+            if not self._resize_idle_id:
+                view_ref = weakref.ref(self)
+                completed = [False]
+
+                def resize_after_allocation() -> bool:
+                    completed[0] = True
+                    view = view_ref()
+                    if view is not None:
+                        view._resize_idle_id = 0
+                        if not view._cleaned_up:
+                            view.queue_resize()
+                    return GLib.SOURCE_REMOVE
+
+                source_id = GLib.idle_add(resize_after_allocation)
+                if not completed[0]:
+                    self._resize_idle_id = source_id
 
     def _apply_theme_colors(self, *_args: Any) -> None:
         if self._cleaned_up:
@@ -1022,6 +1048,9 @@ class RichTextView(Gtk.TextView):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        if self._resize_idle_id:
+            GLib.source_remove(self._resize_idle_id)
+            self._resize_idle_id = 0
         self._load_generation += 1
         for sm, hid in self._style_handler_ids:
             if hid and sm.handler_is_connected(hid):
