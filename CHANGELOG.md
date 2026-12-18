@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-18
+
+### Changed
+
+- Use sidebar progress tasks instead of redundant loading spinners.
+- Updated PyGObject to 3.58.1.
+
+### Fixed
+
+- Show link destination previews consistently in rich text, including spoilers and tables.
+- Remeasure rich text after width changes to keep layout correct.
+- Prevent automatic title selection in mod properties.
+- Hide the staging action for mods that are already staged.
+- Use the supported typelib inspector version flag during installation.
+
 ## [0.1.3] - 2026-12-17
 
 ### Added
