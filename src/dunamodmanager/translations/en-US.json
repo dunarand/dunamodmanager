@@ -3544,6 +3544,7 @@
       "linux_launch_wrapper_subtitle_missing": "Required in Steam Launch Options ({cmd}) to hook the Linux native runtime. Steam saves launch options to disk after launching the game once or restarting Steam.",
       "linux_launch_wrapper_subtitle_pending": "Install {name} first to detect the required Steam launch wrapper script",
       "linux_not_executable_warning": "Loader script is present but not marked executable (+x)",
+      "linux_executable_error_toast": "Could not set executable permissions on the loader script.",
       "linux_make_executable_button": "Make Executable",
       "linux_make_executable_tooltip": "Set executable permissions on the loader script (chmod +x)",
       "linux_made_executable_toast": "Loader script permissions updated (+x).",
