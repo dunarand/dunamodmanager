@@ -44,7 +44,6 @@ class UpdateCheckController(BaseController):
         super().__init__(window)
         self._scheduled_update_source_id: int | None = None
         self._update_task_token: threading.Event | None = None
-        self._update_spinner_token: threading.Event | None = None
         self._requirements_cancelled = threading.Event()
 
     def _is_window_closed(self) -> bool:
@@ -67,7 +66,6 @@ class UpdateCheckController(BaseController):
         """Cancel the scheduled timer and outstanding update work."""
         if self._update_task_token is not None:
             self._update_task_token.set()
-            self._stop_update_spinner(self._update_task_token)
             self._update_task_token = None
         self._requirements_cancelled.set()
         if self._scheduled_update_source_id is not None:
@@ -143,27 +141,16 @@ class UpdateCheckController(BaseController):
         previous_token = self._update_task_token
         if previous_token is not None:
             previous_token.set()
-            if is_scheduled:
-                self._stop_update_spinner(previous_token)
         cancel_token = threading.Event()
         self._update_task_token = cancel_token
         if not is_scheduled:
-            if self._update_spinner_token is None:
-                self.window.begin_busy()
-            self._update_spinner_token = cancel_token
             self.show_toast(title)
         self.window.start_batch_task("updates", title, total, cancel_token=cancel_token)
         return cancel_token
 
-    def _stop_update_spinner(self, cancel_token: threading.Event) -> None:
-        if self._update_spinner_token is cancel_token:
-            self._update_spinner_token = None
-            self.window.end_busy()
-
     def _can_finish_update(self, cancel_token: threading.Event) -> bool:
         if self._is_window_closed() or self._update_task_token is not cancel_token:
             return False
-        self._stop_update_spinner(cancel_token)
         if cancel_token.is_set():
             self._finish_update_task(
                 cancel_token, translate("ui.controllers.update_checker.update_cancelled")

@@ -1253,7 +1253,6 @@ class MainWindow(
             self._requirement_sync.set()
             self._requirement_sync = None
             self.remove_batch_task("requirements")
-            self._stop_spinner()
         self.game_launcher.cancel_game_checks()
         for task_id, token in tuple(self._game_batch_tasks.items()):
             token.set()
@@ -1694,7 +1693,6 @@ class MainWindow(
         if self._requirement_sync is not None:
             self._requirement_sync.set()
             self._requirement_sync = None
-            self._stop_spinner()
         for token in self._game_batch_tasks.values():
             token.set()
         self._game_batch_tasks.clear()

@@ -521,10 +521,10 @@ def test_requirement_sync_suppresses_cancelled_or_destroyed_results(
     mod.invalidate_requirements_cache.assert_not_called()
     if destroyed:
         window.finish_batch_task.assert_not_called()
-        window._stop_spinner.assert_not_called()
     else:
         window.finish_batch_task.assert_called_once()
-        window._stop_spinner.assert_called_once()
+    window._start_spinner.assert_not_called()
+    window._stop_spinner.assert_not_called()
 
 
 @pytest.mark.parametrize("check", ["verify", "repair", "integrity", "prelaunch"])
@@ -560,6 +560,9 @@ def test_game_launcher_ignores_callbacks_for_closed_window_or_different_game(
         launcher._do_launch_game = Mock()
         launcher.launch_game(GAME_A)
 
+    if check != "prelaunch":
+        window.spinner.start.assert_not_called()
+        window.start_batch_task.assert_called_once()
     _, success, error = tasks.pop()
     window.show_toast.reset_mock()
     window.spinner.reset_mock()

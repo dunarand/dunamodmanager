@@ -200,8 +200,8 @@ def test_check_for_updates_async_manual_success_counts():
         ),
     ):
         controller.check_for_updates_async(is_scheduled=False)
-        win.begin_busy.assert_called_once()
-        win.end_busy.assert_called_once()
+        win.begin_busy.assert_not_called()
+        win.end_busy.assert_not_called()
         win.show_toast.assert_any_call("Update check completed: No updates available.")
         win.finish_batch_task.assert_called_once_with("updates", "All mods up to date")
 
@@ -335,7 +335,7 @@ def test_on_check_game_updates_target(target_is_active):
         patch.object(controller, "_show_activity_alert_dialog") as alert,
     ):
         controller.on_check_game_updates_target(None, param)
-        win.end_busy.assert_called_once()
+        win.end_busy.assert_not_called()
         win.manager.get_local_mods.assert_called_once_with("other_game")
         if target_is_active:
             win.load_mods_from_db.assert_called_once_with(immediate=True)
@@ -358,7 +358,7 @@ def test_on_check_game_updates_target(target_is_active):
         ),
     ):
         controller.on_check_game_updates_target(None, param)
-        win.end_busy.assert_called_once()
+        win.end_busy.assert_not_called()
         win.finish_batch_task.assert_called_once_with("updates", "Update check failed")
         win.show_toast.assert_any_call("Failed to check updates for other_game: API error")
         win.load_mods_from_db.assert_not_called()
@@ -412,8 +412,8 @@ def test_on_check_update_mod_single_and_batch():
         ),
     ):
         controller.on_check_update_mod(None, param_single)
-        win.begin_busy.assert_called_once()
-        win.end_busy.assert_called_once()
+        win.begin_busy.assert_not_called()
+        win.end_busy.assert_not_called()
         win.manager.get_local_mods.assert_called_once_with(
             "test_game", mod_uids=["08a14791-9e48-57c1-98f4-efb2b6df2c25"]
         )
@@ -474,7 +474,7 @@ def test_on_check_update_mod_single_and_batch():
         ),
     ):
         controller.on_check_update_mod(None, param_single)
-        win.end_busy.assert_called_once()
+        win.end_busy.assert_not_called()
         win.on_fetch_error.assert_called_once()
 
 
@@ -1014,7 +1014,7 @@ def test_cross_game_update_check_clears_progress_and_discards_stale_results(
             )
         win.show_toast.reset_mock()
         wait_until(batch_progress.get_reveal_child)
-        assert win.spinner.get_spinning() == (check_kind != "scheduled")
+        assert not win.spinner.get_spinning()
 
         task, on_success, on_error = deferred.pop()
         result = task()
@@ -1068,7 +1068,7 @@ def test_stale_update_check_keeps_new_games_progress(monkeypatch) -> None:
     win.finish_batch_task.assert_not_called()
 
     new_completion(({}, [], [], 0))
-    win.end_busy.assert_called_once()
+    win.end_busy.assert_not_called()
     win.finish_batch_task.assert_called_once()
 
 
@@ -1087,7 +1087,7 @@ def test_cleanup_cancels_update_worker_before_it_starts(monkeypatch) -> None:
     job["on_success"](job["task"]())
 
     assert token.is_set()
-    win.end_busy.assert_called_once_with()
+    win.end_busy.assert_not_called()
     win.manager.get_known_activity_keys.assert_not_called()
     win.finish_batch_task.assert_not_called()
 
