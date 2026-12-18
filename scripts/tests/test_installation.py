@@ -1523,7 +1523,14 @@ def test_managed_install_applies_successive_selected_releases(
         refreshed.append(selected)
         assert refresh_log.read_text().splitlines() == refreshed
         assert f"Name={desktop_name}\n" in desktop.read_text()
-        assert f'Exec="{target / ".venv/bin/python"}"' in desktop.read_text()
+        command = next(
+            line[5:] for line in desktop.read_text().splitlines() if line.startswith("Exec=")
+        )
+        assert shlex.split(command) == [
+            str(target / ".venv/bin/python"),
+            "-m",
+            "dunamodmanager.cli",
+        ]
         interpreter = shlex.quote(str(target / ".venv/bin/python"))
         assert f'exec {interpreter} -m dunamodmanager.cli "$@"' in launcher.read_text()
         assert launcher.stat().st_mode & 0o100

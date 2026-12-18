@@ -285,6 +285,50 @@ def test_install_preserves_unrelated_canonical_launcher(desktop_environment, lin
     assert "DMM_MANAGED_LAUNCHER" in (Path(env["BIN_DIR"]) / "dmm").read_text()
 
 
+@pytest.mark.parametrize("refresh", [False, True])
+def test_generic_desktop_open_delivers_protocol_url(
+    desktop_environment, tmp_path, monkeypatch, refresh
+):
+    import json
+    import shutil
+
+    if not shutil.which("xdg-open"):
+        pytest.skip("xdg-open is unavailable")
+    env = {
+        **desktop_environment,
+        "HOME": str(tmp_path),
+        "XDG_CURRENT_DESKTOP": "X-Generic",
+        "DISPLAY": ":99",
+    }
+    source = tmp_path / "repo"
+    shutil.copytree(ROOT / "share", source / "share")
+    interpreter = source / ".venv/bin/python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text(
+        f"#!{sys.executable}\nimport json, sys\n"
+        "if sys.argv[1:2] == ['-']:\n"
+        "    sys.argv = sys.argv[1:]\n"
+        "    exec(compile(sys.stdin.read(), '<installer>', 'exec'))\n"
+        "else:\n"
+        "    print(json.dumps(sys.argv))\n"
+    )
+    interpreter.chmod(0o755)
+    env.update(SRC_DIR=str(source), VENV_PYTHON=str(interpreter))
+    if refresh:
+        from dunamodmanager.core.utils.desktop_integration import refresh_desktop_integration
+
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        with refresh_desktop_integration(source, Path(env["XDG_DATA_HOME"])):
+            pass
+    else:
+        install(env)
+    url = "nxm://test_game/mods/1/files/2?key=test_key&expires=123"
+    result = subprocess.run(["xdg-open", url], env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.strip()) == [str(interpreter), "-m", "dunamodmanager.cli", url]
+
+
 def test_desktop_and_dbus_launch_paths_support_reserved_characters(desktop_environment, tmp_path):
     import json
     import shutil
