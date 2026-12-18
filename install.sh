@@ -369,7 +369,7 @@ typelib_available() {
     if command -v g-ir-inspect &>/dev/null; then
         g-ir-inspect "$1" --version="$2" --print-shlibs &>/dev/null
     elif command -v gi-inspect-typelib &>/dev/null; then
-        gi-inspect-typelib "$1" --version="$2" --print-shlibs &>/dev/null
+        gi-inspect-typelib "$1" --typelib-version="$2" --print-shlibs &>/dev/null
     else
         return 1
     fi

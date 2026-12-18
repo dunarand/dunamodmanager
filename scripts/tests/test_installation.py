@@ -370,13 +370,19 @@ pkg-config() {
     esac
 }
 g-ir-inspect() {
-    case "$1" in
-        Gtk|Adw) ! missing gtk4_adw ;;
-        WebKit) ! missing webkitgtk ;;
+    case "$*" in
+        'Gtk --version=4.0 --print-shlibs'|'Adw --version=1 --print-shlibs') ! missing gtk4_adw ;;
+        'WebKit --version=6.0 --print-shlibs') ! missing webkitgtk ;;
         *) return 1 ;;
     esac
 }
-gi-inspect-typelib() { g-ir-inspect "$@"; }
+gi-inspect-typelib() {
+    case "$*" in
+        'Gtk --typelib-version=4.0 --print-shlibs'|'Adw --typelib-version=1 --print-shlibs') ! missing gtk4_adw ;;
+        'WebKit --typelib-version=6.0 --print-shlibs') ! missing webkitgtk ;;
+        *) return 1 ;;
+    esac
+}
 gsettings() { if ! missing schemas; then printf '%s\\n' org.gnome.desktop.interface; fi; }
 cp() { ! missing filetools && builtin command cp "$@"; }
 check_system_dependencies
@@ -584,11 +590,20 @@ def test_unknown_system_reports_requirements_without_foreign_package_commands(is
 
 
 @pytest.mark.parametrize("manager", list(PACKAGE_COMMANDS))
-def test_modern_typelib_inspector_does_not_require_legacy_tools(isolated_environment, manager):
-    result = dependency_report(isolated_environment, manager, "none", modern_tools=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "Missing required" not in result.stderr
-    assert not any(line.startswith("    ") for line in result.stdout.splitlines())
+@pytest.mark.parametrize("missing", ["none", "gtk4_adw", "webkitgtk"])
+def test_modern_typelib_inspector_does_not_require_legacy_tools(
+    isolated_environment, manager, missing
+):
+    result = dependency_report(isolated_environment, manager, missing, modern_tools=True)
+    if missing == "none":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Missing required" not in result.stderr
+        assert not any(line.startswith("    ") for line in result.stdout.splitlines())
+    else:
+        assert result.returncode == 1
+        assert "Missing required" in result.stderr
+        dependency = "GTK 4 and Libadwaita" if missing == "gtk4_adw" else "WebKitGTK"
+        assert dependency in result.stdout
 
 
 def test_immutable_fedora_steps_require_reboot_before_user_commands(isolated_environment):
