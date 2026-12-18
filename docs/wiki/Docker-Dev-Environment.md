@@ -14,12 +14,15 @@ setup with unique image tags, then opt in to `just qa-docker-images` for all rea
 Missing setup fails closed; pytest never builds images. See the
 [contributor command and provenance contract](https://github.com/dunarand/dunamodmanager/blob/main/CONTRIBUTING.md#docker-environment-qa).
 
-Docker environment checks run for relevant PRs and manual runs. Real-image tests
-run after every default-branch merge/push, including application-only changes,
-and on manual runs. Releases require both reusable application and complete
-Docker QA against the exact tagged revision before publishing. Stress and
-benchmarks remain opt-in. The standalone `just dev-integration` lifecycle is
-already included once in image pytest; do not run both within one gate.
+Application-only default-branch pushes run three image smoke checks: baked-support
+imports, offline mounted-source CLI provenance, and baked GUI startup/shutdown.
+Application-only PRs use application CI. Docker, dependency, and harness changes
+run the complete environment and real-image suites on PRs and default-branch pushes.
+Weekly scheduled runs (Mondays at 03:23 UTC) and manual runs also run both complete
+suites. Missing comparison history selects full Docker QA. Releases require both
+reusable application and complete Docker QA against the exact tagged revision
+before publishing. Stress and benchmarks remain opt-in. The standalone `just dev-integration`
+lifecycle is already included once in image pytest; do not run both within one gate.
 
 The image integration gate validates baked CLI, smoke, and GUI/scenario lifecycle
 behavior using harnesses bundled under `/opt/dmm-support`, without mounting the

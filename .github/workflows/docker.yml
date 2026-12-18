@@ -3,6 +3,8 @@ name: Docker Environment QA
 on:
   workflow_dispatch:
   workflow_call:
+  schedule:
+    - cron: '23 3 * * 1'
   pull_request:
     paths:
       - 'docker/**'
@@ -15,6 +17,9 @@ on:
       - '!src/dunamodmanager/configs/plugins/**'
       - '!src/dunamodmanager/translations/**'
       - 'scripts/docker_*.py'
+      - 'scripts/ci*_changes.py'
+      - 'scripts/test_display.py'
+      - 'scripts/pytest_*.py'
       - 'scripts/qa.py'
       - 'tests/conftest.py'
       - 'Justfile'
@@ -33,6 +38,9 @@ on:
       - '!src/dunamodmanager/configs/plugins/**'
       - '!src/dunamodmanager/translations/**'
       - 'scripts/docker_*.py'
+      - 'scripts/ci*_changes.py'
+      - 'scripts/test_display.py'
+      - 'scripts/pytest_*.py'
       - 'scripts/qa.py'
       - 'tests/conftest.py'
       - 'Justfile'
@@ -47,7 +55,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Select Docker QA suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image_suite: ${{ steps.classify.outputs.image_suite }}
+    steps:
+      - name: Checkout exact event revision with comparison history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Classify Docker, dependency, harness, and application changes
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          python -m scripts.ci_docker_changes --event "$EVENT_NAME" --ref "$EVENT_REF" \
+            --base "$PR_BASE" --before "$PUSH_BEFORE" --head "${PR_HEAD:-$EVENT_SHA}" \
+            --github-output "$GITHUB_OUTPUT"
+
   environment:
+    needs: changes
+    if: needs.changes.outputs.image_suite == 'full'
     name: Daemon-free Docker environment QA (${{ matrix.lane }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -119,8 +158,9 @@ jobs:
           include-hidden-files: true
 
   images:
-    name: Baked image and mounted source integration
-    if: github.event_name != 'pull_request'
+    name: Image QA (${{ needs.changes.outputs.image_suite }})
+    needs: changes
+    if: needs.changes.outputs.image_suite != 'none'
     runs-on: ubuntu-24.04
     # Up to 32 minutes for image setup and 15 for image tests, plus runner setup and log upload.
     timeout-minutes: 60
@@ -167,7 +207,15 @@ jobs:
             --cache-to type=gha,mode=max,scope=dmm-dev-image,compression=zstd \
             --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu
       - name: Required real-image tests (includes lifecycle gate once)
+        if: needs.changes.outputs.image_suite == 'full'
         run: .venv/bin/python scripts/qa.py --profile docker-images --log-dir .pytest_cache/qa/docker-images
+      - name: Application image smoke tests
+        if: needs.changes.outputs.image_suite == 'smoke'
+        run: >-
+          .venv/bin/python scripts/qa.py --profile docker-images --log-dir .pytest_cache/qa/docker-images --
+          tests/docker/test_docker_image_integration.py::test_baked_support_imports_image_package_without_workspace
+          tests/docker/test_docker_image_integration.py::test_offline_mounted_source_behavior_and_provenance
+          'tests/docker/test_docker_image_integration.py::test_broadway_docker_stop_runs_cleanup_without_sigkill[docker-stop]'
       - name: Retain image provenance, JUnit timings and lifecycle logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

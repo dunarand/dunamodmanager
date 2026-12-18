@@ -463,10 +463,12 @@ ShellCheck. Application types still cover all `src/`, including the shared devel
 Docker QA also checks the harness together with its orchestrators and Docker command scripts.
 Architectural/catalog checks remain application-wide.
 
-Docker environment QA runs for relevant PRs, relevant `main`/`master` pushes (Docker, runtime,
-dependency, or QA-runner changes), manual dispatch, and release builds. Required image integration
-runs on non-PR triggers of that workflow (relevant default-branch pushes, manual dispatch, and
-releases). Both CI workflows are reusable: release publishing depends on application CI and the
+Application-only `main`/`master` pushes run three image smoke checks: baked-support imports, offline
+mounted-source CLI provenance, and baked GUI startup/shutdown. Application-only PRs use application
+CI. Docker, dependency, and harness changes run the complete daemon-free environment and real-image
+suites on both PRs and default-branch pushes. Weekly scheduled runs (Mondays at 03:23 UTC), manual
+dispatch, and releases also run both complete suites. Missing comparison history fails closed to
+full Docker QA. Both CI workflows are reusable: release publishing depends on application CI and the
 complete Docker lane succeeding for `github.sha` of the tag event. Both checkouts and image builds
 use that revision; an earlier green branch run cannot satisfy a release gate. QA-tooling regressions
 remain a separately triggered maintenance workflow.

@@ -611,10 +611,16 @@ def test_appimage_build_uses_runtime_only_venv_and_blocks_dev_packages():
         assert package in build_script
 
 
-def test_docker_workflow_scopes_push_and_pr_paths_and_keeps_tag_images_unfiltered():
+def test_docker_workflow_routes_smoke_and_full_suites_and_keeps_tag_images_unfiltered():
     workflow = yaml.safe_load((ROOT / ".github/workflows/docker.yml").read_text())
     events = workflow.get("on", workflow.get(True))
-    assert {"workflow_call", "workflow_dispatch", "push", "pull_request"} <= events.keys()
+    assert {
+        "workflow_call",
+        "workflow_dispatch",
+        "schedule",
+        "push",
+        "pull_request",
+    } <= events.keys()
     assert events["workflow_call"] is None
     assert events["workflow_dispatch"] is None
     pr_paths = events["pull_request"]["paths"]
@@ -632,9 +638,42 @@ def test_docker_workflow_scopes_push_and_pr_paths_and_keeps_tag_images_unfiltere
         "!src/dunamodmanager/translations/**"
     )
     jobs = workflow["jobs"]
-    assert "if" not in jobs["environment"]
-    assert jobs["images"]["if"] == "github.event_name != 'pull_request'"
-    assert "needs" not in jobs["images"]
+    assert jobs["environment"]["if"] == "needs.changes.outputs.image_suite == 'full'"
+    assert jobs["images"]["if"] == "needs.changes.outputs.image_suite != 'none'"
+    assert jobs["environment"]["needs"] == jobs["images"]["needs"] == "changes"
+    changes = jobs["changes"]
+    checkout = changes["steps"][0]
+    assert checkout["with"]["fetch-depth"] == 0
+    classify = next(step for step in changes["steps"] if step.get("id") == "classify")
+    assert "python -m scripts.ci_docker_changes" in classify["run"]
+    assert all(flag in classify["run"] for flag in ("--ref", "--base", "--before", "--head"))
+    assert changes["outputs"]["image_suite"] == "${{ steps.classify.outputs.image_suite }}"
+    full = next(
+        step
+        for step in jobs["images"]["steps"]
+        if step.get("name", "").startswith("Required real-image")
+    )
+    assert full["if"] == "needs.changes.outputs.image_suite == 'full'"
+    assert " -- " not in full["run"]
+    smoke = next(
+        step
+        for step in jobs["images"]["steps"]
+        if step.get("name") == "Application image smoke tests"
+    )
+    assert smoke["if"] == "needs.changes.outputs.image_suite == 'smoke'"
+    smoke_args = shlex.split(smoke["run"])
+    selectors = smoke_args[smoke_args.index("--") + 1 :]
+    assert len(selectors) == 3
+    # Resolve every selected test without requiring Docker setup or executing containers.
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "-o", "addopts=", "--collect-only", "-q", *selectors],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    assert "3 tests collected" in collected.stdout
     # Image setup can spend 32 minutes in bounded commands and image QA another 15.
     assert jobs["images"]["timeout-minutes"] > 32 + 15
     for job in jobs.values():
