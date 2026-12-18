@@ -15,6 +15,7 @@ from dunamodmanager.core.events import DependenciesUpdated  # noqa: E402
 from dunamodmanager.gui.mod_details.pane import ModDetailsPane  # noqa: E402
 from dunamodmanager.gui.mod_details.properties_window import ModPropertiesWindow  # noqa: E402
 from dunamodmanager.gui.models import ModItem  # noqa: E402
+from tests.async_helpers import wait_until  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +29,38 @@ def cleanup_properties_window_singleton():
         except Exception:
             pass
         ModPropertiesWindow._instance = None
+
+
+@pytest.mark.parametrize("source", ["nexus", "offsite"])
+def test_open_description_does_not_select_title(monkeypatch, source):
+    """Opening and reusing properties leaves text unselected but still copyable."""
+    monkeypatch.setattr(
+        "dunamodmanager.gui.mod_details.properties_window.run_in_background",
+        lambda *args, **kwargs: None,
+    )
+    item = ModItem(
+        mod_uid="4fde5337-590d-5da8-96b7-16b0e70d9773",
+        source=source,
+        title="Test Subject Mod",
+        author="Test Author",
+    )
+    win = ModPropertiesWindow.open(item=item, manager=MagicMock())
+    # Window.present is stubbed by the GUI fixture; map through Gtk.Widget instead.
+    Gtk.Widget.set_visible(win, True)
+    wait_until(win.get_mapped)
+
+    assert win.get_focus() is win.btn_origin
+    assert not win.desc_title_label.get_selection_bounds()[0]
+    assert not win.desc_subtitle_label.get_selection_bounds()[0]
+
+    win.desc_title_label.grab_focus()
+    win.desc_title_label.select_region(0, -1)
+    assert win.desc_title_label.get_selection_bounds()[0]
+
+    assert ModPropertiesWindow.open(item=item) is win
+    assert win.get_focus() is win.btn_origin
+    assert not win.desc_title_label.get_selection_bounds()[0]
+    win.close()
 
 
 def test_override_toggle_inline_refresh():
