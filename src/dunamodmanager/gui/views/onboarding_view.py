@@ -15,6 +15,7 @@ from dunamodmanager.core.plugins.detection import detect_game_plugin_data, get_d
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.steam import fetch_steam_app_thumbnail_bytes
 from dunamodmanager.gui import symbolic_icons as icons
+from dunamodmanager.gui.components.adaptive_row import AdaptiveActionRow
 from dunamodmanager.gui.components.artwork import Artwork
 from dunamodmanager.gui.preferences.dialogs.custom_game import AddCustomGameDialog
 from dunamodmanager.gui.utils.async_helpers import run_in_background
@@ -248,8 +249,8 @@ class FirstRunOnboardingView(Gtk.Box):
 
         self.stack.set_visible_child_name("results")
 
-    def _create_game_result_row(self, app: dict[str, Any]) -> Adw.ActionRow:
-        row = Adw.ActionRow()
+    def _create_game_result_row(self, app: dict[str, Any]) -> AdaptiveActionRow:
+        row = AdaptiveActionRow()
         row.set_use_markup(True)
         row.set_title(safe_markup_escape(app["name"]))
 
@@ -315,7 +316,7 @@ class FirstRunOnboardingView(Gtk.Box):
         btn_manage.set_valign(Gtk.Align.CENTER)
         btn_manage.connect("clicked", lambda _b, a=app: self._on_manage_game_clicked(a))
         row.btn_manage = btn_manage
-        row.add_suffix(btn_manage)
+        row.add_action(btn_manage)
 
         return row
 

@@ -41,6 +41,8 @@ from dunamodmanager.core.verifier import (
     verify_game_deployment,
 )
 from dunamodmanager.gui import symbolic_icons as icons
+from dunamodmanager.gui.components.adaptive_row import AdaptiveActionRow
+from dunamodmanager.gui.components.compact_wrap_box import CompactWrapBox
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer, run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup_escape
@@ -70,7 +72,7 @@ class DeploymentHealthPane(Gtk.Box):
 
         self._collision_rows: list[Adw.ExpanderRow] = []
         self._variant_rows: list[Adw.PreferencesRow] = []
-        self._repair_rows: list[Adw.ActionRow] = []
+        self._repair_rows: list[AdaptiveActionRow] = []
         self._collision_row_map: dict[str, Adw.ExpanderRow] = {}
         self._collision_group_row_map: dict[tuple[str, ...], Adw.ExpanderRow] = {}
         self._variant_row_map: dict[str, Adw.ExpanderRow] = {}
@@ -212,7 +214,7 @@ class DeploymentHealthPane(Gtk.Box):
         self.append(self.header_bar)
 
         # ── Filter Bar ───────────────────────────────────────────────────────
-        self._filter_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._filter_bar = CompactWrapBox(spacing=8)
         self._filter_bar.set_margin_top(8)
         self._filter_bar.set_margin_start(24)
         self._filter_bar.set_margin_end(24)
@@ -371,7 +373,7 @@ class DeploymentHealthPane(Gtk.Box):
         self._tools_group.set_title(translate("ui.deployment_health.tools_banner_title"))
         self._tools_group.set_description(translate("ui.deployment_health.tools_banner_desc"))
 
-        self._tools_row = Adw.ActionRow()
+        self._tools_row = AdaptiveActionRow()
         self._tools_row.set_title(
             safe_markup_escape(translate("ui.navigation.sidebar.tools.modding_tools"))
         )
@@ -384,10 +386,10 @@ class DeploymentHealthPane(Gtk.Box):
         self._tools_btn = Gtk.Button(label=translate("ui.deployment_health.btn_open_modding_tools"))
         self._tools_btn.set_valign(Gtk.Align.CENTER)
         self._tools_btn.connect("clicked", lambda _: self._on_open_modding_tools())
-        self._tools_row.add_suffix(self._tools_btn)
+        self._tools_row.add_action(self._tools_btn)
         self._tools_group.add(self._tools_row)
 
-        self._bisector_row = Adw.ActionRow()
+        self._bisector_row = AdaptiveActionRow()
         self._bisector_row.set_title(translate("ui.deployment_health.conflict_bisector_row_title"))
         self._bisector_row.set_subtitle(
             translate("ui.deployment_health.conflict_bisector_row_desc")
@@ -403,7 +405,7 @@ class DeploymentHealthPane(Gtk.Box):
             translate("ui.deployment_health.btn_run_conflict_bisector_tooltip")
         )
         self._bisector_btn.connect("clicked", lambda _: self._on_run_conflict_bisector())
-        self._bisector_row.add_suffix(self._bisector_btn)
+        self._bisector_row.add_action(self._bisector_btn)
         self._tools_group.add(self._bisector_row)
         self._content_box.append(self._tools_group)
         clamp.set_child(self._content_box)
@@ -1418,8 +1420,8 @@ class DeploymentHealthPane(Gtk.Box):
 
     def _create_repair_row(
         self, mod_uid: str, title: str, file_name: str, issue: Any
-    ) -> Adw.ActionRow:
-        row = Adw.ActionRow()
+    ) -> AdaptiveActionRow:
+        row = AdaptiveActionRow()
         row._mod_uid = mod_uid  # type: ignore[attr-defined]
         row.set_use_markup(True)
         row.set_title(
@@ -1442,7 +1444,7 @@ class DeploymentHealthPane(Gtk.Box):
         )
         row.set_subtitle_lines(1)
 
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        btn_box = CompactWrapBox(spacing=12)
         btn_box.set_valign(Gtk.Align.CENTER)
         btn_box.set_halign(Gtk.Align.END)
         btn_box.set_hexpand(False)
@@ -1466,7 +1468,7 @@ class DeploymentHealthPane(Gtk.Box):
         self._repair_btn_size_group.add_widget(repair_btn)
         btn_box.append(repair_btn)
 
-        row.add_suffix(btn_box)
+        row.add_action(btn_box)
         return row
 
     def _update_counts_and_visibility(self) -> None:

@@ -18,6 +18,7 @@ from gi.repository import (
     Gdk,
     Gio,
     GLib,
+    GObject,
     Gtk,
     Pango,
 )
@@ -206,6 +207,14 @@ class MainWindow(
 
         saved_w = config.ui_state.get("window_width", MAIN_WINDOW_DEFAULT_WIDTH)
         saved_h = config.ui_state.get("window_height", MAIN_WINDOW_DEFAULT_HEIGHT)
+        # Saved desktop geometry may exceed the display used for this launch.
+        display = Gdk.Display.get_default()
+        monitors = display.get_monitors() if display is not None else None
+        monitor = monitors.get_item(0) if monitors is not None and monitors.get_n_items() else None
+        if isinstance(monitor, Gdk.Monitor):
+            geometry = monitor.get_geometry()
+            saved_w = max(MAIN_WINDOW_MIN_WIDTH, min(saved_w, geometry.width))
+            saved_h = max(MAIN_WINDOW_MIN_HEIGHT, min(saved_h, geometry.height))
         self.set_default_size(saved_w, saved_h)
         self.set_size_request(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
         if config.ui_state.get("window_maximized", False):
@@ -281,6 +290,9 @@ class MainWindow(
         title_label.set_ellipsize(Pango.EllipsizeMode.END)
         left_header.set_title_widget(title_label)
 
+        self._saved_sidebar_width = max(
+            SIDEBAR_DEFAULT_WIDTH, config.ui_state.get("sidebar_width", SIDEBAR_DEFAULT_WIDTH)
+        )
         self.main_paned.connect("notify::position", self._on_main_paned_position_changed)
 
         # Launch Game SplitButton for active game card in sidebar (icon-only)
@@ -533,7 +545,10 @@ class MainWindow(
 
         empty_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         empty_page.append(empty_header)
-        empty_page.append(empty_container)
+        empty_scroll = Gtk.ScrolledWindow(vexpand=True)
+        empty_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        empty_scroll.set_child(empty_container)
+        empty_page.append(empty_scroll)
         self.stack.add_named(empty_page, "empty")
 
         self.onboarding_view = FirstRunOnboardingView(self)
@@ -576,9 +591,9 @@ class MainWindow(
         # ── List container: column_view | details_paned ───────────────────────
         self.details_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.details_paned.set_resize_start_child(True)
-        self.details_paned.set_shrink_start_child(False)
+        self.details_paned.set_shrink_start_child(True)
         self.details_paned.set_resize_end_child(False)
-        self.details_paned.set_shrink_end_child(False)
+        self.details_paned.set_shrink_end_child(True)
         self.stack.add_named(self.details_paned, "list")
 
         # ColumnView in a scrolled window
@@ -616,7 +631,16 @@ class MainWindow(
             on_enable_mod=self._on_enable_framework_mod,
             has_disabled_framework_mod=self._has_disabled_framework_mod,
         )
-        list_box.append(self.framework_onboarding_card)
+        # Bound setup independently so the table retains its own viewport.
+        setup_scroll = Gtk.ScrolledWindow()
+        setup_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        setup_scroll.set_propagate_natural_height(True)
+        setup_scroll.set_max_content_height(200)
+        setup_scroll.set_child(self.framework_onboarding_card)
+        self.framework_onboarding_card.bind_property(
+            "visible", setup_scroll, "visible", GObject.BindingFlags.SYNC_CREATE
+        )
+        list_box.append(setup_scroll)
 
         list_box.append(self.mod_column_view)
         self.details_paned.set_start_child(list_box)
@@ -653,6 +677,8 @@ class MainWindow(
 
         # Right Stack hosting Details and Filters
         self.right_stack = Gtk.Stack()
+        self.right_stack.set_hhomogeneous(False)
+        self.right_stack.set_vhomogeneous(False)
         self.right_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.right_stack.set_transition_duration(150)
         self.right_stack.add_named(self.side_scroll, "details")
@@ -705,7 +731,19 @@ class MainWindow(
         self.right_pane_container.append(self.right_header)
         self.right_pane_container.append(self.right_stack)
 
+        close_pane = icons.create_symbolic_button(icons.CLOSE_PREVIEW)
+        close_pane.set_tooltip_text(translate("ui.navigation.header.collapse_pane_tooltip"))
+        _set_accessible_label(close_pane, translate("ui.navigation.header.collapse_pane_tooltip"))
+        close_pane.connect("clicked", lambda _button: self._collapse_right_pane())
+        self.right_header.pack_end(close_pane)
+
         self.details_paned.set_end_child(self.right_pane_container)
+        self._compact_details = False
+        compact = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1100sp"))
+        compact.add_setter(left_header, "show-end-title-buttons", True)
+        compact.connect("apply", lambda _bp: self._set_compact_details(True))
+        compact.connect("unapply", lambda _bp: self._set_compact_details(False))
+        self.add_breakpoint(compact)
         self.details_paned.connect("notify::position", self._on_details_paned_position_changed)
         self.sidebar_toggle_btn.connect("toggled", self._on_sidebar_toggled)
 
@@ -745,8 +783,12 @@ class MainWindow(
         # Restore Paned split positions
         def _apply_initial_paned_positions(*_args: object) -> None:
             saved_sidebar_w = config.ui_state.get("sidebar_width", SIDEBAR_DEFAULT_WIDTH)
-            if saved_sidebar_w and saved_sidebar_w >= SIDEBAR_DEFAULT_WIDTH:
-                self.main_paned.set_position(int(saved_sidebar_w))
+            if self._compact_details:
+                self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
+            elif saved_sidebar_w and saved_sidebar_w >= SIDEBAR_DEFAULT_WIDTH:
+                self.main_paned.set_position(
+                    min(int(saved_sidebar_w), max(SIDEBAR_DEFAULT_WIDTH, self.get_width() - 500))
+                )
             else:
                 self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
 
@@ -1851,7 +1893,7 @@ class MainWindow(
         if hasattr(self, "main_paned"):
             main_pos = self.main_paned.get_position()
             if main_pos >= SIDEBAR_DEFAULT_WIDTH:
-                config.ui_state["sidebar_width"] = main_pos
+                config.ui_state["sidebar_width"] = self._saved_sidebar_width
         if (
             hasattr(self, "_saved_preview_width")
             and self._saved_preview_width >= MOD_DETAILS_MIN_WIDTH
