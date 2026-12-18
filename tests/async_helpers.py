@@ -87,7 +87,9 @@ def widget_markup_label(widget: Any, role: str) -> str:
     """
     from gi.repository import Adw, Gtk
 
-    if isinstance(widget, Adw.ActionRow):
+    from dunamodmanager.gui.components.adaptive_row import AdaptiveActionRow
+
+    if isinstance(widget, (Adw.ActionRow, AdaptiveActionRow)):
         for label in find_widgets(widget, Gtk.Label):
             if label.has_css_class(role):
                 return label.get_label() or ""

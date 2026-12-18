@@ -2,6 +2,7 @@
 
 from gi.repository import Adw, Gdk, Gtk
 
+from dunamodmanager.gui.components.compact_wrap_box import CompactWrapBox
 from dunamodmanager.gui.constants import SPACING_COMPACT
 from dunamodmanager.gui.utils.gtk_types import OrientationValue
 
@@ -18,8 +19,8 @@ class AdaptiveActions(Gtk.Widget):
         self.connect("destroy", AdaptiveActions._release_children)
 
     def _release_children(self) -> None:
-        self.text.unparent()
-        self._actions.unparent()
+        while child := self.get_first_child():
+            child.unparent()
 
     def _columns(self, width: int) -> tuple[int, int, bool]:
         action_width = 0
@@ -28,8 +29,12 @@ class AdaptiveActions(Gtk.Widget):
             if child.should_layout():
                 if action_width:
                     action_width += SPACING_COMPACT
-                action_width += child.measure(Gtk.Orientation.HORIZONTAL, -1).natural
+                if isinstance(child, CompactWrapBox):
+                    action_width += child.get_unwrapped_width()
+                else:
+                    action_width += child.measure(Gtk.Orientation.HORIZONTAL, -1).natural
             child = child.get_next_sibling()
+        action_width += self._actions.get_margin_start() + self._actions.get_margin_end()
         settings = self.get_settings()
         readable = int(Adw.LengthUnit.to_px(Adw.LengthUnit.SP, 320, settings))
         stacked = width < readable + action_width + SPACING_COMPACT

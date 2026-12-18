@@ -20,6 +20,7 @@ from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.steam import fetch_steam_app_thumbnail_bytes
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.cache.texture_cache import create_scaled_texture_from_bytes
+from dunamodmanager.gui.components.adaptive_row import AdaptiveActionRow
 from dunamodmanager.gui.components.artwork import Artwork
 from dunamodmanager.gui.preferences.dialogs.custom_game import AddCustomGameDialog
 from dunamodmanager.gui.utils.async_helpers import run_in_background
@@ -57,7 +58,7 @@ class AddGameDialog(Adw.Window):
         self._manager = manager
         self._on_game_added = on_game_added
         self._all_candidates: list[dict[str, Any]] = []
-        self._candidate_rows: dict[int, Adw.ActionRow] = {}
+        self._candidate_rows: dict[int, AdaptiveActionRow] = {}
         self._closed = False
         self.connect("close-request", self._on_close_request)
         self.connect("destroy", self._on_destroy)
@@ -248,8 +249,8 @@ class AddGameDialog(Adw.Window):
 
         self.stack.set_visible_child_name("discovered")
 
-    def _create_candidate_row(self, cand: dict[str, Any]) -> Adw.ActionRow:
-        row = Adw.ActionRow()
+    def _create_candidate_row(self, cand: dict[str, Any]) -> AdaptiveActionRow:
+        row = AdaptiveActionRow()
         row.set_use_markup(True)
 
         title_esc = safe_markup_escape(cand["name"])
@@ -326,7 +327,7 @@ class AddGameDialog(Adw.Window):
         btn_manage.add_css_class("suggested-action")
         btn_manage.set_valign(Gtk.Align.CENTER)
         btn_manage.connect("clicked", lambda _b, c=cand: self._on_manage_clicked(c))
-        row.add_suffix(btn_manage)
+        row.add_action(btn_manage)
 
         return row
 
