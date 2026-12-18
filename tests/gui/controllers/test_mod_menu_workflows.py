@@ -239,8 +239,13 @@ def test_batch_state_actions_filter_targets_and_handle_completion(
     controller.schedule_collision_check = MagicMock()
     activate_entry(build_menu(items), f"{action}_mod", getattr(controller, f"on_{action}_mod"))
     assert operation.call_args.args[1] == [eligible]
-    window.spinner.stop.assert_called_once()
+    window.spinner.start.assert_not_called()
+    window.spinner.stop.assert_not_called()
+    window.start_batch_task.assert_called_once()
     window.finish_batch_task.assert_called_once()
+    task_id = {"stage": "staging", "unstage": "unstaging", "disable": "disabling"}[action]
+    assert window.start_batch_task.call_args.args[0] == task_id
+    assert window.finish_batch_task.call_args.args[0] == task_id
     if failure:
         window._refresh_items_batch.assert_not_called()
         window.show_toast.assert_called_once()
