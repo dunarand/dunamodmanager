@@ -88,18 +88,18 @@ def _interaction_probe(action="switch", fault="", extract_mode="mock"):
                     )
                     completed.clear()
                 timer_fired = False
+                held_ids = None
+                held_load_pending = False
                 if fault in ("delayed", "stale"):
 
                     def release_load():
-                        nonlocal timer_fired
+                        nonlocal timer_fired, held_ids, held_load_pending
                         if not entered.is_set():
                             return True
                         # The old source model must still be present while target is held.
                         if fault == "delayed":
-                            assert {item.mod_uid for item in model_items(window.list_store)} == set(
-                                source[2]
-                            )
-                            assert window.spinner.get_spinning()
+                            held_ids = {item.mod_uid for item in model_items(window.list_store)}
+                            held_load_pending = window.mod_sync.is_load_pending
                         timer_fired = True
                         release.set()
                         return False
@@ -110,6 +110,10 @@ def _interaction_probe(action="switch", fault="", extract_mode="mock"):
                 try:
                     window.viewed_profile_id = source[1]
                     observation = select_context(window, operations, target)
+                    if fault == "delayed":
+                        assert timer_fired
+                        assert held_ids == set(source[2])
+                        assert held_load_pending
                     assert_context(window, target)
                     if fault == "stale":
                         assert completed.is_set()
