@@ -206,6 +206,7 @@ class ModColumnView(Gtk.Box):
         self.set_vexpand(True)
         self.window = window
 
+        self._active_mod_popover = None
         self._save_ui_state_timer_id = 0
         self._populate_generation_id = 0
         self._populate_idle_source_id = 0
@@ -449,6 +450,10 @@ class ModColumnView(Gtk.Box):
         self._is_destroyed = True
         self._cancel_progressive_load()
         self._dismiss_context_menu()
+        if self._active_mod_popover is not None:
+            if self._active_mod_popover.get_parent() is not None:
+                self._active_mod_popover.unparent()
+            self._active_mod_popover = None
         display_model = getattr(self, "_display_model", None)
         if display_model is not None:
             display_model.cleanup()
@@ -885,14 +890,11 @@ class ModColumnView(Gtk.Box):
             self.window.details_pane.bind_item(None)
 
     def _dismiss_context_menu(self) -> None:
-        """Dismiss and unparent any active mod context menu popover."""
+        """Hide the context menu while preserving its native surface for reuse."""
         active_pop = getattr(self, "_active_mod_popover", None)
         if active_pop is not None:
-            self._active_mod_popover = None
             try:
                 active_pop.popdown()
-                if active_pop.get_parent():
-                    active_pop.unparent()
             except Exception as e:
                 logger.debug("Failed dismissing active mod popover: %s", e)
 
@@ -1011,6 +1013,10 @@ class ModColumnView(Gtk.Box):
             return
 
         game_name = config.get_active_game_id()
+        if self._active_mod_popover is None:
+            self._active_mod_popover = Gtk.PopoverMenu.new_from_model_full(
+                Gio.Menu.new(), Gtk.PopoverMenuFlags.NESTED
+            )
         popover = build_mod_context_menu(
             window=self.window,
             selected_mods=selected_mods,
@@ -1020,12 +1026,6 @@ class ModColumnView(Gtk.Box):
             # Gtk.ColumnView does not allocate attached popovers as their content settles.
             # Our Gtk.Box layout manager keeps the native popup sized to the full menu.
             parent_widget=self,
+            popover=self._active_mod_popover,
         )
-
-        def _on_pop_closed(p: Gtk.PopoverMenu) -> None:
-            if getattr(self, "_active_mod_popover", None) == p:
-                self._active_mod_popover = None
-
-        popover.connect("closed", _on_pop_closed)
-        self._active_mod_popover = popover
         popover.popup()

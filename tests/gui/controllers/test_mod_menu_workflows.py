@@ -325,6 +325,8 @@ def test_right_click_on_visible_table_keeps_full_menu_accessible(batch):
     list_item = MagicMock(spec=Gtk.ListItem)
     list_item.get_item.return_value = items[0]
     list_item.get_position.return_value = 0
+    retained_menu = None
+    retained_surface = None
     try:
         # Exercise a real right-click lifecycle after the existing table has been mapped.
         Gtk.Widget.set_visible(root, True)
@@ -352,6 +354,12 @@ def test_right_click_on_visible_table_keeps_full_menu_accessible(batch):
                     and adjustment.get_upper() == adjustment.get_page_size()
                 )
             )
+            if retained_menu is None:
+                retained_menu = menu
+                retained_surface = menu.get_surface()
+                assert retained_surface is not None
+            assert menu is retained_menu
+            assert menu.get_surface() == retained_surface
             assert any(
                 action == "win.delete_mod" for _, action, _ in menu_entries(menu.get_menu_model())
             )
@@ -363,7 +371,13 @@ def test_right_click_on_visible_table_keeps_full_menu_accessible(batch):
             assert translated
             assert (point.x, point.y) == pytest.approx((100.0, 150.0), abs=1.0)
             view._dismiss_context_menu()
-            assert menu.get_parent() is None
+            assert not menu.get_visible()
+            assert menu.get_parent() is view
+            assert menu.get_surface() == retained_surface
     finally:
         view.clear_items()
+        view._on_view_destroy()
+        if retained_menu is not None:
+            assert retained_menu.get_parent() is None
+            assert retained_menu.get_surface() is None
         root.destroy()

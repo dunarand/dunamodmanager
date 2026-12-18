@@ -11,6 +11,7 @@ from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.gui.menus import build_game_context_menu, build_mod_context_menu
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.styles import apply_app_css
+from dunamodmanager.gui.views.mod_column_view import ModColumnView
 from tests.async_helpers import find_widgets, wait_until
 
 gi.require_version("Gtk", "4.0")
@@ -172,3 +173,131 @@ def test_wrapped_mod_submenu_dispatches_its_original_target(menu_host, version_m
         menu.popdown()
         if menu.get_parent() is not None:
             menu.unparent()
+
+
+def dispatch_idle_barrier():
+    completed = []
+
+    def mark_dispatched():
+        completed.append(True)
+        return GLib.SOURCE_REMOVE
+
+    GLib.idle_add(mark_dispatched)
+    wait_until(lambda: bool(completed))
+
+
+@pytest.mark.parametrize("version_menu", [True, False], ids=["versions", "tags"])
+def test_reused_mod_menu_preserves_surface_and_refreshes_action_targets(menu_host, version_menu):
+    window, anchor, actions = menu_host
+    action_name = "set_active_version" if version_menu else "batch_remove_tags_mod"
+    _, targets = record_action(actions, action_name, "(ss)" if version_menu else "s")
+    menu = Gtk.PopoverMenu.new_from_model_full(Gio.Menu.new(), Gtk.PopoverMenuFlags.NESTED)
+    surface = None
+    expected_targets = []
+    try:
+        for index in range(3):
+            tag = f"Synthetic tag {index}"
+            item = ModItem(
+                mod_uid=f"test_mod_{index}",
+                title=f"Synthetic mod {index}",
+                active_file_name="first.zip",
+                files=[
+                    {"file_name": "first.zip", "local_version": "1", "status": "Downloaded"},
+                    {"file_name": "second.zip", "local_version": "2", "status": "Downloaded"},
+                ],
+                user_tags=[{"name": tag}],
+            )
+            selected = [item] if version_menu else [item, ModItem(mod_uid="other_mod")]
+            expected = (item.group_id, "second.zip") if version_menu else tag
+            build_mod_context_menu(
+                window, selected, item, "test_game", (200, 200), anchor, popover=menu
+            )
+            menu.popup()
+            wait_until(menu.get_mapped)
+            if surface is None:
+                surface = menu.get_surface()
+                assert surface is not None
+            assert menu.get_surface() == surface
+            buttons = action_buttons(menu, action_name)
+            assert {button.get_action_target_value().unpack() for button in buttons} == (
+                {(item.group_id, "first.zip"), expected} if version_menu else {expected}
+            )
+            button = next(
+                button
+                for button in buttons
+                if button.get_action_target_value().unpack() == expected
+            )
+            submenu = button.get_ancestor(Gtk.PopoverMenu)
+            submenu.get_parent().emit("clicked")
+            wait_until(button.get_mapped)
+            assert button.activate()
+            expected_targets.append(expected)
+            wait_until(lambda: targets == expected_targets and not menu.get_visible())
+            dispatch_idle_barrier()
+            assert menu.get_parent() == anchor
+            assert menu.get_realized()
+            assert menu.get_surface() == surface
+
+        # An empty selection must not leave a previous mod's actions available.
+        build_mod_context_menu(window, [], None, "test_game", (200, 200), anchor, popover=menu)
+        assert menu.get_menu_model().get_n_items() == 0
+        assert not action_buttons(menu, action_name)
+        assert targets == expected_targets
+    finally:
+        menu.popdown()
+        if menu.get_parent() is not None:
+            menu.unparent()
+
+
+def test_mod_view_retains_closed_popup_until_teardown(menu_host):
+    window, anchor, _actions = menu_host
+    view = ModColumnView(window=window)
+    anchor.append(view)
+    items = [
+        ModItem(
+            mod_uid=f"test_mod_{index}",
+            title=f"Synthetic mod {index}",
+            active_file_name="mod.zip",
+            files=[{"file_name": "mod.zip", "status": "Downloaded"}],
+        )
+        for index in range(2)
+    ]
+    view.populate_items(items, progressive=False)
+    wait_until(lambda: view.column_view.get_mapped() and view.column_view.get_width() > 0)
+    menu = None
+    surface = None
+    try:
+        for item in items:
+            position = next(
+                index
+                for index in range(view.selection_model.get_n_items())
+                if view.selection_model.get_item(index) is item
+            )
+            list_item = SimpleNamespace(get_item=lambda: item, get_position=lambda: position)
+            view.on_right_click(list_item, coords=(30, 30))
+            attached = [
+                widget
+                for widget in find_widgets(view, Gtk.PopoverMenu)
+                if widget.get_parent() == view
+            ]
+            assert len(attached) == 1
+            if menu is None:
+                menu = attached[0]
+            assert attached == [menu]
+            wait_until(menu.get_mapped)
+            if surface is None:
+                surface = menu.get_surface()
+                assert surface is not None
+            view._dismiss_context_menu()
+            wait_until(lambda: not menu.get_visible())
+            dispatch_idle_barrier()
+            assert menu.get_parent() == view
+            assert menu.get_surface() == surface
+
+        view._on_view_destroy()
+        assert menu.get_parent() is None
+        assert menu.get_surface() is None
+        view._on_view_destroy()
+    finally:
+        view._on_view_destroy()
+        anchor.remove(view)

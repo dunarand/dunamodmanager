@@ -460,15 +460,20 @@ def build_mod_context_menu(
     game_name: str,
     coords: tuple[float, float],
     parent_widget: Any | None = None,
+    popover: Gtk.PopoverMenu | None = None,
 ) -> Gtk.PopoverMenu:
     """Build and return the right-click context popover menu for mod items.
 
-    Keep frequent actions direct and group secondary workflows into submenus.
+    A supplied popover remains parented when closed; its owner releases it on teardown.
+    Rebuild its model on each opening so action targets reflect the current selection.
     """
     if not selected_mods:
         if active_item is not None:
             selected_mods = [active_item]
         else:
+            if popover is not None:
+                popover.set_menu_model(Gio.Menu.new())
+                return popover
             return Gtk.PopoverMenu.new_from_model_full(Gio.Menu.new(), Gtk.PopoverMenuFlags.NESTED)
 
     menu = Gio.Menu.new()
@@ -528,7 +533,11 @@ def build_mod_context_menu(
         None, _build_delete_section(selected_mods, is_single, item, mod_uid_variant)
     )
 
-    popover = Gtk.PopoverMenu.new_from_model_full(menu, Gtk.PopoverMenuFlags.NESTED)
+    owner_managed = popover is not None
+    if popover is None:
+        popover = Gtk.PopoverMenu.new_from_model_full(menu, Gtk.PopoverMenuFlags.NESTED)
+    else:
+        popover.set_menu_model(menu)
     install_wrapping_menu_rows(popover)
     popover.set_has_arrow(False)
     selection_label = (
@@ -559,9 +568,10 @@ def build_mod_context_menu(
 
         GLib.idle_add(_do_unparent)
 
-    popover.connect("closed", _on_closed)
+    if not owner_managed:
+        popover.connect("closed", _on_closed)
 
-    if parent_widget is not None:
+    if parent_widget is not None and popover.get_parent() is None:
         popover.set_parent(parent_widget)
 
     return popover
