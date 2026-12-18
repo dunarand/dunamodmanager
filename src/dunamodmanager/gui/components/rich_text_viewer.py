@@ -481,7 +481,14 @@ class CodeBlockWidget(Gtk.Frame):
 class SpoilerBlockWidget(Gtk.Expander):
     """Collapsible spoiler expander widget."""
 
-    def __init__(self, title: str, content: str, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        title: str,
+        content: str,
+        on_url_hover: Callable[[str | None], None] | None = None,
+        on_link_clicked: Callable[[str], bool | None] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self.set_expanded(False)
         self.set_hexpand(True)
@@ -505,7 +512,8 @@ class SpoilerBlockWidget(Gtk.Expander):
         box.set_margin_start(16)
         box.set_margin_end(8)
 
-        tv = RichTextView()
+        tv = RichTextView(on_link_clicked=on_link_clicked)
+        tv.on_url_hover = on_url_hover
         tv.set_hexpand(True)
         tv.set_editable(False)
         tv.set_cursor_visible(False)
@@ -561,7 +569,30 @@ class TableBlockWidget(Gtk.Frame):
         alignments = table_data.alignments
         parser = RichTextParser()
         self._signal_connections: list[tuple[Any, int]] = []
+        self._hover_controllers: list[Gtk.EventControllerMotion] = []
         self._cleaned_up = False
+
+        def _on_cell_motion(
+            _controller: Gtk.EventControllerMotion, _x: float, _y: float, label: Gtk.Label
+        ) -> None:
+            if on_url_hover:
+                on_url_hover(label.get_current_uri())
+
+        def _on_cell_leave(_controller: Gtk.EventControllerMotion) -> None:
+            if on_url_hover:
+                on_url_hover(None)
+
+        def _connect_cell_hover(cell: Gtk.Box, label: Gtk.Label) -> None:
+            if on_url_hover is None:
+                return
+            motion = Gtk.EventControllerMotion.new()
+            self._signal_connections.append(
+                (motion, motion.connect("motion", _on_cell_motion, label))
+            )
+            self._signal_connections.append((motion, motion.connect("leave", _on_cell_leave)))
+            # Bubble from the label so GTK has already updated its active link.
+            cell.add_controller(motion)
+            self._hover_controllers.append(motion)
 
         def _handle_table_link(_lbl: Gtk.Label, uri: str) -> bool:
             if on_link_clicked:
@@ -594,6 +625,7 @@ class TableBlockWidget(Gtk.Frame):
             h_spans = parser.parse_inline(h_text)
             lbl.set_markup(self._spans_to_markup(h_spans, bold=True))
             self._signal_connections.append((lbl, lbl.connect("activate-link", _handle_table_link)))
+            _connect_cell_hover(header_cell, lbl)
 
             header_cell.append(lbl)
             grid.attach(header_cell, col_idx, 0, 1, 1)
@@ -625,6 +657,7 @@ class TableBlockWidget(Gtk.Frame):
                 self._signal_connections.append(
                     (lbl, lbl.connect("activate-link", _handle_table_link))
                 )
+                _connect_cell_hover(data_cell, lbl)
 
                 data_cell.append(lbl)
                 grid.attach(data_cell, col_idx, row_idx, 1, 1)
@@ -641,6 +674,11 @@ class TableBlockWidget(Gtk.Frame):
             if handler_id and owner.handler_is_connected(handler_id):
                 owner.disconnect(handler_id)
         self._signal_connections.clear()
+        for controller in self._hover_controllers:
+            cell = controller.get_widget()
+            if cell is not None:
+                cell.remove_controller(controller)
+        self._hover_controllers.clear()
 
     @staticmethod
     def _spans_to_markup(spans: list[FormattedSpan], bold: bool = False) -> str:
@@ -1238,8 +1276,11 @@ class RichTextView(Gtk.TextView):
         if self.on_url_hover:
             self.on_url_hover(None)
 
-    def _on_motion(self, _controller: Gtk.EventControllerMotion, x: float, y: float) -> None:
+    def _on_motion(self, controller: Gtk.EventControllerMotion, x: float, y: float) -> None:
         """Switches cursor to pointer on link hover and notifies hover listener."""
+        # Embedded blocks report their own links before motion bubbles to this view.
+        if controller is not None and not controller.is_pointer():
+            return
         url = self._get_url_at_coords(x, y)
         if url:
             self.set_cursor(self._pointer_cursor)
@@ -1381,6 +1422,8 @@ class RichTextView(Gtk.TextView):
                 spoiler_widget = SpoilerBlockWidget(
                     title=span.title or translate("ui.common.rich_text.spoiler_default"),
                     content=span.text,
+                    on_url_hover=self.on_url_hover,
+                    on_link_clicked=self.on_link_clicked,
                 )
                 anchor = buf.create_child_anchor(buf.get_end_iter())
                 self.add_child_at_anchor(spoiler_widget, anchor)
@@ -1569,6 +1612,8 @@ def _append_document_blocks(
                 SpoilerBlockWidget(
                     title=span.title or translate("ui.common.rich_text.spoiler_default"),
                     content=span.text,
+                    on_url_hover=on_url_hover,
+                    on_link_clicked=on_link_clicked,
                 )
             )
         elif "table_block" in span.tags:

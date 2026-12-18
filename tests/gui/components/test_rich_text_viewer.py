@@ -632,6 +632,86 @@ def test_rich_text_container_link_destination_preview():
         container.cleanup()
 
 
+@pytest.mark.parametrize("reader", [False, True])
+def test_spoiler_links_preview_and_activate_in_container(reader):
+    from dunamodmanager.gui.components.rich_text_viewer import RichTextContainer, SpoilerBlockWidget
+
+    destination = "https://example.org/docs?first=1&second=2"
+    handler = Mock(return_value=True)
+    container = RichTextContainer(on_link_clicked=handler)
+    try:
+        container.set_rich_text(f"[spoiler=Details][url={destination}]Docs[/url][/spoiler]")
+        root = container.reader_view if reader else container.content_box
+        spoiler = next(w for w in _descendants(root) if isinstance(w, SpoilerBlockWidget))
+        spoiler.set_expanded(True)
+        view = next(w for w in _descendants(spoiler) if isinstance(w, RichTextView))
+        with patch.object(view, "_get_url_at_coords", return_value=destination):
+            view._on_motion(None, 0.0, 0.0)
+            assert container._url_label.get_visible()
+            assert container._url_label.get_text() == destination
+            if reader:
+                controller = Mock()
+                controller.is_pointer.return_value = False
+                root._on_motion(controller, 0.0, 0.0)
+                assert container._url_label.get_text() == destination
+            view._on_click_released(None, 1, 0.0, 0.0)
+        handler.assert_called_once_with(destination)
+        view._on_leave(None)
+        assert not container._url_label.get_visible()
+        view._on_focus_enter(None)
+        assert container._url_label.get_text() == destination
+        container.set_rich_text("Replacement")
+        assert not container._url_label.get_visible()
+    finally:
+        container.cleanup()
+
+
+@pytest.mark.parametrize("reader", [False, True])
+def test_table_links_preview_headers_cells_and_clear_on_leave(reader):
+    from gi.repository import Gtk
+
+    from dunamodmanager.gui.components.rich_text_viewer import RichTextContainer, TableBlockWidget
+
+    first = "https://example.org/first?x=1&y=2"
+    second = "https://example.org/second"
+    container = RichTextContainer()
+    try:
+        container.set_rich_text(
+            f"| [Header]({first}) |\n| --- |\n| [First]({first}) and [Second]({second}) |"
+        )
+        root = container.reader_view if reader else container.content_box
+        table = next(w for w in _descendants(root) if isinstance(w, TableBlockWidget))
+        cells = [w for w in _descendants(table) if isinstance(w, Gtk.Label)]
+        assert len(cells) == 2
+        motions = []
+        for cell in cells:
+            controllers = cell.get_parent().observe_controllers()
+            motion = next(
+                controllers.get_item(i)
+                for i in range(controllers.get_n_items())
+                if isinstance(controllers.get_item(i), Gtk.EventControllerMotion)
+            )
+            motions.append(motion)
+            # GTK resolves the current anchor; one cell can contain several links.
+            for destination in (first, second, None):
+                with patch.object(cell, "get_current_uri", return_value=destination):
+                    motion.emit("motion", 0.0, 0.0)
+                assert container._url_label.get_text() == (destination or "")
+                assert container._url_label.get_visible() == bool(destination)
+            with patch.object(cell, "get_current_uri", return_value=first):
+                motion.emit("motion", 0.0, 0.0)
+            motion.emit("leave")
+            assert not container._url_label.get_visible()
+        container.set_rich_text("Replacement")
+        table.cleanup()
+        for motion in motions:
+            assert motion.get_widget() is None
+            motion.emit("motion", 0.0, 0.0)
+        assert not container._url_label.get_visible()
+    finally:
+        container.cleanup()
+
+
 def test_link_destination_overlay_preserves_scrolling_and_pointer_access():
     """A long URL stays inside a narrow viewport without stealing pointer events."""
     from gi.repository import Gtk
