@@ -424,18 +424,19 @@ def test_game_switch_discards_draft_and_exits_bisection_scoping(monkeypatch) -> 
         win.destroy()
 
 
-def test_overlapping_busy_operations_keep_spinner_visible(monkeypatch) -> None:
+def test_overlapping_busy_operations_keep_sidebar_progress_visible(monkeypatch) -> None:
     monkeypatch.setattr(main_window, "ModManager", MagicMock())
     monkeypatch.setattr(main_window, "run_in_background", MagicMock())
     win = MainWindow()
     try:
         win.mod_sync.invalidate_pending_loads()
         win.begin_busy()
-        win._start_spinner()
-        win._stop_spinner()
-        assert win.spinner.get_visible() and win.spinner.get_spinning()
+        win.begin_busy()
+        wait_until(win.batch_progress.get_reveal_child)
         win.end_busy()
-        assert not win.spinner.get_visible() and not win.spinner.get_spinning()
+        assert win.batch_progress.get_reveal_child()
+        win.end_busy()
+        assert not win.batch_progress.get_reveal_child()
     finally:
         win.destroy()
 

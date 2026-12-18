@@ -431,10 +431,6 @@ class MainWindow(
         self.add_mod_btn.add_css_class("header-icon-btn")
         self.list_header.pack_start(self.add_mod_btn)
 
-        self.spinner = Gtk.Spinner()
-        self.spinner.set_visible(False)
-        self.list_header.pack_start(self.spinner)
-
         # Centered Clamped Search Entry
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text(translate("ui.navigation.header.search_placeholder"))
@@ -2785,25 +2781,17 @@ class MainWindow(
             self.update_header_profile_label()
 
     def begin_busy(self) -> None:
-        """Hold the header spinner visible while an operation is running."""
+        """Keep sidebar progress visible for operations that share the busy state."""
         self._busy_count += 1
         if self._busy_count == 1:
-            self.spinner.set_visible(True)
-            self.spinner.start()
+            self.start_batch_task("window_busy", translate("ui.common.working"))
 
     def end_busy(self) -> None:
-        """Release one operation's reference to the header spinner."""
+        """Release one operation's reference to the shared progress task."""
         if self._busy_count > 0:
             self._busy_count -= 1
             if self._busy_count == 0:
-                self.spinner.stop()
-                self.spinner.set_visible(False)
-
-    def _start_spinner(self) -> None:
-        self.begin_busy()
-
-    def _stop_spinner(self) -> None:
-        self.end_busy()
+                self.remove_batch_task("window_busy")
 
     def update_header_profile_label(self) -> None:
         """Update headerbar profile button tooltip to match active/viewed profile."""
@@ -3029,7 +3017,7 @@ class MainWindow(
         """Trigger background parse and fetch."""
         if self._subscriptions_cleaned or self._refresh_request is not None:
             return
-        self._start_spinner()
+        self.begin_busy()
         game_name = config.get_active_game_id()
         request = self._refresh_request = object()
 
@@ -3053,7 +3041,7 @@ class MainWindow(
         if self._refresh_request is None:
             return
         self._refresh_request = None
-        self._stop_spinner()
+        self.end_busy()
 
     def on_fetch_success(self, result: Any, game_name: str | None = None) -> None:
         active_game = config.get_active_game_id()
