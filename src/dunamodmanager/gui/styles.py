@@ -603,6 +603,15 @@ textview.rich-text-view text,
     background: transparent;
 }
 
+.rich-text-url-preview {
+    background-color: @popover_bg_color;
+    color: @popover_fg_color;
+    border: 1px solid @borders;
+    border-radius: 6px;
+    padding: 6px 10px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
 /* ── Rich Text Markdown Tables ───────────────────────────────────────────── */
 .markdown-table-frame {
     background-color: alpha(@card_bg_color, 0.5);

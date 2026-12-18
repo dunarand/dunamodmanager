@@ -46,6 +46,7 @@ from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import open_path, open_url
 from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.text_overflow import TextKind, configure_label_overflow
 
 logger = logging.getLogger(__name__)
 
@@ -1584,7 +1585,7 @@ def _clear_document_blocks(box: Gtk.Box) -> None:
 
 class RichTextContainer(Gtk.Overlay):
     """Container managing structured rich text blocks (paragraphs, tables, alerts, spoilers)
-    with a floating URL status pill pinned at the bottom-left corner of the viewport."""
+    with an opaque bottom-left preview for hovered and focused link destinations."""
 
     def __init__(
         self,
@@ -1624,18 +1625,18 @@ class RichTextContainer(Gtk.Overlay):
 
         self._on_url_hover = on_url_hover
 
-        # Floating URL preview overlay at bottom-left
-        self._url_pill = Gtk.Label()
-        self._url_pill.add_css_class("osd")
-        self._url_pill.add_css_class("caption")
-        self._url_pill.set_halign(Gtk.Align.START)
-        self._url_pill.set_valign(Gtk.Align.END)
-        self._url_pill.set_margin_start(16)
-        self._url_pill.set_margin_bottom(16)
-        self._url_pill.set_ellipsize(Pango.EllipsizeMode.END)
-        self._url_pill.set_max_width_chars(60)
-        self._url_pill.set_visible(False)
-        self.add_overlay(self._url_pill)
+        self._url_label = Gtk.Label(xalign=0.0)
+        self._url_label.add_css_class("rich-text-url-preview")
+        self._url_label.set_halign(Gtk.Align.START)
+        self._url_label.set_valign(Gtk.Align.END)
+        self._url_label.set_margin_start(8)
+        self._url_label.set_margin_end(8)
+        self._url_label.set_margin_bottom(8)
+        # The preview must not steal hover or clicks from links beneath it.
+        self._url_label.set_can_target(False)
+        self._url_label.set_visible(False)
+        self.add_overlay(self._url_label)
+        self.set_clip_overlay(self._url_label, True)
 
     @property
     def reader_view(self) -> RichTextView:
@@ -1647,11 +1648,12 @@ class RichTextContainer(Gtk.Overlay):
         return self._reader_view
 
     def _handle_url_hover(self, url: str | None) -> None:
-        if url:
-            self._url_pill.set_text(url)
-            self._url_pill.set_visible(True)
-        else:
-            self._url_pill.set_visible(False)
+        if self._cleaned_up:
+            return
+        configure_label_overflow(
+            self._url_label, url or "", kind=TextKind.IDENTIFIER, lines=2, max_width_chars=72
+        )
+        self._url_label.set_visible(bool(url))
 
     def load_markdown_file_async(
         self, path: Path | str, on_loaded: Callable[[], None] | None = None
@@ -1744,6 +1746,7 @@ class RichTextContainer(Gtk.Overlay):
         """Cancel pending scroll callbacks and clean up owned rich text views."""
         if self._cleaned_up:
             return
+        self._handle_url_hover(None)
         self._cleaned_up = True
         self._load_generation += 1
         if self._scroll_idle_id:
@@ -1795,6 +1798,7 @@ class RichTextContainer(Gtk.Overlay):
     ) -> None:
         self._raw_text = raw_text
         self._markdown = markdown
+        self._handle_url_hover(None)
         if self._reader_view is not None:
             buf = self._reader_view.get_buffer()
             self._reader_view._clear_dynamic_content()
@@ -1804,7 +1808,7 @@ class RichTextContainer(Gtk.Overlay):
         # Clear existing dynamic block children from content_box
         _clear_document_blocks(self.content_box)
 
-        # Ensure content_box is hosted in the overlay if caller did not attach a custom hierarchy
+        # Host the document unless the caller supplied its own scrolling layout.
         if self.get_child() is None and self.content_box.get_parent() is None:
             default_scroll = Gtk.ScrolledWindow()
             default_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
