@@ -208,6 +208,9 @@ def test_thunderstore_offline_reports_failed_check(update_library, monkeypatch, 
         raise requests.ConnectionError("Offline")
 
     monkeypatch.setattr(requests.Session, "request", offline)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep", lambda _sec: None
+    )
     result, toast = run("scheduled")
 
     expected_path = (
@@ -215,8 +218,8 @@ def test_thunderstore_offline_reports_failed_check(update_library, monkeypatch, 
         if bulk
         else "/package/SampleAuthor/SamplePackage/"
     )
-    assert len(requested_urls) == 1
-    assert expected_path in requested_urls[0]
+    assert len(requested_urls) >= 1
+    assert all(expected_path in url for url in requested_urls)
     assert "1 failed" in toast
     assert result == {uid: "failed"}
     assert dict(db.get_mod_metadata(game, uid)) == before

@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlparse
 import pytest
 import requests
 
+from dunamodmanager.core.api.transport import RateLimitError
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.services.thunderstore_service import (
@@ -190,7 +191,9 @@ def test_fetch_package_summary_save_to_db_and_sync_update(
 
     svc = ThunderstoreModService(db, manager=dummy_mgr)
 
-    def fake_get_v1(url: str, headers: Any = None, timeout: Any = None) -> _DummyResponse:
+    def fake_get_v1(
+        url: str, headers: Any = None, timeout: Any = None, **_kwargs: Any
+    ) -> _DummyResponse:
         if url.endswith("/api/experimental/package/SampleAuthor/Sample_Mod/"):
             return _DummyResponse(
                 200,
@@ -294,7 +297,9 @@ def test_fetch_package_summary_save_to_db_and_sync_update(
     assert SYSTEM_TAG_ADULT not in tags_after
 
     # Simulate upstream v1.3.0 release + deprecation flag via sync_mod
-    def fake_get_v2(url: str, headers: Any = None, timeout: Any = None) -> _DummyResponse:
+    def fake_get_v2(
+        url: str, headers: Any = None, timeout: Any = None, **_kwargs: Any
+    ) -> _DummyResponse:
         if url.endswith("/api/experimental/package/SampleAuthor/Sample_Mod/"):
             return _DummyResponse(
                 200,
@@ -940,3 +945,374 @@ def test_parse_and_fetch_mods_thunderstore_targeted_and_bulk(
 
     parse_and_fetch_mods("testgame", force_fetch=True, mod_uids=bulk_ids)
     assert called_bulk is True
+
+
+class _TrackableResponse(_DummyResponse):
+    """HTTP response double with headers and close tracking for transport tests."""
+
+    def __init__(
+        self,
+        status_code: int,
+        payload: Any = None,
+        headers: dict[str, str] | None = None,
+        content: bytes | None = None,
+    ) -> None:
+        super().__init__(status_code, payload)
+        self.headers = headers or {}
+        self.content = content if content is not None else b""
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_get_retries_on_429_with_retry_after_and_succeeds(tmp_path, monkeypatch) -> None:
+    sleep_calls: list[float] = []
+    seen_kwargs: list[dict[str, Any]] = []
+    responses = [
+        _TrackableResponse(429, {}, headers={"Retry-After": "3"}),
+        _TrackableResponse(200, {"ok": True}),
+    ]
+    recorded_responses = list(responses)
+
+    def fake_get(_session, _url: str, **kwargs: Any) -> _TrackableResponse:
+        seen_kwargs.append(kwargs)
+        return responses.pop(0)
+
+    monkeypatch.setattr("requests.Session.get", fake_get)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda sec: sleep_calls.append(sec),
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        resp = svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True}
+        assert recorded_responses[0].closed is True
+        assert recorded_responses[1].closed is False
+        assert sleep_calls == [3.0]
+        assert all(kw.get("allow_redirects") is False for kw in seen_kwargs)
+    finally:
+        svc.close()
+        db.close()
+
+
+def test_get_429_exhaustion_raises_rate_limit_error(tmp_path, monkeypatch) -> None:
+    sleep_calls: list[float] = []
+    responses = [_TrackableResponse(429, {}, headers={"Retry-After": "2"}) for _ in range(4)]
+
+    monkeypatch.setattr("requests.Session.get", lambda _s, _u, **_kw: responses.pop(0))
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda sec: sleep_calls.append(sec),
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        with pytest.raises(RateLimitError, match="429"):
+            svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert sleep_calls == [2.0, 2.0, 2.0]
+    finally:
+        svc.close()
+        db.close()
+
+
+def test_get_retries_transient_5xx_and_network_errors_until_success(tmp_path, monkeypatch) -> None:
+    sleep_calls: list[float] = []
+    r503 = _TrackableResponse(503, {})
+    r200 = _TrackableResponse(200, {"recovered": True})
+    outcomes: list[Any] = [
+        requests.ConnectionError("reset by peer"),
+        r503,
+        requests.Timeout("read timed out"),
+        r200,
+    ]
+
+    def fake_get(_session, _url: str, **_kwargs: Any) -> _TrackableResponse:
+        item = outcomes.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr("requests.Session.get", fake_get)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda sec: sleep_calls.append(sec),
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.random.uniform",
+        lambda _a, _b: 0.25,
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        resp = svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert resp.status_code == 200
+        assert r503.closed is True
+        assert sleep_calls == [1.25, 2.25, 4.25]
+    finally:
+        svc.close()
+        db.close()
+
+
+def test_get_transient_5xx_and_connection_exhaustion(tmp_path, monkeypatch) -> None:
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(
+        "requests.Session.get",
+        lambda _s, _u, **_kw: _TrackableResponse(502, {}),
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda sec: sleep_calls.append(sec),
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.random.uniform",
+        lambda _a, _b: 0.5,
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        with pytest.raises(requests.HTTPError, match="502"):
+            svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert sleep_calls == [1.5, 2.5, 4.5]
+
+        sleep_calls.clear()
+
+        def always_chunked_err(_s, _u, **_kw):
+            raise requests.exceptions.ChunkedEncodingError("truncated")
+
+        monkeypatch.setattr("requests.Session.get", always_chunked_err)
+        with pytest.raises(requests.exceptions.ChunkedEncodingError):
+            svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert sleep_calls == [1.5, 2.5, 4.5]
+    finally:
+        svc.close()
+        db.close()
+
+
+def test_get_rejects_unexpected_3xx_redirect_and_preserves_304_and_404(
+    tmp_path, monkeypatch
+) -> None:
+    redirect_resp = _TrackableResponse(302, {}, headers={"Location": "https://evil.example/api"})
+    monkeypatch.setattr("requests.Session.get", lambda _s, _u, **_kw: redirect_resp)
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        with pytest.raises(requests.HTTPError, match="unexpected redirect"):
+            svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert redirect_resp.closed is True
+
+        # 304 Not Modified must still be returned for conditional index requests
+        not_modified_resp = _TrackableResponse(304, {})
+        monkeypatch.setattr("requests.Session.get", lambda _s, _u, **_kw: not_modified_resp)
+        assert (
+            svc._get("https://thunderstore.io/c/test/api/v1/package-listing-index/").status_code
+            == 304
+        )
+
+        # 404 must still be returned so optional endpoints (changelog/readme) degrade cleanly
+        not_found_resp = _TrackableResponse(404, {})
+        monkeypatch.setattr("requests.Session.get", lambda _s, _u, **_kw: not_found_resp)
+        assert svc._fetch_version_changelog("SampleAuthor", "SampleMod", "1.0.0") == ""
+    finally:
+        svc.close()
+        db.close()
+
+
+@pytest.mark.parametrize(
+    "bad_chunk_url",
+    [
+        "https://evil.example.com/chunk-0.json.gz",
+        "http://thunderstore.io/chunk-0.json.gz",
+        "file:///etc/passwd",
+    ],
+)
+def test_fetch_community_package_index_rejects_untrusted_chunk_url(
+    tmp_path, monkeypatch, bad_chunk_url: str
+) -> None:
+    requested_urls: list[str] = []
+
+    def fake_get(_session, url: str, **_kwargs: Any) -> _TrackableResponse:
+        requested_urls.append(url)
+        return _TrackableResponse(200, [bad_chunk_url])
+
+    monkeypatch.setattr("requests.Session.get", fake_get)
+    monkeypatch.setattr(
+        ThunderstoreModService,
+        "get_community_index_cache_path",
+        staticmethod(lambda comm: tmp_path / f"{comm}_index.json.gz"),
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        with pytest.raises(ValueError):
+            svc._fetch_community_package_index("test-community")
+        assert len(requested_urls) == 1
+        assert bad_chunk_url not in requested_urls
+    finally:
+        svc.close()
+        db.close()
+
+
+def test_request_pacing_throttles_when_token_bucket_empty(tmp_path, monkeypatch) -> None:
+    sleep_calls: list[float] = []
+    now = 100.0
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.monotonic",
+        lambda: now,
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda sec: sleep_calls.append(sec),
+    )
+    monkeypatch.setattr(
+        "requests.Session.get",
+        lambda _s, _u, **_kw: _TrackableResponse(200, {"ok": True}),
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        for _ in range(11):
+            svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert len(sleep_calls) == 1
+        assert sleep_calls[0] == pytest.approx(0.1)
+    finally:
+        svc.close()
+        db.close()
+
+
+def test_request_pacing_staggers_concurrent_waiters(tmp_path, monkeypatch) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    sleep_calls: list[float] = []
+    sleep_lock = threading.Lock()
+    now = 100.0
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.monotonic",
+        lambda: now,
+    )
+
+    def record_sleep(sec: float) -> None:
+        with sleep_lock:
+            sleep_calls.append(sec)
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        record_sleep,
+    )
+    monkeypatch.setattr(
+        "requests.Session.get",
+        lambda _s, _u, **_kw: _TrackableResponse(200, {"ok": True}),
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        for _ in range(10):
+            svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert sleep_calls == []
+
+        barrier = threading.Barrier(3)
+
+        def worker() -> None:
+            barrier.wait(timeout=5.0)
+            svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [pool.submit(worker) for _ in range(3)]
+            for fut in futures:
+                fut.result(timeout=5.0)
+
+        assert sorted(sleep_calls) == [
+            pytest.approx(0.1),
+            pytest.approx(0.2),
+            pytest.approx(0.3),
+        ]
+    finally:
+        svc.close()
+        db.close()
+
+
+def test_get_429_without_retry_after_uses_backoff_and_overrides_allow_redirects(
+    tmp_path, monkeypatch
+) -> None:
+    sleep_calls: list[float] = []
+    seen_kwargs: list[dict[str, Any]] = []
+    responses = [
+        _TrackableResponse(429, {}, headers={}),
+        _TrackableResponse(200, {"ok": True}),
+    ]
+
+    def fake_get(_session, _url: str, **kwargs: Any) -> _TrackableResponse:
+        seen_kwargs.append(kwargs)
+        return responses.pop(0)
+
+    monkeypatch.setattr("requests.Session.get", fake_get)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda sec: sleep_calls.append(sec),
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.random.uniform",
+        lambda _a, _b: 0.25,
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+    try:
+        resp = svc._get(
+            "https://thunderstore.io/api/experimental/package/A/B/",
+            allow_redirects=True,
+        )
+        assert resp.status_code == 200
+        assert sleep_calls == [1.25]
+        assert all(kw.get("allow_redirects") is False for kw in seen_kwargs)
+    finally:
+        svc.close()
+        db.close()
+
+
+def test_get_close_mid_retry_aborts_without_sleeping_and_closes_session(
+    tmp_path, monkeypatch
+) -> None:
+    sleep_calls: list[float] = []
+    closed_sessions: list[requests.Session] = []
+    original_close = requests.Session.close
+
+    def track_close(session: requests.Session) -> None:
+        closed_sessions.append(session)
+        original_close(session)
+
+    monkeypatch.setattr("requests.Session.close", track_close)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda sec: sleep_calls.append(sec),
+    )
+
+    db = DatabaseManager(tmp_path / "mods.db")
+    svc = ThunderstoreModService(db)
+
+    def fake_get(_session, _url: str, **_kwargs: Any) -> _TrackableResponse:
+        svc.close()
+        return _TrackableResponse(503, {})
+
+    monkeypatch.setattr("requests.Session.get", fake_get)
+    try:
+        with pytest.raises(RuntimeError, match="closed"):
+            svc._get("https://thunderstore.io/api/experimental/package/A/B/")
+        assert sleep_calls == []
+        assert len(closed_sessions) == 1
+        assert svc._idle_sessions == []
+    finally:
+        svc.close()
+        db.close()

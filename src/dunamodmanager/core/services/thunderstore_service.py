@@ -7,6 +7,7 @@ import gzip
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -20,6 +21,7 @@ from typing import Any
 
 import requests
 
+from dunamodmanager.core.api.transport import RateLimitError, retry_after_seconds
 from dunamodmanager.core.archive_publication import (
     import_archive_to_downloads,
     merge_ingested_metadata,
@@ -128,6 +130,9 @@ class ThunderstoreModService:
         self._session_lock = threading.Lock()
         self._idle_sessions: list[requests.Session] = []
         self._closed = False
+        self._rate_limit_lock = threading.Lock()
+        self._tokens: float = 10.0
+        self._last_token_time: float = time.monotonic()
         self._index_lock = threading.Lock()
         self._parsed_indexes: OrderedDict[Path, tuple[int, int, dict[str, dict[str, Any]]]] = (
             OrderedDict()
@@ -143,13 +148,91 @@ class ThunderstoreModService:
         with self._index_lock:
             self._parsed_indexes.clear()
 
+    @staticmethod
+    def _close_response(response: Any) -> None:
+        close_fn = getattr(response, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def _pace_request(self) -> None:
+        """Apply token-bucket pacing so burst lookups do not flood Thunderstore endpoints."""
+        fill_rate = 10.0
+        capacity = 10.0
+        sleep_needed = 0.0
+        with self._rate_limit_lock:
+            now = time.monotonic()
+            elapsed = max(0.0, now - self._last_token_time)
+            self._last_token_time = now
+            self._tokens = min(capacity, self._tokens + elapsed * fill_rate)
+            self._tokens -= 1.0
+            if self._tokens < 0.0:
+                sleep_needed = -self._tokens / fill_rate
+        if sleep_needed > 0.0:
+            time.sleep(sleep_needed)
+
     def _get(self, url: str, **kwargs: Any) -> requests.Response:
+        kwargs["allow_redirects"] = False
+        max_retries = 3
         with self._session_lock:
             if self._closed:
                 raise RuntimeError("Thunderstore service is closed")
             session = self._idle_sessions.pop() if self._idle_sessions else requests.Session()
         try:
-            return session.get(url, **kwargs)
+            attempt = 0
+            while True:
+                with self._session_lock:
+                    if self._closed:
+                        raise RuntimeError("Thunderstore service is closed")
+                self._pace_request()
+                can_retry = attempt < max_retries
+                try:
+                    response = session.get(url, **kwargs)
+                except (
+                    requests.ConnectionError,
+                    requests.Timeout,
+                    requests.exceptions.ChunkedEncodingError,
+                ) as error:
+                    if not can_retry:
+                        raise
+                    logger.warning("Transient Thunderstore network error: %s", error)
+                    delay = None
+                else:
+                    status = response.status_code
+                    if 300 <= status < 400 and status != 304:
+                        self._close_response(response)
+                        raise requests.HTTPError(
+                            f"Thunderstore API returned an unexpected redirect (HTTP {status})",
+                            response=response,
+                        )
+                    if can_retry and status in (429, 502, 503, 504):
+                        headers = getattr(response, "headers", None)
+                        retry_after_hdr = (
+                            headers.get("Retry-After") if isinstance(headers, Mapping) else None
+                        )
+                        delay = retry_after_seconds(retry_after_hdr)
+                        self._close_response(response)
+                    elif status == 429:
+                        self._close_response(response)
+                        raise RateLimitError(
+                            "Thunderstore API request was rate limited (HTTP 429)."
+                        )
+                    elif status in (502, 503, 504):
+                        self._close_response(response)
+                        raise requests.HTTPError(
+                            f"Thunderstore API request failed after retries (HTTP {status})",
+                            response=response,
+                        )
+                    else:
+                        return response
+
+                if delay is None:
+                    delay = (2**attempt) + random.uniform(0, 1)
+                with self._session_lock:
+                    if self._closed:
+                        raise RuntimeError("Thunderstore service is closed")
+                logger.warning("Retrying Thunderstore API request in %.2fs", delay)
+                time.sleep(delay)
+                attempt += 1
         finally:
             with self._session_lock:
                 closed = self._closed
@@ -773,6 +856,7 @@ class ThunderstoreModService:
                     chunk_headers = self._build_headers()
                     chunk_headers["Accept-Encoding"] = "gzip"
                     for chunk_url in decoded:
+                        validate_download_destination(chunk_url, ModSourceType.THUNDERSTORE)
                         c_resp = self._get(chunk_url, headers=chunk_headers, timeout=timeout)
                         c_resp.raise_for_status()
                         c_data = self._decode_json_or_gzip(c_resp)
