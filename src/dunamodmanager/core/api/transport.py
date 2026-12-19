@@ -20,6 +20,7 @@ from dunamodmanager.core.api.constants import (
     V3_BASE_URL,
 )
 from dunamodmanager.core.api.oauth import refresh_oauth_tokens
+from dunamodmanager.core.constants.app import APP_NAME
 from dunamodmanager.core.constants.network import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_READ_TIMEOUT_SEC,
@@ -118,6 +119,7 @@ class TransportHandler:
         self.session.headers.update(
             {
                 "User-Agent": USER_AGENT,
+                "Application-Name": APP_NAME,
                 "Application-Version": APP_VERSION,
             }
         )
