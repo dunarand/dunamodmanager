@@ -9,12 +9,14 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from enum import StrEnum
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
 import requests
 
 from dunamodmanager.core.api import NexusAPIClient
+from dunamodmanager.core.api.endpoints.mods import MOD_METADATA_BATCH_SIZE
 from dunamodmanager.core.api.transport import RateLimitError
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
@@ -30,6 +32,16 @@ from dunamodmanager.core.services.provider_identity_service import ProviderIdent
 from dunamodmanager.core.utils.strings import clean_title_for_grouping
 
 logger = logging.getLogger(__name__)
+
+type _MetadataCandidate = tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None]
+type _MetadataResult = tuple[
+    str,
+    dict[str, Any] | None,
+    list[dict[str, Any]] | None,
+    list[dict[str, Any]] | None,
+    dict[str, Any] | None,
+    Exception | None,
+]
 
 
 class ModCheckStatus(StrEnum):
@@ -382,6 +394,7 @@ def _fetch_single_mod_metadata(
     args: tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None],
     identity: ModIdentity,
     cancel_token: threading.Event | None = None,
+    metadata_requests: set[str] | None = None,
 ) -> tuple[
     str,
     dict[str, Any] | None,
@@ -390,7 +403,7 @@ def _fetch_single_mod_metadata(
     dict[str, Any] | None,
     Exception | None,
 ]:
-    """Fetch metadata and files for a single mod candidate."""
+    """Fetch files and metadata, optionally grouping best-effort metadata refreshes."""
     (
         f_mod_uid,
         f_needs_meta,
@@ -435,17 +448,82 @@ def _fetch_single_mod_metadata(
                 )
                 new_files_found = any(str(f.get("file_id")) not in existing_cat_map for f in files)
                 if new_files_found or file_updates or has_newer_files:
-                    try:
-                        data = client.get_mod(game_domain, str(identity.provider_mod_id))
-                    except Exception as me:
-                        logger.debug(
-                            "Could not refresh metadata for updated mod %s: %s", f_mod_uid, me
-                        )
+                    if metadata_requests is not None:
+                        metadata_requests.add(f_mod_uid)
+                    else:
+                        try:
+                            data = client.get_mod(game_domain, str(identity.provider_mod_id))
+                        except Exception as me:
+                            logger.debug(
+                                "Could not refresh metadata for updated mod %s: %s", f_mod_uid, me
+                            )
 
         return f_mod_uid, data, files, file_updates, f_existing, None
     except Exception as e:
         logger.debug("Fetch failed for mod %s: %s", f_mod_uid, e)
         return f_mod_uid, None, None, None, f_existing, e
+
+
+def _fetch_mod_metadata_group(
+    game_domain: str,
+    client: NexusAPIClient,
+    candidates: list[_MetadataCandidate],
+    identities: dict[str, ModIdentity],
+    cancel_token: threading.Event | None = None,
+) -> list[_MetadataResult]:
+    """Batch fresh metadata refreshes after file checks; retain initial REST ingestion."""
+    fetch_batch = getattr(client, "get_mod_metadata_batch", None)
+    if len(candidates) == 1 or not callable(fetch_batch):
+        return [
+            _fetch_single_mod_metadata(
+                game_domain, client, candidate, identities[candidate[0]], cancel_token
+            )
+            for candidate in candidates
+        ]
+
+    def _fetch_candidate(candidate: _MetadataCandidate) -> tuple[_MetadataResult, set[str]]:
+        requested: set[str] = set()
+        result = _fetch_single_mod_metadata(
+            game_domain, client, candidate, identities[candidate[0]], cancel_token, requested
+        )
+        return result, requested
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MOD_METADATA_BATCH_SIZE) as executor:
+        checked = list(executor.map(_fetch_candidate, candidates))
+    fetched = [result for result, _ in checked]
+    requests_needed = set().union(*(requested for _, requested in checked))
+    eligible = [
+        result[0] for result in fetched if result[-1] is None and result[0] in requests_needed
+    ]
+    batch: dict[str, dict[str, Any]] = {}
+    if len(eligible) > 1 and callable(fetch_batch) and not (cancel_token and cancel_token.is_set()):
+        try:
+            result = fetch_batch(
+                game_domain,
+                [str(identities[uid].provider_mod_id) for uid in eligible],
+                cancel_token=cancel_token,
+            )
+            if isinstance(result, dict):
+                batch = result
+        except (requests.RequestException, RateLimitError, ValueError) as error:
+            logger.debug("Metadata batch unavailable; using individual REST lookups: %s", error)
+    results = []
+    for uid, data, files, updates, existing, error in fetched:
+        if cancel_token and cancel_token.is_set():
+            results.append((uid, None, None, None, existing, InterruptedError("Cancelled")))
+            continue
+        if uid in eligible:
+            provider_id = str(identities[uid].provider_mod_id)
+            data = batch.get(provider_id)
+            if data is None:
+                try:
+                    data = client.get_mod(game_domain, provider_id)
+                except Exception as metadata_error:
+                    logger.debug(
+                        "Could not refresh metadata for updated mod %s: %s", uid, metadata_error
+                    )
+        results.append((uid, data, files, updates, existing, error))
+    return results
 
 
 def _persist_fetched_mod_result(
@@ -707,22 +785,20 @@ def parse_and_fetch_mods(
         completed_fetch = 0
 
         if active_nexus_to_fetch:
+            groups = [
+                active_nexus_to_fetch[start : start + MOD_METADATA_BATCH_SIZE]
+                for start in range(0, len(active_nexus_to_fetch), MOD_METADATA_BATCH_SIZE)
+            ]
 
-            def _worker(
-                item: tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None],
-            ) -> tuple[
-                str,
-                dict[str, Any] | None,
-                list[dict[str, Any]] | None,
-                list[dict[str, Any]] | None,
-                dict[str, Any] | None,
-                Exception | None,
-            ]:
-                return _fetch_single_mod_metadata(
-                    game_domain, client, item, identities[item[0]], cancel_token
+            def _worker(group: list[_MetadataCandidate]) -> list[_MetadataResult]:
+                return _fetch_mod_metadata_group(
+                    game_domain, client, group, identities, cancel_token
                 )
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            # Each group performs up to four file reads concurrently; retain eight in flight.
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=8 // MOD_METADATA_BATCH_SIZE
+            ) as executor:
                 for (
                     mod_uid,
                     data,
@@ -730,7 +806,7 @@ def parse_and_fetch_mods(
                     file_updates,
                     was_existing,
                     err,
-                ) in executor.map(_worker, active_nexus_to_fetch):
+                ) in chain.from_iterable(executor.map(_worker, groups)):
                     if cancel_token and cancel_token.is_set():
                         logger.info("parse_and_fetch_mods cancelled by user")
                         break
