@@ -18,6 +18,7 @@ from dunamodmanager.core.api.client import NexusAPIClient
 from dunamodmanager.core.api.constants import V2_GRAPHQL_URL
 from dunamodmanager.core.api.transport import RateLimitError, TransportHandler
 from dunamodmanager.core.config import config
+from dunamodmanager.core.constants.app import APP_VERSION
 from dunamodmanager.core.constants.network import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_READ_TIMEOUT_SEC,
@@ -35,6 +36,44 @@ def response(status, payload=None, headers=None):
     result._content_consumed = True
     result.headers.update(headers or {})
     return result
+
+
+@pytest.mark.parametrize("use_oauth", [False, True])
+@pytest.mark.parametrize("status", [200, 403])
+def test_nexus_requests_identify_application_with_either_credential(monkeypatch, use_oauth, status):
+    monkeypatch.setattr(
+        "dunamodmanager.core.api.endpoints.mods.V1_BASE_URL", "https://127.0.0.1/v1"
+    )
+    monkeypatch.setattr("dunamodmanager.core.api.get_api_key", lambda: "inert-api-key")
+    monkeypatch.setattr(
+        "dunamodmanager.core.api.get_oauth_tokens",
+        lambda: {"access_token": "inert-access-token"} if use_oauth else None,
+    )
+
+    def send(request, **_kwargs):
+        result = response(status, {"name": "Test Mod"})
+        result.request = request
+        result.url = request.url
+        return result
+
+    adapter = Mock(side_effect=send)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", adapter)
+    with NexusAPIClient() as client:
+        if status == 403:
+            with pytest.raises(requests.HTTPError):
+                client.get_mod("test_game", "123")
+        else:
+            assert client.get_mod("test_game", "123")["name"] == "Test Mod"
+
+    adapter.assert_called_once()
+    sent_request = adapter.call_args.args[0]
+    assert sent_request.headers["Application-Name"] == "dunamodmanager"
+    assert sent_request.headers["Application-Version"] == APP_VERSION
+    if use_oauth:
+        assert sent_request.headers["Authorization"] == "Bearer inert-access-token"
+        assert "apikey" not in sent_request.headers
+    else:
+        assert sent_request.headers["apikey"] == "inert-api-key"
 
 
 @pytest.fixture
