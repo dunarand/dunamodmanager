@@ -1,24 +1,17 @@
 """Endpoints for resolving mod requirements, dependencies, and DLC requisites."""
 
 import logging
-import re
 import threading
 from collections.abc import Sequence
-from html import unescape
 from typing import Any
 
 import requests
 
 from dunamodmanager.core.api.constants import (
-    USER_AGENT,
     V2_GRAPHQL_URL,
     V3_BASE_URL,
 )
 from dunamodmanager.core.api.transport import RateLimitError
-from dunamodmanager.core.constants.network import (
-    DEFAULT_CONNECT_TIMEOUT_SEC,
-    DEFAULT_READ_TIMEOUT_SEC,
-)
 from dunamodmanager.core.utils import (
     extract_nexus_mod_id_from_url,
     generate_external_requirement_id,
@@ -40,12 +33,13 @@ _REQUIREMENT_FIELDS = """
             summary
             version
             legacyModRequirementsEnabled
-            modRequirements {
+            modRequirements(skipDisabledRequirements: false) {
               nexusRequirements {
                 totalCount
                 nodes {
                   id
                   modId
+                  gameId
                   modName
                   notes
                   url
@@ -64,9 +58,11 @@ _REQUIREMENT_FIELDS = """
                 nodes {
                   id
                   modId
+                  gameId
                   modName
                   notes
                   url
+                  externalRequirement
                 }
               }
             }
@@ -79,7 +75,7 @@ _MAX_REQUIREMENT_PAGE_REQUESTS = 100
 
 class RequirementsEndpoint:
     """
-    Endpoints for querying author requirements via GraphQL v2, v3 REST, and legacy HTML scraper.
+    Endpoints for querying author requirements via GraphQL v2 and v3 REST.
     """
 
     def __init__(self, client: Any) -> None:
@@ -127,6 +123,7 @@ class RequirementsEndpoint:
                     "variables": variables,
                 },
             )
+            _require_success(response)
             payload = response.json()
             if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
                 continue
@@ -267,6 +264,7 @@ class RequirementsEndpoint:
                     "variables": {"gameId": str(numeric_game_id), "modId": str(mod_id)},
                 },
             )
+            _require_success(response)
             page_data = self._read_graphql_mod(response.json(), mod_id)
             for name in names:
                 current = requirements[name]
@@ -288,62 +286,6 @@ class RequirementsEndpoint:
                     if len(current["nodes"]) > current["totalCount"]:
                         raise ValueError("Requirements page exceeded total count")
         raise ValueError("Requirements pagination exceeded request budget")
-
-    def _fetch_legacy_mod_requirements(
-        self, game_id_or_domain: str | int, numeric_game_id: str | int, mod_id: str | int
-    ) -> dict[str, Any]:
-        """Scrape legacy requirements HTML widget when GraphQL returns legacyModRequirements."""
-        url = f"https://www.nexusmods.com/Core/Libs/Common/Widgets/ModRequirementsPopUp?id={mod_id}&game_id={numeric_game_id}"
-        game_domain = str(game_id_or_domain)
-        headers = {
-            "User-Agent": USER_AGENT,
-            "X-Requested-With": "XMLHttpRequest",
-            "Referer": f"https://www.nexusmods.com/{game_domain}/mods/{mod_id}",
-        }
-        if hasattr(self.client, "_apply_client_rate_limiting"):
-            self.client._apply_client_rate_limiting()
-        resp = self.client.session.get(
-            url, headers=headers, timeout=(DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_READ_TIMEOUT_SEC)
-        )
-        _require_success(resp)
-        html = resp.text
-
-        nexus_reqs: list[dict[str, Any]] = []
-        row_pattern = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
-        link_pattern = re.compile(
-            r'<a\s+[^>]*href=["\'](?:https?://(?:www\.)?nexusmods\.com)?/[^/]+/mods/(\d+)[^"\']*["\'][^>]*>(.*?)</a>',
-            re.DOTALL | re.IGNORECASE,
-        )
-        td_pattern = re.compile(r"<td[^>]*>(.*?)</td>", re.DOTALL | re.IGNORECASE)
-
-        for row in row_pattern.findall(html):
-            tds = td_pattern.findall(row)
-            if not tds:
-                continue
-            for i, td in enumerate(tds):
-                link_match = link_pattern.search(td)
-                if link_match:
-                    req_id, req_name = link_match.groups()
-                    clean_name = unescape(re.sub(r"<[^>]+>", "", req_name)).strip()
-                    notes = ""
-                    if i + 1 < len(tds):
-                        notes = unescape(re.sub(r"<[^>]+>", "", tds[i + 1])).strip()
-                    if req_id and clean_name:
-                        nexus_reqs.append(
-                            {
-                                "mod_id": str(req_id),
-                                "mod_name": clean_name,
-                                "notes": notes,
-                                "url": f"https://www.nexusmods.com/{game_domain}/mods/{req_id}",
-                                "is_external": False,
-                            }
-                        )
-                    break
-
-        return {
-            "nexus_requirements": nexus_reqs,
-            "dlc_requirements": [],
-        }
 
     def _fetch_v3_mod_requirements(
         self, game_id_or_domain: str | int, mod_id: str | int
@@ -471,6 +413,7 @@ class RequirementsEndpoint:
                 },
             },
         )
+        _require_success(response)
         mod_data = self._read_graphql_mod(response.json(), str(mod_id))
         mod_data = self._complete_requirement_pages(numeric_game_id, str(mod_id), mod_data)
         return self._parse_mod_requirements(
@@ -485,7 +428,7 @@ class RequirementsEndpoint:
         mod_data: dict[str, Any],
         allow_v3_fallback: bool,
     ) -> dict[str, Any]:
-        """Normalize a complete mod result using the shared v3/legacy fallback order."""
+        """Normalize a complete mod result using GraphQL v2 with optional v3 REST fallback."""
         reqs_obj = mod_data.get("modRequirements") or {}
 
         nexus_nodes = reqs_obj.get("nexusRequirements", {}).get("nodes", [])
@@ -512,6 +455,8 @@ class RequirementsEndpoint:
 
             parsed_nexus_reqs.append(
                 {
+                    "record_id": str(node.get("id") or ""),
+                    "game_id": str(node.get("gameId") or numeric_game_id),
                     "mod_id": raw_mod_id,
                     "mod_name": mod_name,
                     "notes": notes,
@@ -530,7 +475,7 @@ class RequirementsEndpoint:
         ]
 
         # Fall back to v3 REST API dependencies if GraphQL returned 0 requirements
-        # and fallback is allowed
+        # and fallback is allowed.
         if not parsed_nexus_reqs and not parsed_dlcs and allow_v3_fallback:
             logger.info(
                 "GraphQL returned 0 requirements for mod %s; checking v3 API.",
@@ -542,18 +487,6 @@ class RequirementsEndpoint:
             if v3_data.get("dlc_requirements"):
                 parsed_dlcs = v3_data["dlc_requirements"]
 
-        # Fallback to legacy widget if still empty and legacy mode enabled
-        if not parsed_nexus_reqs and is_legacy:
-            logger.info(
-                "Mod %s has legacy requirements enabled; falling back to widget scraper.",
-                mod_id,
-            )
-            legacy_data = self.client._fetch_legacy_mod_requirements(
-                str(game_id_or_domain), numeric_game_id, mod_id
-            )
-            if legacy_data.get("nexus_requirements"):
-                parsed_nexus_reqs = legacy_data["nexus_requirements"]
-
         return {
             "mod_id": str(mod_data.get("modId", mod_id)),
             "mod_name": mod_data.get("name", ""),
@@ -562,6 +495,9 @@ class RequirementsEndpoint:
             "dlc_requirements": parsed_dlcs,
             "mods_requiring_this_mod": [
                 {
+                    "is_external": bool(m.get("externalRequirement")),
+                    "record_id": str(m.get("id") or ""),
+                    "game_id": str(m.get("gameId") or numeric_game_id),
                     "mod_id": str(m.get("modId") or ""),
                     "mod_name": m.get("modName") or "",
                     "notes": m.get("notes") or "",
@@ -570,20 +506,6 @@ class RequirementsEndpoint:
                 for m in requiring_nodes
             ],
         }
-
-
-def _fetch_legacy_mod_requirements(
-    client: Any, game_id_or_domain: str | int, numeric_game_id: str | int, mod_id: str | int
-) -> dict[str, Any]:
-    return RequirementsEndpoint(client)._fetch_legacy_mod_requirements(
-        game_id_or_domain, numeric_game_id, mod_id
-    )
-
-
-def _fetch_v3_mod_requirements(
-    client: Any, game_id_or_domain: str | int, mod_id: str | int
-) -> dict[str, Any]:
-    return RequirementsEndpoint(client)._fetch_v3_mod_requirements(game_id_or_domain, mod_id)
 
 
 def get_mod_requirements(
