@@ -22,7 +22,7 @@ def requirement(mod_id):
     }
 
 
-def mod_result(mod_id, *, dependencies=None, legacy=False):
+def mod_result(mod_id, *, dependencies=None, legacy=True):
     nodes = [requirement(900)] if dependencies is None else dependencies
     return {
         "modId": int(mod_id),
@@ -46,7 +46,8 @@ def api(monkeypatch):
 def respond(monkeypatch, api, *payloads):
     responses = []
     for payload in payloads:
-        response = Mock()
+        response = Mock(status_code=200)
+        response.status_code = 200
         response.json.return_value = payload
         responses.append(response)
     request = Mock(side_effect=responses)
@@ -114,36 +115,42 @@ def test_rejected_batch_requires_individual_fallback(api, monkeypatch, payload):
     assert api.get_mod_requirements_batch("test_game", ["101", "102"]) == {}
 
 
-def test_batch_preserves_v3_then_legacy_fallback(api, monkeypatch):
-    v3 = Mock(side_effect=[{"nexus_requirements": [requirement(910)]}, {"nexus_requirements": []}])
-    legacy = Mock(return_value={"nexus_requirements": [{"mod_id": "920", "mod_name": "Legacy"}]})
+def test_legacy_empty_is_authoritative_without_website_request(api, monkeypatch):
+    request = respond(monkeypatch, api, {"data": {"mod": mod_result("101", dependencies=[])}})
+    website = Mock(side_effect=AssertionError("Website request"))
+    monkeypatch.setattr(api.session, "get", website)
+    result = api.get_mod_requirements("test_game", "101", allow_v3_fallback=False)
+    assert result["nexus_requirements"] == []
+    assert result["dlc_requirements"] == []
+    assert request.call_count == 1
+    website.assert_not_called()
+
+
+def test_batch_preserves_v3_fallback_without_website_request(api, monkeypatch):
+    v3 = Mock(
+        side_effect=[
+            {"nexus_requirements": [requirement(910)], "dlc_requirements": []},
+            {"nexus_requirements": [], "dlc_requirements": []},
+        ]
+    )
+    website = Mock(side_effect=AssertionError("Website request"))
     monkeypatch.setattr(api, "_fetch_v3_mod_requirements", v3)
-    monkeypatch.setattr(api, "_fetch_legacy_mod_requirements", legacy)
+    monkeypatch.setattr(api.session, "get", website)
     respond(
         monkeypatch,
         api,
         {
             "data": {
-                "mod_0": mod_result("101", dependencies=[]),
+                "mod_0": mod_result("101", dependencies=[], legacy=False),
                 "mod_1": mod_result("102", dependencies=[], legacy=True),
             }
         },
     )
     results = api.get_mod_requirements_batch("test_game", ["101", "102"])
     assert results["101"]["nexus_requirements"] == [requirement(910)]
-    assert results["102"]["nexus_requirements"][0]["mod_id"] == "920"
+    assert results["102"]["nexus_requirements"] == []
     assert v3.call_count == 2
-    legacy.assert_called_once_with("test_game", "42", "102")
-
-
-def test_disabling_v3_still_retains_legacy_fallback(api, monkeypatch):
-    v3, legacy = Mock(), Mock(return_value={"nexus_requirements": []})
-    monkeypatch.setattr(api, "_fetch_v3_mod_requirements", v3)
-    monkeypatch.setattr(api, "_fetch_legacy_mod_requirements", legacy)
-    respond(monkeypatch, api, {"data": {"mod_0": mod_result("101", dependencies=[], legacy=True)}})
-    assert "101" in api.get_mod_requirements_batch("test_game", ["101"], allow_v3_fallback=False)
-    v3.assert_not_called()
-    legacy.assert_called_once()
+    website.assert_not_called()
 
 
 def test_forward_and_reverse_requirements_are_fully_paginated(api, monkeypatch):
@@ -176,7 +183,7 @@ def test_failed_pagination_does_not_return_partial_requirements(api, monkeypatch
         payload["errors"] = [{"message": "Unavailable"}]
     request = respond(monkeypatch, api, {"data": {"mod_0": first}}, payload)
     if failure == "network":
-        first_response = Mock()
+        first_response = Mock(status_code=200)
         first_response.json.return_value = {"data": {"mod_0": first}}
         request.side_effect = [first_response, requests.ConnectionError("disconnected")]
     assert api.get_mod_requirements_batch("test_game", ["101"]) == {}
@@ -184,7 +191,7 @@ def test_failed_pagination_does_not_return_partial_requirements(api, monkeypatch
 
 def test_batch_is_bounded_and_cancellation_stops_next_request(api, monkeypatch):
     token = Event()
-    response = Mock()
+    response = Mock(status_code=200)
 
     def finish_first():
         token.set()
@@ -294,7 +301,7 @@ def test_bulk_sync_retries_only_missing_alias(api, monkeypatch, isolated_db):
 )
 def test_bulk_sync_falls_back_after_batch_failure(api, monkeypatch, isolated_db, error):
     service, mods = sync_service(isolated_db, api)
-    responses = [Mock(), Mock()]
+    responses = [Mock(status_code=200), Mock(status_code=200)]
     for response, mid in zip(responses, ["101", "102"], strict=True):
         response.json.return_value = {"data": {"mod": mod_result(mid)}}
     request = Mock(side_effect=[error, *responses])
@@ -321,7 +328,7 @@ def test_failed_individual_fallback_preserves_saved_requirements(api, monkeypatc
         ],
         [],
     )
-    first_response = Mock()
+    first_response = Mock(status_code=200)
     first_response.json.return_value = {"data": {"mod_0": mod_result("101")}}
     monkeypatch.setattr(
         api,
@@ -468,17 +475,17 @@ def test_individual_requirements_lookup_rejects_absent_data(api, monkeypatch, pa
     assert request.call_count == 1
 
 
-def test_error_in_unused_field_preserves_legacy_fallback(api, monkeypatch):
+def test_error_in_unused_field_preserves_complete_legacy_requirements(api, monkeypatch):
     payload = {
         "data": {"mod": mod_result("101", dependencies=[], legacy=True)},
         "errors": [{"message": "Unavailable summary", "path": ["mod", "summary"]}],
     }
     respond(monkeypatch, api, payload)
-    legacy = Mock(return_value={"nexus_requirements": [{"mod_id": "920"}]})
-    monkeypatch.setattr(api, "_fetch_legacy_mod_requirements", legacy)
+    website = Mock(side_effect=AssertionError("Website requested"))
+    monkeypatch.setattr(api.session, "get", website)
     result = api.get_mod_requirements("test_game", "101", allow_v3_fallback=False)
-    assert result["nexus_requirements"] == [{"mod_id": "920"}]
-    legacy.assert_called_once()
+    assert result["nexus_requirements"] == []
+    website.assert_not_called()
 
 
 @pytest.mark.parametrize("exceeds_budget", [False, True])
@@ -520,3 +527,100 @@ def test_progress_cancellation_stops_remaining_group_storage(api, monkeypatch, i
     assert not any(
         isolated_db.has_mod_requirements_synced("test_game", m["mod_uid"]) for m in mods[1:]
     )
+
+
+def test_legacy_golden_fields_are_preserved(api, monkeypatch):
+    data = mod_result(
+        "101",
+        dependencies=[
+            {
+                "id": "record-a",
+                "gameId": "72",
+                "modId": "902",
+                "modName": "工具 & Helper",
+                "notes": "Optional <component> & notes",
+                "url": "https://www.nexusmods.com/other_test_game/mods/902",
+                "externalRequirement": False,
+            },
+            {
+                "id": "record-b",
+                "gameId": "42",
+                "modId": "903",
+                "modName": "工具 & Helper",
+                "notes": None,
+                "url": "",
+                "externalRequirement": False,
+            },
+        ],
+    )
+    data["modRequirements"]["dlcRequirements"] = [
+        {
+            "notes": "Expansion & extras",
+            "gameExpansion": {"id": "7", "name": "扩展"},
+        }
+    ]
+    respond(monkeypatch, api, {"data": {"mod": data}})
+    result = api.get_mod_requirements("test_game", "101")
+    assert result == {
+        "mod_id": "101",
+        "mod_name": "Test Mod 101",
+        "legacy_enabled": True,
+        "nexus_requirements": [
+            {
+                "record_id": "record-a",
+                "game_id": "72",
+                "mod_id": "902",
+                "mod_name": "工具 & Helper",
+                "notes": "Optional <component> & notes",
+                "url": "https://www.nexusmods.com/other_test_game/mods/902",
+                "is_external": False,
+            },
+            {
+                "record_id": "record-b",
+                "game_id": "42",
+                "mod_id": "903",
+                "mod_name": "工具 & Helper",
+                "notes": "",
+                "url": "",
+                "is_external": False,
+            },
+        ],
+        "dlc_requirements": [{"dlc_id": "7", "dlc_name": "扩展", "notes": "Expansion & extras"}],
+        "mods_requiring_this_mod": [],
+    }
+
+
+@pytest.mark.parametrize("failure", ["partial", "errors", "v3_http", "timeout", 401, 403, 429, 500])
+def test_unavailable_refresh_preserves_complete_saved_rows(api, monkeypatch, isolated_db, failure):
+    service, mods = sync_service(isolated_db, api, count=1)
+    uid = mods[0]["mod_uid"]
+    data = mod_result("101")
+    respond(monkeypatch, api, {"data": {"mod": data}})
+    assert "error" not in service.fetch_and_store_mod_requirements(
+        "test_game", uid, bypass_cooldown=True
+    )
+    before = isolated_db.get_mod_requirements("test_game", uid)
+    assert before
+    payload = {"data": {"mod": deepcopy(data)}}
+    if failure == "partial":
+        del payload["data"]["mod"]["modRequirements"]["dlcRequirements"]
+    elif failure == "errors":
+        payload["errors"] = [{"message": "incomplete"}]
+    elif failure == "v3_http":
+        payload["data"]["mod"] = mod_result("101", dependencies=[], legacy=False)
+    if failure == "v3_http":
+        gql_resp = Mock(status_code=200)
+        gql_resp.json.return_value = payload
+        v3_resp = Mock(status_code=500)
+        request = Mock(side_effect=[gql_resp, v3_resp])
+        monkeypatch.setattr(api, "_request_with_backoff", request)
+    else:
+        request = respond(monkeypatch, api, payload)
+        if failure == "timeout":
+            request.side_effect = requests.Timeout("timeout")
+        elif isinstance(failure, int):
+            request.side_effect = None
+            request.return_value = Mock(status_code=failure)
+    result = service.fetch_and_store_mod_requirements("test_game", uid, bypass_cooldown=True)
+    assert result["error"]
+    assert isolated_db.get_mod_requirements("test_game", uid) == before

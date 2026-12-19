@@ -327,14 +327,6 @@ class NexusAPIClient:
 
     # --- Requirements Endpoints ---
 
-    def _fetch_legacy_mod_requirements(
-        self, game_id_or_domain: str | int, numeric_game_id: str | int, mod_id: str | int
-    ) -> dict[str, Any]:
-        """Scrape legacy requirements HTML widget when GraphQL returns legacyModRequirements."""
-        return self._requirements._fetch_legacy_mod_requirements(
-            game_id_or_domain, numeric_game_id, mod_id
-        )
-
     def _fetch_v3_mod_requirements(
         self, game_id_or_domain: str | int, mod_id: str | int
     ) -> dict[str, Any]:

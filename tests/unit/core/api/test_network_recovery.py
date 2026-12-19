@@ -410,7 +410,7 @@ def test_dev_keyring_update_preserves_unreadable_contents(monkeypatch, failure):
     assert target.read_bytes() == raw
 
 
-@pytest.mark.parametrize("failure", ["graphql", "legacy_http", "legacy_network", "v3_http"])
+@pytest.mark.parametrize("failure", ["graphql", "http", "network", "v3_http", "partial"])
 def test_requirement_fetch_error_preserves_cached_requirements(isolated_db, monkeypatch, failure):
     db = isolated_db
     parent = db.identities.get_or_create(
@@ -425,34 +425,36 @@ def test_requirement_fetch_error_preserves_cached_requirements(isolated_db, monk
         mod = {
             "modId": 100,
             "name": "Test Mod",
-            "legacyModRequirementsEnabled": True,
+            "legacyModRequirementsEnabled": failure != "v3_http",
             "modRequirements": {
                 "nexusRequirements": {"totalCount": 0, "nodes": []},
                 "modsRequiringThisMod": {"totalCount": 0, "nodes": []},
                 "dlcRequirements": [],
             },
         }
+        payload = {"data": {"mod": mod}}
         if failure == "graphql":
-            payload = {"errors": [{"message": "Try again later"}], "data": {"mod": None}}
+            payload["errors"] = [{"message": "Try again later"}]
+        elif failure == "partial":
+            del mod["modRequirements"]["dlcRequirements"]
+        if failure == "v3_http":
+            request = Mock(side_effect=[response(200, payload), response(503)])
         else:
-            payload = {"data": {"mod": mod}}
-        request = Mock(side_effect=[response(200, payload), response(503)])
-        legacy = Mock(return_value=response(503))
-        if failure == "legacy_network":
-            legacy.side_effect = requests.ConnectionError("offline")
+            request = Mock(return_value=response(503 if failure == "http" else 200, payload))
+        if failure == "network":
+            request.side_effect = requests.ConnectionError("offline")
+        website = Mock(side_effect=AssertionError("Website requested"))
         monkeypatch.setattr(client, "resolve_numeric_game_id", lambda _: "1")
         monkeypatch.setattr(client, "_request_with_backoff", request)
-        monkeypatch.setattr(client.session, "get", legacy)
+        monkeypatch.setattr(client.session, "get", website)
         sync = RequirementsSyncService(db, client)
         result = sync.fetch_and_store_mod_requirements(
             "test_game", parent.mod_uid, allow_v3_fallback=failure == "v3_http"
         )
         assert result.get("error")
         assert client.is_action_allowed(f"req_fetch:test_game:{parent.mod_uid}")
-        if failure.startswith("legacy"):
-            legacy.assert_called_once()
-        elif failure == "v3_http":
-            assert request.call_count == 2
+        website.assert_not_called()
+        assert request.call_count == (2 if failure == "v3_http" else 1)
 
     requirements = db.get_mod_requirements("test_game", parent.mod_uid)
     assert [row["req_mod_uid"] for row in requirements] == [required.mod_uid]
