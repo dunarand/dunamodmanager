@@ -3133,13 +3133,13 @@
       "add_manually_btn": "Add Game Manually",
       "scanning_title": "Scanning Steam Libraries…",
       "scanning_desc": "Looking for installed games across library folders and storage mounts.",
-      "discovered_heading": "Discovered Installed Games",
+      "discovered_heading": "Discovered Games",
       "found_games_count": {
-        "zero": "No games found",
-        "one": "Found 1 installed game",
-        "other": "Found {count} installed games"
+        "zero": "No games",
+        "one": "1 game",
+        "other": "{count} games"
       },
-      "manage_game_btn": "Manage Game",
+      "manage_game_btn": "Add",
       "no_steam_games_title": "No Supported Games Found",
       "no_steam_games_desc": "We couldn't find supported games in your Steam libraries. You can add any game directory manually.",
       "rescan_btn": "Rescan Libraries",

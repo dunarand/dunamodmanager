@@ -15,10 +15,10 @@ from dunamodmanager.core.plugins.detection import detect_game_plugin_data, get_d
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.steam import fetch_steam_app_thumbnail_bytes
 from dunamodmanager.gui import symbolic_icons as icons
-from dunamodmanager.gui.components.artwork import Artwork
+from dunamodmanager.gui.game_switcher.discovered_game_card import DiscoveredGameCard
+from dunamodmanager.gui.game_switcher.layout import CARD_SPACING, CARD_WIDTHS, GRID_SIDE_MARGIN
 from dunamodmanager.gui.preferences.dialogs.custom_game import AddCustomGameDialog
 from dunamodmanager.gui.utils.async_helpers import run_in_background
-from dunamodmanager.gui.utils.markup import safe_markup_escape
 
 logger = logging.getLogger(__name__)
 
@@ -35,15 +35,33 @@ class FirstRunOnboardingView(Gtk.Box):
         self.set_vexpand(True)
         self._destroyed = False
         self._scan_generation = 0
+        self._results_generation = 0
+        self._apps: list[dict[str, Any]] = []
+        self._cards: dict[int, DiscoveredGameCard] = {}
+        self._columns = 1
+        self._breakpoints: dict[Adw.Breakpoint, int] = {}
         self.connect("destroy", FirstRunOnboardingView._on_destroy)
         self.set_hexpand(True)
 
         self.stack = Gtk.Stack()
+        self.stack.set_hhomogeneous(False)
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_transition_duration(200)
         self.stack.set_vexpand(True)
         self.stack.set_hexpand(True)
-        self.append(self.stack)
+        self.breakpoint_bin = Adw.BreakpointBin(child=self.stack, vexpand=True, hexpand=True)
+        self.breakpoint_bin.set_size_request(300, 200)
+        for columns in (2, 3):
+            minimum = CARD_WIDTHS["small"] * columns + CARD_SPACING * (columns - 1)
+            minimum += GRID_SIDE_MARGIN * 2
+            condition = Adw.breakpoint_condition_parse(f"min-width: {minimum}px")
+            breakpoint = Adw.Breakpoint.new(condition)
+            self._breakpoints[breakpoint] = columns
+            self.breakpoint_bin.add_breakpoint(breakpoint)
+        self._breakpoint_handler = self.breakpoint_bin.connect(
+            "notify::current-breakpoint", self._on_breakpoint_changed
+        )
+        self.append(self.breakpoint_bin)
 
         self._build_welcome_view()
         self._build_scanning_view()
@@ -53,8 +71,20 @@ class FirstRunOnboardingView(Gtk.Box):
         self.stack.set_visible_child_name("welcome")
 
     def _on_destroy(self) -> None:
+        if self._destroyed:
+            return
         self._destroyed = True
         self._scan_generation += 1
+        self._clear_cards()
+        self.breakpoint_bin.disconnect(self._breakpoint_handler)
+
+    def _on_breakpoint_changed(self, _bin: Adw.BreakpointBin, _property: Any) -> None:
+        current = self.breakpoint_bin.get_current_breakpoint()
+        columns = self._breakpoints.get(current, 1) if current is not None else 1
+        if columns != self._columns:
+            self._columns = columns
+            if self._apps and not self._destroyed:
+                self._render_results()
 
     # ── 1. Welcome State ──────────────────────────────────────────────────────
 
@@ -110,63 +140,74 @@ class FirstRunOnboardingView(Gtk.Box):
     # ── 3. Results State ──────────────────────────────────────────────────────
 
     def _build_results_view(self) -> None:
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_vexpand(True)
-        scrolled.set_hexpand(True)
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        container.set_margin_top(GRID_SIDE_MARGIN)
+        container.set_margin_bottom(GRID_SIDE_MARGIN)
+        container.set_margin_start(GRID_SIDE_MARGIN)
+        container.set_margin_end(GRID_SIDE_MARGIN)
 
-        clamp = Adw.Clamp()
-        clamp.set_maximum_size(860)
-        clamp.set_tightening_threshold(600)
-        clamp.set_margin_top(32)
-        clamp.set_margin_bottom(32)
-        clamp.set_margin_start(24)
-        clamp.set_margin_end(24)
-        scrolled.set_child(clamp)
-
-        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
-        clamp.set_child(container)
-
-        header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        header_text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        header_text_box.set_hexpand(True)
-
-        self.lbl_results_title = Gtk.Label(label=translate("ui.onboarding.discovered_heading"))
-        self.lbl_results_title.set_halign(Gtk.Align.START)
-        self.lbl_results_title.add_css_class("title-2")
-        header_text_box.append(self.lbl_results_title)
-
-        self.lbl_results_count = Gtk.Label()
-        self.lbl_results_count.set_halign(Gtk.Align.START)
-        self.lbl_results_count.add_css_class("dim-label")
-        header_text_box.append(self.lbl_results_count)
-        header_box.append(header_text_box)
-
-        action_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        action_box.set_valign(Gtk.Align.CENTER)
-
-        btn_rescan = Gtk.Button(
-            child=icons.create_symbolic_button_content(
-                icons.SCAN, translate("ui.onboarding.rescan_btn")
-            )
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.search_entry = Gtk.SearchEntry(hexpand=True)
+        self.search_entry.set_width_chars(1)
+        self.search_entry.set_placeholder_text(
+            translate("ui.game_switcher.add_game_dialog.search_placeholder")
         )
-        btn_rescan.add_css_class("flat")
-        btn_rescan.connect("clicked", self._on_start_scan_clicked)
-        action_box.append(btn_rescan)
+        self.search_entry.connect("search-changed", self._on_search_changed)
+        toolbar.append(self.search_entry)
+        self.rescan_button = icons.create_symbolic_button(
+            icons.SCAN,
+            css_classes=["header-icon-btn"],
+            tooltip_text=translate("ui.onboarding.rescan_btn"),
+        )
+        self.rescan_button.connect("clicked", self._on_start_scan_clicked)
+        toolbar.append(self.rescan_button)
+        self.manual_button = icons.create_symbolic_button(
+            icons.OPEN_FOLDER,
+            css_classes=["header-icon-btn"],
+            tooltip_text=translate("ui.onboarding.add_manually_btn"),
+        )
+        self.manual_button.connect("clicked", self._on_add_manually_clicked)
+        toolbar.append(self.manual_button)
+        container.append(toolbar)
 
-        btn_add_manual = Gtk.Button(label=translate("ui.onboarding.add_manually_btn"))
-        btn_add_manual.add_css_class("suggested-action")
-        btn_add_manual.connect("clicked", self._on_add_manually_clicked)
-        action_box.append(btn_add_manual)
+        heading = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.lbl_results_title = Gtk.Label(
+            label=translate("ui.onboarding.discovered_heading"),
+            xalign=0,
+            hexpand=True,
+        )
+        self.lbl_results_title.add_css_class("heading")
+        heading.append(self.lbl_results_title)
+        self.lbl_results_count = Gtk.Label()
+        self.lbl_results_count.add_css_class("dim-label")
+        heading.append(self.lbl_results_count)
+        container.append(heading)
 
-        header_box.append(action_box)
-        container.append(header_box)
-
-        self.results_list = Gtk.ListBox()
-        self.results_list.add_css_class("boxed-list")
-        self.results_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        container.append(self.results_list)
-
+        self.results_grid = Gtk.Grid(
+            column_homogeneous=True,
+            row_spacing=CARD_SPACING,
+            column_spacing=CARD_SPACING,
+            valign=Gtk.Align.START,
+        )
+        container.append(self.results_grid)
+        self.empty_search = Adw.StatusPage(
+            icon_name=icons.SEARCH,
+            title=translate("ui.game_switcher.empty_title"),
+            description=translate("ui.game_switcher.empty_desc"),
+            visible=False,
+        )
+        container.append(self.empty_search)
+        clamp = Adw.Clamp(child=container)
+        width = CARD_WIDTHS["medium"] * 3 + CARD_SPACING * 2 + GRID_SIDE_MARGIN * 2
+        clamp.set_maximum_size(width)
+        clamp.set_tightening_threshold(width)
+        scrolled = Gtk.ScrolledWindow(
+            child=clamp,
+            vexpand=True,
+            hexpand=True,
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        )
         self.stack.add_named(scrolled, "results")
 
     # ── 4. No Results State ───────────────────────────────────────────────────
@@ -200,7 +241,10 @@ class FirstRunOnboardingView(Gtk.Box):
     # ── Action Handlers ───────────────────────────────────────────────────────
 
     def _on_start_scan_clicked(self, _btn: Gtk.Button) -> None:
+        if self._destroyed:
+            return
         self.stack.set_visible_child_name("scanning")
+        self._clear_cards()
         self._scan_generation += 1
         gen = self._scan_generation
         mgr = getattr(self.window, "manager", None)
@@ -226,98 +270,88 @@ class FirstRunOnboardingView(Gtk.Box):
 
         run_in_background(_task, _on_success, _on_error)
 
-    def _display_scan_results(self, apps: list[dict[str, Any]]) -> None:
-        # Clear previous rows
-        child = self.results_list.get_first_child()
+    def _clear_cards(self) -> None:
+        self._results_generation += 1
+        for card in self._cards.values():
+            card.dispose()
+        self._cards.clear()
+        self._apps = []
+        child = self.results_grid.get_first_child()
         while child:
-            next_child = child.get_next_sibling()
-            self.results_list.remove(child)
-            child = next_child
+            self.results_grid.remove(child)
+            child = self.results_grid.get_first_child()
 
-        if not apps:
-            self.stack.set_visible_child_name("no_results")
+    def _display_scan_results(self, apps: list[dict[str, Any]]) -> None:
+        self._clear_cards()
+        self._apps = apps
+        self._render_results()
+        self.stack.set_visible_child_name("results" if apps else "no_results")
+
+    def _on_search_changed(self, _entry: Gtk.SearchEntry) -> None:
+        self._render_results()
+
+    def _render_results(self) -> None:
+        if self._destroyed:
             return
-
+        root = self.get_root()
+        focus = root.get_focus() if root is not None else None
+        child = self.results_grid.get_first_child()
+        while child:
+            self.results_grid.remove(child)
+            child = self.results_grid.get_first_child()
+        query = self.search_entry.get_text().strip().casefold()
+        matching = [
+            app
+            for app in self._apps
+            if any(
+                query in str(app.get(field, "")).casefold() for field in ("name", "appid", "path")
+            )
+        ]
         self.lbl_results_count.set_text(
-            translate_plural("ui.onboarding.found_games_count", count=len(apps))
+            translate_plural("ui.onboarding.found_games_count", len(matching))
         )
+        self.empty_search.set_visible(not matching)
+        self.results_grid.set_visible(bool(matching))
+        for index, app in enumerate(matching):
+            key = id(app)
+            card = self._cards.get(key)
+            if card is None:
+                card = self._create_game_card(app)
+                self._cards[key] = card
+            self.results_grid.attach(card, index % self._columns, index // self._columns, 1, 1)
+        if focus is not None and focus.is_ancestor(self.results_grid) and focus.get_mapped():
+            focus.grab_focus()
 
-        for app in apps:
-            row = self._create_game_result_row(app)
-            self.results_list.append(row)
+    def _create_game_card(self, app: dict[str, Any]) -> DiscoveredGameCard:
+        appid = str(app.get("appid") or "")
+        card = DiscoveredGameCard(
+            app,
+            lambda: self._on_manage_game_clicked(app),
+            action_label=translate("ui.onboarding.manage_game_btn"),
+            steam_app_label=(
+                translate("ui.onboarding.steam_app_badge", appid=appid) if appid else None
+            ),
+        )
+        if appid:
+            request = card.artwork.begin(appid)
+            generation = self._results_generation
 
-        self.stack.set_visible_child_name("results")
+            def fetch() -> bytes | None:
+                return fetch_steam_app_thumbnail_bytes(appid)
 
-    def _create_game_result_row(self, app: dict[str, Any]) -> Adw.ActionRow:
-        row = Adw.ActionRow()
-        row.set_use_markup(True)
-        row.set_title(safe_markup_escape(app["name"]))
-
-        appid_str = str(app.get("appid") or "")
-        path_str = str(app.get("path") or "")
-
-        badges: list[str] = []
-        if app.get("preset_matched"):
-            preset_lbl = translate("ui.game_switcher.add_game_dialog.preset_badge")
-            badges.append(
-                f"<span size='small' weight='bold' foreground='#26a269'>"
-                f"{safe_markup_escape(preset_lbl)}</span>"
-            )
-        if appid_str:
-            badge_text = translate("ui.onboarding.steam_app_badge", appid=appid_str)
-            badges.append(f"<span size='small'>{safe_markup_escape(badge_text)}</span>")
-
-        subtitle_parts: list[str] = []
-        if badges:
-            subtitle_parts.append(" • ".join(badges))
-        if path_str:
-            subtitle_parts.append(
-                f"<span size='x-small' alpha='75%'><tt>{safe_markup_escape(path_str)}</tt></span>"
-            )
-        row.set_subtitle("\n".join(subtitle_parts))
-
-        fallback = icons.create_symbolic_icon(icons.GAME, ["dim-label"])
-        fallback.set_halign(Gtk.Align.CENTER)
-        fallback.set_valign(Gtk.Align.CENTER)
-        picture = Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.COVER)
-        picture.set_overflow(Gtk.Overflow.HIDDEN)
-        artwork = Artwork(picture, fallback)
-        cover_box = artwork.stack
-        cover_box.set_size_request(80, 45)
-        cover_box.set_valign(Gtk.Align.CENTER)
-        cover_box.set_halign(Gtk.Align.CENTER)
-        cover_box.add_css_class("card")
-
-        if appid_str:
-            request = artwork.begin(appid_str)
-
-            def _fetch_thumb_task() -> bytes | None:
-                return fetch_steam_app_thumbnail_bytes(appid_str)
-
-            def _on_thumb_loaded(data: bytes | None) -> None:
-                if self._destroyed:
+            def loaded(data: bytes | None) -> None:
+                if self._destroyed or generation != self._results_generation:
                     return
                 texture: Gdk.Texture | None = None
                 if data:
                     try:
                         texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
                     except Exception as err:
-                        logger.debug("Failed decoding onboarding thumbnail %s: %s", appid_str, err)
-                artwork.complete(request, texture)
+                        logger.debug("Failed decoding onboarding thumbnail %s: %s", appid, err)
+                card.artwork.complete(request, texture)
 
-            run_in_background(_fetch_thumb_task, _on_thumb_loaded, lambda _: _on_thumb_loaded(None))
-
-        row.add_prefix(cover_box)
-
-        # Action Button: Manage Game
-        btn_manage = Gtk.Button(label=translate("ui.onboarding.manage_game_btn"))
-        btn_manage.add_css_class("suggested-action")
-        btn_manage.set_valign(Gtk.Align.CENTER)
-        btn_manage.connect("clicked", lambda _b, a=app: self._on_manage_game_clicked(a))
-        row.btn_manage = btn_manage
-        row.add_suffix(btn_manage)
-
-        return row
+            run_in_background(fetch, loaded, lambda _error: loaded(None))
+        return card
 
     def _on_manage_game_clicked(self, app: dict[str, Any]) -> None:
         existing_plugin = app.get("plugin")
@@ -328,15 +362,14 @@ class FirstRunOnboardingView(Gtk.Box):
                 existing_plugin if existing_plugin is not None else detect_game_plugin_data(path)
             )
             plugin_registry.save_plugin(plugin)
+            config.active_game_id = plugin.display_name or plugin.game_id
+            config.save_settings()
             return plugin
 
         def _on_success(plugin: Any) -> None:
             if self._destroyed:
                 return
             game_name = plugin.display_name or plugin.game_id
-            config.active_game_id = game_name
-            config.save_settings()
-
             event_bus.publish(GamePluginsChanged(domain_name=plugin.domain_name))
             event_bus.publish(GameSelected(game_id=game_name))
 
