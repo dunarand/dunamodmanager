@@ -782,9 +782,9 @@ def test_api_legacy_widget_requirements_fallback(request):
                 "name": "Draped Mini Dress - AXL",
                 "legacyModRequirementsEnabled": True,
                 "modRequirements": {
-                    "nexusRequirements": {"nodes": []},
+                    "nexusRequirements": {"totalCount": 0, "nodes": []},
                     "dlcRequirements": [],
-                    "modsRequiringThisMod": {"nodes": []},
+                    "modsRequiringThisMod": {"totalCount": 0, "nodes": []},
                 },
             }
         }
