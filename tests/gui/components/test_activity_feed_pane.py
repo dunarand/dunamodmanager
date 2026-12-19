@@ -791,6 +791,68 @@ def test_unrelated_updates_during_dismissal_are_reloaded_without_losing_page(
         view._on_destroy()
 
 
+@pytest.mark.parametrize(
+    "description",
+    ["Fixed a typo.", "First fix.\nSecond fix.\nThird fix.", "release " * 35],
+    ids=["single-line", "multiline", "wrapped"],
+)
+def test_fitting_description_does_not_offer_read_more(context, description):
+    apply_app_css()
+    _, window = context
+    card = module.ActivityFeedCard(
+        dict(_activity(), description=description), window, lambda *_: None
+    )
+    host = Adw.Window(default_width=900, default_height=640, content=card)
+    try:
+        Gtk.Widget.set_visible(host, True)
+        preview = card.desc_view
+        scroller = card.desc_scroller
+        assert preview is not None and scroller is not None
+        adjustment = scroller.get_vadjustment()
+        wait_until(lambda: preview.get_mapped() and adjustment.get_page_size() > 0)
+        label = translate("ui.activity_feed.card.read_more")
+        (button,) = [b for b in find_widgets(card, Gtk.Button) if b.get_label() == label]
+        wait_until(lambda: adjustment.get_upper() <= adjustment.get_page_size())
+        wait_until(lambda: not button.get_mapped() and scroller.get_can_target())
+        assert not button.get_mapped()
+        assert scroller.get_can_target()
+    finally:
+        card.cleanup()
+        host.destroy()
+
+
+def test_read_more_tracks_description_wrapping_after_resize(context):
+    apply_app_css()
+    _, window = context
+    card = module.ActivityFeedCard(
+        dict(_activity(), description="release " * 35), window, lambda *_: None
+    )
+    host = Adw.Window(default_width=900, default_height=640, content=card)
+    try:
+        Gtk.Widget.set_visible(host, True)
+        preview = card.desc_view
+        scroller = card.desc_scroller
+        assert preview is not None and scroller is not None
+        adjustment = scroller.get_vadjustment()
+        label = translate("ui.activity_feed.card.read_more")
+        (button,) = [b for b in find_widgets(card, Gtk.Button) if b.get_label() == label]
+        for width, clipped in [(900, False), (400, True), (900, False)]:
+            host.set_default_size(width, 640)
+            wait_until(
+                lambda: (
+                    preview.get_mapped()
+                    and adjustment.get_page_size() > 0
+                    and (adjustment.get_upper() > adjustment.get_page_size()) == clipped
+                    and button.get_mapped() == clipped
+                    and scroller.get_can_target() != clipped
+                )
+            )
+            assert adjustment.get_value() == adjustment.get_lower()
+    finally:
+        card.cleanup()
+        host.destroy()
+
+
 @pytest.mark.parametrize("width", [900, 400], ids=["wide", "narrow"])
 def test_read_more_opens_full_description_and_covers_align_with_titles(context, width):
     apply_app_css()
@@ -880,11 +942,7 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         assert ok
         ok, read_more_bounds = read_more.compute_bounds(card)
         assert ok
-        if width == 900 and hasattr(Adw, "WrapBox"):
-            assert read_more_bounds.get_x() >= preview_bounds.get_x() + preview_bounds.get_width()
-            assert read_more_bounds.get_y() < preview_bounds.get_y() + preview_bounds.get_height()
-        else:
-            assert read_more_bounds.get_y() >= preview_bounds.get_y() + preview_bounds.get_height()
+        assert read_more_bounds.get_y() >= preview_bounds.get_y() + preview_bounds.get_height()
         for activity_card in (card, short_card):
             (title_label,) = [
                 label

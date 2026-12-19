@@ -405,8 +405,6 @@ class ActivityFeedCard(Gtk.Box):
             read_more, "clicked", lambda _button: self._show_description(title, description)
         )
 
-        # Keep the button's width stable during overflow checks. A wrapped, hidden
-        # button takes up no height.
         read_more_slot = Gtk.Revealer(
             child=read_more,
             transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
@@ -414,13 +412,9 @@ class ActivityFeedCard(Gtk.Box):
             halign=Gtk.Align.END,
             valign=Gtk.Align.END,
         )
-        if hasattr(Adw, "WrapBox"):
-            description_row = Adw.WrapBox(child_spacing=8)
-            description_row.set_wrap_policy(Adw.WrapPolicy.MINIMUM)
-            description_row.set_justify(Adw.JustifyMode.FILL)
-            description_row.set_justify_last_line(True)
-        else:
-            description_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        # Give the preview the full row width. Reserving width beside it for a
+        # hidden button can wrap otherwise fitting text and falsely report overflow.
+        description_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         description_row.append(scroller)
         description_row.append(read_more_slot)
         details.append(description_row)
