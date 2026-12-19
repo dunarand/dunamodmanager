@@ -422,7 +422,16 @@ def test_requirement_fetch_error_preserves_cached_requirements(isolated_db, monk
         conn.execute("UPDATE mod_requirements_sync SET synced_timestamp = 1")
 
     with NexusAPIClient() as client:
-        mod = {"legacyModRequirementsEnabled": True, "modRequirements": {}}
+        mod = {
+            "modId": 100,
+            "name": "Test Mod",
+            "legacyModRequirementsEnabled": True,
+            "modRequirements": {
+                "nexusRequirements": {"totalCount": 0, "nodes": []},
+                "modsRequiringThisMod": {"totalCount": 0, "nodes": []},
+                "dlcRequirements": [],
+            },
+        }
         if failure == "graphql":
             payload = {"errors": [{"message": "Try again later"}], "data": {"mod": None}}
         else:
@@ -440,6 +449,10 @@ def test_requirement_fetch_error_preserves_cached_requirements(isolated_db, monk
         )
         assert result.get("error")
         assert client.is_action_allowed(f"req_fetch:test_game:{parent.mod_uid}")
+        if failure.startswith("legacy"):
+            legacy.assert_called_once()
+        elif failure == "v3_http":
+            assert request.call_count == 2
 
     requirements = db.get_mod_requirements("test_game", parent.mod_uid)
     assert [row["req_mod_uid"] for row in requirements] == [required.mod_uid]

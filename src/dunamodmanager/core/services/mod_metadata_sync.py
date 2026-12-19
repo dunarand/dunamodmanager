@@ -388,6 +388,30 @@ def _batch_verify_unavailable_mods(
     return unavailable_mod_uids
 
 
+def _fetch_metadata_refresh(
+    client: NexusAPIClient, game_domain: str, provider_id: str
+) -> dict[str, Any]:
+    """Reject partial REST refreshes before they can clear cached provider fields."""
+    data = client.get_mod(game_domain, provider_id)
+    strings = ("name", "version", "author", "description", "picture_url")
+    if not isinstance(data, dict) or any(
+        key not in data
+        for key in (*strings, "category_id", "updated_timestamp", "contains_adult_content")
+    ):
+        raise ValueError("Incomplete metadata refresh")
+    if any(data[key] is not None and not isinstance(data[key], str) for key in strings):
+        raise ValueError("Invalid metadata refresh strings")
+    category = data.get("category_id")
+    updated = data.get("updated_timestamp")
+    if (
+        (category is not None and type(category) is not int)
+        or (updated is not None and type(updated) is not int)
+        or type(data.get("contains_adult_content")) is not bool
+    ):
+        raise ValueError("Incomplete metadata refresh category, timestamp or adult flag")
+    return data
+
+
 def _fetch_single_mod_metadata(
     game_domain: str,
     client: NexusAPIClient,
@@ -452,7 +476,9 @@ def _fetch_single_mod_metadata(
                         metadata_requests.add(f_mod_uid)
                     else:
                         try:
-                            data = client.get_mod(game_domain, str(identity.provider_mod_id))
+                            data = _fetch_metadata_refresh(
+                                client, game_domain, str(identity.provider_mod_id)
+                            )
                         except Exception as me:
                             logger.debug(
                                 "Could not refresh metadata for updated mod %s: %s", f_mod_uid, me
@@ -517,7 +543,7 @@ def _fetch_mod_metadata_group(
             data = batch.get(provider_id)
             if data is None:
                 try:
-                    data = client.get_mod(game_domain, provider_id)
+                    data = _fetch_metadata_refresh(client, game_domain, provider_id)
                 except Exception as metadata_error:
                     logger.debug(
                         "Could not refresh metadata for updated mod %s: %s", uid, metadata_error

@@ -307,6 +307,24 @@ class RequirementsSyncService:
         completed_count = 0
         lock = threading.Lock()
 
+        def _report(result: tuple[bool, str, str | None] | None) -> None:
+            nonlocal successful, completed_count
+            if result is None:
+                return
+            ok, title, err_msg = result
+            with lock:
+                completed_count += 1
+                if ok:
+                    successful += 1
+                else:
+                    failed.append(title)
+                    logger.warning("Failed to fetch requirements for %s: %s", title, err_msg)
+                if progress_cb:
+                    try:
+                        progress_cb(completed_count, total, title)
+                    except Exception as error:
+                        logger.debug("Progress callback error: %s", error)
+
         def _fetch_single(
             mod: dict[str, Any], requirements_data: dict[str, Any] | None = None
         ) -> tuple[bool, str, str | None] | None:
@@ -330,9 +348,9 @@ class RequirementsSyncService:
 
         def _fetch_group(
             group: list[dict[str, Any]],
-        ) -> list[tuple[bool, str, str | None] | None]:
+        ) -> None:
             if cancel_token and cancel_token.is_set():
-                return []
+                return
             game_domain = get_game_domain(game_name)
             candidates: dict[str, str] = {}
             batch_fetch = getattr(self.api, "get_mod_requirements_batch", None)
@@ -370,11 +388,11 @@ class RequirementsSyncService:
                     logger.debug(
                         "Requirements batch unavailable; using individual lookups: %s", error
                     )
-            results = []
             for mod in group:
+                if cancel_token and cancel_token.is_set():
+                    break
                 data = batch.get(candidates.get(str(mod["mod_uid"]), ""))
-                results.append(_fetch_single(mod, data))
-            return results
+                _report(_fetch_single(mod, data))
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = [
@@ -382,24 +400,7 @@ class RequirementsSyncService:
                 for start in range(0, total, REQUIREMENTS_BATCH_SIZE)
             ]
             for future in concurrent.futures.as_completed(futures):
-                for result in future.result():
-                    if result is None:
-                        continue
-                    ok, title, err_msg = result
-                    with lock:
-                        completed_count += 1
-                        if ok:
-                            successful += 1
-                        else:
-                            failed.append(title)
-                            logger.warning(
-                                "Failed to fetch requirements for %s: %s", title, err_msg
-                            )
-                        if progress_cb:
-                            try:
-                                progress_cb(completed_count, total, title)
-                            except Exception as pe:
-                                logger.debug("Progress callback error: %s", pe)
+                future.result()
 
                 if cancel_token and cancel_token.is_set():
                     logger.info("Parallel requirements sync cancelled by user")

@@ -74,6 +74,7 @@ _REQUIREMENT_FIELDS = """
 
 # Bound each read operation independently of provider query-complexity limits.
 REQUIREMENTS_BATCH_SIZE = 4
+_MAX_REQUIREMENT_PAGE_REQUESTS = 100
 
 
 class RequirementsEndpoint:
@@ -179,6 +180,7 @@ class RequirementsEndpoint:
             nodes, total = page.get("nodes"), page.get("totalCount")
             if not isinstance(nodes, list) or type(total) is not int or total < len(nodes):
                 return False
+            seen_ids: set[str] = set()
             for node in nodes:
                 if not isinstance(node, dict) or "modId" not in node:
                     return False
@@ -192,14 +194,40 @@ class RequirementsEndpoint:
                     and type(node.get("externalRequirement")) is not bool
                 ):
                     return False
+                record_id = node.get("id")
+                if record_id is not None:
+                    if type(record_id) not in (str, int) or str(record_id) in seen_ids:
+                        return False
+                    seen_ids.add(str(record_id))
         dlcs = requirements.get("dlcRequirements")
         return isinstance(dlcs, list) and all(
             isinstance(dlc, dict)
             and isinstance(dlc.get("gameExpansion"), dict)
             and "id" in dlc["gameExpansion"]
-            and "name" in dlc["gameExpansion"]
+            and type(dlc["gameExpansion"]["id"]) in (str, int)
+            and isinstance(dlc["gameExpansion"].get("name"), str)
+            and "notes" in dlc
+            and (dlc["notes"] is None or isinstance(dlc["notes"], str))
             for dlc in dlcs
         )
+
+    def _read_graphql_mod(self, data: Any, mod_id: str) -> dict[str, Any]:
+        """Accept only complete consumed fields, including individual batch fallbacks."""
+        if not isinstance(data, dict) or not isinstance(data.get("data"), dict):
+            raise ValueError(f"GraphQL did not return complete requirements for mod {mod_id}")
+        errors = data.get("errors", [])
+        # Summary/version are requested for display context but are not consumed here.
+        # Errors in any identity, requirements or legacy-mode field invalidate the result.
+        if not isinstance(errors, list) or any(
+            not isinstance(error, dict)
+            or error.get("path") not in (["mod", "summary"], ["mod", "version"])
+            for error in errors
+        ):
+            raise ValueError(f"GraphQL did not return complete requirements for mod {mod_id}")
+        mod_data = data["data"].get("mod")
+        if not self._is_complete_mod_shape(str(mod_id), mod_data):
+            raise ValueError(f"GraphQL did not return complete requirements for mod {mod_id}")
+        return mod_data
 
     def _complete_requirement_pages(
         self,
@@ -214,12 +242,14 @@ class RequirementsEndpoint:
         for name in names:
             requirements[name] = dict(requirements[name])
             requirements[name]["nodes"] = list(requirements[name]["nodes"])
-        for _ in range(100):
+        for page_number in range(_MAX_REQUIREMENT_PAGE_REQUESTS + 1):
             if all(
                 len(requirements[name]["nodes"]) == requirements[name]["totalCount"]
                 for name in names
             ):
                 return dict(mod_data, modRequirements=requirements)
+            if page_number == _MAX_REQUIREMENT_PAGE_REQUESTS:
+                break
             if cancel_token and cancel_token.is_set():
                 raise ValueError("Requirements lookup cancelled")
             fields = _REQUIREMENT_FIELDS
@@ -237,12 +267,7 @@ class RequirementsEndpoint:
                     "variables": {"gameId": str(numeric_game_id), "modId": str(mod_id)},
                 },
             )
-            payload = response.json()
-            if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-                raise ValueError("Incomplete requirements page")
-            page_data = payload["data"].get("mod")
-            if payload.get("errors") or not self._is_complete_mod_shape(mod_id, page_data):
-                raise ValueError("Incomplete requirements page")
+            page_data = self._read_graphql_mod(response.json(), mod_id)
             for name in names:
                 current = requirements[name]
                 page = page_data["modRequirements"][name]
@@ -446,26 +471,8 @@ class RequirementsEndpoint:
                 },
             },
         )
-        data = response.json()
-        mod_data = (data.get("data") or {}).get("mod") or {}
-        if data.get("errors"):
-            reqs_field = mod_data.get("modRequirements")
-            if not mod_data or not isinstance(reqs_field, dict) or not reqs_field:
-                raise ValueError(f"GraphQL did not return requirements for mod {mod_id}")
-            logger.warning(
-                "GraphQL query returned errors for mod %s (game %s): %s",
-                mod_id,
-                numeric_game_id,
-                data["errors"],
-            )
-        if not mod_data:
-            logger.info(
-                "No mod data returned from GraphQL for mod %s (game %s)",
-                mod_id,
-                numeric_game_id,
-            )
-        if self._is_complete_mod_shape(str(mod_id), mod_data):
-            mod_data = self._complete_requirement_pages(numeric_game_id, str(mod_id), mod_data)
+        mod_data = self._read_graphql_mod(response.json(), str(mod_id))
+        mod_data = self._complete_requirement_pages(numeric_game_id, str(mod_id), mod_data)
         return self._parse_mod_requirements(
             game_id_or_domain, mod_id, numeric_game_id, mod_data, allow_v3_fallback
         )

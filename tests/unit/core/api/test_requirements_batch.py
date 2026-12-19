@@ -405,3 +405,118 @@ def test_unknown_identity_does_not_abort_other_mods(api, monkeypatch, isolated_d
         ["Unknown Mod"],
     )
     assert all(isolated_db.has_mod_requirements_synced("test_game", mod["mod_uid"]) for mod in mods)
+
+
+@pytest.mark.parametrize(
+    "failure", ["partial_error", "missing_count", "missing_name", "missing_dlc", "duplicate_ids"]
+)
+def test_individual_batch_fallback_does_not_overwrite_requirements_with_partial_data(
+    api, monkeypatch, isolated_db, failure
+):
+    from tests.integration.identity_helpers import mod_identity
+
+    service, mods = sync_service(isolated_db, api)
+    uid = mods[1]["mod_uid"]
+    required_uid = mod_identity(isolated_db, "test_game", "950")
+    isolated_db.save_mod_requirements(
+        "test_game", uid, [{"req_mod_uid": required_uid, "req_mod_name": "Saved"}], []
+    )
+    with isolated_db.get_connection() as conn:
+        conn.execute("UPDATE mod_requirements_sync SET synced_timestamp = 1")
+    bad = mod_result("102")
+    payload = {"data": {"mod": bad}}
+    if failure == "partial_error":
+        payload["errors"] = [
+            {"message": "Incomplete list", "path": ["mod", "modRequirements", "nexusRequirements"]}
+        ]
+    elif failure == "missing_count":
+        del bad["modRequirements"]["nexusRequirements"]["totalCount"]
+    elif failure == "missing_name":
+        bad["name"] = None
+        bad["modRequirements"]["nexusRequirements"]["totalCount"] = 2
+    elif failure == "missing_dlc":
+        del bad["modRequirements"]["dlcRequirements"]
+    else:
+        bad["modRequirements"]["nexusRequirements"] = {
+            "totalCount": 2,
+            "nodes": [
+                dict(requirement(900), id="duplicate"),
+                dict(requirement(901), id="duplicate"),
+            ],
+        }
+    request = respond(monkeypatch, api, {"data": {"mod_0": mod_result("101")}}, payload)
+    assert service.fetch_all_requirements("test_game") == (1, 1, ["Test Mod 102"])
+    assert request.call_count == 2
+    assert [r["req_mod_uid"] for r in isolated_db.get_mod_requirements("test_game", uid)] == [
+        required_uid
+    ]
+    assert api.is_action_allowed(f"req_fetch:test_game:{uid}")
+    with isolated_db.get_connection() as conn:
+        assert (
+            conn.execute(
+                "SELECT synced_timestamp FROM mod_requirements_sync WHERE mod_uid = ?", (uid,)
+            ).fetchone()[0]
+            == 1
+        )
+
+
+@pytest.mark.parametrize("payload", [None, [], {"data": None}, {"data": {"mod": None}}])
+def test_individual_requirements_lookup_rejects_absent_data(api, monkeypatch, payload):
+    request = respond(monkeypatch, api, payload)
+    with pytest.raises(ValueError):
+        api.get_mod_requirements("test_game", "101")
+    assert request.call_count == 1
+
+
+def test_error_in_unused_field_preserves_legacy_fallback(api, monkeypatch):
+    payload = {
+        "data": {"mod": mod_result("101", dependencies=[], legacy=True)},
+        "errors": [{"message": "Unavailable summary", "path": ["mod", "summary"]}],
+    }
+    respond(monkeypatch, api, payload)
+    legacy = Mock(return_value={"nexus_requirements": [{"mod_id": "920"}]})
+    monkeypatch.setattr(api, "_fetch_legacy_mod_requirements", legacy)
+    result = api.get_mod_requirements("test_game", "101", allow_v3_fallback=False)
+    assert result["nexus_requirements"] == [{"mod_id": "920"}]
+    legacy.assert_called_once()
+
+
+@pytest.mark.parametrize("exceeds_budget", [False, True])
+def test_pagination_accepts_complete_final_allowed_page(api, monkeypatch, exceeds_budget):
+    from dunamodmanager.core.api.endpoints import requirements
+
+    monkeypatch.setattr(requirements, "_MAX_REQUIREMENT_PAGE_REQUESTS", 2)
+    total = 4 if exceeds_budget else 3
+    pages = [mod_result("101", dependencies=[requirement(mid)]) for mid in (900, 901, 902)]
+    for page in pages:
+        page["modRequirements"]["nexusRequirements"]["totalCount"] = total
+    request = respond(monkeypatch, api, *({"data": {"mod": page}} for page in pages))
+    if exceeds_budget:
+        with pytest.raises(ValueError, match="request budget"):
+            api.get_mod_requirements("test_game", "101")
+    else:
+        assert len(api.get_mod_requirements("test_game", "101")["nexus_requirements"]) == 3
+    assert request.call_count == 3
+
+
+def test_progress_cancellation_stops_remaining_group_storage(api, monkeypatch, isolated_db):
+    service, mods = sync_service(isolated_db, api, count=4)
+    request = respond(
+        monkeypatch, api, {"data": {f"mod_{i}": mod_result(str(101 + i)) for i in range(4)}}
+    )
+    token = Event()
+    progress = []
+
+    def cancel_after_first(current, total, title):
+        progress.append((current, total, title))
+        token.set()
+
+    assert service.fetch_all_requirements(
+        "test_game", progress_cb=cancel_after_first, max_workers=1, cancel_token=token
+    ) == (1, 0, [])
+    assert request.call_count == 1
+    assert progress == [(1, 4, "Test Mod 101")]
+    assert isolated_db.has_mod_requirements_synced("test_game", mods[0]["mod_uid"])
+    assert not any(
+        isolated_db.has_mod_requirements_synced("test_game", m["mod_uid"]) for m in mods[1:]
+    )

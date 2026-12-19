@@ -572,3 +572,75 @@ def test_requirements_are_read_after_download_publication(isolated_db, monkeypat
         queued["on_after_publish"](SimpleNamespace(file_path=tmp_path / "test.zip"))
     assert received == [["after publication"]]
     api.get_mod_metadata_batch.assert_not_called()
+
+
+@pytest.mark.parametrize("group_size", [1, 2])
+@pytest.mark.parametrize("failure", ["null", "list", "partial", "bad_time", "bad_category"])
+def test_malformed_rest_refresh_keeps_cached_metadata(
+    api, monkeypatch, isolated_db, group_size, failure
+):
+    items, identities = candidates(isolated_db, count=group_size)
+    for item in items:
+        isolated_db.save_mod_metadata("test_game", item[0], item[3])
+        isolated_db.save_mod_files("test_game", item[0], item[4], [])
+    bad = rest_metadata("101")
+    if failure == "null":
+        bad = None
+    elif failure == "list":
+        bad = ["malformed"]
+    elif failure == "partial":
+        bad = {"name": "Partial Mod"}
+    elif failure == "bad_time":
+        bad["updated_timestamp"] = "not a timestamp"
+    else:
+        bad["category_id"] = True
+
+    def fetch(method, endpoint, **kwargs):
+        if method == "POST":
+            return response({"data": {}})
+        if endpoint.endswith("/files.json"):
+            return response({"files": [{"file_id": 2, "name": "Main", "version": "2.0"}]})
+        return response(deepcopy(bad))
+
+    request = Mock(side_effect=fetch)
+    monkeypatch.setattr(api, "_request_with_backoff", request)
+    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    for result in results:
+        assert result[1] is None and result[-1] is None
+        assert (
+            mod_metadata_sync._persist_fetched_mod_result("test_game", isolated_db, *result)
+            == mod_metadata_sync.ModCheckStatus.CHECKED
+        )
+        saved = isolated_db.get_mod_metadata("test_game", result[0])
+        for field in ("name", "version", "author", "description", "category_id", "picture_url"):
+            assert saved[field] == result[4][field]
+        assert isolated_db.get_mod_files_all("test_game", result[0])[0]["file_id"] == "2"
+
+
+def test_explicit_nullable_rest_fields_are_preserved(api, monkeypatch, isolated_db):
+    items, identities = candidates(isolated_db, count=2)
+    for item in items:
+        isolated_db.save_mod_metadata("test_game", item[0], item[3])
+
+    def fetch(method, endpoint, **kwargs):
+        if method == "POST":
+            return response({"data": {}})
+        if endpoint.endswith("/files.json"):
+            return response({"files": [{"file_id": 2, "name": "Main"}]})
+        raw = rest_metadata(endpoint.split("/")[-1].removesuffix(".json"))
+        raw.update(author=None, description=None, picture_url=None, category_id=None)
+        return response(raw)
+
+    monkeypatch.setattr(api, "_request_with_backoff", Mock(side_effect=fetch))
+    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    for result in results:
+        assert result[1]["version"] == "2.0"
+        assert (
+            mod_metadata_sync._persist_fetched_mod_result("test_game", isolated_db, *result)
+            == mod_metadata_sync.ModCheckStatus.CHECKED
+        )
+        saved = isolated_db.get_mod_metadata("test_game", result[0])
+        assert saved["version"] == "2.0"
+        assert all(
+            saved[key] is None for key in ("author", "description", "picture_url", "category_id")
+        )
