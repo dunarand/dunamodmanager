@@ -150,7 +150,23 @@ class ModsEndpoint:
         response = self.client._request_with_backoff(
             "GET", f"/games/{game_id}.json", base_url=V1_BASE_URL
         )
-        return response.json()
+        info = response.json()
+        if isinstance(info, dict):
+            self._remember_numeric_game_id(str(game_id).strip(), info.get("id"))
+        return info
+
+    def _remember_numeric_game_id(self, game_key: str, numeric_id: Any) -> str:
+        """Share game IDs from game-info fetches without caching mutable game details."""
+        cache = getattr(self.client, "_numeric_game_id_cache", None)
+        lock = getattr(self.client, "_numeric_game_id_cache_lock", None)
+        if not isinstance(cache, dict) or lock is None:
+            cache = self._local_numeric_game_id_cache
+            lock = self._local_numeric_game_id_cache_lock
+        value = str(numeric_id).strip()
+        with lock:
+            if value.isascii() and value.isdecimal() and int(value) > 0:
+                return cache.setdefault(game_key, value)
+            return cache.get(game_key, game_key)
 
     def resolve_numeric_game_id(self, game_id_or_domain: str | int) -> str:
         """Resolve a game domain name or ID to numeric game ID string."""
@@ -169,11 +185,7 @@ class ModsEndpoint:
             return cached
 
         info = self.client.get_game_info(str_val)
-        numeric_id = str(info.get("id", ""))
-        with lock:
-            if numeric_id:
-                return cache.setdefault(str_val, numeric_id)
-            return cache.get(str_val, str_val)
+        return self._remember_numeric_game_id(str_val, info.get("id"))
 
 
 def get_mod(client: Any, game_domain: str, game_scoped_id: str) -> dict[str, Any]:
