@@ -2,6 +2,8 @@
 
 import logging
 import re
+import threading
+from collections.abc import Sequence
 from html import unescape
 from typing import Any
 
@@ -12,6 +14,7 @@ from dunamodmanager.core.api.constants import (
     V2_GRAPHQL_URL,
     V3_BASE_URL,
 )
+from dunamodmanager.core.api.transport import RateLimitError
 from dunamodmanager.core.constants.network import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_READ_TIMEOUT_SEC,
@@ -31,6 +34,48 @@ def _require_success(response: requests.Response) -> None:
         )
 
 
+_REQUIREMENT_FIELDS = """
+            modId
+            name
+            summary
+            version
+            legacyModRequirementsEnabled
+            modRequirements {
+              nexusRequirements {
+                totalCount
+                nodes {
+                  id
+                  modId
+                  modName
+                  notes
+                  url
+                  externalRequirement
+                }
+              }
+              dlcRequirements {
+                notes
+                gameExpansion {
+                  id
+                  name
+                }
+              }
+              modsRequiringThisMod {
+                totalCount
+                nodes {
+                  id
+                  modId
+                  modName
+                  notes
+                  url
+                }
+              }
+            }
+"""
+
+# Bound each read operation independently of provider query-complexity limits.
+REQUIREMENTS_BATCH_SIZE = 4
+
+
 class RequirementsEndpoint:
     """
     Endpoints for querying author requirements via GraphQL v2, v3 REST, and legacy HTML scraper.
@@ -38,6 +83,186 @@ class RequirementsEndpoint:
 
     def __init__(self, client: Any) -> None:
         self.client = client
+
+    def get_mod_requirements_batch(
+        self,
+        game_id_or_domain: str | int,
+        mod_ids: Sequence[str],
+        allow_v3_fallback: bool = True,
+        cancel_token: threading.Event | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Return complete results keyed by provider ID; omitted IDs need individual lookup."""
+        results: dict[str, dict[str, Any]] = {}
+        ids = list(dict.fromkeys(mod_ids))
+        if not ids or (cancel_token and cancel_token.is_set()):
+            return results
+        numeric_game_id = self.client.resolve_numeric_game_id(game_id_or_domain)
+        for start in range(0, len(ids), REQUIREMENTS_BATCH_SIZE):
+            if cancel_token and cancel_token.is_set():
+                break
+            chunk = ids[start : start + REQUIREMENTS_BATCH_SIZE]
+            declarations = ["$gameId: ID!"]
+            fields = []
+            variables = {"gameId": str(numeric_game_id)}
+            for index, mod_id in enumerate(chunk):
+                declarations.append(f"$modId{index}: ID!")
+                variables[f"modId{index}"] = mod_id
+                fields.append(
+                    f"mod_{index}: mod(gameId: $gameId, modId: $modId{index}) {{"
+                    + _REQUIREMENT_FIELDS
+                    + "}"
+                )
+            response = self.client._request_with_backoff(
+                "POST",
+                "",
+                base_url=V2_GRAPHQL_URL,
+                read_only_graphql=True,
+                json={
+                    "query": "query GetModRequirementsBatch("
+                    + ", ".join(declarations)
+                    + ") {"
+                    + "\n".join(fields)
+                    + "}",
+                    "variables": variables,
+                },
+            )
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+                continue
+            errors = payload.get("errors") or []
+            if not isinstance(errors, list) or any(
+                not isinstance(error, dict)
+                or not isinstance(error.get("path"), list)
+                or not error["path"]
+                or not isinstance(error["path"][0], str)
+                for error in errors
+            ):
+                continue
+            rejected = {error["path"][0] for error in errors}
+            for index, mod_id in enumerate(chunk):
+                if cancel_token and cancel_token.is_set():
+                    return results
+                alias = f"mod_{index}"
+                mod_data = payload["data"].get(alias)
+                if alias in rejected or not self._is_complete_mod_shape(mod_id, mod_data):
+                    continue
+                try:
+                    mod_data = self._complete_requirement_pages(
+                        numeric_game_id, mod_id, mod_data, cancel_token
+                    )
+                    if cancel_token and cancel_token.is_set():
+                        return results
+                    results[mod_id] = self._parse_mod_requirements(
+                        game_id_or_domain, mod_id, numeric_game_id, mod_data, allow_v3_fallback
+                    )
+                except (requests.RequestException, RateLimitError, ValueError, TypeError) as error:
+                    logger.debug("Requirements batch result for %s needs retry: %s", mod_id, error)
+        return results
+
+    @staticmethod
+    def _is_complete_mod_shape(mod_id: str, data: Any) -> bool:
+        """Reject partial GraphQL objects instead of treating missing fields as empty lists."""
+        if (
+            not isinstance(data, dict)
+            or str(data.get("modId")) != str(mod_id)
+            or not isinstance(data.get("name"), str)
+            or type(data.get("legacyModRequirementsEnabled")) is not bool
+        ):
+            return False
+        requirements = data.get("modRequirements")
+        if not isinstance(requirements, dict):
+            return False
+        for name in ("nexusRequirements", "modsRequiringThisMod"):
+            page = requirements.get(name)
+            if not isinstance(page, dict):
+                return False
+            nodes, total = page.get("nodes"), page.get("totalCount")
+            if not isinstance(nodes, list) or type(total) is not int or total < len(nodes):
+                return False
+            for node in nodes:
+                if not isinstance(node, dict) or "modId" not in node:
+                    return False
+                if any(
+                    key not in node or (node[key] is not None and not isinstance(node[key], str))
+                    for key in ("modName", "notes", "url")
+                ):
+                    return False
+                if (
+                    name == "nexusRequirements"
+                    and type(node.get("externalRequirement")) is not bool
+                ):
+                    return False
+        dlcs = requirements.get("dlcRequirements")
+        return isinstance(dlcs, list) and all(
+            isinstance(dlc, dict)
+            and isinstance(dlc.get("gameExpansion"), dict)
+            and "id" in dlc["gameExpansion"]
+            and "name" in dlc["gameExpansion"]
+            for dlc in dlcs
+        )
+
+    def _complete_requirement_pages(
+        self,
+        numeric_game_id: str,
+        mod_id: str,
+        mod_data: dict[str, Any],
+        cancel_token: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Fetch remaining forward and reverse requirements without accepting truncated pages."""
+        requirements = dict(mod_data["modRequirements"])
+        names = ("nexusRequirements", "modsRequiringThisMod")
+        for name in names:
+            requirements[name] = dict(requirements[name])
+            requirements[name]["nodes"] = list(requirements[name]["nodes"])
+        for _ in range(100):
+            if all(
+                len(requirements[name]["nodes"]) == requirements[name]["totalCount"]
+                for name in names
+            ):
+                return dict(mod_data, modRequirements=requirements)
+            if cancel_token and cancel_token.is_set():
+                raise ValueError("Requirements lookup cancelled")
+            fields = _REQUIREMENT_FIELDS
+            for name in names:
+                offset = len(requirements[name]["nodes"])
+                fields = fields.replace(f"{name} {{", f"{name}(offset: {offset}, count: 100) {{")
+            response = self.client._request_with_backoff(
+                "POST",
+                "",
+                base_url=V2_GRAPHQL_URL,
+                read_only_graphql=True,
+                json={
+                    "query": "query GetModReqsPage($gameId: ID!, $modId: ID!) {"
+                    "mod(gameId: $gameId, modId: $modId) {" + fields + "}}",
+                    "variables": {"gameId": str(numeric_game_id), "modId": str(mod_id)},
+                },
+            )
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+                raise ValueError("Incomplete requirements page")
+            page_data = payload["data"].get("mod")
+            if payload.get("errors") or not self._is_complete_mod_shape(mod_id, page_data):
+                raise ValueError("Incomplete requirements page")
+            for name in names:
+                current = requirements[name]
+                page = page_data["modRequirements"][name]
+                if page["totalCount"] != current["totalCount"]:
+                    raise ValueError("Requirements changed during pagination")
+                if len(current["nodes"]) < current["totalCount"]:
+                    seen_ids = {
+                        str(node["id"]) for node in current["nodes"] if node.get("id") is not None
+                    }
+                    if not page["nodes"] or any(
+                        str(node["id"]) in seen_ids
+                        if node.get("id") is not None
+                        else node in current["nodes"]
+                        for node in page["nodes"]
+                    ):
+                        raise ValueError("Requirements pagination made no progress")
+                    current["nodes"].extend(page["nodes"])
+                    if len(current["nodes"]) > current["totalCount"]:
+                        raise ValueError("Requirements page exceeded total count")
+        raise ValueError("Requirements pagination exceeded request budget")
 
     def _fetch_legacy_mod_requirements(
         self, game_id_or_domain: str | int, numeric_game_id: str | int, mod_id: str | int
@@ -204,45 +429,10 @@ class RequirementsEndpoint:
         and mods_requiring_this_mod.
         """
         numeric_game_id = self.client.resolve_numeric_game_id(game_id_or_domain)
-        query = """
-        query GetModReqs($gameId: ID!, $modId: ID!) {
-          mod(gameId: $gameId, modId: $modId) {
-            modId
-            name
-            summary
-            version
-            legacyModRequirementsEnabled
-            modRequirements {
-              nexusRequirements {
-                totalCount
-                nodes {
-                  modId
-                  modName
-                  notes
-                  url
-                  externalRequirement
-                }
-              }
-              dlcRequirements {
-                notes
-                gameExpansion {
-                  id
-                  name
-                }
-              }
-              modsRequiringThisMod {
-                totalCount
-                nodes {
-                  modId
-                  modName
-                  notes
-                  url
-                }
-              }
-            }
-          }
-        }
-        """
+        query = (
+            "query GetModReqs($gameId: ID!, $modId: ID!) {"
+            "mod(gameId: $gameId, modId: $modId) {" + _REQUIREMENT_FIELDS + "}}"
+        )
         response = self.client._request_with_backoff(
             "POST",
             "",
@@ -274,6 +464,21 @@ class RequirementsEndpoint:
                 mod_id,
                 numeric_game_id,
             )
+        if self._is_complete_mod_shape(str(mod_id), mod_data):
+            mod_data = self._complete_requirement_pages(numeric_game_id, str(mod_id), mod_data)
+        return self._parse_mod_requirements(
+            game_id_or_domain, mod_id, numeric_game_id, mod_data, allow_v3_fallback
+        )
+
+    def _parse_mod_requirements(
+        self,
+        game_id_or_domain: str | int,
+        mod_id: str | int,
+        numeric_game_id: str,
+        mod_data: dict[str, Any],
+        allow_v3_fallback: bool,
+    ) -> dict[str, Any]:
+        """Normalize a complete mod result using the shared v3/legacy fallback order."""
         reqs_obj = mod_data.get("modRequirements") or {}
 
         nexus_nodes = reqs_obj.get("nexusRequirements", {}).get("nodes", [])

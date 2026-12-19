@@ -341,6 +341,28 @@ class NexusAPIClient:
             game_id_or_domain, mod_id, allow_v3_fallback=allow_v3_fallback
         )
 
+    def get_mod_requirements_batch(
+        self,
+        game_id_or_domain: str | int,
+        mod_ids: Sequence[str | int],
+        allow_v3_fallback: bool = True,
+        cancel_token: threading.Event | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch complete requirements together; omitted IDs require individual lookup."""
+        ids = list(dict.fromkeys(_nexus_provider_mod_id(mid) for mid in mod_ids))
+        if fake := self._get_dev_delegate():
+            results = {}
+            for mid in ids:
+                if cancel_token and cancel_token.is_set():
+                    break
+                results[mid] = fake.get_mod_requirements(
+                    game_id_or_domain, mid, allow_v3_fallback=allow_v3_fallback
+                )
+            return results
+        return self._requirements.get_mod_requirements_batch(
+            game_id_or_domain, ids, allow_v3_fallback, cancel_token
+        )
+
 
 # Global client instance
 nexus_client = NexusAPIClient()
