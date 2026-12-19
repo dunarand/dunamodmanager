@@ -211,6 +211,23 @@ class NexusAPIClient:
             return fake.get_mod_v3(game_domain, game_scoped_id)
         return self._mods.get_mod_v3(game_domain, game_scoped_id)
 
+    def get_mod_metadata_batch(
+        self,
+        game_domain: str,
+        mod_ids: Sequence[str | int],
+        cancel_token: threading.Event | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch complete persisted metadata together; omitted IDs need individual REST lookup."""
+        ids = list(dict.fromkeys(_nexus_provider_mod_id(value) for value in mod_ids))
+        if fake := self._get_dev_delegate():
+            results = {}
+            for mid in ids:
+                if cancel_token and cancel_token.is_set():
+                    break
+                results[mid] = fake.get_mod(game_domain, mid)
+            return results
+        return self._mods.get_mod_metadata_batch(game_domain, ids, cancel_token)
+
     def get_mods_batch(
         self, game_id_or_domain: str | int, mod_ids: Sequence[str | int]
     ) -> list[dict[str, Any]]:
