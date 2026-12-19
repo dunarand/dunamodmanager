@@ -136,3 +136,59 @@ def test_compact_preview_returns_to_library_and_preserves_width(monkeypatch):
         assert win._saved_preview_width == saved
     finally:
         win.destroy()
+
+
+@pytest.mark.parametrize(
+    "layout", [":minimize,maximize,close", "close,minimize,maximize:", "close:minimize,maximize"]
+)
+@pytest.mark.parametrize("page", ["empty", "list"])
+def test_resizing_keeps_window_controls_at_outer_edges(monkeypatch, layout, page):
+    manager = MagicMock()
+    manager.get_known_games.return_value = []
+    manager.get_local_mods.return_value = []
+    monkeypatch.setattr("dunamodmanager.gui.main_window.ModManager", lambda: manager)
+    monkeypatch.setattr("dunamodmanager.gui.main_window.run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.controllers.mod_sync.run_in_background", run_in_background_sync
+    )
+    settings = Gtk.Settings.get_default()
+    original_layout = settings.get_property("gtk-decoration-layout")
+    original_dpi = settings.get_property("gtk-xft-dpi")
+    settings.set_property("gtk-decoration-layout", layout)
+    win = MainWindow()
+    try:
+        win.stack.set_visible_child_name(page)
+        win.set_default_size(800, 600)
+        Gtk.Widget.set_visible(win, True)
+        # Exercise both breakpoint directions and the preview's control handoff.
+        for width, compact in [(800, True), (1800, False), (800, True)]:
+            # The headless display cannot fit a wide window at large text scale.
+            settings.set_property("gtk-xft-dpi", original_dpi if compact else 96 * 1024)
+            win.set_default_size(width, 600)
+            wait_until(lambda: win.get_mapped() and win._compact_details == compact)
+            for show_preview in (False, True, False) if page == "list" else (False,):
+                if show_preview:
+                    win._show_details_pane()
+                else:
+                    win._collapse_right_pane()
+                expected_sides = [
+                    side
+                    for side, buttons in zip(
+                        (Gtk.PackType.START, Gtk.PackType.END), layout.split(":"), strict=True
+                    )
+                    if buttons
+                ]
+
+                def mapped_control_sides():
+                    return sorted(
+                        control.get_side()
+                        for control in find_widgets(win, Gtk.WindowControls)
+                        if control.get_mapped() and not control.get_empty()
+                    )
+
+                wait_until(lambda: mapped_control_sides() == expected_sides)
+                assert mapped_control_sides() == expected_sides
+    finally:
+        win.destroy()
+        settings.set_property("gtk-decoration-layout", original_layout)
+        settings.set_property("gtk-xft-dpi", original_dpi)

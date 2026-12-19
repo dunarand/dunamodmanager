@@ -740,7 +740,6 @@ class MainWindow(
         self.details_paned.set_end_child(self.right_pane_container)
         self._compact_details = False
         compact = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1100sp"))
-        compact.add_setter(left_header, "show-end-title-buttons", True)
         compact.connect("apply", lambda _bp: self._set_compact_details(True))
         compact.connect("unapply", lambda _bp: self._set_compact_details(False))
         self.add_breakpoint(compact)
