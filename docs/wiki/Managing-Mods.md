@@ -14,6 +14,9 @@ choose which mods to enable, and inspect versions, files, and requirements.
 
 ![Add Mod from GitHub dialog showing repository URL lookup, release selection, and archive download](images/dmm-add-mod-from-github.png)
 
+GitHub release lookups and update checks work without a token. If you reach GitHub's API limit, see
+[Optional GitHub Token Setup](GitHub-Token-Setup.md) for a higher quota.
+
 | State | What it means | Next action |
 | --- | --- | --- |
 | **Downloaded** | DMM has the archive. | **Stage** to extract it, or **Enable** to stage and deploy it. |

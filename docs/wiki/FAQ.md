@@ -1,5 +1,11 @@
 # Frequently Asked Questions & Known Limitations
 
+## Do I need a GitHub token?
+
+No. A token is optional for GitHub mod release lookups and update checks. It raises the usual REST
+API quota from 60 requests/hour per IP address to 5,000 requests/hour per user, shared across your
+PATs. See [Optional GitHub Token Setup](GitHub-Token-Setup.md) for creation and storage details.
+
 ## Intermittent unstage crash on older system GTK
 
 Source installations can crash while unstaging a mod on GTK builds missing the upstream popup
