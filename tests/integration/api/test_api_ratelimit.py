@@ -1,14 +1,17 @@
 """Tests for Nexus API rate limiting, deduplication, anti-abuse guards, and capabilities."""
 
+import json
 import threading
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 from dunamodmanager.core.api import (
     AntiAbuseCooldownTracker,
     NexusAPIClient,
 )
+from tests.nexus_payloads import nexus_metadata
 
 
 def test_cooldown_tracker():
@@ -32,8 +35,9 @@ def test_in_flight_request_coalescing(mock_get_key: MagicMock, request):
 
     mock_response = MagicMock(spec=requests.Response)
     mock_response.status_code = 200
-    mock_response.content = b'{"name": "Coalesced Mod", "version": "1.0"}'
-    mock_response.json.return_value = {"name": "Coalesced Mod", "version": "1.0"}
+    payload = nexus_metadata(name="Coalesced Mod", version="1.0")
+    mock_response.content = json.dumps(payload).encode()
+    mock_response.json.return_value = payload
     mock_response.headers = {}
 
     call_barrier = threading.Barrier(2)
@@ -77,27 +81,26 @@ def test_in_flight_request_coalescing(mock_get_key: MagicMock, request):
 
     # Two concurrent requests were made, but due to deduplication,
     # session.request is called only once
-    assert (
-        results
-        == [{"name": "Coalesced Mod", "version": "1.0", "contains_adult_content": False}] * 2
-    )
+    assert results == [payload] * 2
     assert request_call_count == 1
 
 
+@pytest.mark.parametrize("adult", [True, False, 1, 0])
 @patch("dunamodmanager.core.api.get_api_key", return_value="fake_key")
-def test_adult_content_normalization(mock_get_key: MagicMock, request):
+def test_adult_content_normalization(mock_get_key: MagicMock, request, adult):
     client = NexusAPIClient()
     request.addfinalizer(client.close)
 
     mock_v1 = MagicMock(spec=requests.Response)
     mock_v1.status_code = 200
-    mock_v1.content = b'{"name": "Adult Mod", "contains_adult_content": 1}'
-    mock_v1.json.return_value = {"name": "Adult Mod", "contains_adult_content": 1}
+    payload = nexus_metadata(name="Adult Mod", contains_adult_content=adult)
+    mock_v1.content = json.dumps(payload).encode()
+    mock_v1.json.return_value = payload
     mock_v1.headers = {}
 
     with patch.object(client.session, "request", return_value=mock_v1):
         mod_v1 = client.get_mod("test_game", "100")
-        assert mod_v1["contains_adult_content"] is True
+        assert mod_v1["contains_adult_content"] is bool(adult)
 
     mock_v3 = MagicMock(spec=requests.Response)
     mock_v3.status_code = 200
@@ -165,3 +168,17 @@ def test_endorse_and_track_endpoints(mock_get_key: MagicMock, request):
             data={"mod_id": "123"},
             allow_redirects=False,
         )
+
+
+@pytest.mark.parametrize("adult", [None, "false", "true", "0", "1", 2, -1, [], {}])
+@patch("dunamodmanager.core.api.get_api_key", return_value="fake_key")
+def test_ambiguous_adult_flags_are_rejected(mock_get_key: MagicMock, adult):
+    payload = nexus_metadata(contains_adult_content=adult)
+    response = MagicMock(spec=requests.Response)
+    response.status_code = 200
+    response.headers = {}
+    response.json.return_value = payload
+    response.content = json.dumps(payload).encode()
+    with NexusAPIClient() as client, patch.object(client.session, "request", return_value=response):
+        with pytest.raises(ValueError):
+            client.get_mod("test_game", "100")

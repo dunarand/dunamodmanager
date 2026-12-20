@@ -7,6 +7,7 @@ from dunamodmanager.core.api import (
     NexusAPIClient,
     RateLimitError,
 )
+from tests.nexus_payloads import nexus_metadata
 
 
 @patch("dunamodmanager.core.api.get_api_key", return_value="fake_key")
@@ -16,7 +17,7 @@ def test_get_mod_success(mock_get_key: MagicMock, request) -> None:
 
     mock_response = MagicMock(spec=requests.Response)
     mock_response.status_code = 200
-    mock_response.json.return_value = {"name": "Test Mod", "version": "1.0"}
+    mock_response.json.return_value = nexus_metadata()
     mock_response.headers = {
         "X-RL-Daily-Remaining": "9999",
         "X-RL-Hourly-Remaining": "99",
@@ -49,7 +50,7 @@ def test_rate_limit_backoff(mock_sleep: MagicMock, mock_get_key: MagicMock, requ
 
     mock_200 = MagicMock(spec=requests.Response)
     mock_200.status_code = 200
-    mock_200.json.return_value = {"name": "Test Mod"}
+    mock_200.json.return_value = nexus_metadata()
     mock_200.headers = {}
 
     # 3 failures then 1 success

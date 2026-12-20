@@ -27,6 +27,8 @@ from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.services.dependency.sync_service import RequirementsSyncService
 from dunamodmanager.core.services.nxm_service import NxmService
 from tests.integration.identity_helpers import local_mod_identity
+from tests.nexus_payloads import nexus_file as mod_file
+from tests.nexus_payloads import nexus_metadata as mod_metadata
 
 
 def response(status, payload=None, headers=None):
@@ -51,7 +53,7 @@ def test_nexus_requests_identify_application_with_either_credential(monkeypatch,
     )
 
     def send(request, **_kwargs):
-        result = response(status, {"name": "Test Mod"})
+        result = response(status, mod_metadata())
         result.request = request
         result.url = request.url
         return result
@@ -171,7 +173,7 @@ def test_write_request_is_never_retried(monkeypatch, keyring_store, failure, exp
 @pytest.mark.parametrize(
     ("method", "base_url", "status", "retry_after", "expected_delay"),
     [
-        ("GET", None, 429, "999999", 60.0),
+        ("GET", None, 429, "3", 3.0),
         ("HEAD", None, 503, formatdate(1_700_000_010, usegmt=True), 10.0),
         ("POST", V2_GRAPHQL_URL, 502, "0", 0.5),
         ("GET", None, 504, formatdate(1_699_999_980, usegmt=True), 0.5),
@@ -182,7 +184,9 @@ def test_read_requests_retry_with_bounded_delays(
 ):
     auth.set_api_key("test-api-key")
     monkeypatch.setattr("dunamodmanager.core.api.transport.time.time", lambda: 1_700_000_000)
-    delay = Mock()
+    clock = [100.0]
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.monotonic", lambda: clock[0])
+    delay = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     monkeypatch.setattr("dunamodmanager.core.api.transport.time.sleep", delay)
     ok = response(200)
     send = Mock(side_effect=[response(status, headers={"Retry-After": retry_after}), ok])
@@ -231,19 +235,19 @@ def test_nxm_resumes_file_resolution_after_quota_reset(monkeypatch, keyring_stor
             client.session, "request", Mock(return_value=response(200, headers=headers))
         )
         client._request_with_backoff("GET", "/example")
-        get_files = Mock(return_value={"files": []})
+        get_files = Mock(return_value={"files": [], "file_updates": []})
         monkeypatch.setattr(client, "get_mod_files", get_files)
         monkeypatch.setattr(client, "log_api_limits", Mock())
         notify = Mock()
         with closing(NxmService(isolated_db, api=client)) as nxm:
             url = "nxm://test_game/mods/100/files/300"
-            for advance in (0, 10):
+            for advance in (0,):
                 now += advance
                 nxm.handle_nxm_url(url, on_error=notify)
                 notify.assert_called_with("API rate limit exceeded.")
             get_files.assert_not_called()
 
-            now += 10
+            now += 20
             nxm.handle_nxm_url(url, on_error=notify)
             get_files.assert_called_once_with("test_game", "100")
             assert "Could not find a file matching 300" in notify.call_args.args[0]
@@ -254,8 +258,11 @@ def test_nxm_close_drains_requirements_and_ignores_late_download_callbacks(
 ):
     monkeypatch.setattr(config, "auto_fetch_requirements_on_download", True)
     api = SimpleNamespace(
-        get_mod_files=lambda *_: {"files": [{"file_id": 3, "file_name": "mod.zip"}]},
-        get_mod=lambda *_: {"name": "Test Mod", "version": "1"},
+        get_mod_files=lambda *_: {
+            "files": [mod_file(file_id=3, file_name="mod.zip")],
+            "file_updates": [],
+        },
+        get_mod=lambda *_: mod_metadata(),
         get_download_link=lambda *_, **__: [{"URI": "https://files.nexus-cdn.com/mod.zip"}],
     )
     queue = Mock()

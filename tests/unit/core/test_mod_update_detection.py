@@ -346,8 +346,10 @@ def test_nxm_service_refetches_when_metadata_is_stub(isolated_db, tmp_path: Path
                 "category_id": 1,
                 "category_name": "MAIN",
                 "uploaded_timestamp": 1789063594,
+                "size_kb": 1,
             }
-        ]
+        ],
+        "file_updates": [],
     }
     mock_client.get_mod.return_value = {
         "name": "Vehicle Simulation Framework",
@@ -355,6 +357,9 @@ def test_nxm_service_refetches_when_metadata_is_stub(isolated_db, tmp_path: Path
         "author": "Author",
         "category_id": 7,
         "updated_timestamp": 1789063594,
+        "description": "Description",
+        "picture_url": None,
+        "contains_adult_content": False,
     }
     mock_client.get_download_link.return_value = [{"URI": "https://example.com/download.zip"}]
 

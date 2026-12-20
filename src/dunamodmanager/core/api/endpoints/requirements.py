@@ -1,6 +1,7 @@
 """Endpoints for resolving mod requirements, dependencies, and DLC requisites."""
 
 import logging
+import re
 import threading
 from collections.abc import Sequence
 from typing import Any
@@ -30,8 +31,6 @@ def _require_success(response: requests.Response) -> None:
 _REQUIREMENT_FIELDS = """
             modId
             name
-            summary
-            version
             legacyModRequirementsEnabled
             modRequirements(skipDisabledRequirements: false) {
               nexusRequirements {
@@ -136,7 +135,11 @@ class RequirementsEndpoint:
                 for error in errors
             ):
                 continue
-            rejected = {error["path"][0] for error in errors}
+            rejected = {
+                error["path"][0]
+                for error in errors
+                if error["path"][1:] not in (["summary"], ["version"])
+            }
             for index, mod_id in enumerate(chunk):
                 if cancel_token and cancel_token.is_set():
                     return results
@@ -213,7 +216,7 @@ class RequirementsEndpoint:
         if not isinstance(data, dict) or not isinstance(data.get("data"), dict):
             raise ValueError(f"GraphQL did not return complete requirements for mod {mod_id}")
         errors = data.get("errors", [])
-        # Summary/version are requested for display context but are not consumed here.
+        # Tolerate display-field errors from older responses; these fields are not consumed.
         # Errors in any identity, requirements or legacy-mode field invalidate the result.
         if not isinstance(errors, list) or any(
             not isinstance(error, dict)
@@ -291,98 +294,143 @@ class RequirementsEndpoint:
         self, game_id_or_domain: str | int, mod_id: str | int
     ) -> dict[str, Any]:
         """Fetch mod dependencies from Nexus Mods REST API v3 definitions."""
-        game_domain = str(game_id_or_domain).lower().strip()
-        numeric_game_id = (
-            self.client.resolve_numeric_game_id(game_id_or_domain)
-            if hasattr(self.client, "resolve_numeric_game_id")
-            else None
-        )
-        global_mod_id = None
-        if numeric_game_id and str(numeric_game_id).isdigit() and str(mod_id).isdigit():
+        numeric_game_id = self.client.resolve_numeric_game_id(game_id_or_domain)
+
+        def read(endpoint: str, *, wrapped: bool = True) -> dict[str, Any]:
+            response = self.client._request_with_backoff("GET", endpoint, base_url=V3_BASE_URL)
+            _require_success(response)
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid Nexus dependency response")
+            result = payload.get("data") if wrapped else payload
+            if not isinstance(result, dict):
+                raise ValueError("Incomplete Nexus dependency response")
+            return result
+
+        def records(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
+            value = data.get(key)
+            if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+                raise ValueError(f"Incomplete Nexus dependency collection: {key}")
+            return value
+
+        def identifier(data: dict[str, Any], key: str = "id") -> str:
+            value = data.get(key)
+            if type(value) not in (str, int) or not str(value).strip():
+                raise ValueError(f"Invalid Nexus dependency identifier: {key}")
+            return str(value)
+
+        if not str(mod_id).isascii() or not str(mod_id).isdecimal() or int(mod_id) <= 0:
+            raise ValueError("Invalid Nexus dependency mod ID")
+        if (
+            str(numeric_game_id).isascii()
+            and str(numeric_game_id).isdecimal()
+            and int(numeric_game_id) > 0
+        ):
             global_mod_id = str((int(numeric_game_id) << 32) | int(mod_id))
-        if not global_mod_id:
-            mod_url = f"/games/{game_domain}/mods/{mod_id}"
-            resp = self.client._request_with_backoff("GET", mod_url, base_url=V3_BASE_URL)
-            _require_success(resp)
-            mod_info = resp.json().get("data", {})
-            global_mod_id = mod_info.get("id")
-            if not global_mod_id:
-                return {"nexus_requirements": [], "dlc_requirements": []}
-
-        files_resp = self.client._request_with_backoff(
-            "GET", f"/mods/{global_mod_id}/files", base_url=V3_BASE_URL
-        )
-        _require_success(files_resp)
-
-        files_data = files_resp.json().get("data", {})
-        mod_files = files_data.get("mod_files", [])
-
+        else:
+            info = read(f"/games/{str(game_id_or_domain).lower().strip()}/mods/{mod_id}")
+            global_mod_id = identifier(info)
+        files_data = read(f"/mods/{global_mod_id}/files")
+        mod_files = records(files_data, "mod_files")
         nexus_reqs: list[dict[str, Any]] = []
         dlc_reqs: list[dict[str, Any]] = []
-        seen_req_ids: set[str] = set()
+        seen_req_ids: set[tuple[str, str]] = set()
         seen_dlc_ids: set[str] = set()
-
-        for f in mod_files:
-            if not f.get("is_active"):
+        seen_files: set[str] = set()
+        for file in mod_files:
+            file_id = identifier(file)
+            if file_id in seen_files or type(file.get("is_active")) is not bool:
+                raise ValueError("Invalid Nexus dependency file")
+            seen_files.add(file_id)
+            if not file["is_active"]:
                 continue
-            file_id = f.get("id")
-            v_resp = self.client._request_with_backoff(
-                "GET", f"/mod-files/{file_id}/versions", base_url=V3_BASE_URL
+            version_data = read(f"/mod-files/{file_id}/versions")
+            versions = records(
+                version_data, "versions" if "versions" in version_data else "mod_file_versions"
             )
-            _require_success(v_resp)
-            v_data = v_resp.json().get("data", {})
-            versions = v_data.get("versions", []) or v_data.get("mod_file_versions", [])
-            for ver in versions:
+            if not versions:
+                raise ValueError("Active Nexus mod file has no versions")
+            if "versions_count" in file and (
+                type(file["versions_count"]) is not int or len(versions) != file["versions_count"]
+            ):
+                raise ValueError("Incomplete Nexus dependency versions")
+            seen_versions: set[str] = set()
+            for version in versions:
+                version_id = identifier(version)
                 if (
-                    not ver.get("is_primary")
+                    version_id in seen_versions
+                    or not isinstance(version.get("category"), str)
+                    or ("is_primary" in version and type(version["is_primary"]) is not bool)
+                ):
+                    raise ValueError("Invalid Nexus dependency version")
+                seen_versions.add(version_id)
+                if (
+                    not version.get("is_primary", False)
                     and len(versions) > 1
-                    and ver.get("category") == "archived"
+                    and version["category"] == "archived"
                 ):
                     continue
-                ver_id = ver.get("id")
-                dep_resp = self.client._request_with_backoff(
-                    "GET", f"/mod-file-versions/{ver_id}/dependencies", base_url=V3_BASE_URL
-                )
-                _require_success(dep_resp)
-                dep_data = dep_resp.json()
-                for dep_def in dep_data.get("dependency_definitions", []):
-                    for rng in dep_def.get("ranges", []):
-                        target_mf = rng.get("target_mod_file", {})
-                        target_mod = target_mf.get("mod", {})
-                        req_game_scoped_id = target_mod.get("game_scoped_id")
-                        req_name = target_mod.get("name") or target_mf.get("name")
-                        if req_game_scoped_id and str(req_game_scoped_id) not in seen_req_ids:
-                            seen_req_ids.add(str(req_game_scoped_id))
+                data = read(f"/mod-file-versions/{version_id}/dependencies", wrapped=False)
+                definitions = records(data, "dependency_definitions")
+                dlc_definitions = records(data, "dlc_dependency_definitions")
+                for definition in definitions:
+                    identifier(definition)
+                    for span in records(definition, "ranges"):
+                        target_file = span.get("target_mod_file")
+                        target = target_file.get("mod") if isinstance(target_file, dict) else None
+                        if not isinstance(target, dict) or not isinstance(target.get("name"), str):
+                            raise ValueError("Incomplete Nexus dependency target")
+                        target_id = identifier(target, "game_scoped_id")
+                        game = target.get("game")
+                        if not isinstance(game, dict):
+                            raise ValueError("Missing Nexus dependency target game")
+                        game_id = identifier(game)
+                        domain = game.get("domain_name")
+                        if (
+                            not target_id.isascii()
+                            or not target_id.isdecimal()
+                            or int(target_id) <= 0
+                            or not game_id.isascii()
+                            or not game_id.isdecimal()
+                            or int(game_id) <= 0
+                            or not isinstance(domain, str)
+                            or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", domain)
+                        ):
+                            raise ValueError("Invalid Nexus dependency target game or mod")
+                        key = game_id, target_id
+                        if key not in seen_req_ids:
+                            seen_req_ids.add(key)
                             nexus_reqs.append(
                                 {
-                                    "mod_id": str(req_game_scoped_id),
-                                    "mod_name": req_name or f"Mod {req_game_scoped_id}",
+                                    "game_id": game_id,
+                                    "mod_id": target_id,
+                                    "mod_name": target["name"],
                                     "notes": "",
-                                    "url": (
-                                        f"https://www.nexusmods.com/{game_domain}/"
-                                        f"mods/{req_game_scoped_id}"
-                                    ),
+                                    "url": f"https://www.nexusmods.com/{domain}/mods/{target_id}",
                                     "is_external": False,
                                 }
                             )
-                for dlc_def in dep_data.get("dlc_dependency_definitions", []):
-                    for target in dlc_def.get("targets", []):
-                        dlc_obj = target.get("dlc", {})
-                        dlc_id = dlc_obj.get("id")
-                        dlc_name = dlc_obj.get("name")
-                        if dlc_id and str(dlc_id) not in seen_dlc_ids:
-                            seen_dlc_ids.add(str(dlc_id))
+                for definition in dlc_definitions:
+                    identifier(definition)
+                    if "dlc_targets" in definition:
+                        targets = records(definition, "dlc_targets")
+                    else:
+                        targets = []
+                        for legacy_target in records(definition, "targets"):
+                            legacy_dlc = legacy_target.get("dlc")
+                            if not isinstance(legacy_dlc, dict):
+                                raise ValueError("Incomplete legacy Nexus DLC dependency")
+                            targets.append({**legacy_dlc, "dlc_id": identifier(legacy_dlc)})
+                    for target in targets:
+                        dlc_id = identifier(target, "dlc_id")
+                        if not isinstance(target.get("name"), str):
+                            raise ValueError("Incomplete Nexus DLC dependency")
+                        if dlc_id not in seen_dlc_ids:
+                            seen_dlc_ids.add(dlc_id)
                             dlc_reqs.append(
-                                {
-                                    "dlc_id": str(dlc_id),
-                                    "dlc_name": dlc_name or f"DLC {dlc_id}",
-                                    "notes": "",
-                                }
+                                {"dlc_id": dlc_id, "dlc_name": target["name"], "notes": ""}
                             )
-        return {
-            "nexus_requirements": nexus_reqs,
-            "dlc_requirements": dlc_reqs,
-        }
+        return {"nexus_requirements": nexus_reqs, "dlc_requirements": dlc_reqs}
 
     def get_mod_requirements(
         self,
@@ -488,6 +536,7 @@ class RequirementsEndpoint:
                 parsed_dlcs = v3_data["dlc_requirements"]
 
         return {
+            "game_id": str(numeric_game_id),
             "mod_id": str(mod_data.get("modId", mod_id)),
             "mod_name": mod_data.get("name", ""),
             "legacy_enabled": is_legacy,

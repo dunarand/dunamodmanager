@@ -18,6 +18,7 @@ import requests
 from dunamodmanager.core.api import NexusAPIClient
 from dunamodmanager.core.api.endpoints.mods import MOD_METADATA_BATCH_SIZE
 from dunamodmanager.core.api.transport import RateLimitError
+from dunamodmanager.core.api.validation import validate_mod_files, validate_mod_metadata
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.game_domain import get_game_domain, is_version_strictly_newer
@@ -392,24 +393,9 @@ def _fetch_metadata_refresh(
     client: NexusAPIClient, game_domain: str, provider_id: str
 ) -> dict[str, Any]:
     """Reject partial REST refreshes before they can clear cached provider fields."""
-    data = client.get_mod(game_domain, provider_id)
-    strings = ("name", "version", "author", "description", "picture_url")
-    if not isinstance(data, dict) or any(
-        key not in data
-        for key in (*strings, "category_id", "updated_timestamp", "contains_adult_content")
-    ):
-        raise ValueError("Incomplete metadata refresh")
-    if any(data[key] is not None and not isinstance(data[key], str) for key in strings):
-        raise ValueError("Invalid metadata refresh strings")
-    category = data.get("category_id")
-    updated = data.get("updated_timestamp")
-    if (
-        (category is not None and type(category) is not int)
-        or (updated is not None and type(updated) is not int)
-        or type(data.get("contains_adult_content")) is not bool
-    ):
-        raise ValueError("Incomplete metadata refresh category, timestamp or adult flag")
-    return data
+    return validate_mod_metadata(
+        client.get_mod(game_domain, provider_id), game_domain=game_domain, mod_id=provider_id
+    )
 
 
 def _fetch_single_mod_metadata(
@@ -444,17 +430,17 @@ def _fetch_single_mod_metadata(
     file_updates = None
     try:
         if not f_existing or f_needs_meta:
-            data = client.get_mod(game_domain, str(identity.provider_mod_id))
+            data = _fetch_metadata_refresh(client, game_domain, str(identity.provider_mod_id))
 
         if cancel_token and cancel_token.is_set():
             return f_mod_uid, None, None, None, f_existing, InterruptedError("Cancelled")
 
         if not f_existing_files or f_force:
-            files_data = client.get_mod_files(game_domain, str(identity.provider_mod_id))
-            if not isinstance(files_data, dict) or not isinstance(files_data.get("files"), list):
-                raise ValueError("Nexus mod files response did not contain a file list")
+            files_data = validate_mod_files(
+                client.get_mod_files(game_domain, str(identity.provider_mod_id))
+            )
             files = files_data["files"]
-            file_updates = files_data.get("file_updates", [])
+            file_updates = files_data["file_updates"]
 
             # Preserve original categories
             existing_cat_map = {
@@ -696,7 +682,7 @@ def _persist_fetched_mod_result(
                     db.add_mod_tag(game_domain, mod_uid, "system_adult")
                 except Exception as te:
                     logger.debug("Failed to auto-tag adult mod %s: %s", mod_uid, te)
-        if files:
+        if files is not None and (files or identity.source == ModSourceType.NEXUS):
             if was_existing:
                 try:
                     act_service = ActivityService(db)

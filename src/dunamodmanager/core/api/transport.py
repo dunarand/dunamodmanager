@@ -1,5 +1,6 @@
 """HTTP transport, rate limiting, anti-abuse guards, and connection handling."""
 
+import hashlib
 import json
 import logging
 import random
@@ -30,7 +31,7 @@ logger = logging.getLogger("dunamodmanager.core.api")
 
 
 def retry_after_seconds(value: str | None) -> float | None:
-    """Parse Retry-After and bound how long a worker will wait."""
+    """Parse the server's minimum delay without shortening its deadline."""
     if not value:
         return None
     value = value.strip()
@@ -44,7 +45,24 @@ def retry_after_seconds(value: str | None) -> float | None:
             delay = retry_at.timestamp() - time.time()
     except ValueError, OverflowError, OSError:
         return None
-    return min(60.0, max(0.5, delay))
+    return max(0.5, delay)
+
+
+def _credential_scope() -> str:
+    """Identify current credentials without retaining their secret values."""
+    import dunamodmanager.core.api as api_pkg
+
+    tokens = getattr(api_pkg, "get_oauth_tokens", get_oauth_tokens)()
+    api_key = getattr(api_pkg, "get_api_key", get_api_key)()
+    return _scope_for_credentials(tokens, api_key)
+
+
+def _scope_for_credentials(tokens: dict[str, Any] | None, api_key: str | None) -> str:
+    if tokens and tokens.get("access_token"):
+        identity = "oauth:" + str(tokens.get("refresh_token") or tokens["access_token"])
+    else:
+        identity = "key:" + str(api_key or "")
+    return hashlib.sha256(identity.encode()).hexdigest()
 
 
 def _quota_reset_timestamp(value: str) -> float:
@@ -137,6 +155,8 @@ class TransportHandler:
         self._last_token_time: float = time.monotonic()
         self._in_flight: dict[str, _InFlightRequest] = {}
         self._in_flight_lock = threading.Lock()
+        self._server_cooldowns: dict[str, float] = {}
+        self._account_name: tuple[str, float, str] | None = None
 
     def _remaining(self, window: str) -> int:
         with self._quota_lock:
@@ -287,6 +307,11 @@ class TransportHandler:
         if not access_token and not api_key:
             raise ValueError("API key or OAuth access token not set in keyring.")
 
+        scope = _scope_for_credentials(tokens, api_key)
+        with self._quota_lock:
+            if self._server_cooldowns.get(scope, 0.0) > time.monotonic():
+                raise RateLimitError("Nexus API server cooldown is still active.")
+
         headers = dict(kwargs.pop("headers", {}))
         if access_token:
             headers["Authorization"] = f"Bearer {access_token}"
@@ -334,14 +359,16 @@ class TransportHandler:
                     return inflight.response
 
         try:
-            if rate_limiter is not None:
-                rate_limiter()
-            else:
-                self._apply_client_rate_limiting()
-
             attempt = 0
             refreshed_on_unauthorized = False
             while True:
+                if rate_limiter is not None:
+                    rate_limiter()
+                else:
+                    self._apply_client_rate_limiting()
+                with self._quota_lock:
+                    if self._server_cooldowns.get(scope, 0.0) > time.monotonic():
+                        raise RateLimitError("Nexus API server cooldown is still active.")
                 can_retry = is_read_only and attempt < max_retries
                 try:
                     logger.debug("API Request: %s %s", method, url)
@@ -374,12 +401,23 @@ class TransportHandler:
                             access_token = new_token
                             headers["Authorization"] = f"Bearer {access_token}"
                             continue
-                    if can_retry and status in (429, 502, 503, 504):
+                    if status in (429, 502, 503, 504):
                         delay = retry_after_seconds(response.headers.get("Retry-After"))
+                        if delay is None and status == 429 and not can_retry:
+                            delay = 60.0
                         response.close()
-                    elif status == 429:
-                        response.close()
-                        raise RateLimitError("API request was rate limited (HTTP 429).")
+                        if delay is not None:
+                            with self._quota_lock:
+                                self._server_cooldowns[scope] = max(
+                                    self._server_cooldowns.get(scope, 0.0),
+                                    time.monotonic() + delay,
+                                )
+                        if not can_retry:
+                            if status == 429:
+                                raise RateLimitError("API request was rate limited (HTTP 429).")
+                            response.raise_for_status()
+                        if delay is not None and delay > 60.0:
+                            raise RateLimitError("Nexus API requires a later retry.")
                     else:
                         response.raise_for_status()
                         _ = response.content  # Buffer the body for coalesced callers.
@@ -408,11 +446,14 @@ class TransportHandler:
     ) -> dict[str, Any]:
         """Fetches and returns current API limits and user info."""
         req = request_fn or self._request_with_backoff
+        scope = _credential_scope()
         response = req("GET", "/users/validate.json", base_url=V1_BASE_URL)
         data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+            raise ValueError("Nexus account response did not contain a name")
         daily_limit = response.headers.get("X-RL-Daily-Limit")
         hourly_limit = response.headers.get("X-RL-Hourly-Limit")
-        return {
+        result = {
             "user_id": data.get("user_id"),
             "name": data.get("name", "Unknown"),
             "is_premium": data.get("is_premium", False),
@@ -425,6 +466,19 @@ class TransportHandler:
             "hourly_remaining": self.hourly_remaining,
             "hourly_limit": int(hourly_limit) if hourly_limit else None,
         }
+        if scope == _credential_scope() and data["name"].strip():
+            with self._quota_lock:
+                self._account_name = (scope, time.monotonic(), data["name"].strip())
+        return result
+
+    def get_account_name(self) -> str:
+        """Reuse recently validated identity for display; explicit validation stays fresh."""
+        scope = _credential_scope()
+        with self._quota_lock:
+            cached = self._account_name
+        if cached and cached[0] == scope and time.monotonic() - cached[1] < 300.0:
+            return cached[2]
+        return str(self.check_api_limits().get("name") or "")
 
     def validate_user(
         self, request_fn: Callable[..., requests.Response] | None = None

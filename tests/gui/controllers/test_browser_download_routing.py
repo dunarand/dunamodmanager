@@ -9,6 +9,7 @@ import pytest
 from dunamodmanager.core.config import config
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.gui.main_window import MainWindow
+from tests.nexus_payloads import nexus_file, nexus_metadata
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
@@ -63,9 +64,10 @@ def browser_window(monkeypatch, test_plugin, tmp_path):
 
     nexus = Mock()
     nexus.get_mod_files.return_value = {
-        "files": [{"file_id": "456", "file_name": "test-package.zip"}]
+        "files": [nexus_file(file_id="456", file_name="test-package.zip")],
+        "file_updates": [],
     }
-    nexus.get_mod.return_value = {"name": "Test Package", "version": "1.2.3", "category_id": 1}
+    nexus.get_mod.return_value = nexus_metadata(name="Test Package", version="1.2.3", category_id=1)
     nexus.get_download_link.return_value = [{"URI": "https://example.test/test-package.zip"}]
     win.manager.nexus_client = nexus
     monkeypatch.setattr(win.manager.nxm_service, "downloader", Mock())

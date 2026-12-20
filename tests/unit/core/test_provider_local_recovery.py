@@ -150,7 +150,7 @@ def test_missing_nexus_files_does_not_replace_cached_files(isolated_db):
         ProviderModReference("test_game", ModSourceType.NEXUS, "100")
     )
     db.save_mod_files("test_game", identity.mod_uid, [{"file_id": "300", "name": "Cached file"}])
-    api = SimpleNamespace(get_mod_files=Mock(return_value={"files": []}))
+    api = SimpleNamespace(get_mod_files=Mock(return_value={"files": [], "file_updates": []}))
     with closing(NxmService(db, api=api)) as service:
         notify = Mock()
         service.handle_nxm_url("nxm://test_game/mods/100/files/300", on_error=notify)

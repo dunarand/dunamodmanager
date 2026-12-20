@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from dunamodmanager.core.api import nexus_client
+from dunamodmanager.core.api.validation import validate_mod_files, validate_mod_metadata
 from dunamodmanager.core.archive_publication import find_existing_archive
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db import DatabaseManager
@@ -82,7 +83,9 @@ class NxmService:
         identity = ProviderIdentityService(self.db).require(
             game_domain, mod_uid, ModSourceType.NEXUS
         )
-        mod_files = client.get_mod_files(game_domain, str(identity.provider_mod_id))
+        mod_files = validate_mod_files(
+            client.get_mod_files(game_domain, str(identity.provider_mod_id))
+        )
         if hasattr(client, "log_api_limits"):
             client.log_api_limits()
 
@@ -132,7 +135,11 @@ class NxmService:
             identity = ProviderIdentityService(self.db).require(
                 game_domain, mod_uid, ModSourceType.NEXUS
             )
-            meta_data = client.get_mod(game_domain, str(identity.provider_mod_id))
+            meta_data = validate_mod_metadata(
+                client.get_mod(game_domain, str(identity.provider_mod_id)),
+                game_domain=game_domain,
+                mod_id=str(identity.provider_mod_id),
+            )
             if mod_meta is not None:
                 meta_data = dict(meta_data)
                 meta_data["contains_adult_content"] = mod_meta["contains_adult_content"]
@@ -284,7 +291,7 @@ class NxmService:
         # Prevent parallel downloads if rate limits are exhausted
         if (
             getattr(client, "hourly_remaining", 1) == 0
-            or getattr(client, "daily_remaining", 1) == 0
+            and getattr(client, "daily_remaining", 1) == 0
         ):
             logger.error("API rate limit exceeded. Cannot start new downloads until limits reset.")
             if on_error:
@@ -303,8 +310,18 @@ class NxmService:
         if dl.is_game_blocked(game_domain) is True:
             raise GameDownloadInProgressError(game_domain)
 
-        # Resolve uid to file_id if necessary
         try:
+            # A known provider file ID can identify an existing archive without a remote read.
+            cached_files = self.db.get_mod_files_all(game_domain, mod_uid)
+            if any(str(row["file_id"]) == file_id_or_uid for row in cached_files):
+                existing_file = self._check_existing_download(
+                    game_domain, mod_uid, file_id_or_uid, cfg
+                )
+                if existing_file:
+                    if on_error:
+                        on_error(f"File already downloaded: {existing_file}")
+                    return
+
             resolved_file_id, expected_filename = self._resolve_file_id(
                 client, game_domain, mod_uid, file_id_or_uid
             )
