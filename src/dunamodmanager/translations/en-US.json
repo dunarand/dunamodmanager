@@ -1674,6 +1674,10 @@
       "queue_title": "Downloads Queue",
       "errors": {
         "github_asset_unavailable": "The selected GitHub release asset is unavailable.",
+        "github_rate_limit": "GitHub API rate limit reached. Please try again later.",
+        "github_rate_limit_reset": "GitHub API rate limit reached. Quota resets at {reset}.",
+        "github_api_redirect": "GitHub API redirects are not allowed. Please check the repository URL.",
+        "github_cache_missing": "GitHub returned unchanged metadata without a cached copy. Please try again.",
         "thunderstore_version_unavailable": "The selected Thunderstore package version is unavailable.",
         "invalid_destination": "The download destination is invalid or unauthorized.",
         "invalid_redirect": "The download server returned an invalid redirect.",

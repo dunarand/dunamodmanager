@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -18,7 +19,7 @@ from dunamodmanager.core.api.auth import (
 )
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
-from dunamodmanager.core.services.github_service import GitHubModService
+from dunamodmanager.core.services.github_service import GitHubModService, GitHubRateLimitError
 from dunamodmanager.core.services.local_mod_scanner import LocalModScanner
 from dunamodmanager.core.services.mod_metadata_sync import (
     ModCheckStatus,
@@ -27,6 +28,269 @@ from dunamodmanager.core.services.mod_metadata_sync import (
     parse_and_fetch_mods,
 )
 from tests.test_doubles import DummyHTTPResponse as _DummyResponse
+
+
+@pytest.fixture
+def github_http(monkeypatch):
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.github_service._metadata_cache", OrderedDict()
+    )
+    session = MagicMock()
+    monkeypatch.setattr(requests, "Session", lambda: session)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.github_service.get_github_token", lambda: None
+    )
+    sleep = MagicMock()
+    monkeypatch.setattr("dunamodmanager.core.services.github_service.time.sleep", sleep)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.github_service.random.uniform", lambda _a, _b: 0.25
+    )
+    service = GitHubModService(MagicMock())
+    yield service, session, sleep
+    service.close()
+
+
+def _http_response(status, payload=None, **headers):
+    response = _DummyResponse(status, payload)
+    response.headers.update(headers)
+    return response
+
+
+@pytest.mark.parametrize("status", [429, 403])
+def test_github_short_rate_limit_retries_after_closing_response(github_http, status):
+    service, session, sleep = github_http
+    limited = _http_response(status, **{"Retry-After": "3"})
+    success = _http_response(200, {"name": "test-repo"})
+
+    def respond(*args, **kwargs):
+        if session.get.call_count == 1:
+            return limited
+        assert limited.closed
+        return success
+
+    session.get.side_effect = respond
+    assert service._get_metadata("https://api.github.com/repos/org/test-repo", {}) == (
+        200,
+        {"name": "test-repo"},
+    )
+    sleep.assert_called_once_with(3.0)
+    assert session.get.call_count == 2
+    assert success.closed
+
+
+def test_github_rate_limit_retry_exhaustion(github_http):
+    service, session, sleep = github_http
+    responses = [_http_response(429, **{"Retry-After": "0"}) for _ in range(3)]
+    session.get.side_effect = responses
+    with pytest.raises(GitHubRateLimitError, match="rate limit"):
+        service._get_metadata("https://api.github.com/repos/org/test-repo", {})
+    assert session.get.call_count == 3
+    assert [call.args[0] for call in sleep.call_args_list] == [1.25, 2.25]
+    assert all(response.closed for response in responses)
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_github_exhausted_hourly_quota_fails_immediately(github_http, status):
+    service, session, sleep = github_http
+    response = _http_response(
+        status,
+        **{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700000000"},
+    )
+    session.get.return_value = response
+    with pytest.raises(GitHubRateLimitError, match="2023-11-14T22:13:20"):
+        service._get_metadata("https://api.github.com/repos/org/test-repo", {})
+    session.get.assert_called_once()
+    sleep.assert_not_called()
+    assert response.closed
+
+
+@pytest.mark.parametrize("retry_after", ["3600", "Tue, 14 Nov 2023 23:13:20 GMT", "invalid"])
+def test_github_long_or_invalid_cooldown_does_not_retry_early(
+    github_http, monkeypatch, retry_after
+):
+    service, session, sleep = github_http
+    monkeypatch.setattr("dunamodmanager.core.services.github_service.time.time", lambda: 1700000000)
+    response = _http_response(429, **{"Retry-After": retry_after})
+    session.get.return_value = response
+    with pytest.raises(GitHubRateLimitError):
+        service._get_metadata("https://api.github.com/repos/org/test-repo", {})
+    session.get.assert_called_once()
+    sleep.assert_not_called()
+    assert response.closed
+
+
+def test_github_http_date_cooldown(github_http, monkeypatch):
+    service, session, sleep = github_http
+    monkeypatch.setattr("dunamodmanager.core.services.github_service.time.time", lambda: 1700000000)
+    session.get.side_effect = [
+        _http_response(429, **{"Retry-After": "Tue, 14 Nov 2023 22:13:25 GMT"}),
+        _http_response(200, {}),
+    ]
+    assert service._get_metadata("https://api.github.com/repos/org/test-repo", {}) == (200, {})
+    sleep.assert_called_once_with(5.0)
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+@pytest.mark.parametrize("recover", [True, False])
+def test_github_transient_http_retry_and_exhaustion(github_http, status, recover):
+    service, session, sleep = github_http
+    responses = [_http_response(status), _http_response(status)]
+    responses.append(_http_response(200, {}) if recover else _http_response(status))
+    session.get.side_effect = responses
+    if recover:
+        assert service._get_metadata("https://api.github.com/repos/org/test-repo", {}) == (200, {})
+    else:
+        with pytest.raises(requests.HTTPError):
+            service._get_metadata("https://api.github.com/repos/org/test-repo", {})
+    assert session.get.call_count == 3
+    assert [call.args[0] for call in sleep.call_args_list] == [1.25, 2.25]
+    assert all(response.closed for response in responses)
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError],
+)
+@pytest.mark.parametrize("recover", [True, False])
+def test_github_transient_network_retry_and_exhaustion(github_http, error_type, recover):
+    service, session, sleep = github_http
+    session.get.side_effect = [
+        error_type("interrupted"),
+        error_type("interrupted"),
+        _http_response(200, {}) if recover else error_type("exhausted"),
+    ]
+    if recover:
+        assert service._get_metadata("https://api.github.com/repos/org/test-repo", {}) == (200, {})
+    else:
+        with pytest.raises(error_type, match="exhausted"):
+            service._get_metadata("https://api.github.com/repos/org/test-repo", {})
+    assert session.get.call_count == 3
+    assert [call.args[0] for call in sleep.call_args_list] == [1.25, 2.25]
+
+
+def test_github_permission_denied_is_not_a_rate_limit(github_http):
+    service, session, sleep = github_http
+    response = _http_response(403)
+    session.get.return_value = response
+    with pytest.raises(requests.HTTPError):
+        service._get_metadata("https://api.github.com/repos/org/test-repo", {})
+    session.get.assert_called_once()
+    sleep.assert_not_called()
+    assert response.closed
+
+
+def test_github_repo_and_releases_reuse_conditional_metadata(github_http):
+    service, session, sleep = github_http
+    repo = _http_response(200, {"description": "Test description"}, ETag='"repo-v1"')
+    releases = _http_response(
+        200, [{"id": 1, "tag_name": "v2.0", "body": "Test notes"}], ETag='"releases-v1"'
+    )
+    unchanged_repo = _http_response(304)
+    unchanged_releases = _http_response(304)
+    session.get.side_effect = [repo, releases, unchanged_repo, unchanged_releases]
+    first = service.fetch_repo_summary("org/test-repo", require_releases=True)
+    second = service.fetch_repo_summary("org/test-repo", require_releases=True)
+    assert second.latest_version == first.latest_version == "2.0"
+    assert second.description == first.description == "Test description\n\nTest notes"
+    assert second.all_files == first.all_files
+    calls = session.get.call_args_list
+    assert "If-None-Match" not in calls[0].kwargs["headers"]
+    assert calls[2].kwargs["headers"]["If-None-Match"] == '"repo-v1"'
+    assert calls[3].kwargs["headers"]["If-None-Match"] == '"releases-v1"'
+    assert all(call.kwargs["allow_redirects"] is False for call in calls)
+    assert all(r.closed for r in [repo, releases, unchanged_repo, unchanged_releases])
+    sleep.assert_not_called()
+
+
+def test_github_cache_isolates_credentials_and_copies_payloads(github_http):
+    service, session, _ = github_http
+    session.get.side_effect = [
+        _http_response(200, {"name": "original"}, ETag='"v1"'),
+        _http_response(304),
+        _http_response(200, {"name": "private"}, ETag='"v2"'),
+        _http_response(304),
+    ]
+    url = "https://api.github.com/repos/org/test-repo"
+    _, original = service._get_metadata(url, {})
+    original["name"] = "mutated"
+    assert service._get_metadata(url, {})[1] == {"name": "original"}
+    service._get_metadata(url, {"Authorization": "Bearer test-token"})
+    assert "If-None-Match" not in session.get.call_args_list[2].kwargs["headers"]
+    assert service._get_metadata(url, {})[1] == {"name": "original"}
+
+
+def test_github_cache_survives_service_close_for_subsequent_update_checks(github_http):
+    service, session, _ = github_http
+    session.get.side_effect = [
+        _http_response(200, {"name": "original"}, ETag='"v1"'),
+        _http_response(304),
+    ]
+    url = "https://api.github.com/repos/org/test-repo"
+    service._get_metadata(url, {})
+    service.close()
+    next_scan = GitHubModService(MagicMock())
+    try:
+        assert next_scan._get_metadata(url, {})[1] == {"name": "original"}
+        assert session.get.call_args.kwargs["headers"]["If-None-Match"] == '"v1"'
+    finally:
+        next_scan.close()
+
+
+def test_github_cache_evicts_old_entries_and_removes_obsolete_etags(github_http, monkeypatch):
+    service, session, _ = github_http
+    monkeypatch.setattr("dunamodmanager.core.services.github_service._METADATA_CACHE_SIZE", 2)
+    session.get.side_effect = [
+        _http_response(200, {}, ETag='"v1"'),
+        _http_response(200, {}, ETag='"v2"'),
+        _http_response(200, {}, ETag='"v3"'),
+        _http_response(200, {}),
+        _http_response(200, {}),
+        _http_response(200, {}),
+    ]
+    url = "https://api.github.com/repos/org/test-repo"
+    for suffix in ["1", "2", "3", "1", "2", "2"]:
+        assert service._get_metadata(url + suffix, {}) == (200, {})
+    calls = session.get.call_args_list
+    assert "If-None-Match" not in calls[3].kwargs["headers"]
+    assert calls[4].kwargs["headers"]["If-None-Match"] == '"v2"'
+    assert "If-None-Match" not in calls[5].kwargs["headers"]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_github_api_rejects_redirects(github_http, status):
+    service, session, sleep = github_http
+    response = _http_response(status, Location="https://untrusted.example/target")
+    session.get.return_value = response
+    with pytest.raises(requests.RequestException, match="redirects"):
+        service.fetch_repo_summary("org/test-repo")
+    session.get.assert_called_once()
+    assert session.get.call_args.kwargs["allow_redirects"] is False
+    sleep.assert_not_called()
+    assert response.closed
+
+
+def test_github_uncached_not_modified_fails_closed(github_http):
+    service, session, sleep = github_http
+    response = _http_response(304)
+    session.get.return_value = response
+    with pytest.raises(requests.RequestException, match="cached copy"):
+        service.fetch_repo_summary("org/test-repo")
+    session.get.assert_called_once()
+    sleep.assert_not_called()
+    assert response.closed
+
+
+def test_github_invalid_json_is_closed_and_not_cached(github_http):
+    service, session, _ = github_http
+    response = _http_response(200, ETag='"invalid"')
+    response.json = MagicMock(side_effect=ValueError("invalid JSON"))
+    session.get.side_effect = [response, _http_response(200, {})]
+    url = "https://api.github.com/repos/org/test-repo"
+    with pytest.raises(ValueError, match="invalid JSON"):
+        service._get_metadata(url, {})
+    assert response.closed
+    assert service._get_metadata(url, {}) == (200, {})
+    assert "If-None-Match" not in session.get.call_args.kwargs["headers"]
 
 
 def test_repo_fetch_reuses_session_and_close_releases_it(tmp_path, monkeypatch):
@@ -193,7 +457,9 @@ def test_fetch_repo_summary_and_ingest_from_path(
 
     readme_b64 = base64.b64encode(b"# Sample Mod\nDetailed README instructions.").decode("ascii")
 
-    def fake_get(url: str, headers: Any = None, timeout: Any = None) -> _DummyResponse:
+    def fake_get(
+        url: str, headers: Any = None, timeout: Any = None, allow_redirects: bool = False
+    ) -> _DummyResponse:
         if url.endswith("/repos/sample-org/sample-mod"):
             return _DummyResponse(
                 200,
@@ -264,7 +530,9 @@ def test_fetch_repo_summary_and_ingest_from_path(
     assert db.get_tags("testgame") == []
 
     # Verify sync_mod updates version when a new release appears upstream
-    def fake_get_v2(url: str, headers: Any = None, timeout: Any = None) -> _DummyResponse:
+    def fake_get_v2(
+        url: str, headers: Any = None, timeout: Any = None, allow_redirects: bool = False
+    ) -> _DummyResponse:
         if "/releases" in url:
             return _DummyResponse(
                 200,
@@ -387,7 +655,9 @@ def test_scanner_and_parser_github_update_detection_and_activity_feed(
     svc = GitHubModService(db, manager=dummy_mgr)
 
     # 1. Ingest initial v1.4.0 GitHub release
-    def fake_get_v1(url: str, headers: Any = None, timeout: Any = None) -> _DummyResponse:
+    def fake_get_v1(
+        url: str, headers: Any = None, timeout: Any = None, allow_redirects: bool = False
+    ) -> _DummyResponse:
         if url.endswith("/repos/sample-org/sample-mod"):
             return _DummyResponse(
                 200,
@@ -465,7 +735,9 @@ def test_scanner_and_parser_github_update_detection_and_activity_feed(
     assert scanned_initial[0]["local_version"] == "1.4.0"
 
     # 5. Simulate upstream release v1.5.0 and run parse_and_fetch_mods(force_fetch=True)
-    def fake_get_v2(url: str, headers: Any = None, timeout: Any = None) -> _DummyResponse:
+    def fake_get_v2(
+        url: str, headers: Any = None, timeout: Any = None, allow_redirects: bool = False
+    ) -> _DummyResponse:
         if "/releases" in url:
             return _DummyResponse(
                 200,
@@ -530,7 +802,9 @@ def test_scanner_and_parser_github_update_detection_and_activity_feed(
     # Verify metadata, availability, and historical activities are preserved without MOD_DELETED.
     meta_before_404 = dict(db.get_mod_metadata("testgame", mod_uid) or {})
 
-    def fake_get_404(url: str, headers: Any = None, timeout: Any = None) -> _DummyResponse:
+    def fake_get_404(
+        url: str, headers: Any = None, timeout: Any = None, allow_redirects: bool = False
+    ) -> _DummyResponse:
         return _DummyResponse(404, {})
 
     monkeypatch.setattr("requests.Session.get", lambda _, *a, **kw: fake_get_404(*a, **kw))
@@ -606,7 +880,9 @@ def test_github_sync_distinguishes_failed_releases_from_empty_releases(
 
     releases_status = 404
 
-    def fake_get(url: str, headers: Any = None, timeout: Any = None) -> _DummyResponse:
+    def fake_get(
+        url: str, headers: Any = None, timeout: Any = None, allow_redirects: bool = False
+    ) -> _DummyResponse:
         if "/releases" in url:
             return _DummyResponse(releases_status, [] if releases_status == 200 else {})
         return _DummyResponse(
