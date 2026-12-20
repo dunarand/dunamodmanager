@@ -356,8 +356,13 @@ def test_thunderstore_download_resolves_requested_version(
     db = isolated_db
     queue = QueueRecorder()
     service = ThunderstoreModService(db, SimpleNamespace(downloader=queue, config=config))
-    latest = {"version_number": "2.0.0"}
-    selected = {"version_number": "1.0.0"}
+    latest = {
+        "version_number": "2.0.0",
+        "description": "Latest release",
+        "dependencies": [],
+        "date_created": "2026-12-01T00:00:00Z",
+    }
+    selected = {**latest, "version_number": "1.0.0"}
     requests_made = []
 
     def get(url, **kwargs):
@@ -365,7 +370,15 @@ def test_thunderstore_download_resolves_requested_version(
         response = requests.Response()
         if url.endswith("/TestTeam/TestRepo/"):
             response.status_code = 200
-            response._content = json.dumps({"latest": latest}).encode()
+            response._content = json.dumps(
+                {
+                    "namespace": "TestTeam",
+                    "name": "TestRepo",
+                    "is_deprecated": False,
+                    "community_listings": [],
+                    "latest": latest,
+                }
+            ).encode()
         elif url.endswith("/TestTeam/TestRepo/1.0.0/"):
             response.status_code = 200 if version_available else 404
             response._content = json.dumps(selected).encode()

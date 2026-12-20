@@ -851,6 +851,13 @@ def test_parse_and_fetch_mods_thunderstore_targeted_and_bulk(
                     "has_nsfw_content": False,
                     "package_url": "https://thunderstore.io/c/testgame/p/AuthorX/ModX/",
                     "categories": ["Mods"],
+                    "community_listings": [],
+                    "latest": {
+                        "version_number": "1.1.0",
+                        "description": "Updated ModX",
+                        "dependencies": [],
+                        "date_created": "2026-06-01T00:00:00Z",
+                    },
                     "versions": [
                         {
                             "version_number": "1.1.0",
@@ -968,6 +975,15 @@ class _TrackableResponse(_DummyResponse):
 
 def test_get_retries_on_429_with_retry_after_and_succeeds(tmp_path, monkeypatch) -> None:
     sleep_calls: list[float] = []
+    now = [100.0]
+
+    def advance(sec):
+        sleep_calls.append(sec)
+        now[0] += sec
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.monotonic", lambda: now[0]
+    )
     seen_kwargs: list[dict[str, Any]] = []
     responses = [
         _TrackableResponse(429, {}, headers={"Retry-After": "3"}),
@@ -982,7 +998,7 @@ def test_get_retries_on_429_with_retry_after_and_succeeds(tmp_path, monkeypatch)
     monkeypatch.setattr("requests.Session.get", fake_get)
     monkeypatch.setattr(
         "dunamodmanager.core.services.thunderstore_service.time.sleep",
-        lambda sec: sleep_calls.append(sec),
+        advance,
     )
 
     db = DatabaseManager(tmp_path / "mods.db")
@@ -1002,12 +1018,21 @@ def test_get_retries_on_429_with_retry_after_and_succeeds(tmp_path, monkeypatch)
 
 def test_get_429_exhaustion_raises_rate_limit_error(tmp_path, monkeypatch) -> None:
     sleep_calls: list[float] = []
+    now = [100.0]
+
+    def advance(sec):
+        sleep_calls.append(sec)
+        now[0] += sec
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.monotonic", lambda: now[0]
+    )
     responses = [_TrackableResponse(429, {}, headers={"Retry-After": "2"}) for _ in range(4)]
 
     monkeypatch.setattr("requests.Session.get", lambda _s, _u, **_kw: responses.pop(0))
     monkeypatch.setattr(
         "dunamodmanager.core.services.thunderstore_service.time.sleep",
-        lambda sec: sleep_calls.append(sec),
+        advance,
     )
 
     db = DatabaseManager(tmp_path / "mods.db")
@@ -1316,3 +1341,449 @@ def test_get_close_mid_retry_aborts_without_sleeping_and_closes_session(
     finally:
         svc.close()
         db.close()
+
+
+def _complete_package_listing() -> dict[str, Any]:
+    return {
+        "namespace": "TestTeam",
+        "name": "TestPackage",
+        "is_deprecated": True,
+        "has_nsfw_content": False,
+        "categories": [],
+        "versions": [
+            {
+                "version_number": "2.0.0",
+                "description": "Package summary",
+                "date_created": "2026-12-01T00:00:00Z",
+                "dependencies": ["OtherTeam-Dependency-1.0.0"],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize(
+    "defect", ["versions", "dependencies", "dependency_type", "deprecated", "identity"]
+)
+def test_incomplete_remote_summary_preserves_saved_state(isolated_db, monkeypatch, direct, defect):
+    from copy import deepcopy
+
+    service = ThunderstoreModService(isolated_db)
+    monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)
+    listing = _complete_package_listing()
+    uid = service.save_summary_to_db("test_game", service.summary_from_package_listing(listing))
+    before_reqs = [dict(row) for row in isolated_db.get_mod_requirements("test_game", uid)]
+    assert before_reqs
+    before_meta = dict(isolated_db.get_mod_metadata("test_game", uid))
+    payload = deepcopy(listing)
+    if direct:
+        payload["latest"] = payload.pop("versions")[0]
+        payload["community_listings"] = []
+    version_key = "latest" if direct else "versions"
+    version = payload[version_key] if direct else payload[version_key][0]
+    if defect == "versions":
+        payload.pop(version_key)
+    elif defect == "dependencies":
+        version.pop("dependencies")
+    elif defect == "dependency_type":
+        version["dependencies"] = "OtherTeam-Dependency-1.0.0"
+    elif defect == "deprecated":
+        payload.pop("is_deprecated")
+    else:
+        version["full_name"] = "Different-Package-2.0.0"
+    monkeypatch.setattr(service, "_get", lambda *a, **kw: _DummyResponse(200, payload))
+    try:
+        if direct:
+            result = service.sync_mod("test_game", uid)
+        else:
+            result = service.sync_mod_from_listing("test_game", uid, payload)
+        assert result[3] is not None
+        assert [
+            dict(row) for row in isolated_db.get_mod_requirements("test_game", uid)
+        ] == before_reqs
+        assert dict(isolated_db.get_mod_metadata("test_game", uid)) == before_meta
+        assert SYSTEM_TAG_DEPRECATED in {
+            row["tag_id"] for row in isolated_db.tags.get_tags_for_mod("test_game", uid)
+        }
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_explicit_empty_dependencies_and_false_deprecation_are_authoritative(
+    isolated_db, monkeypatch, direct
+):
+    service = ThunderstoreModService(isolated_db)
+    monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)
+    listing = _complete_package_listing()
+    uid = service.save_summary_to_db("test_game", service.summary_from_package_listing(listing))
+    assert isolated_db.get_mod_requirements("test_game", uid)
+    listing["is_deprecated"] = False
+    listing["versions"][0]["dependencies"] = []
+    if direct:
+        listing["latest"] = listing.pop("versions")[0]
+        listing["community_listings"] = []
+        monkeypatch.setattr(service, "_get", lambda *a, **kw: _DummyResponse(200, listing))
+        result = service.sync_mod("test_game", uid)
+    else:
+        result = service.sync_mod_from_listing("test_game", uid, listing)
+    assert result[3] is None
+    assert isolated_db.get_mod_requirements("test_game", uid) == []
+    assert SYSTEM_TAG_DEPRECATED not in {
+        row["tag_id"] for row in isolated_db.tags.get_tags_for_mod("test_game", uid)
+    }
+    service.close()
+
+
+def _index_response(payload, last_modified="Tue, 01 Dec 2026 00:00:00 GMT"):
+    response = _DummyResponse(200, payload)
+    if last_modified is not None:
+        response.headers["Last-Modified"] = last_modified
+    return response
+
+
+@pytest.mark.parametrize(
+    "bad_snapshot",
+    [
+        {},
+        [None],
+        ["https://thunderstore.io/chunk", {}],
+        [{"namespace": "TestTeam", "name": "TestPackage"}],
+    ],
+)
+def test_invalid_index_keeps_disk_and_parsed_cache(tmp_path, monkeypatch, bad_snapshot):
+    service = ThunderstoreModService(MagicMock())
+    cache = tmp_path / "index.json.gz"
+    monkeypatch.setattr(service, "get_community_index_cache_path", lambda _comm: cache)
+    monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)
+    responses = iter(
+        [
+            _index_response([_complete_package_listing()]),
+            _DummyResponse(200, bad_snapshot),
+            _DummyResponse(304, {}),
+        ]
+    )
+    monkeypatch.setattr(service, "_get", lambda *a, **kw: next(responses))
+    try:
+        good = service.fetch_community_package_index("test-community")
+        original = cache.read_bytes()
+        with pytest.raises(ValueError):
+            service.fetch_community_package_index("test-community")
+        assert cache.read_bytes() == original
+        assert service.fetch_community_package_index("test-community") == good
+        assert "testteam/testpackage" in good
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("bad_chunk", [{}, [None], [_complete_package_listing(), None]])
+def test_invalid_index_chunk_does_not_publish_partial_results(tmp_path, monkeypatch, bad_chunk):
+    service = ThunderstoreModService(MagicMock())
+    cache = tmp_path / "index.json.gz"
+    monkeypatch.setattr(service, "get_community_index_cache_path", lambda _comm: cache)
+    monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)
+    responses = iter(
+        [
+            _index_response([_complete_package_listing()]),
+            _DummyResponse(
+                200, ["https://thunderstore.io/first", "https://thunderstore.io/second"]
+            ),
+            _index_response([_complete_package_listing()]),
+            _DummyResponse(200, bad_chunk),
+            _DummyResponse(304, {}),
+        ]
+    )
+    monkeypatch.setattr(service, "_get", lambda *a, **kw: next(responses))
+    try:
+        good = service.fetch_community_package_index("test-community")
+        original = cache.read_bytes()
+        with pytest.raises(ValueError):
+            service.fetch_community_package_index("test-community")
+        assert cache.read_bytes() == original
+        assert service.fetch_community_package_index("test-community") == good
+    finally:
+        service.close()
+
+
+def test_valid_empty_index_replaces_previous_snapshot(tmp_path, monkeypatch):
+    service = ThunderstoreModService(MagicMock())
+    cache = tmp_path / "index.json.gz"
+    monkeypatch.setattr(service, "get_community_index_cache_path", lambda _comm: cache)
+    monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)
+    responses = iter(
+        [
+            _index_response([_complete_package_listing()]),
+            _index_response([]),
+            _DummyResponse(304, {}),
+        ]
+    )
+    monkeypatch.setattr(service, "_get", lambda *a, **kw: next(responses))
+    assert service.fetch_community_package_index("test-community")
+    assert service.fetch_community_package_index("test-community") == {}
+    assert json.loads(gzip.decompress(cache.read_bytes()))["listings"] == []
+    assert service.fetch_community_package_index("test-community") == {}
+    service.close()
+
+
+@pytest.mark.parametrize("failure", [PermissionError(13, "denied"), OSError(28, "full")])
+def test_failed_index_write_does_not_attach_new_data_to_old_file(tmp_path, monkeypatch, failure):
+    service = ThunderstoreModService(MagicMock())
+    cache = tmp_path / "index.json.gz"
+    monkeypatch.setattr(service, "get_community_index_cache_path", lambda _comm: cache)
+    monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)
+    responses = iter(
+        [
+            _index_response([_complete_package_listing()]),
+            _index_response([]),
+            _DummyResponse(304, {}),
+        ]
+    )
+    monkeypatch.setattr(service, "_get", lambda *a, **kw: next(responses))
+    good = service.fetch_community_package_index("test-community")
+    original = cache.read_bytes()
+
+    def fail_write(*args):
+        raise failure
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.atomic_write_bytes", fail_write
+    )
+    assert service.fetch_community_package_index("test-community") == {}
+    assert cache.read_bytes() == original
+    assert service.fetch_community_package_index("test-community") == good
+    service.close()
+
+
+def test_long_retry_after_defers_calls_until_provider_reset(tmp_path, monkeypatch):
+    clock = [100.0]
+    responses = [
+        _TrackableResponse(429, {}, headers={"Retry-After": "3600"}),
+        _TrackableResponse(200, {"ok": True}),
+    ]
+    calls = []
+
+    def get(_session, url, **kwargs):
+        calls.append(url)
+        return responses.pop(0)
+
+    monkeypatch.setattr("requests.Session.get", get)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.monotonic", lambda: clock[0]
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda _: pytest.fail("long blocking wait"),
+    )
+    service = ThunderstoreModService(MagicMock())
+    with pytest.raises(RateLimitError):
+        service._get("https://thunderstore.io/test")
+    with pytest.raises(RateLimitError):
+        service._get("https://thunderstore.io/test")
+    assert len(calls) == 1
+    clock[0] += 3600
+    assert service._get("https://thunderstore.io/test").json() == {"ok": True}
+    service.close()
+
+
+def test_protocol_download_reuses_fresh_pinned_summary_and_readme(
+    isolated_db, tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    dl = MagicMock()
+    dl.is_game_blocked.return_value = False
+    cfg = SimpleNamespace(get_game_download_dir=lambda _game: tmp_path)
+    service = ThunderstoreModService(isolated_db, SimpleNamespace(downloader=dl, config=cfg))
+    monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)
+    monkeypatch.setattr(service, "check_existing_download", lambda **kwargs: None)
+    calls = []
+    listing = _complete_package_listing()
+    latest = listing.pop("versions")[0]
+    payload = {**listing, "latest": latest, "community_listings": []}
+    pinned = {**latest, "version_number": "1.0.0"}
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if url.endswith("/TestTeam/TestPackage/"):
+            return _DummyResponse(200, payload)
+        if url.endswith("/1.0.0/"):
+            return _DummyResponse(200, pinned)
+        if url.endswith("/readme/"):
+            return _DummyResponse(200, {"markdown": "Complete README retained"})
+        raise AssertionError(url)
+
+    monkeypatch.setattr(service, "_get", get)
+    try:
+        uid = service.handle_ror2mm_url(
+            "ror2mm://v1/install/thunderstore.io/TestTeam/TestPackage/1.0.0/",
+            game_name="test_game",
+        )
+        assert uid is not None
+        dl.queue_download.assert_called_once()
+        assert dl.queue_download.call_args.args[2] == "ts_TestTeam_TestPackage_1.0.0"
+        assert dl.queue_download.call_args.args[3].endswith("/TestTeam/TestPackage/1.0.0/")
+        assert (
+            "Complete README retained"
+            in isolated_db.get_mod_metadata("test_game", uid)["description"]
+        )
+        assert len(isolated_db.get_mod_requirements("test_game", uid)) == 1
+        assert len(calls) == 3
+    finally:
+        service.close()
+
+
+def test_missing_optional_size_and_package_timestamp_preserve_cached_information(isolated_db):
+    service = ThunderstoreModService(isolated_db)
+    listing = _complete_package_listing()
+    listing["date_updated"] = "2026-12-20T00:00:00Z"
+    listing["versions"][0]["file_size"] = 4096
+    uid = service.save_summary_to_db("test_game", service.summary_from_package_listing(listing))
+    before = isolated_db.get_mod_metadata("test_game", uid)["updated_timestamp"]
+    listing.pop("date_updated")
+    listing["versions"][0].pop("file_size")
+    service.save_summary_to_db("test_game", service.summary_from_package_listing(listing))
+    assert isolated_db.get_mod_metadata("test_game", uid)["updated_timestamp"] == before
+    assert isolated_db.get_mod_files_all("test_game", uid)[0]["size_kb"] == 4
+    listing["versions"][0]["file_size"] = 0
+    service.save_summary_to_db("test_game", service.summary_from_package_listing(listing))
+    assert isolated_db.get_mod_files_all("test_game", uid)[0]["size_kb"] == 0
+    service.close()
+
+
+@pytest.mark.parametrize(
+    ("readme_result", "expected"),
+    [
+        ({}, "Saved full README"),
+        ({"markdown": None}, "Saved full README"),
+        (requests.ConnectionError("network dropped"), "Saved full README"),
+        ({"markdown": ""}, "Package summary"),
+        ({"markdown": "New README"}, "Package summary\n\nNew README"),
+    ],
+)
+def test_optional_readme_failure_preserves_description_but_valid_empty_updates(
+    isolated_db, monkeypatch, readme_result, expected
+):
+    service = ThunderstoreModService(isolated_db)
+    listing = _complete_package_listing()
+    uid = service.save_summary_to_db(
+        "test_game",
+        service.summary_from_package_listing(listing),
+        custom_description="Saved full README",
+    )
+    payload = {**listing, "latest": listing["versions"][0], "community_listings": []}
+    monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)
+
+    def get(url, **kwargs):
+        if url.endswith("/readme/"):
+            if isinstance(readme_result, Exception):
+                raise readme_result
+            return _DummyResponse(200, readme_result)
+        return _DummyResponse(200, payload)
+
+    monkeypatch.setattr(service, "_get", get)
+    try:
+        summary = service.fetch_package_summary("TestTeam/TestPackage")
+        service.save_summary_to_db("test_game", summary)
+        assert isolated_db.get_mod_metadata("test_game", uid)["description"] == expected
+        assert len(isolated_db.get_mod_requirements("test_game", uid)) == 1
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("origin_date", [None, "invalid-date"])
+@pytest.mark.parametrize("cold", [False, True])
+def test_index_without_origin_validator_never_uses_local_clock(
+    tmp_path, monkeypatch, origin_date, cold
+):
+    import os
+
+    cache = tmp_path / "index.json.gz"
+    monkeypatch.setattr(ThunderstoreModService, "get_community_index_cache_path", lambda *_: cache)
+    service = ThunderstoreModService(MagicMock())
+    headers = []
+    responses = iter(
+        [_index_response([_complete_package_listing()], origin_date), _index_response([])]
+    )
+
+    def get(url, **kwargs):
+        headers.append(kwargs["headers"].copy())
+        return next(responses)
+
+    monkeypatch.setattr(service, "_get", get)
+    try:
+        assert service.fetch_community_package_index("test-community")
+        os.utime(cache, (2_000_000_000, 2_000_000_000))
+        if cold:
+            service.close()
+            service = ThunderstoreModService(MagicMock())
+            monkeypatch.setattr(service, "_get", get)
+        assert service.fetch_community_package_index("test-community") == {}
+        assert all("If-Modified-Since" not in item for item in headers)
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_origin_validator_is_bound_to_saved_snapshot_across_service_restart(
+    tmp_path, monkeypatch, legacy
+):
+    cache = tmp_path / "index.json.gz"
+    listing = _complete_package_listing()
+    origin_date = "Tue, 01 Dec 2026 00:00:00 GMT"
+    cached_payload = [listing] if legacy else {"listings": [listing], "last_modified": origin_date}
+    cache.write_bytes(gzip.compress(json.dumps(cached_payload).encode()))
+    service = ThunderstoreModService(MagicMock())
+    monkeypatch.setattr(service, "get_community_index_cache_path", lambda *_: cache)
+    seen = []
+
+    def get(url, **kwargs):
+        seen.append(kwargs["headers"].copy())
+        return _index_response([]) if legacy else _DummyResponse(304, {})
+
+    monkeypatch.setattr(service, "_get", get)
+    try:
+        result = service.fetch_community_package_index("test-community")
+        if legacy:
+            assert "If-Modified-Since" not in seen[0]
+            assert result == {}
+        else:
+            assert seen[0]["If-Modified-Since"] == origin_date
+            assert result == {"testteam/testpackage": listing}
+    finally:
+        service.close()
+
+
+def test_unsolicited_not_modified_cannot_bless_unvalidated_local_snapshot(tmp_path, monkeypatch):
+    service = ThunderstoreModService(MagicMock())
+    cache = tmp_path / "index.json.gz"
+    cache.write_bytes(gzip.compress(json.dumps([_complete_package_listing()]).encode()))
+    original = cache.read_bytes()
+    monkeypatch.setattr(service, "get_community_index_cache_path", lambda *_: cache)
+    monkeypatch.setattr(service, "_get", lambda *a, **kw: _DummyResponse(304, {}))
+    try:
+        with pytest.raises(requests.HTTPError, match="unconditional"):
+            service.fetch_community_package_index("test-community")
+        assert cache.read_bytes() == original
+    finally:
+        service.close()
+
+
+def test_request_observes_cooldown_recorded_while_pacing(monkeypatch):
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.monotonic", lambda: 100.0
+    )
+    send = MagicMock(return_value=_TrackableResponse(200, {"ok": True}))
+    monkeypatch.setattr("requests.Session.get", send)
+    service = ThunderstoreModService(MagicMock())
+
+    def publish_cooldown():
+        with service._rate_limit_lock:
+            service._cooldown_until = 220.0
+
+    monkeypatch.setattr(service, "_pace_request", publish_cooldown)
+    try:
+        with pytest.raises(RateLimitError):
+            service._get("https://thunderstore.io/test")
+        send.assert_not_called()
+    finally:
+        service.close()
