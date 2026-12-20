@@ -6,10 +6,9 @@ import concurrent.futures
 import logging
 import threading
 import time
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, closing
 from enum import StrEnum
-from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -476,37 +475,60 @@ def _fetch_single_mod_metadata(
         return f_mod_uid, None, None, None, f_existing, e
 
 
-def _fetch_mod_metadata_group(
+def _iter_mod_metadata_results(
     game_domain: str,
     client: NexusAPIClient,
     candidates: list[_MetadataCandidate],
     identities: dict[str, ModIdentity],
     cancel_token: threading.Event | None = None,
-) -> list[_MetadataResult]:
-    """Batch fresh metadata refreshes after file checks; retain initial REST ingestion."""
+) -> Generator[_MetadataResult]:
+    """Pack eligible refreshes across the check while publishing ready file results."""
     fetch_batch = getattr(client, "get_mod_metadata_batch", None)
-    if len(candidates) == 1 or not callable(fetch_batch):
-        return [
-            _fetch_single_mod_metadata(
-                game_domain, client, candidate, identities[candidate[0]], cancel_token
-            )
-            for candidate in candidates
-        ]
 
-    def _fetch_candidate(candidate: _MetadataCandidate) -> tuple[_MetadataResult, set[str]]:
+    def _fetch_candidate(candidate: _MetadataCandidate) -> tuple[_MetadataResult, bool]:
         requested: set[str] = set()
         result = _fetch_single_mod_metadata(
-            game_domain, client, candidate, identities[candidate[0]], cancel_token, requested
+            game_domain,
+            client,
+            candidate,
+            identities[candidate[0]],
+            cancel_token,
+            requested if callable(fetch_batch) else None,
         )
-        return result, requested
+        return result, result[-1] is None and result[0] in requested
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MOD_METADATA_BATCH_SIZE) as executor:
-        checked = list(executor.map(_fetch_candidate, candidates))
-    fetched = [result for result, _ in checked]
-    requests_needed = set().union(*(requested for _, requested in checked))
-    eligible = [
-        result[0] for result in fetched if result[-1] is None and result[0] in requests_needed
-    ]
+    pending: list[_MetadataResult] = []
+    # Retain eight concurrent file reads, independently of metadata batch occupancy.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        for result, eligible in executor.map(_fetch_candidate, candidates):
+            if cancel_token and cancel_token.is_set():
+                yield (result[0], None, None, None, result[4], InterruptedError("Cancelled"))
+                continue
+            if eligible:
+                pending.append(result)
+                if len(pending) == MOD_METADATA_BATCH_SIZE:
+                    yield from _refresh_mod_metadata_results(
+                        game_domain, client, pending, identities, cancel_token
+                    )
+                    pending = []
+            else:
+                yield result
+        if pending:
+            yield from _refresh_mod_metadata_results(
+                game_domain, client, pending, identities, cancel_token
+            )
+
+
+def _refresh_mod_metadata_results(
+    game_domain: str,
+    client: NexusAPIClient,
+    fetched: list[_MetadataResult],
+    identities: dict[str, ModIdentity],
+    cancel_token: threading.Event | None,
+) -> list[_MetadataResult]:
+    """Refresh one bounded pack, preserving per-mod REST fallback and file snapshots."""
+    fetch_batch = getattr(client, "get_mod_metadata_batch", None)
+    eligible = [result[0] for result in fetched]
     batch: dict[str, dict[str, Any]] = {}
     if len(eligible) > 1 and callable(fetch_batch) and not (cancel_token and cancel_token.is_set()):
         try:
@@ -797,28 +819,12 @@ def parse_and_fetch_mods(
         completed_fetch = 0
 
         if active_nexus_to_fetch:
-            groups = [
-                active_nexus_to_fetch[start : start + MOD_METADATA_BATCH_SIZE]
-                for start in range(0, len(active_nexus_to_fetch), MOD_METADATA_BATCH_SIZE)
-            ]
-
-            def _worker(group: list[_MetadataCandidate]) -> list[_MetadataResult]:
-                return _fetch_mod_metadata_group(
-                    game_domain, client, group, identities, cancel_token
+            with closing(
+                _iter_mod_metadata_results(
+                    game_domain, client, active_nexus_to_fetch, identities, cancel_token
                 )
-
-            # Each group performs up to four file reads concurrently; retain eight in flight.
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=8 // MOD_METADATA_BATCH_SIZE
-            ) as executor:
-                for (
-                    mod_uid,
-                    data,
-                    files,
-                    file_updates,
-                    was_existing,
-                    err,
-                ) in chain.from_iterable(executor.map(_worker, groups)):
+            ) as results:
+                for mod_uid, data, files, file_updates, was_existing, err in results:
                     if cancel_token and cancel_token.is_set():
                         logger.info("parse_and_fetch_mods cancelled by user")
                         break
