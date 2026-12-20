@@ -212,7 +212,9 @@ def test_group_fetches_metadata_after_file_changes_and_retains_chains(
 
     calls = Mock(side_effect=request)
     monkeypatch.setattr(api, "_request_with_backoff", calls)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     assert calls.call_count == 5
     assert len(results) == 4
     for result in results:
@@ -225,7 +227,9 @@ def test_unchanged_mods_do_not_add_metadata_calls(api, monkeypatch, isolated_db)
     items, identities = candidates(isolated_db)
     request = Mock(return_value=response(nexus_files_snapshot(deepcopy(items[0][4]), [])))
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     assert request.call_count == 4
     assert all(call.args[0] == "GET" for call in request.call_args_list)
     assert all(result[1] is None and result[-1] is None for result in results)
@@ -243,7 +247,9 @@ def test_only_one_refresh_uses_rest_without_an_extra_batch(api, monkeypatch, iso
 
     request = Mock(side_effect=fetch)
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     assert request.call_count == 5
     assert all(call.args[0] == "GET" for call in request.call_args_list)
     assert [result[1] is not None for result in results] == [False, False, False, True]
@@ -265,7 +271,9 @@ def test_failed_metadata_batch_uses_individual_rest_fallback(
         ]
     )
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     assert request.call_count == 9
     assert all(result[1]["version"] == "2.0" and result[-1] is None for result in results)
 
@@ -281,7 +289,9 @@ def test_missing_alias_only_uses_rest_for_that_mod(api, monkeypatch, isolated_db
         ]
     )
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     assert request.call_count == 4
     assert request.call_args.args[1] == "/games/test_game/mods/102.json"
     assert all(result[-1] is None for result in results)
@@ -300,7 +310,9 @@ def test_rest_failure_keeps_existing_best_effort_behavior(api, monkeypatch, isol
 
     request = Mock(side_effect=fetch)
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     for uid, data, files, updates, existing, error in results:
         assert data is None
         assert (files is not None) is cached
@@ -321,7 +333,9 @@ def test_initial_metadata_retains_rest_order_and_adult_tagging(api, monkeypatch,
     request = Mock(side_effect=fetch)
     monkeypatch.setattr(api, "_request_with_backoff", request)
     monkeypatch.setattr(mod_metadata_sync.config, "auto_tag_adult_content", True)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     paths = [call.args[1] for call in request.call_args_list]
     assert len(paths) == 4
     for mid in (101, 102):
@@ -346,8 +360,8 @@ def test_cancelled_metadata_group_sends_no_requests(api, monkeypatch, isolated_d
     token.set()
     request = Mock()
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group(
-        "test_game", api, items, identities, token
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities, token)
     )
     request.assert_not_called()
     assert all(isinstance(result[-1], InterruptedError) for result in results)
@@ -363,8 +377,8 @@ def test_cancellation_during_file_read_prevents_metadata_fetch(api, monkeypatch,
 
     request = Mock(side_effect=cancel_on_first_file)
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group(
-        "test_game", api, items, identities, token
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities, token)
     )
     assert 1 <= request.call_count <= 4
     assert all(call.args[0] == "GET" for call in request.call_args_list)
@@ -383,7 +397,9 @@ def test_group_file_reads_remain_concurrent(api, monkeypatch, isolated_db):
 
     request = Mock(side_effect=fetch)
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     assert request.call_count == 5
     assert all(result[1]["version"] == "2.0" and result[-1] is None for result in results)
 
@@ -402,8 +418,8 @@ def test_cancellation_after_batch_prevents_rest_fallback_and_persistence(
 
     request = Mock(side_effect=fetch)
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group(
-        "test_game", api, items, identities, token
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities, token)
     )
     assert request.call_count == 5
     assert all(isinstance(result[-1], InterruptedError) for result in results)
@@ -508,7 +524,9 @@ def test_persisted_batch_metadata_preserves_user_fields_and_update_chains(
         ]
     )
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     for result in results:
         assert (
             mod_metadata_sync._persist_fetched_mod_result("test_game", isolated_db, *result)
@@ -607,7 +625,9 @@ def test_malformed_rest_refresh_keeps_cached_metadata(
 
     request = Mock(side_effect=fetch)
     monkeypatch.setattr(api, "_request_with_backoff", request)
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     for result in results:
         assert result[1] is None and result[-1] is None
         assert (
@@ -635,7 +655,9 @@ def test_explicit_nullable_rest_fields_are_preserved(api, monkeypatch, isolated_
         return response(raw)
 
     monkeypatch.setattr(api, "_request_with_backoff", Mock(side_effect=fetch))
-    results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
+    results = list(
+        mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+    )
     for result in results:
         assert result[1]["version"] == "2.0"
         assert (
@@ -647,3 +669,105 @@ def test_explicit_nullable_rest_fields_are_preserved(api, monkeypatch, isolated_
         assert all(
             saved[key] is None for key in ("author", "description", "picture_url", "category_id")
         )
+
+
+@pytest.mark.parametrize("fallback", ["none", "missing_alias", "batch_drop", "rest_drop"])
+def test_scattered_refreshes_pack_across_check_with_equivalent_complete_results(
+    api, monkeypatch, isolated_db, fallback
+):
+    items, identities = candidates(isolated_db, count=30)
+    eligible = {str(mid) for mid in range(101, 131, 3)}
+    packs = []
+
+    def fetch(method, endpoint, **kwargs):
+        if method == "POST":
+            variables = kwargs["json"]["variables"]
+            mids = [variables[f"modId{i}"] for i in range(len(variables) - 1)]
+            packs.append(mids)
+            if fallback == "batch_drop":
+                raise requests.ConnectionError("batch dropped")
+            return response(
+                {
+                    "data": {
+                        f"mod_{i}": metadata(mid)
+                        for i, mid in enumerate(mids)
+                        if fallback == "none" or i != 0
+                    }
+                }
+            )
+        if endpoint.endswith("/files.json"):
+            mid = endpoint.split("/")[-2]
+            if mid == "130":
+                return response({"files": "corrupt"})
+            if mid in eligible:
+                return response(
+                    nexus_files_snapshot(
+                        [
+                            {
+                                "file_id": 2,
+                                "name": "Main",
+                                "version": "2.0",
+                                "uploaded_timestamp": 1700000010,
+                            }
+                        ],
+                        [{"old_file_id": 1, "new_file_id": 2}],
+                    )
+                )
+            return response(nexus_files_snapshot(deepcopy(items[0][4]), []))
+        mid = endpoint.split("/")[-1].removesuffix(".json")
+        if fallback == "rest_drop":
+            raise requests.ConnectionError("REST dropped")
+        return response(rest_metadata(mid))
+
+    monkeypatch.setattr(api, "_request_with_backoff", Mock(side_effect=fetch))
+    actual = list(mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities))
+    assert [len(pack) for pack in packs] == [4, 4, 2]
+    assert {mid for pack in packs for mid in pack} == eligible
+    expected = [
+        mod_metadata_sync._fetch_single_mod_metadata("test_game", api, item, identities[item[0]])
+        for item in items
+    ]
+    expected_by_uid = {result[0]: result for result in expected}
+    assert len(actual) == len(items)
+    for result in actual:
+        reference = expected_by_uid[result[0]]
+        if result[-1] is not None:
+            assert type(result[-1]) is type(reference[-1])
+            assert result[:-1] == reference[:-1]
+        elif fallback == "rest_drop" and result[1] is not None:
+            assert result[1] == rest_metadata(identities[result[0]].provider_mod_id)
+            assert result[2:] == reference[2:]
+        else:
+            assert result == reference
+
+
+def test_pending_refresh_cancellation_keeps_ready_results_and_old_snapshot(
+    api, monkeypatch, isolated_db
+):
+    items, identities = candidates(isolated_db, count=12)
+    token = Event()
+    for item in items:
+        isolated_db.save_mod_metadata("test_game", item[0], item[3])
+    calls = []
+
+    def fetch(method, endpoint, **kwargs):
+        calls.append((method, endpoint))
+        assert method == "GET" and endpoint.endswith("/files.json")
+        mid = endpoint.split("/")[-2]
+        files = [{"file_id": 2, "name": "New"}] if mid == "101" else deepcopy(items[0][4])
+        return response(nexus_files_snapshot(files, []))
+
+    monkeypatch.setattr(api, "_request_with_backoff", Mock(side_effect=fetch))
+    results = mod_metadata_sync._iter_mod_metadata_results(
+        "test_game", api, items, identities, token
+    )
+    ready = next(results)
+    assert ready[0] == items[1][0] and ready[-1] is None
+    token.set()
+    remaining = list(results)
+    assert len(remaining) == 11
+    assert all(isinstance(result[-1], InterruptedError) for result in remaining)
+    assert all(
+        isolated_db.get_mod_metadata("test_game", item[0])["version"] == "1.0" for item in items
+    )
+    assert all(method == "GET" for method, _ in calls)
