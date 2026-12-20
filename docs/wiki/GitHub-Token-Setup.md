@@ -7,6 +7,13 @@ across all your PATs and other apps making requests on your behalf; creating mor
 give DMM a separate allowance. See
 [GitHub's rate limit documentation](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 
+DMM revalidates cached mod metadata with conditional requests. When an authenticated request returns
+`304 Not Modified`, it does not consume GitHub's primary quota. Unauthenticated conditional requests
+still count. See
+[GitHub's caching guidance](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests).
+The token applies to GitHub mod release lookups; DMM's application update checker uses a separate
+request path.
+
 ## Create and configure a token
 
 1. Open **Preferences** (`Ctrl+,`) → **General** → **GitHub API** and click **Create Token**.
