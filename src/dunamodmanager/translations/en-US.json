@@ -228,10 +228,10 @@
         },
         "github_api": {
           "title": "GitHub API",
-          "description": "Optional Personal Access Token (PAT) for GitHub release checks and downloads. Increases the GitHub API rate limit from 60 to 5,000 requests per hour.",
+          "description": "Optional Personal Access Token (PAT) for GitHub release lookups and update checks. Raises the API limit from 60 to 5,000 requests per hour (shared across your tokens). Use a fine-grained PAT with public repositories read-only access and no extra permissions. Stored locally in your OS keyring.",
           "pat_title": "Personal Access Token",
           "get_token_btn": "Create Token",
-          "get_token_tooltip": "Open GitHub Personal Access Tokens settings in your browser"
+          "get_token_tooltip": "Create a fine-grained GitHub token with public repositories read-only access and no extra permissions"
         }
       },
       "behavior": {

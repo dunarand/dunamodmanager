@@ -141,7 +141,7 @@ def build_general_page(win: Any) -> None:
         translate("ui.preferences.general.github_api.get_token_tooltip")
     )
     win.get_github_token_btn.connect(
-        "clicked", lambda _b: open_url("https://github.com/settings/tokens")
+        "clicked", lambda _b: open_url("https://github.com/settings/personal-access-tokens/new")
     )
     win.github_token_row.add_suffix(win.get_github_token_btn)
     win.github_token_row.connect("notify::text", win.on_github_token_changed)

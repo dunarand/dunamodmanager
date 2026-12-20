@@ -11,6 +11,7 @@ WIKI_TOPIC_ICONS: dict[str, str] = {
     "Installation-Guide.md": icons.DOWNLOAD,
     "Steam-Deck-Setup.md": icons.HANDHELD,
     "Nexus-Mods-Integration.md": icons.GLOBE,
+    "GitHub-Token-Setup.md": icons.GLOBE,
     "Quickstart-Tutorial.md": icons.QUICKSTART,
     "Managed-Games.md": icons.GAME,
     "Managing-Mods.md": icons.STAGED,
