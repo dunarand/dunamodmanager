@@ -80,7 +80,7 @@ update-desktop-database ~/.local/share/applications
 
 1. Select your game profile.
 2. In the mod table header, click **Check for Updates** (or press `Ctrl+U`).
-3. DMM queries the Nexus Mods API v2 endpoint for newer file versions.
+3. DMM checks Nexus Mods file histories and metadata for newer versions.
 4. Any mod with a newer version available will display an **Update Available** badge and direct link
    to the new file.
 
