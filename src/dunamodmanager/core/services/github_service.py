@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import base64
+import copy
+import hashlib
 import logging
+import random
 import re
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
 import requests
 
 from dunamodmanager.core.api.auth import get_github_token
+from dunamodmanager.core.api.transport import retry_after_seconds
 from dunamodmanager.core.archive_publication import merge_ingested_metadata
 from dunamodmanager.core.config import config
 from dunamodmanager.core.constants.app import USER_AGENT
@@ -42,6 +50,16 @@ from dunamodmanager.core.utils.strings import (
 )
 
 logger = logging.getLogger(__name__)
+
+_MAX_ATTEMPTS = 3
+_MAX_RETRY_DELAY = 10.0
+_METADATA_CACHE_SIZE = 128
+_metadata_cache: OrderedDict[tuple[str, str], tuple[str, Any]] = OrderedDict()
+_metadata_cache_lock = threading.Lock()
+
+
+class GitHubRateLimitError(requests.RequestException):
+    """GitHub requires a later retry or has exhausted this request's retry budget."""
 
 
 @dataclass(frozen=True)
@@ -106,10 +124,144 @@ class GitHubModService:
         self.db = db
         self.manager = manager
         self._session = requests.Session()
+        self._request_lock = threading.Lock()
 
     def close(self) -> None:
         """Release the provider's pooled HTTP connections."""
-        self._session.close()
+        with self._request_lock:
+            self._session.close()
+
+    @staticmethod
+    def _rate_limit_error(response: requests.Response) -> GitHubRateLimitError:
+        reset = response.headers.get("X-RateLimit-Reset")
+        try:
+            reset_time = datetime.fromtimestamp(float(reset or ""), timezone.utc).isoformat()
+        except ValueError, OverflowError, OSError:
+            reset_time = None
+        message = (
+            translate("ui.downloads.errors.github_rate_limit_reset", reset=reset_time)
+            if reset_time
+            else translate("ui.downloads.errors.github_rate_limit")
+        )
+        return GitHubRateLimitError(message, response=response)
+
+    @staticmethod
+    def _retry_delay(value: str | None) -> float | None:
+        """Reject long server cooldowns rather than truncating them and retrying early."""
+        if value:
+            try:
+                raw = value.strip()
+                if raw.isascii() and raw.isdecimal():
+                    delay = float(raw)
+                else:
+                    retry_at = parsedate_to_datetime(raw)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    delay = retry_at.timestamp() - time.time()
+                if delay > _MAX_RETRY_DELAY:
+                    return None
+            except ValueError, OverflowError, OSError:
+                return None
+        return retry_after_seconds(value)
+
+    def _get(self, url: str, *, headers: dict[str, str]) -> requests.Response:
+        """Perform a bounded API request; the caller owns the returned response."""
+        for attempt in range(_MAX_ATTEMPTS):
+            delay = 2.0**attempt + random.uniform(0.0, 1.0)
+            try:
+                response = self._session.get(
+                    url,
+                    headers=headers,
+                    timeout=(DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_READ_TIMEOUT_SEC),
+                    allow_redirects=False,
+                )
+            except (
+                requests.ConnectionError,
+                requests.Timeout,
+                requests.exceptions.ChunkedEncodingError,
+            ):
+                if attempt == _MAX_ATTEMPTS - 1:
+                    raise
+                time.sleep(delay)
+                continue
+
+            limited = response.status_code == 429 or (
+                response.status_code == 403
+                and (
+                    response.headers.get("X-RateLimit-Remaining") == "0"
+                    or "Retry-After" in response.headers
+                )
+            )
+            if limited:
+                error = self._rate_limit_error(response)
+                retry_after = response.headers.get("Retry-After")
+                server_delay = self._retry_delay(retry_after)
+                response.close()
+                if (
+                    response.headers.get("X-RateLimit-Remaining") == "0"
+                    or attempt == _MAX_ATTEMPTS - 1
+                    or (retry_after is not None and server_delay is None)
+                ):
+                    raise error
+                delay = max(delay, server_delay or 0.0)
+            elif response.status_code in (502, 503, 504):
+                if attempt == _MAX_ATTEMPTS - 1:
+                    try:
+                        response.raise_for_status()
+                    finally:
+                        response.close()
+                response.close()
+            elif 300 <= response.status_code < 400 and response.status_code != 304:
+                response.close()
+                raise requests.RequestException(
+                    translate("ui.downloads.errors.github_api_redirect"), response=response
+                )
+            else:
+                return response
+            time.sleep(delay)
+        raise AssertionError("GitHub request retry budget exhausted")
+
+    def _get_metadata(
+        self, url: str, headers: dict[str, str], *, required: bool = True
+    ) -> tuple[int, Any]:
+        """Cache decoded metadata by URL and credentials; never retain live responses."""
+        auth_scope = hashlib.sha256(headers.get("Authorization", "").encode()).hexdigest()
+        key = (url, auth_scope)
+        # Serialize this session, but allow separate update workers to request concurrently.
+        with self._request_lock:
+            with _metadata_cache_lock:
+                cached = _metadata_cache.get(key)
+            request_headers = dict(headers)
+            if cached is not None:
+                request_headers["If-None-Match"] = cached[0]
+            response = self._get(url, headers=request_headers)
+            try:
+                if response.status_code == 304:
+                    if cached is None:
+                        raise requests.RequestException(
+                            translate("ui.downloads.errors.github_cache_missing")
+                        )
+                    with _metadata_cache_lock:
+                        if key in _metadata_cache:
+                            _metadata_cache.move_to_end(key)
+                    return 200, copy.deepcopy(cached[1])
+                if required:
+                    response.raise_for_status()
+                if response.status_code != 200:
+                    return response.status_code, None
+                payload = response.json()
+                etag = response.headers.get("ETag")
+                with _metadata_cache_lock:
+                    if etag:
+                        _metadata_cache[key] = (etag, copy.deepcopy(payload))
+                        _metadata_cache.move_to_end(key)
+                        while len(_metadata_cache) > _METADATA_CACHE_SIZE:
+                            _metadata_cache.popitem(last=False)
+                    else:
+                        _metadata_cache.pop(key, None)
+                return 200, payload
+            finally:
+                response.close()
 
     @staticmethod
     def _build_headers() -> dict[str, str]:
@@ -338,12 +490,9 @@ class GitHubModService:
 
         owner, repo = parsed
         headers = self._build_headers()
-        timeout = (DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_READ_TIMEOUT_SEC)
 
         repo_url = f"{GITHUB_API_BASE_URL}/repos/{owner}/{repo}"
-        resp = self._session.get(repo_url, headers=headers, timeout=timeout)
-        resp.raise_for_status()
-        repo_data = resp.json()
+        _, repo_data = self._get_metadata(repo_url, headers)
 
         canon_owner = str(repo_data.get("owner", {}).get("login") or owner).strip()
         canon_repo = str(repo_data.get("name") or repo).strip()
@@ -351,14 +500,13 @@ class GitHubModService:
         releases_url = (
             f"{GITHUB_API_BASE_URL}/repos/{canon_owner}/{canon_repo}/releases?per_page=30"
         )
-        rel_resp = self._session.get(releases_url, headers=headers, timeout=timeout)
-        if require_releases and rel_resp.status_code != 200:
+        releases_status, raw_json = self._get_metadata(releases_url, headers, required=False)
+        if require_releases and releases_status != 200:
             raise requests.RequestException(
-                f"GitHub release lookup failed (HTTP {rel_resp.status_code})"
+                f"GitHub release lookup failed (HTTP {releases_status})"
             )
         releases_data: list[dict[str, Any]] = []
-        if rel_resp.status_code == 200:
-            raw_json = rel_resp.json()
+        if releases_status == 200:
             if isinstance(raw_json, list):
                 releases_data = raw_json
             elif require_releases:
@@ -388,9 +536,8 @@ class GitHubModService:
         if include_readme or (not short_desc and not latest_rel_body):
             try:
                 readme_url = f"{GITHUB_API_BASE_URL}/repos/{canon_owner}/{canon_repo}/readme"
-                rm_resp = self._session.get(readme_url, headers=headers, timeout=timeout)
-                if rm_resp.status_code == 200:
-                    rm_data = rm_resp.json()
+                rm_status, rm_data = self._get_metadata(readme_url, headers, required=False)
+                if rm_status == 200:
                     encoded = rm_data.get("content")
                     if encoded and rm_data.get("encoding") == "base64":
                         readme_text = (
