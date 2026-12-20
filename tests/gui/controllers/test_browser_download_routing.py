@@ -81,8 +81,18 @@ def browser_window(monkeypatch, test_plugin, tmp_path):
 
 def _list_in_communities(response, *communities):
     response.json.return_value = {
-        "community_listings": [{"community": name} for name in communities],
-        "latest": {"version_number": "1.2.3"},
+        "namespace": "TestTeam",
+        "name": "TestPackage",
+        "is_deprecated": False,
+        "community_listings": [
+            {"community": name, "categories": [], "has_nsfw_content": False} for name in communities
+        ],
+        "latest": {
+            "version_number": "1.2.3",
+            "description": "Package summary",
+            "dependencies": [],
+            "date_created": "2026-12-01T00:00:00Z",
+        },
     }
 
 

@@ -28,7 +28,7 @@ def test_invalid_protocol_error_does_not_echo_input(caplog):
 
 
 @pytest.mark.parametrize("corrupt_contents", [b"invalid JSON", b"\x1f\x8b", b'{"invalid": true}'])
-def test_corrupt_index_is_replaced_after_not_modified(
+def test_corrupt_index_is_refetched_unconditionally(
     isolated_db, tmp_path, monkeypatch, corrupt_contents
 ):
     manager = SimpleNamespace(config=SimpleNamespace(cache_dir=tmp_path))
@@ -36,30 +36,41 @@ def test_corrupt_index_is_replaced_after_not_modified(
     cache = service.get_community_index_cache_path("test-community")
     cache.parent.mkdir()
     cache.write_bytes(corrupt_contents)
-    listings = [{"owner": "TestOwner", "name": "Package"}]
+    listings = [
+        {
+            "owner": "TestOwner",
+            "name": "Package",
+            "is_deprecated": False,
+            "has_nsfw_content": False,
+            "categories": [],
+            "versions": [
+                {
+                    "version_number": "1.0.0",
+                    "description": "Package summary",
+                    "dependencies": [],
+                    "date_created": "2026-12-01T00:00:00Z",
+                }
+            ],
+        }
+    ]
     seen_headers = []
 
     def get(url, *, headers, **_kwargs):
         seen_headers.append(headers.copy())
         result = requests.Response()
         result.url = url
-        if len(seen_headers) == 1:
-            assert "If-Modified-Since" in headers
-            result.status_code = 304
-        else:
-            assert "If-Modified-Since" not in headers
-            assert not cache.exists()
-            result.status_code = 200
-            result._content = json.dumps(listings).encode()
-            result._content_consumed = True
+        assert "If-Modified-Since" not in headers
+        result.status_code = 200
+        result._content = json.dumps(listings).encode()
+        result._content_consumed = True
         return result
 
     monkeypatch.setattr(service, "_get", get)
     try:
         index = service.fetch_community_package_index("test-community")
         assert index == {"testowner/package": listings[0]}
-        assert json.loads(gzip.decompress(cache.read_bytes())) == listings
-        assert len(seen_headers) == 2
+        assert json.loads(gzip.decompress(cache.read_bytes()))["listings"] == listings
+        assert len(seen_headers) == 1
     finally:
         service.close()
 

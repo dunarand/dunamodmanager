@@ -559,6 +559,9 @@ def test_remote_cover_url_sanitization_drops_local_references(isolated_db, tmp_p
             "owner": "Author",
             "name": "Pkg",
             "full_name": "Author-Pkg",
+            "is_deprecated": False,
+            "has_nsfw_content": False,
+            "categories": [],
             "versions": [
                 {
                     "name": "Pkg",
@@ -566,6 +569,9 @@ def test_remote_cover_url_sanitization_drops_local_references(isolated_db, tmp_p
                     "version_number": "1.0.0",
                     "download_url": "https://gcdn.thunderstore.io/live/repository/packages/Author-Pkg-1.0.0.zip",
                     "icon": f"file://{tmp_path / 'sibling.png'}",
+                    "description": "Package summary",
+                    "dependencies": [],
+                    "date_created": "2026-12-01T00:00:00Z",
                 }
             ],
         },
