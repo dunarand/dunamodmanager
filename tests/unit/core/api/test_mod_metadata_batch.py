@@ -16,6 +16,7 @@ from dunamodmanager.core.config import config
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.services import mod_metadata_sync
 from dunamodmanager.core.services.nxm_service import NxmService
+from tests.nexus_payloads import nexus_file_update, nexus_files_snapshot
 
 
 def metadata(mod_id):
@@ -200,10 +201,10 @@ def test_group_fetches_metadata_after_file_changes_and_retains_chains(
         if method == "GET":
             files_seen.append(endpoint)
             return response(
-                {
-                    "files": [{"file_id": 2, "name": "Updated", "uploaded_timestamp": 1700000010}],
-                    "file_updates": [{"old_file_id": 1, "new_file_id": 2}],
-                }
+                nexus_files_snapshot(
+                    [{"file_id": 2, "name": "Updated", "uploaded_timestamp": 1700000010}],
+                    [{"old_file_id": 1, "new_file_id": 2}],
+                )
             )
         assert len(files_seen) == 4
         variables = kwargs["json"]["variables"]
@@ -216,13 +217,13 @@ def test_group_fetches_metadata_after_file_changes_and_retains_chains(
     assert len(results) == 4
     for result in results:
         assert result[1]["updated_timestamp"] == 1700000020
-        assert result[3] == [{"old_file_id": 1, "new_file_id": 2}]
+        assert result[3] == [nexus_file_update()]
         assert result[-1] is None
 
 
 def test_unchanged_mods_do_not_add_metadata_calls(api, monkeypatch, isolated_db):
     items, identities = candidates(isolated_db)
-    request = Mock(return_value=response({"files": deepcopy(items[0][4]), "file_updates": []}))
+    request = Mock(return_value=response(nexus_files_snapshot(deepcopy(items[0][4]), [])))
     monkeypatch.setattr(api, "_request_with_backoff", request)
     results = mod_metadata_sync._fetch_mod_metadata_group("test_game", api, items, identities)
     assert request.call_count == 4
@@ -237,8 +238,8 @@ def test_only_one_refresh_uses_rest_without_an_extra_batch(api, monkeypatch, iso
         if endpoint == "/games/test_game/mods/104.json":
             return response(rest_metadata("104"))
         if endpoint == "/games/test_game/mods/104/files.json":
-            return response({"files": [{"file_id": 2, "name": "New"}]})
-        return response({"files": deepcopy(items[0][4])})
+            return response(nexus_files_snapshot([{"file_id": 2, "name": "New"}]))
+        return response(nexus_files_snapshot(deepcopy(items[0][4])))
 
     request = Mock(side_effect=fetch)
     monkeypatch.setattr(api, "_request_with_backoff", request)
@@ -255,7 +256,7 @@ def test_failed_metadata_batch_uses_individual_rest_fallback(
     api, monkeypatch, isolated_db, failure
 ):
     items, identities = candidates(isolated_db)
-    files = {"files": [{"file_id": "2", "name": "Main"}], "file_updates": []}
+    files = nexus_files_snapshot([{"file_id": "2", "name": "Main"}], [])
     request = Mock(
         side_effect=[
             *[response(files) for _ in items],
@@ -273,8 +274,8 @@ def test_missing_alias_only_uses_rest_for_that_mod(api, monkeypatch, isolated_db
     items, identities = candidates(isolated_db, count=2)
     request = Mock(
         side_effect=[
-            response({"files": [{"file_id": "2", "name": "New"}]}),
-            response({"files": [{"file_id": "2", "name": "New"}]}),
+            response(nexus_files_snapshot([{"file_id": "2", "name": "New"}])),
+            response(nexus_files_snapshot([{"file_id": "2", "name": "New"}])),
             response({"data": {"mod_0": metadata("101"), "mod_1": None}}),
             response(rest_metadata("102")),
         ]
@@ -292,7 +293,7 @@ def test_rest_failure_keeps_existing_best_effort_behavior(api, monkeypatch, isol
 
     def fetch(method, endpoint, **kwargs):
         if endpoint.endswith("/files.json"):
-            return response({"files": [{"file_id": "2", "name": "New"}]})
+            return response(nexus_files_snapshot([{"file_id": "2", "name": "New"}]))
         if method == "POST":
             return response({"data": {}})
         raise requests.ConnectionError("drop")
@@ -314,7 +315,7 @@ def test_initial_metadata_retains_rest_order_and_adult_tagging(api, monkeypatch,
     def fetch(method, endpoint, **kwargs):
         assert method == "GET"
         if endpoint.endswith("/files.json"):
-            return response({"files": [{"file_id": "2", "name": "Main"}]})
+            return response(nexus_files_snapshot([{"file_id": "2", "name": "Main"}]))
         return response(rest_metadata(endpoint.split("/")[-1].removesuffix(".json")))
 
     request = Mock(side_effect=fetch)
@@ -358,7 +359,7 @@ def test_cancellation_during_file_read_prevents_metadata_fetch(api, monkeypatch,
 
     def cancel_on_first_file(*args, **kwargs):
         token.set()
-        return response({"files": [{"file_id": "2"}]})
+        return response(nexus_files_snapshot([{"file_id": "2"}]))
 
     request = Mock(side_effect=cancel_on_first_file)
     monkeypatch.setattr(api, "_request_with_backoff", request)
@@ -377,7 +378,7 @@ def test_group_file_reads_remain_concurrent(api, monkeypatch, isolated_db):
     def fetch(method, endpoint, **kwargs):
         if method == "GET":
             ready.wait(timeout=5)
-            return response({"files": [{"file_id": 2, "name": "New"}]})
+            return response(nexus_files_snapshot([{"file_id": 2, "name": "New"}]))
         return response({"data": {f"mod_{i}": metadata(str(101 + i)) for i in range(4)}})
 
     request = Mock(side_effect=fetch)
@@ -397,7 +398,7 @@ def test_cancellation_after_batch_prevents_rest_fallback_and_persistence(
         if method == "POST":
             token.set()
             return response({"data": {f"mod_{i}": metadata(str(101 + i)) for i in range(4)}})
-        return response({"files": [{"file_id": 2, "name": "New"}]})
+        return response(nexus_files_snapshot([{"file_id": 2, "name": "New"}]))
 
     request = Mock(side_effect=fetch)
     monkeypatch.setattr(api, "_request_with_backoff", request)
@@ -447,8 +448,8 @@ def test_update_check_batches_only_fresh_metadata_and_persists_results(
         if endpoint.endswith("/files.json"):
             files_seen.append(endpoint)
             return response(
-                {
-                    "files": [
+                nexus_files_snapshot(
+                    [
                         {
                             "file_id": 2,
                             "name": "Updated Main",
@@ -458,8 +459,8 @@ def test_update_check_batches_only_fresh_metadata_and_persists_results(
                             "uploaded_timestamp": 1700000010,
                         }
                     ],
-                    "file_updates": [{"old_file_id": 1, "new_file_id": 2}],
-                }
+                    [{"old_file_id": 1, "new_file_id": 2}],
+                )
             )
         assert method == "POST" and len(files_seen) == 4
         variables = kwargs["json"]["variables"]
@@ -492,16 +493,16 @@ def test_persisted_batch_metadata_preserves_user_fields_and_update_chains(
     request = Mock(
         side_effect=[
             response(
-                {
-                    "files": [{"file_id": 2, "name": "Main", "version": "2.0"}],
-                    "file_updates": [{"old_file_id": 1, "new_file_id": 2}],
-                }
+                nexus_files_snapshot(
+                    [{"file_id": 2, "name": "Main", "version": "2.0"}],
+                    [{"old_file_id": 1, "new_file_id": 2}],
+                )
             ),
             response(
-                {
-                    "files": [{"file_id": 2, "name": "Main", "version": "2.0"}],
-                    "file_updates": [{"old_file_id": 1, "new_file_id": 2}],
-                }
+                nexus_files_snapshot(
+                    [{"file_id": 2, "name": "Main", "version": "2.0"}],
+                    [{"old_file_id": 1, "new_file_id": 2}],
+                )
             ),
             response({"data": {"mod_0": metadata("101"), "mod_1": metadata("102")}}),
         ]
@@ -542,7 +543,7 @@ def test_storage_failure_keeps_old_metadata(isolated_db, monkeypatch, error_numb
 
 def test_requirements_are_read_after_download_publication(isolated_db, monkeypatch, tmp_path):
     api = Mock()
-    api.get_mod_files.return_value = {"files": [{"file_id": 1, "file_name": "test.zip"}]}
+    api.get_mod_files.return_value = nexus_files_snapshot([{"file_id": 1, "file_name": "test.zip"}])
     api.get_mod.return_value = rest_metadata("101")
     api.get_download_link.return_value = [{"URI": "https://example.test/test.zip"}]
     isolated_db.save_categories("test_game", [{"category_id": 7, "name": "Gameplay"}])
@@ -599,7 +600,9 @@ def test_malformed_rest_refresh_keeps_cached_metadata(
         if method == "POST":
             return response({"data": {}})
         if endpoint.endswith("/files.json"):
-            return response({"files": [{"file_id": 2, "name": "Main", "version": "2.0"}]})
+            return response(
+                nexus_files_snapshot([{"file_id": 2, "name": "Main", "version": "2.0"}])
+            )
         return response(deepcopy(bad))
 
     request = Mock(side_effect=fetch)
@@ -626,7 +629,7 @@ def test_explicit_nullable_rest_fields_are_preserved(api, monkeypatch, isolated_
         if method == "POST":
             return response({"data": {}})
         if endpoint.endswith("/files.json"):
-            return response({"files": [{"file_id": 2, "name": "Main"}]})
+            return response(nexus_files_snapshot([{"file_id": 2, "name": "Main"}]))
         raw = rest_metadata(endpoint.split("/")[-1].removesuffix(".json"))
         raw.update(author=None, description=None, picture_url=None, category_id=None)
         return response(raw)

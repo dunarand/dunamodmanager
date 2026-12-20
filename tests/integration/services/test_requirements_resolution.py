@@ -869,23 +869,25 @@ def test_api_v3_requirements_fallback(request):
 
     mock_v3_versions = MagicMock(status_code=200)
     mock_v3_versions.json.return_value = {
-        "data": {"versions": [{"id": "14315126154672", "is_primary": True}]}
+        "data": {"versions": [{"id": "14315126154672", "is_primary": True, "category": "main"}]}
     }
 
     mock_v3_deps = MagicMock(status_code=200)
     mock_v3_deps.json.return_value = {
         "dependency_definitions": [
             {
+                "id": "definition-1",
                 "ranges": [
                     {
                         "target_mod_file": {
                             "mod": {
                                 "game_scoped_id": "4198",
                                 "name": "Test Archive Framework",
+                                "game": {"id": "42", "domain_name": "test_game"},
                             }
                         }
                     }
-                ]
+                ],
             }
         ],
         "dlc_dependency_definitions": [],
@@ -948,23 +950,25 @@ def test_api_v3_requirements_fallback_with_numeric_game_id(request):
 
     mock_v3_versions = MagicMock(status_code=200)
     mock_v3_versions.json.return_value = {
-        "data": {"versions": [{"id": "115160", "is_primary": True}]}
+        "data": {"versions": [{"id": "115160", "is_primary": True, "category": "main"}]}
     }
 
     mock_v3_deps = MagicMock(status_code=200)
     mock_v3_deps.json.return_value = {
         "dependency_definitions": [
             {
+                "id": "definition-1",
                 "ranges": [
                     {
                         "target_mod_file": {
                             "mod": {
                                 "game_scoped_id": "107",
                                 "name": "Core Framework",
+                                "game": {"id": "3333", "domain_name": "test_game"},
                             }
                         }
                     }
-                ]
+                ],
             }
         ],
         "dlc_dependency_definitions": [],

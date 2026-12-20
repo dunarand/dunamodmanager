@@ -1,6 +1,7 @@
 """Manages concurrent and throttled synchronization of upstream mod requirements."""
 
 import concurrent.futures
+import json
 import logging
 import threading
 from typing import Any
@@ -171,7 +172,24 @@ class RequirementsSyncService:
                         "url": str(r.get("url") or ""),
                     }
                     if raw_id and raw_id != "0" and not r.get("is_external"):
-                        item.update(source=ModSourceType.NEXUS, provider_mod_id=raw_id)
+                        target_game_id = str(r.get("game_id") or "")
+                        parent_game_id = str(req_data.get("game_id") or "")
+                        if target_game_id and not parent_game_id:
+                            parent_game_id = str(self.api.resolve_numeric_game_id(game_domain))
+                        if target_game_id and target_game_id != parent_game_id:
+                            if identities.reference_from_url(game_domain, item["url"]) is not None:
+                                raise ValueError("Foreign Nexus requirement has a current-game URL")
+                            # A foreign numeric ID cannot identify a mod in this library game.
+                            # Keep a stable unresolved reference even when its URL is absent.
+                            target = self.db.identities.get_or_create_offsite_reference(
+                                game_domain,
+                                json.dumps(
+                                    ["nexus", target_game_id, raw_id], separators=(",", ":")
+                                ),
+                            )
+                            item["req_mod_uid"] = target.mod_uid
+                        else:
+                            item.update(source=ModSourceType.NEXUS, provider_mod_id=raw_id)
                     raw_references.append(item)
                 upstream_reqs = identities.resolve_requirements(
                     game_domain, mod_uid, raw_references

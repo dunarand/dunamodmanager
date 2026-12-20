@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from dunamodmanager.core.api.constants import V1_BASE_URL, V2_GRAPHQL_URL, V3_BASE_URL
+from dunamodmanager.core.api.validation import validate_mod_files, validate_mod_metadata
 from dunamodmanager.core.utils.formatting import parse_iso_timestamp
 
 logger = logging.getLogger("dunamodmanager.core.api")
@@ -34,11 +35,9 @@ class ModsEndpoint:
             f"/games/{game_domain}/mods/{game_scoped_id}.json",
             base_url=V1_BASE_URL,
         )
-        data = response.json()
-        if isinstance(data, dict):
-            # Normalize contains_adult_content to boolean
-            data["contains_adult_content"] = bool(data.get("contains_adult_content", False))
-        return data
+        return validate_mod_metadata(
+            response.json(), game_domain=game_domain, mod_id=game_scoped_id
+        )
 
     def get_mod_files(self, game_domain: str, game_scoped_id: str) -> dict[str, Any]:
         """Fetches files for a specific mod using v1 API."""
@@ -47,7 +46,7 @@ class ModsEndpoint:
             f"/games/{game_domain}/mods/{game_scoped_id}/files.json",
             base_url=V1_BASE_URL,
         )
-        return response.json()
+        return validate_mod_files(response.json())
 
     def get_mod_metadata_batch(
         self,

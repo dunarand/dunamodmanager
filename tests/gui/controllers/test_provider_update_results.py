@@ -239,14 +239,18 @@ def test_targeted_nexus_check_populates_metadata_for_previously_linked_mod(
         uid,
         {"name": "Local Mod", "category_id": 0, "version": "1.0", "custom_url": url},
     )
-    fetched = {
-        "name": "Sample Mod",
-        "author": "Upstream Author",
-        "description": "Upstream description",
-        "picture_url": "https://example.com/upstream.png",
-        "category_id": 1,
-        "version": "2.0",
-    }
+    from tests.nexus_payloads import nexus_metadata
+
+    fetched = nexus_metadata(
+        **{
+            "name": "Sample Mod",
+            "author": "Upstream Author",
+            "description": "Upstream description",
+            "picture_url": "https://example.com/upstream.png",
+            "category_id": 1,
+            "version": "2.0",
+        }
+    )
     client_class = mod_metadata_sync.NexusAPIClient
     monkeypatch.setattr(client_class, "get_mods_batch", lambda *_: [])
     monkeypatch.setattr(client_class, "get_mod", lambda *_: fetched)
@@ -266,6 +270,8 @@ def test_targeted_nexus_check_populates_metadata_for_previously_linked_mod(
 
 
 def test_nexus_confirmed_removal_surfaces_and_recheck_recovers(update_library, monkeypatch):
+    from tests.nexus_payloads import nexus_metadata
+
     game, db, scanner, install, run = update_library
     uid = install(ModSourceType.NEXUS, "100")
     removed = True
@@ -280,12 +286,12 @@ def test_nexus_confirmed_removal_surfaces_and_recheck_recovers(update_library, m
         if not removed and url.endswith("/mods/100.json"):
             return _response(
                 200,
-                {
-                    "name": "Sample Mod",
-                    "version": "1.0",
-                    "category_id": 1,
-                    "description": "Restored provider description",
-                },
+                nexus_metadata(
+                    name="Sample Mod",
+                    version="1.0",
+                    category_id=1,
+                    description="Restored provider description",
+                ),
             )
         if not removed and url.endswith("/mods/100/files.json"):
             return _response(200, {"files": [], "file_updates": []})

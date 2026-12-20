@@ -562,6 +562,7 @@ def test_legacy_golden_fields_are_preserved(api, monkeypatch):
     respond(monkeypatch, api, {"data": {"mod": data}})
     result = api.get_mod_requirements("test_game", "101")
     assert result == {
+        "game_id": "42",
         "mod_id": "101",
         "mod_name": "Test Mod 101",
         "legacy_enabled": True,

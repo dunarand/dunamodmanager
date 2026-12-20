@@ -186,9 +186,11 @@ def test_cancellation_removes_partial_and_metadata(downloads, monkeypatch, cance
 
 @pytest.mark.parametrize(
     ("status", "header", "seconds"),
-    [(429, "100000", 60.0), (503, formatdate(1_700_000_006, usegmt=True), 6.0)],
+    [(429, "100000", 100000.0), (503, formatdate(1_700_000_006, usegmt=True), 6.0)],
 )
-def test_download_retry_uses_bounded_server_delay(downloads, monkeypatch, status, header, seconds):
+def test_download_retry_preserves_server_minimum_delay(
+    downloads, monkeypatch, status, header, seconds
+):
     manager, _, _, _ = downloads
     manager.max_retries = 1
     monkeypatch.setattr("dunamodmanager.core.downloader.time.time", lambda: 1_700_000_000)
@@ -255,3 +257,24 @@ def test_retry_job_reattaches_detached_history_job_and_populates_end_time(downlo
     manager._download_worker(detached)
     assert detached.status == "Completed"
     assert observed_end_times and observed_end_times[0] > 0.0
+
+
+def test_long_server_download_wait_can_be_cancelled_without_retry(downloads, monkeypatch):
+    manager, _, _, _ = downloads
+    manager.max_retries = 1
+    send = Mock(return_value=response(429, headers={"Retry-After": "100000"}))
+    monkeypatch.setattr("dunamodmanager.core.downloader.requests.get", send)
+    complete = Mock()
+    job = queue(downloads, on_complete=complete)
+
+    def cancel_while_waiting(*, timeout):
+        assert timeout == 100000.0
+        job.cancelled = True
+        job.cancel_event.set()
+        return True
+
+    monkeypatch.setattr(job.cancel_event, "wait", cancel_while_waiting)
+    manager._download_worker(job)
+    send.assert_called_once()
+    assert job.status == "Cancelled"
+    complete.assert_not_called()
