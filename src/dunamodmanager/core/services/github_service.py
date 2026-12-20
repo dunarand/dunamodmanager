@@ -5,22 +5,26 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import json
 import logging
+import math
 import random
 import re
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
 from dunamodmanager.core.api.auth import get_github_token
-from dunamodmanager.core.api.transport import retry_after_seconds
 from dunamodmanager.core.archive_publication import merge_ingested_metadata
 from dunamodmanager.core.config import config
 from dunamodmanager.core.constants.app import USER_AGENT
@@ -54,7 +58,11 @@ logger = logging.getLogger(__name__)
 _MAX_ATTEMPTS = 3
 _MAX_RETRY_DELAY = 10.0
 _METADATA_CACHE_SIZE = 128
-_metadata_cache: OrderedDict[tuple[str, str], tuple[str, Any]] = OrderedDict()
+_metadata_cache: OrderedDict[tuple[str, str], tuple[str, Any, str | None]] = OrderedDict()
+_credential_cooldowns: dict[str, float] = {}
+_cooldown_lock = threading.Lock()
+_MAX_CACHE_BYTES = 64 * 1024 * 1024
+_MAX_CACHE_ENTRY_BYTES = 4 * 1024 * 1024
 _metadata_cache_lock = threading.Lock()
 
 
@@ -110,6 +118,7 @@ class GitHubRepoSummary:
     file_updates: list[dict[str, Any]] = field(default_factory=list)
     repo_description: str = ""
     releases: list[GitHubRelease] = field(default_factory=list)
+    readme_complete: bool = True
 
     @property
     def provider_mod_id(self) -> str:
@@ -146,8 +155,13 @@ class GitHubModService:
         return GitHubRateLimitError(message, response=response)
 
     @staticmethod
-    def _retry_delay(value: str | None) -> float | None:
-        """Reject long server cooldowns rather than truncating them and retrying early."""
+    def _auth_scope(headers: dict[str, str]) -> str:
+        return hashlib.sha256(headers.get("Authorization", "").encode()).hexdigest()
+
+    @staticmethod
+    def _cooldown_seconds(response: requests.Response) -> float:
+        value = response.headers.get("Retry-After")
+        delay = 60.0
         if value:
             try:
                 raw = value.strip()
@@ -158,23 +172,74 @@ class GitHubModService:
                     if retry_at.tzinfo is None:
                         retry_at = retry_at.replace(tzinfo=timezone.utc)
                     delay = retry_at.timestamp() - time.time()
-                if delay > _MAX_RETRY_DELAY:
-                    return None
             except ValueError, OverflowError, OSError:
-                return None
-        return retry_after_seconds(value)
+                delay = 60.0
+        if response.headers.get("X-RateLimit-Remaining") == "0":
+            try:
+                delay = max(delay, float(response.headers["X-RateLimit-Reset"]) - time.time())
+            except KeyError, ValueError, OverflowError:
+                logger.debug("GitHub quota reset unavailable; preserving fallback cooldown")
+        return max(0.5, delay) if math.isfinite(delay) else 60.0
+
+    @staticmethod
+    def _trusted_api_url(url: str) -> str:
+        parsed = urlsplit(url)
+        base = urlsplit(GITHUB_API_BASE_URL)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != base.hostname
+            or parsed.port not in (None, 443)
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.fragment
+        ):
+            raise requests.RequestException(translate("ui.downloads.errors.github_api_redirect"))
+        return url
+
+    def _check_cooldown(self, headers: dict[str, str]) -> None:
+        scope = self._auth_scope(headers)
+        with _cooldown_lock:
+            if _credential_cooldowns.get(scope, 0.0) > time.time():
+                raise GitHubRateLimitError(translate("ui.downloads.errors.github_rate_limit"))
+            _credential_cooldowns.pop(scope, None)
+
+    @staticmethod
+    def _record_cooldown(scope: str, delay: float) -> None:
+        with _cooldown_lock:
+            _credential_cooldowns[scope] = max(
+                _credential_cooldowns.get(scope, 0.0), time.time() + delay
+            )
+
+    def _request_once(self, url: str, headers: dict[str, str]) -> requests.Response:
+        visited: set[str] = set()
+        for _ in range(6):
+            self._trusted_api_url(url)
+            if url in visited:
+                break
+            visited.add(url)
+            self._check_cooldown(headers)
+            response = self._session.get(
+                url,
+                headers=headers,
+                timeout=(DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_READ_TIMEOUT_SEC),
+                allow_redirects=False,
+            )
+            if not (300 <= response.status_code < 400 and response.status_code != 304):
+                return response
+            location = response.headers.get("Location")
+            response.close()
+            if not location:
+                break
+            url = urljoin(url, location)
+        raise requests.RequestException(translate("ui.downloads.errors.github_api_redirect"))
 
     def _get(self, url: str, *, headers: dict[str, str]) -> requests.Response:
         """Perform a bounded API request; the caller owns the returned response."""
+        scope = self._auth_scope(headers)
         for attempt in range(_MAX_ATTEMPTS):
             delay = 2.0**attempt + random.uniform(0.0, 1.0)
             try:
-                response = self._session.get(
-                    url,
-                    headers=headers,
-                    timeout=(DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_READ_TIMEOUT_SEC),
-                    allow_redirects=False,
-                )
+                response = self._request_once(url, headers)
             except (
                 requests.ConnectionError,
                 requests.Timeout,
@@ -192,45 +257,215 @@ class GitHubModService:
                     or "Retry-After" in response.headers
                 )
             )
+            if response.status_code == 403 and not limited:
+                try:
+                    payload = response.json()
+                    message = payload.get("message", "") if isinstance(payload, dict) else ""
+                    limited = isinstance(message, str) and "rate limit" in message.lower()
+                except ValueError:
+                    logger.debug(
+                        "GitHub permission response was not JSON; treating it as an HTTP error"
+                    )
             if limited:
                 error = self._rate_limit_error(response)
-                retry_after = response.headers.get("Retry-After")
-                server_delay = self._retry_delay(retry_after)
+                server_delay = self._cooldown_seconds(response)
+                self._record_cooldown(scope, server_delay)
                 response.close()
                 if (
                     response.headers.get("X-RateLimit-Remaining") == "0"
                     or attempt == _MAX_ATTEMPTS - 1
-                    or (retry_after is not None and server_delay is None)
+                    or server_delay > _MAX_RETRY_DELAY
                 ):
                     raise error
                 delay = max(delay, server_delay or 0.0)
             elif response.status_code in (502, 503, 504):
-                if attempt == _MAX_ATTEMPTS - 1:
+                server_delay = 0.0
+                if "Retry-After" in response.headers:
+                    server_delay = self._cooldown_seconds(response)
+                    self._record_cooldown(scope, server_delay)
+                if attempt == _MAX_ATTEMPTS - 1 or server_delay > _MAX_RETRY_DELAY:
                     try:
                         response.raise_for_status()
                     finally:
                         response.close()
                 response.close()
-            elif 300 <= response.status_code < 400 and response.status_code != 304:
-                response.close()
-                raise requests.RequestException(
-                    translate("ui.downloads.errors.github_api_redirect"), response=response
-                )
+                delay = max(delay, server_delay)
             else:
                 return response
             time.sleep(delay)
         raise AssertionError("GitHub request retry budget exhausted")
 
-    def _get_metadata(
-        self, url: str, headers: dict[str, str], *, required: bool = True
-    ) -> tuple[int, Any]:
-        """Cache decoded metadata by URL and credentials; never retain live responses."""
-        auth_scope = hashlib.sha256(headers.get("Authorization", "").encode()).hexdigest()
-        key = (url, auth_scope)
-        # Serialize this session, but allow separate update workers to request concurrently.
+    @staticmethod
+    def _valid_identity(owner: str, repo: str) -> bool:
+        return bool(
+            re.fullmatch(r"[A-Za-z0-9-]+", owner)
+            and re.fullmatch(r"[A-Za-z0-9_.-]+", repo)
+            and repo not in (".", "..")
+        )
+
+    @staticmethod
+    def _validate_metadata(payload: Any, kind: str | None) -> None:
+        if kind == "repo":
+            valid = (
+                isinstance(payload, dict)
+                and isinstance(payload.get("name"), str)
+                and bool(payload["name"].strip())
+                and isinstance(payload.get("owner"), dict)
+                and isinstance(payload["owner"].get("login"), str)
+                and GitHubModService._valid_identity(payload["owner"]["login"], payload["name"])
+                and "description" in payload
+                and (payload["description"] is None or isinstance(payload["description"], str))
+                and isinstance(payload.get("html_url"), str)
+                and bool(payload["html_url"])
+                and isinstance(payload.get("updated_at"), str)
+                and "avatar_url" in payload["owner"]
+                and (
+                    payload["owner"]["avatar_url"] is None
+                    or isinstance(payload["owner"]["avatar_url"], str)
+                )
+            )
+        elif kind == "releases":
+            valid = isinstance(payload, list) and all(
+                isinstance(release, dict)
+                and type(release.get("id")) is int
+                and release["id"] > 0
+                and isinstance(release.get("tag_name"), str)
+                and bool(release["tag_name"].strip())
+                and isinstance(release.get("assets"), list)
+                and isinstance(release.get("draft"), bool)
+                and isinstance(release.get("prerelease"), bool)
+                and "name" in release
+                and (release["name"] is None or isinstance(release["name"], str))
+                and "body" in release
+                and (release["body"] is None or isinstance(release["body"], str))
+                and isinstance(release.get("published_at") or release.get("created_at"), str)
+                and all(
+                    isinstance(asset, dict)
+                    and type(asset.get("id")) is int
+                    and asset["id"] > 0
+                    and isinstance(asset.get("name"), str)
+                    and bool(asset["name"])
+                    and isinstance(asset.get("browser_download_url"), str)
+                    and bool(asset["browser_download_url"])
+                    and type(asset.get("size")) is int
+                    and asset["size"] >= 0
+                    and isinstance(asset.get("updated_at") or asset.get("created_at"), str)
+                    for asset in release["assets"]
+                )
+                for release in payload
+            )
+        elif kind == "readme":
+            valid = (
+                isinstance(payload, dict)
+                and payload.get("encoding") == "base64"
+                and isinstance(payload.get("content"), str)
+            )
+        else:
+            valid = isinstance(payload, (dict, list))
+        if not valid:
+            raise ValueError(f"Invalid GitHub {kind or 'metadata'} response")
+        records: list[Any] = []
+        if kind == "repo" and isinstance(payload, dict):
+            records = [payload]
+        elif kind == "releases" and isinstance(payload, list):
+            records = payload
+        for record in records:
+            for item in [record, *record.get("assets", [])]:
+                for field_name in ("published_at", "created_at", "updated_at", "pushed_at"):
+                    raw = item.get(field_name)
+                    if raw is not None:
+                        timestamp = parse_iso_timestamp(raw)
+                        if timestamp is None or not math.isfinite(timestamp):
+                            raise ValueError("Invalid GitHub metadata timestamp")
+        if kind == "readme" and isinstance(payload, dict):
+            GitHubModService._decode_readme(payload["content"])
+
+    @staticmethod
+    def _decode_readme(encoded: str) -> str:
+        encoded = re.sub(r"[ \t\r\n\f\v]", "", encoded)
+        return base64.b64decode(encoded, validate=True).decode("utf-8", errors="replace").strip()
+
+    def _disk_cache(
+        self,
+        key: tuple[str, str],
+        value: tuple[str, Any, str | None] | None = None,
+        *,
+        remove: bool = False,
+    ) -> tuple[str, Any, str | None] | None:
+        """Best-effort bounded persistent cache; retain validators with their decoded bodies."""
+        try:
+            root = Path(config.cache_dir) / "github"
+            root.mkdir(parents=True, exist_ok=True)
+            with (
+                closing(sqlite3.connect(root / "metadata.sqlite3", timeout=1.0)) as connection,
+                connection,
+            ):
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS metadata "
+                    "(url TEXT, scope TEXT, body TEXT NOT NULL, touched REAL NOT NULL, "
+                    "body_size INTEGER NOT NULL, "
+                    "PRIMARY KEY(url, scope))"
+                )
+                if remove:
+                    connection.execute("DELETE FROM metadata WHERE url=? AND scope=?", key)
+                    return None
+                if value is None:
+                    row = connection.execute(
+                        "SELECT body FROM metadata WHERE url=? AND scope=?", key
+                    ).fetchone()
+                    if row is None:
+                        return None
+                    connection.execute(
+                        "UPDATE metadata SET touched=? WHERE url=? AND scope=?", (time.time(), *key)
+                    )
+                    decoded = json.loads(row[0])
+                    if not (
+                        isinstance(decoded, list)
+                        and len(decoded) == 3
+                        and isinstance(decoded[0], str)
+                        and (decoded[2] is None or isinstance(decoded[2], str))
+                    ):
+                        return None
+                    return decoded[0], decoded[1], decoded[2]
+                body = json.dumps(value, ensure_ascii=True)
+                if len(body) > _MAX_CACHE_ENTRY_BYTES:
+                    return None
+                connection.execute(
+                    "INSERT OR REPLACE INTO metadata VALUES (?, ?, ?, ?, ?)",
+                    (*key, body, time.time(), len(body)),
+                )
+                # Keep disk usage bounded independently of the in-memory LRU and scan size.
+                while True:
+                    count, size = connection.execute(
+                        "SELECT COUNT(*), COALESCE(SUM(body_size), 0) FROM metadata"
+                    ).fetchone()
+                    if count <= 8192 and size <= _MAX_CACHE_BYTES:
+                        break
+                    connection.execute(
+                        "DELETE FROM metadata WHERE rowid IN "
+                        "(SELECT rowid FROM metadata ORDER BY touched LIMIT 64)"
+                    )
+            return None
+        except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+            logger.debug("GitHub metadata disk cache unavailable: %s", error)
+            return None
+
+    def _get_metadata_page(
+        self, url: str, headers: dict[str, str], *, required: bool = True, kind: str | None = None
+    ) -> tuple[int, Any, str | None]:
+        key = (url, self._auth_scope(headers))
         with self._request_lock:
             with _metadata_cache_lock:
                 cached = _metadata_cache.get(key)
+            if cached is None:
+                cached = self._disk_cache(key)
+            if cached is not None:
+                try:
+                    self._validate_metadata(cached[1], kind)
+                    if cached[2]:
+                        self._trusted_api_url(cached[2])
+                except ValueError, requests.RequestException:
+                    cached = None
             request_headers = dict(headers)
             if cached is not None:
                 request_headers["If-None-Match"] = cached[0]
@@ -241,27 +476,47 @@ class GitHubModService:
                         raise requests.RequestException(
                             translate("ui.downloads.errors.github_cache_missing")
                         )
-                    with _metadata_cache_lock:
-                        if key in _metadata_cache:
-                            _metadata_cache.move_to_end(key)
-                    return 200, copy.deepcopy(cached[1])
+                    return 200, copy.deepcopy(cached[1]), cached[2]
                 if required:
                     response.raise_for_status()
                 if response.status_code != 200:
-                    return response.status_code, None
+                    return response.status_code, None, None
                 payload = response.json()
+                self._validate_metadata(payload, kind)
+                next_url = next(
+                    (
+                        link["url"]
+                        for link in requests.utils.parse_header_links(
+                            response.headers.get("Link", "")
+                        )
+                        if link.get("rel") == "next"
+                    ),
+                    None,
+                )
+                if next_url:
+                    self._trusted_api_url(next_url)
                 etag = response.headers.get("ETag")
-                with _metadata_cache_lock:
-                    if etag:
-                        _metadata_cache[key] = (etag, copy.deepcopy(payload))
+                if etag:
+                    value = (etag, copy.deepcopy(payload), next_url)
+                    self._disk_cache(key, value)
+                    with _metadata_cache_lock:
+                        _metadata_cache[key] = value
                         _metadata_cache.move_to_end(key)
                         while len(_metadata_cache) > _METADATA_CACHE_SIZE:
                             _metadata_cache.popitem(last=False)
-                    else:
+                else:
+                    with _metadata_cache_lock:
                         _metadata_cache.pop(key, None)
-                return 200, payload
+                    self._disk_cache(key, remove=True)
+                return 200, payload, next_url
             finally:
                 response.close()
+
+    def _get_metadata(
+        self, url: str, headers: dict[str, str], *, required: bool = True, kind: str | None = None
+    ) -> tuple[int, Any]:
+        status, payload, _ = self._get_metadata_page(url, headers, required=required, kind=kind)
+        return status, payload
 
     @staticmethod
     def _build_headers() -> dict[str, str]:
@@ -489,10 +744,12 @@ class GitHubModService:
             raise ValueError(f"Invalid GitHub repository URL: {github_url_or_slug}")
 
         owner, repo = parsed
+        if not self._valid_identity(owner, repo):
+            raise ValueError("Invalid GitHub repository identity")
         headers = self._build_headers()
 
         repo_url = f"{GITHUB_API_BASE_URL}/repos/{owner}/{repo}"
-        _, repo_data = self._get_metadata(repo_url, headers)
+        _, repo_data = self._get_metadata(repo_url, headers, kind="repo")
 
         canon_owner = str(repo_data.get("owner", {}).get("login") or owner).strip()
         canon_repo = str(repo_data.get("name") or repo).strip()
@@ -500,17 +757,24 @@ class GitHubModService:
         releases_url = (
             f"{GITHUB_API_BASE_URL}/repos/{canon_owner}/{canon_repo}/releases?per_page=30"
         )
-        releases_status, raw_json = self._get_metadata(releases_url, headers, required=False)
-        if require_releases and releases_status != 200:
-            raise requests.RequestException(
-                f"GitHub release lookup failed (HTTP {releases_status})"
-            )
         releases_data: list[dict[str, Any]] = []
-        if releases_status == 200:
-            if isinstance(raw_json, list):
-                releases_data = raw_json
-            elif require_releases:
-                raise ValueError("GitHub release response did not contain a list")
+        visited_pages: set[str] = set()
+        while releases_url:
+            if releases_url in visited_pages:
+                raise ValueError("GitHub release pagination contains a cycle")
+            visited_pages.add(releases_url)
+            releases_status, raw_json, next_url = self._get_metadata_page(
+                releases_url, headers, required=False, kind="releases"
+            )
+            if releases_status != 200:
+                # A failed history page must never become a partial successful snapshot.
+                if require_releases or releases_data:
+                    raise requests.RequestException(
+                        f"GitHub release lookup failed (HTTP {releases_status})"
+                    )
+                break
+            releases_data.extend(raw_json)
+            releases_url = next_url or ""
 
         (
             latest_assets,
@@ -533,22 +797,23 @@ class GitHubModService:
             latest_rel_body = str(releases_data[0].get("body") or "").strip()
 
         readme_text = ""
+        readme_complete = False
         if include_readme or (not short_desc and not latest_rel_body):
             try:
                 readme_url = f"{GITHUB_API_BASE_URL}/repos/{canon_owner}/{canon_repo}/readme"
-                rm_status, rm_data = self._get_metadata(readme_url, headers, required=False)
+                rm_status, rm_data = self._get_metadata(
+                    readme_url, headers, required=False, kind="readme"
+                )
                 if rm_status == 200:
-                    encoded = rm_data.get("content")
-                    if encoded and rm_data.get("encoding") == "base64":
-                        readme_text = (
-                            base64.b64decode(encoded).decode("utf-8", errors="replace").strip()
-                        )
+                    readme_text = self._decode_readme(rm_data["content"])
+                    readme_complete = True
             except Exception as e:
                 logger.debug(
                     "Optional README fetch failed for %s/%s: %s", canon_owner, canon_repo, e
                 )
 
-        description_parts = [p for p in (short_desc, readme_text or latest_rel_body) if p]
+        long_description = readme_text if readme_complete else latest_rel_body
+        description_parts = [p for p in (short_desc, long_description) if p]
         description = "\n\n".join(description_parts)
 
         picture_url = repo_data.get("owner", {}).get("avatar_url")
@@ -572,6 +837,7 @@ class GitHubModService:
             file_updates=file_updates,
             repo_description=short_desc,
             releases=parsed_releases,
+            readme_complete=readme_complete,
         )
 
     def save_summary_to_db(
@@ -604,7 +870,12 @@ class GitHubModService:
         resolved_version = (
             custom_version.strip()
             if custom_version and custom_version.strip()
-            else summary.latest_version or existing_dict.get("version") or "1.0"
+            else (
+                summary.latest_version
+                if summary.releases or summary.all_files
+                else existing_dict.get("version") or summary.latest_version
+            )
+            or "1.0"
         )
         resolved_author = (
             custom_author.strip()
@@ -614,7 +885,11 @@ class GitHubModService:
         resolved_desc = (
             custom_description.strip()
             if custom_description is not None and custom_description.strip()
-            else summary.description or existing_dict.get("description") or ""
+            else summary.description
+            if summary.readme_complete
+            or not existing_dict.get("description")
+            or is_unavailable_mod_description(existing_dict.get("description"))
+            else existing_dict["description"]
         )
         resolved_cat = (
             category_id if category_id is not None else int(existing_dict.get("category_id") or 0)
@@ -635,12 +910,8 @@ class GitHubModService:
         self.db.save_mod_metadata(game_domain, mod_uid, meta)
 
         if summary.all_files:
-            self.db.save_mod_files(
-                game_domain,
-                mod_uid,
-                summary.all_files,
-                summary.file_updates,
-            )
+            files, file_updates = self._merge_cached_history(game_domain, mod_uid, summary)
+            self.db.save_mod_files(game_domain, mod_uid, files, file_updates)
 
         return mod_uid
 
@@ -877,6 +1148,28 @@ class GitHubModService:
         )
         return mod_uid
 
+    def _merge_cached_history(
+        self, game_domain: str, mod_uid: str, summary: GitHubRepoSummary
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Retain historical identities and known edges when releases disappear upstream."""
+        if not summary.all_files:
+            return [], []
+        fresh_ids = {str(file["file_id"]) for file in summary.all_files}
+        historical = []
+        for row in self.db.get_mod_files_all(game_domain, mod_uid):
+            entry = dict(row)
+            if str(entry["file_id"]) not in fresh_ids:
+                entry["category_id"] = 4
+                entry["category_name"] = "OLD_VERSION"
+                historical.append(entry)
+        updates = {
+            (str(row["old_file_id"]), str(row["new_file_id"])): dict(row)
+            for row in self.db.get_mod_file_updates(game_domain, mod_uid)
+        }
+        for edge in summary.file_updates:
+            updates[(str(edge["old_file_id"]), str(edge["new_file_id"]))] = edge
+        return [*summary.all_files, *historical], list(updates.values())
+
     def sync_mod(
         self,
         game_domain: str,
@@ -935,7 +1228,8 @@ class GitHubModService:
                 else 0,
                 "custom_url": summary.html_url,
             }
-            return updated_meta, summary.all_files, summary.file_updates, None
+            files, file_updates = self._merge_cached_history(game_domain, mod_uid, summary)
+            return updated_meta, files, file_updates, None
         except Exception as err:
             logger.debug("GitHub sync failed for %s: %s", mod_uid, err)
             return None, None, None, err
