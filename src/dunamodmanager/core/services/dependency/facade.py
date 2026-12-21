@@ -383,6 +383,7 @@ class DependencyService:
         overwrite_overrides: bool = False,
         bypass_cooldown: bool = False,
         allow_v3_fallback: bool = True,
+        requirements_data: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Fetch requirements from upstream providers and cache them in DB with throttling."""
         return self.sync_service.fetch_and_store_mod_requirements(
@@ -391,6 +392,7 @@ class DependencyService:
             overwrite_overrides=overwrite_overrides,
             bypass_cooldown=bypass_cooldown,
             allow_v3_fallback=allow_v3_fallback,
+            requirements_data=requirements_data,
         )
 
     def fetch_missing_requirements(
