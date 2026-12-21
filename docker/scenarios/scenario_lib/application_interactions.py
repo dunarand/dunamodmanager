@@ -145,7 +145,10 @@ def application_session(env, watchdog, count, extract_mode="mock", workload_reco
             patch.object(
                 main_window,
                 "ModManager",
-                lambda: ModManager(DatabaseManager(env.root / "benchmark.sqlite")),
+                lambda *, defer_nexus_download_info=False: ModManager(
+                    DatabaseManager(env.root / "benchmark.sqlite"),
+                    defer_nexus_download_info=defer_nexus_download_info,
+                ),
             ),
             patch.object(UpdateCheckController, "check_for_dmm_updates_async", return_value=None),
             PaneOperations(watchdog, *modules) as operations,

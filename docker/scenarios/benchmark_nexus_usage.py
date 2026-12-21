@@ -10,12 +10,14 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import zipfile
 from collections import Counter
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from threading import Event, Lock
 from types import SimpleNamespace
@@ -24,7 +26,28 @@ from unittest.mock import patch
 
 BASELINE = "145f08ddf90410c64ca359227215a4c5681e24c7"
 PROFILES = ("empty", "requirements", "mixed", "history")
+QUEUE_MODES = ("immediate", "paused", "slow", "sparse")
 DOMAIN = "test_game"
+
+
+def client_pacing_override(client_type, disabled):
+    """Count offline HTTP work without changing transport retries or server cooldowns."""
+    return (
+        patch.object(client_type, "_apply_client_rate_limiting", lambda _self: None)
+        if disabled
+        else nullcontext()
+    )
+
+
+def source_digest(source: Path) -> str:
+    """Identify the complete production source snapshot, including uncommitted edits."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in source.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(source).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 def metadata(mid, changed=False):
@@ -90,6 +113,8 @@ class Provider:
         self.changed = 0
         self.counts = Counter()
         self.lock = Lock()
+        self.archive_gate = Event()
+        self.archive_gate.set()
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:
             archive.writestr("content/test.txt", "synthetic payload")
@@ -147,6 +172,8 @@ class Provider:
         payload = None
         content = None
         if parsed.hostname == "files.nexusmods.com":
+            if not self.archive_gate.wait(120):
+                raise AssertionError("Archive publication gate was not released")
             category = "archive"
             content = self.archive
         elif parsed.hostname not in ("api.nexusmods.com", "api.nexusmods.com:443"):
@@ -154,17 +181,24 @@ class Provider:
         elif "graphql" in path:
             query = body["query"]
             variables = body["variables"]
-            category = "graphql_requirements" if "modRequirements" in query else "graphql_metadata"
+            has_requirements = "modRequirements" in query
+            has_metadata = "updatedAt" in query
+            category = (
+                "graphql_combined"
+                if has_requirements and has_metadata
+                else "graphql_requirements"
+                if has_requirements
+                else "graphql_metadata"
+            )
             result = {}
             for key, value in variables.items():
                 if key.startswith("modId"):
                     mid = int(value)
                     alias = "mod_" + key[5:] if key[5:] else "mod"
-                    if category == "graphql_requirements":
-                        result[alias] = self.requirements(mid)
-                    else:
+                    result[alias] = self.requirements(mid) if has_requirements else {}
+                    if has_metadata:
                         raw = metadata(mid, mid <= self.changed)
-                        result[alias] = dict(
+                        result[alias].update(
                             gameId=42,
                             modId=mid,
                             status="published",
@@ -275,7 +309,7 @@ class Provider:
         return response
 
 
-def worker(source, profile):
+def worker(source, profile, queue_mode="immediate", no_client_pacing=False):
     sys.path.insert(0, str(Path(source) / "src"))
     import requests
 
@@ -286,8 +320,13 @@ def worker(source, profile):
         os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
         os.environ["DMM_DEV_FAKE_API"] = "0"
         os.environ["DMM_DEV_FAKE_ARCHIVES"] = "0"
-        with patch.object(
-            requests.Session, "send", lambda session, request, **kw: provider.send(request, **kw)
+        with (
+            patch.object(
+                requests.Session,
+                "send",
+                lambda session, request, **kw: provider.send(request, **kw),
+            ),
+            ExitStack() as overrides,
         ):
             from dunamodmanager.core import api
             from dunamodmanager.core import downloader as dl_module
@@ -307,11 +346,15 @@ def worker(source, profile):
             )
             from dunamodmanager.gui.controllers.update_checker import UpdateCheckController
 
+            overrides.enter_context(client_pacing_override(NexusAPIClient, no_client_pacing))
             api.get_api_key = lambda: "fixture-key"
             api.get_oauth_tokens = lambda: None
             config.smart_update_enabled = False
             config.smart_update_skip_unstaged = False
             config.auto_fetch_requirements_on_download = True
+            config.nexus_download_fetch_queue_enabled = queue_mode != "immediate"
+            config.nexus_download_fetch_start_paused = queue_mode != "immediate"
+            config.nexus_download_fetch_window_seconds = 60
             db = DatabaseManager(config.db_path)
             client = NexusAPIClient()
             client.check_api_limits()
@@ -334,6 +377,20 @@ def worker(source, profile):
             manager.db, manager.config, manager.nexus_client = db, config, client
             manager.provider_identity_service = ProviderIdentityService(db)
             manager.fetch_and_store_mod_requirements = sync.fetch_and_store_mod_requirements
+            owned_manager = None
+            fetch_queue = None
+            # Current source has a real lifecycle owner even with optimization
+            # disabled; old revisions keep their original minimal harness owner.
+            if hasattr(ModManager, "enable_nexus_fetch_queue"):
+                owned_manager = ModManager(db=db)
+                owned_manager.nexus_client = client
+                manager = owned_manager
+            if queue_mode != "immediate":
+                fetch_queue = manager.enable_nexus_fetch_queue()
+                assert fetch_queue is not None
+                assert fetch_queue.snapshot().paused
+            if queue_mode == "slow":
+                provider.archive_gate.clear()
             config.get_game_download_dir(DOMAIN)
             dl = dl_module.DownloadManager(max_concurrent=100)
             original_downloader = dl_module.downloader
@@ -372,6 +429,25 @@ def worker(source, profile):
                     on_complete=done,
                     on_error=fail,
                 )
+                if queue_mode == "sparse":
+                    assert fetch_queue is not None
+                    fetch_queue.fetch_now()
+                    assert fetch_queue.wait_idle(timeout=120), "Sparse fetch did not finish"
+                    assert fetch_queue.snapshot().pending == 0
+                    assert fetch_queue.snapshot().failed == 0
+            if fetch_queue is not None:
+                fetch_queue.fetch_now()
+                assert fetch_queue.wait_idle(timeout=120), "Collected fetch did not finish"
+                fetched = fetch_queue.snapshot()
+                assert fetched.pending == 0 and fetched.active == 0 and fetched.failed == 0, fetched
+                assert fetched.paused, "Manual dispatch resumed the collection timer"
+                if queue_mode == "slow":
+                    assert completed_count[0] == 0, "An archive finished before its release"
+                    assert all(
+                        db.has_mod_requirements_synced(DOMAIN, identity.mod_uid)
+                        for identity in identities
+                    ), "Slow downloads gated requirement fetching"
+                provider.archive_gate.set()
             assert completed.wait(120), "Downloads did not finish"
             assert not errors, errors
             # Drain every submitted requirements future before inspecting counters.
@@ -501,8 +577,15 @@ def worker(source, profile):
                 for j in dl.get_jobs()
                 if j.status != DownloadStatus.COMPLETED
             ]
+            if fetch_queue is not None:
+                fetch_queue.fetch_now()
+                assert fetch_queue.wait_idle(timeout=120), "Update information did not finish"
+                fetched = fetch_queue.snapshot()
+                assert fetched.pending == 0 and fetched.active == 0 and fetched.failed == 0, fetched
             record("download_100_updates_direct")
             service.close()
+            if owned_manager is not None:
+                owned_manager.close()
             dl.shutdown(5)
             client.close()
             db.close()
@@ -518,52 +601,89 @@ def main():
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--source", type=Path)
     parser.add_argument("--profile", choices=PROFILES)
+    parser.add_argument("--queue-mode", choices=QUEUE_MODES, default="immediate")
+    parser.add_argument("--queue-modes", nargs="+", choices=QUEUE_MODES, default=["immediate"])
+    parser.add_argument(
+        "--no-client-pacing",
+        action="store_true",
+        help="Count offline HTTP attempts without client pacing; not a latency measurement",
+    )
     args = parser.parse_args()
     if os.environ.get("DMM_DEV_CONTAINER") != "1":
         parser.error("Run in the isolated development container")
+    if args.trials < 1:
+        parser.error("--trials must be positive")
+    if args.source and args.profile is None:
+        parser.error("--source requires --profile")
     logging.basicConfig(level=logging.ERROR)
     if args.source:
-        print(json.dumps(worker(args.source, args.profile)))
+        print(json.dumps(worker(args.source, args.profile, args.queue_mode, args.no_client_pacing)))
         return
     output: dict[str, Any] = dict(
         provider_fixture=True,
         python=sys.version,
         harness_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         baseline=subprocess.check_output(["git", "rev-parse", args.baseline], text=True).strip(),
-        current=subprocess.check_output(["git", "rev-parse", args.current], text=True).strip(),
+        current=(
+            "working-tree"
+            if args.current == "working-tree"
+            else subprocess.check_output(["git", "rev-parse", args.current], text=True).strip()
+        ),
         trials=args.trials,
         count=100,
+        queue_modes=args.queue_modes,
+        client_pacing=not args.no_client_pacing,
         results=[],
     )
     with tempfile.TemporaryDirectory(prefix="nexus-usage-source-") as temp:
         for label in ("baseline", "current"):
             source = Path(temp) / label
             source.mkdir()
-            archive = subprocess.check_output(["git", "archive", output[label], "src"])
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                tar.extractall(source, filter="data")
-            for profile in PROFILES:
-                for trial in range(args.trials):
+            if output[label] == "working-tree":
+                shutil.copytree("src", source / "src", ignore=shutil.ignore_patterns("__pycache__"))
+                output["working_tree_src_sha256"] = source_digest(source / "src")
+            else:
+                archive = subprocess.check_output(["git", "archive", output[label], "src"])
+                with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                    tar.extractall(source, filter="data")
+            for profile in [args.profile] if args.profile else PROFILES:
+                for trial, queue_mode in (
+                    (trial, mode)
+                    for mode in (args.queue_modes if label == "current" else ["immediate"])
+                    for trial in range(args.trials)
+                ):
                     env = dict(os.environ, PYTHONHASHSEED="0")
                     run = subprocess.run(
-                        [sys.executable, __file__, "--source", str(source), "--profile", profile],
+                        [
+                            sys.executable,
+                            __file__,
+                            "--source",
+                            str(source),
+                            "--profile",
+                            profile,
+                            "--queue-mode",
+                            queue_mode,
+                            *(["--no-client-pacing"] if args.no_client_pacing else []),
+                        ],
                         env=env,
                         text=True,
                         capture_output=True,
                         check=False,
+                        timeout=600,
                     )
                     if run.returncode:
                         raise RuntimeError(run.stderr + run.stdout)
                     output["results"].append(
                         dict(
                             revision=label,
+                            queue_mode=queue_mode,
                             profile=profile,
                             trial=trial + 1,
                             workflows=json.loads(run.stdout),
                             accepted=True,
                         )
                     )
-                    print(f"{label} {profile} trial {trial + 1}: complete", flush=True)
+                    print(f"{label} {profile} {queue_mode} trial {trial + 1}: complete", flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2) + "\n")
 
