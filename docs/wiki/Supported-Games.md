@@ -194,12 +194,13 @@ inspect the files in the library. [Managed Games](Managed-Games.md) ·
 
 ## Adding Your Own Game Profile (Zero Coding)
 
-To define game-specific deployment paths and rules, create a local profile in YAML:
+You can customize any game—or add support for a new one—without writing code:
 
-1. Create a directory: `~/.config/dunamodmanager/plugins/<my_game_domain>/`
-2. Add a `game.yaml` file defining your game's executable, default deployment paths, and archive
-   layout rules.
-3. Restart DMM and set up the game in **Managed Games**.
+- **In the app**: Open **Preferences** (`Ctrl+,`) → **Games** and click **Edit Advanced Settings**
+  on any game to configure deployment folders, archive transforms, and skip patterns visually.
+- **In YAML**: Create a directory `~/.config/dunamodmanager/plugins/<my_game_domain>/` with a
+  `game.yaml` file defining the executable, deployment paths, and archive layout rules, then restart
+  DMM.
 
 For full syntax specifications, pattern matching, and starter templates, see the
 **[Game Configuration Schema Guide](Game-Config-Schema.md)** and the

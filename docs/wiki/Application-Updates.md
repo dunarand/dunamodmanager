@@ -1,8 +1,12 @@
 # Application Updates
 
 Open the main window's **Settings** menu and choose **Check for Updates…** to check for a new
-version of Duna Mod Manager. Review the release notes before choosing **Update Now** when DMM offers
-an in-app update. Restart when prompted.
+version of Duna Mod Manager.
+
+- **AppImage**: DMM notifies you when a newer release is available and points you to the release
+  page to download the updated AppImage (or update through your AppImage manager).
+- **Release installer / Git checkout**: Review the release notes and choose **Update Now** to update
+  in place, then restart when prompted.
 
 Automatic application update checks are enabled by default for all GUI installation types. Turn off
 **Preferences → General → Application Updates → Automatically check for application updates** to

@@ -8,13 +8,14 @@ controls, check that the Adwaita icon theme is installed.
 
 ## Black textures or flicker when switching window focus
 
-DMM lets GTK select the renderer appropriate for its version and display backend. Older DMM versions
-forced `GSK_RENDERER=gl`; GTK removed the legacy GL renderer in 4.18, so that setting no longer
-bypasses the newer OpenGL renderer.
+If mod rows, banners, or previews briefly turn black or flicker when switching window focus, you can
+test a different GTK renderer for that launch to see whether it is a driver or compositor issue.
+(Older DMM versions forced `GSK_RENDERER=gl`, which GTK removed in 4.18, so DMM now lets GTK pick
+the default renderer.)
 
-If mod rows, banners, or previews briefly turn black, fully quit DMM before each comparison
-(including any service instance). Otherwise the launch may activate the existing process, whose
-renderer cannot change. Run the same focus-switching sequence with the same game and selected mod:
+Before comparing renderers, fully quit DMM (including any background instance) so the new launch
+does not just reuse the already-running window. Then run the same focus-switching test with each
+renderer:
 
 ```bash
 env -u GSK_RENDERER dmm -v

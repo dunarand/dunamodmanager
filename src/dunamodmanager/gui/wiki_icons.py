@@ -9,6 +9,7 @@ DEFAULT_WIKI_TOPIC_ICON = icons.DOCUMENT
 WIKI_TOPIC_ICONS: dict[str, str] = {
     "Home.md": icons.BRAND,
     "Installation-Guide.md": icons.DOWNLOAD,
+    "AppImage-Desktop-Integration.md": icons.DOWNLOAD,
     "Steam-Deck-Setup.md": icons.HANDHELD,
     "Nexus-Mods-Integration.md": icons.GLOBE,
     "GitHub-Token-Setup.md": icons.GLOBE,

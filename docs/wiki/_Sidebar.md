@@ -4,6 +4,7 @@
 - [Installation](Installation-Guide.md)
 - [First Mod Quickstart](Quickstart-Tutorial.md)
 - [Steam Deck & Handhelds](Steam-Deck-Setup.md)
+- [AppImage Desktop Integration](AppImage-Desktop-Integration.md)
 - [Nexus Mods Setup](Nexus-Mods-Integration.md)
 - [Optional GitHub Token Setup](GitHub-Token-Setup.md)
 

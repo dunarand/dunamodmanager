@@ -1,14 +1,144 @@
 # Installation & System Prerequisites
 
-**Duna Mod Manager (DMM)** is a native Linux application built with GTK 4, Libadwaita, and Python
-3.14+. Ubuntu 24.04 is the minimum Ubuntu release. The AppImage bundles its interpreter and matching
-Python bindings, so the host Python version does not affect it.
+**Duna Mod Manager (DMM)** runs on any modern 64-bit (`x86_64`) Linux distribution. The recommended
+**AppImage** bundles Python 3.14, GTK 4, and all Python bindings, so no system Python or build tools
+are needed.
 
 ---
 
-## System Requirements
+## Installation Methods
 
-The installer checks for these system prerequisites before it sets up DMM.
+### Method 1: AppImage (Recommended)
+
+Download `dunamodmanager-vX.Y.Z-x86_64.AppImage` and its matching `.sha256` file from
+[GitHub Releases](https://github.com/dunarand/dunamodmanager/releases), then verify and run it:
+
+```bash
+sha256sum -c dunamodmanager-vX.Y.Z-x86_64.AppImage.sha256
+chmod +x dunamodmanager-vX.Y.Z-x86_64.AppImage
+./dunamodmanager-vX.Y.Z-x86_64.AppImage
+```
+
+> [!TIP]
+> The AppImage does not register desktop integration on its own. Install or integrate it using an
+> AppImage manager (such as **Shelly** on Arch Linux, or Gear Lever) so that desktop integration and
+> `nxm://` / `ror2mm://` URL handlers work with Nexus Mods and Thunderstore mod manager installs.
+> Without a manager or manual setup, 1-click mod manager download URLs will not work. If you prefer
+> not to use a manager, follow the
+> [Manual AppImage Desktop Integration](AppImage-Desktop-Integration.md) guide.
+
+---
+
+### Method 2: Release Installer (Source / Tarball)
+
+> [!NOTE]
+> The release installer and local Git checkout build Python bindings locally and require the
+> [Source & Tarball System Prerequisites](#system-requirements-for-source-and-tarball-installs)
+> below.
+
+Use the preview channel to install during alpha. It picks the highest published version across
+alpha, beta, and stable releases.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dunarand/dunamodmanager/main/install.sh | bash -s -- --channel preview
+```
+
+For a non-interactive installation, add `-y`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dunarand/dunamodmanager/main/install.sh | bash -s -- --channel preview -y
+```
+
+The default channel is stable. Use `--channel stable` or omit the option to install GitHub’s latest
+stable release. For a specific release, replace the channel option with its exact published tag, for
+example `--tag vX.Y.Z`.
+
+The script verifies the tarball’s published SHA-256 and extracts it in a temporary directory before
+running the included installer. That installer checks system libraries and installs the application
+and its Python virtual environment into `~/.local/share/dunamodmanager/app` by default. It also adds
+the desktop launcher, the `nxm://` and `ror2mm://` handlers, and the `~/.local/bin/dmm` launcher. It
+runs as your user.
+
+If you already have a managed Git installation, run its local `install.sh` to keep using it. To
+switch to a release tarball, run its `uninstall.sh --keep-data` first. Save any local checkout
+changes before switching.
+
+---
+
+### Method 3: Manual Release Tarball
+
+Download `dunamodmanager-vX.Y.Z.tar.gz` and its matching `.sha256` file into the same directory.
+Replace `vX.Y.Z` below with your chosen tag.
+[GitHub Releases](https://github.com/dunarand/dunamodmanager/releases)
+
+```bash
+tag=vX.Y.Z
+archive="dunamodmanager-${tag}.tar.gz"
+sha256sum -c "${archive}.sha256" &&
+  tar -xzf "$archive" &&
+  (cd "dunamodmanager-${tag}" && ./install.sh)
+```
+
+To verify cryptographic build provenance for a downloaded release tarball or AppImage with the
+[GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify dunamodmanager-vX.Y.Z.tar.gz \
+  --repo dunarand/dunamodmanager \
+  --signer-workflow dunarand/dunamodmanager/.github/workflows/release.yml
+```
+
+### Method 4: Local Git Checkout
+
+Install Git if you want to inspect the source or develop locally.
+
+```bash
+# 1. Clone repository
+git clone https://github.com/dunarand/dunamodmanager.git
+cd dunamodmanager
+
+# 2. Run local installer
+./install.sh
+```
+
+For an editable checkout without desktop integration, use the virtual environment directly.
+
+```bash
+uv sync --frozen --python 3.14
+.venv/bin/python -m dunamodmanager.cli --help
+```
+
+Use `./install.sh --yes` to add desktop integration while preserving any unrelated
+`~/.local/bin/dmm` launcher. You can still open Duna Mod Manager from the application menu or use
+the virtual environment command above.
+
+---
+
+## Optional Performance Packages
+
+Recommended for both AppImage and source installs:
+
+* **7-Zip (`7z` / `7za` / `7zr`)**: Highly recommended. Provides 10x–30x faster decompression on
+  multi-gigabyte `.7z` archives compared to pure-Python extraction.
+  * Arch: `sudo pacman -S 7zip`
+  * Fedora: `sudo dnf install p7zip p7zip-plugins`
+  * Ubuntu / Debian: `sudo apt install 7zip`
+* **`unrar` or `bsdtar`**: Required for extracting `.rar` mod archives (due to proprietary RAR
+  licensing, pure Python cannot unpack them natively).
+  * Arch: `pacman -S libarchive`
+  * Fedora: `dnf install bsdtar`
+  * Ubuntu / Debian: `apt install libarchive-tools` (provides `bsdtar`; no Multiverse/non-free
+    repository needed)
+  * openSUSE: `zypper install bsdtar`
+
+---
+
+## System Requirements for Source and Tarball Installs
+
+Only required if you use the release installer, tarball, or a local Git checkout instead of the
+AppImage. Ubuntu 24.04 is the minimum Ubuntu release.
+
+The installer checks for these system prerequisites before it sets up DMM:
 
 * **[uv](https://docs.astral.sh/uv/getting-started/installation/)** to provision private Python 3.14
   and locked dependencies
@@ -115,107 +245,13 @@ before installing locked dependencies. This works with Fedora's uv configuration
 explicit Python downloads. It does not add Python executables to your shell's PATH or replace system
 Python. An internet connection is needed unless the interpreter and dependencies are already cached.
 
-## Optional Performance Packages
-
-* **7-Zip (`7z` / `7za` / `7zr`)**: Highly recommended. Provides 10x–30x faster decompression on
-  multi-gigabyte `.7z` archives compared to pure-Python extraction.
-  * Arch: `sudo pacman -S 7zip`
-  * Fedora: `sudo dnf install p7zip p7zip-plugins`
-  * Ubuntu / Debian: `sudo apt install 7zip`
-* **`unrar` or `bsdtar`**: Required for extracting `.rar` mod archives (due to proprietary RAR
-  licensing, pure Python cannot unpack them natively).
-  * Arch: `pacman -S libarchive`
-  * Fedora: `dnf install bsdtar`
-  * Ubuntu / Debian: `apt install libarchive-tools` (provides `bsdtar`; no Multiverse/non-free
-    repository needed)
-
----
-
-## Installation Methods
-
-### Method 1: Release Installer (Recommended)
-
-Use the preview channel to install during alpha. It picks the highest published version across
-alpha, beta, and stable releases.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/dunarand/dunamodmanager/main/install.sh | bash -s -- --channel preview
-```
-
-For a non-interactive installation, add `-y`.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/dunarand/dunamodmanager/main/install.sh | bash -s -- --channel preview -y
-```
-
-The default channel is stable. Use `--channel stable` or omit the option to install GitHub’s latest
-stable release. For a specific release, replace the channel option with its exact published tag, for
-example `--tag vX.Y.Z`.
-
-The script verifies the tarball’s published SHA-256 and extracts it in a temporary directory before
-running the included installer. That installer checks system libraries and installs the application
-and its Python virtual environment into `~/.local/share/dunamodmanager/app` by default. It also adds
-the desktop launcher, the `nxm://` and `ror2mm://` handlers, and the `~/.local/bin/dmm` launcher. It
-runs as your user.
-
-If you already have a managed Git installation, run its local `install.sh` to keep using it. To
-switch to a release tarball, run its `uninstall.sh --keep-data` first. Save any local checkout
-changes before switching.
-
----
-
-### Method 2: Manual Release Tarball
-
-Download `dunamodmanager-vX.Y.Z.tar.gz` and its matching `.sha256` file into the same directory.
-Replace `vX.Y.Z` below with your chosen tag.
-[GitHub Releases](https://github.com/dunarand/dunamodmanager/releases)
-
-```bash
-tag=vX.Y.Z
-archive="dunamodmanager-${tag}.tar.gz"
-sha256sum -c "${archive}.sha256" &&
-  tar -xzf "$archive" &&
-  (cd "dunamodmanager-${tag}" && ./install.sh)
-```
-
-To verify cryptographic build provenance for a downloaded release tarball or AppImage with the
-[GitHub CLI](https://cli.github.com/):
-
-```bash
-gh attestation verify dunamodmanager-vX.Y.Z.tar.gz \
-  --repo dunarand/dunamodmanager \
-  --signer-workflow dunarand/dunamodmanager/.github/workflows/release.yml
-```
-
-### Method 3: Local Git Checkout
-
-Install Git if you want to inspect the source or develop locally.
-
-```bash
-# 1. Clone repository
-git clone https://github.com/dunarand/dunamodmanager.git
-cd dunamodmanager
-
-# 2. Run local installer
-./install.sh
-```
-
-For an editable checkout without desktop integration, use the virtual environment directly.
-
-```bash
-uv sync --frozen --python 3.14
-.venv/bin/python -m dunamodmanager.cli --help
-```
-
-Use `./install.sh --yes` to add desktop integration while preserving any unrelated
-`~/.local/bin/dmm` launcher. You can still open Duna Mod Manager from the application menu or use
-the virtual environment command above.
-
 ---
 
 ## Verifying Your Installation
 
-Open a terminal and verify the CLI is accessible:
+If you installed via the release installer or Git checkout, verify the `dmm` CLI in a terminal (for
+AppImage users, launch the `.AppImage` file or open **Duna Mod Manager** from your application
+menu):
 
 ```bash
 dmm --version

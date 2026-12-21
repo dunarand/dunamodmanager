@@ -2,16 +2,18 @@
 
 **Native Linux mod manager built to keep complex modlists working.**
 
-Duna Mod Manager (DMM) is built for Linux desktop PCs and handhelds. Build a mod library for each
-game, keep separate loadouts, and inspect what DMM deploys. DMM supports Nexus Mods downloads,
-Thunderstore links for supported games, GitHub releases, and local archives.
+Duna Mod Manager (DMM) is built for Linux desktop PCs and handhelds. It supports 99 games out of the
+box—plus easy-to-write game configs with no coding required—along with automatic archive layout
+fixes, saved Mod Recipes, built-in version switching, separate mod profiles, dependency checks, and
+guided crash bisection.
 
 ![Duna Mod Manager main window showing a populated mod library, active game sidebar, and mod details pane](images/dmm-modlist-mod-details.png)
 
 ## Start here
 
-1. [Install DMM](Installation-Guide.md) on your Linux desktop, or follow the
-   [Steam Deck setup](Steam-Deck-Setup.md).
+1. [Install DMM](Installation-Guide.md) on your Linux desktop (AppImage recommended), see
+   [AppImage Desktop Integration](AppImage-Desktop-Integration.md) if you don't use an AppImage
+   manager, or follow the [Steam Deck setup](Steam-Deck-Setup.md).
 2. Follow the [first mod quickstart](Quickstart-Tutorial.md) to add a game, import or download a
    mod, enable it, and launch the game.
 3. Connect your Nexus account if you want downloads and metadata from Nexus Mods.

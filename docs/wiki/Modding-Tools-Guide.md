@@ -1,8 +1,7 @@
 # Modding Tools Guide
 
-`dunamodmanager` includes a comprehensive **Modding Tools** subsystem that enables users to
-configure, manage, and execute external modding utilities—such as save editors, clothing/mesh
-fitters, behavior generators, and patchers—directly from the manager.
+**Duna Mod Manager** lets you configure and launch external modding tools—such as save editors, mesh
+fitters, behavior generators, and patchers—directly from the app.
 
 To get started, select a game and open **Game Tools** → **Modding Tools**. Use **Add Tool** for a
 standalone executable. For a tool shipped in a mod, stage the mod first, then scan the library and

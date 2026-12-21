@@ -1,8 +1,8 @@
 # Steam Deck & Handheld Setup
 
-**Duna Mod Manager** runs natively on the Steam Deck. The installer runs as your user and installs
-into your home directory. If it reports missing system libraries, see
-**Installing system libraries on SteamOS** in the [FAQ](FAQ.md) before retrying.
+**Duna Mod Manager** runs natively on the Steam Deck. Because SteamOS has a read-only system
+partition, **use the AppImage** rather than the `curl | bash` one-liner or tarball release (the
+source/tarball installer requires system library modifications documented in the [FAQ](FAQ.md)).
 
 ---
 
@@ -10,23 +10,25 @@ into your home directory. If it reports missing system libraries, see
 
 1. Press the physical **STEAM** button on your Deck.
 2. Navigate to **Power** → select **Switch to Desktop**.
-3. Once in Desktop Mode, launch **Konsole** (from the Application Launcher → System → Konsole).
+3. Once in Desktop Mode, download the `x86_64` AppImage from
+   [GitHub Releases](https://github.com/dunarand/dunamodmanager/releases) (or use **Konsole** from
+   Application Launcher → System → Konsole).
 
 ---
 
-## Step 2: Install DMM via Konsole
+## Step 2: Install & Integrate the AppImage
 
-Run the unprivileged installation command for the preview channel.
+We recommend integrating the AppImage with an AppImage manager (such as **Gear Lever** from the
+Discover store) so that desktop integration and `nxm://` / `ror2mm://` URL handlers work
+automatically with Nexus Mods and Thunderstore mod manager installs.
+
+Alternatively, you can verify and run the AppImage directly from **Konsole**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dunarand/dunamodmanager/main/install.sh | bash -s -- --channel preview
+sha256sum -c dunamodmanager-vX.Y.Z-x86_64.AppImage.sha256
+chmod +x dunamodmanager-vX.Y.Z-x86_64.AppImage
+./dunamodmanager-vX.Y.Z-x86_64.AppImage
 ```
-
-The script will automatically configure:
-
-* The application virtual environment in `~/.local/share/dunamodmanager/app`.
-* The desktop entry in your Application Launcher under **Games** or **Utilities**.
-* The `nxm://` URL handler for Nexus Mods downloads in Firefox, Chrome, or Brave.
 
 ---
 
@@ -36,8 +38,8 @@ You can launch DMM directly in Gaming Mode as a non-Steam application:
 
 1. In Desktop Mode, open the **Steam** desktop client.
 2. In the bottom-left corner of Steam, click **Add a Game** → **Add a Non-Steam Game…**.
-3. In the list, scroll down and check **Duna Mod Manager** (or click *Browse* and navigate to
-   `~/.local/bin/dmm`).
+3. In the list, scroll down and check **Duna Mod Manager** (or click *Browse* and select your
+   `dunamodmanager-vX.Y.Z-x86_64.AppImage` file).
 4. Click **Add Selected Programs**.
 5. *(Optional)* Return to Gaming Mode by clicking the **Return to Gaming Mode** shortcut on your
    desktop.

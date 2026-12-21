@@ -39,8 +39,11 @@ DMM supports both Free and Premium Nexus Mods memberships:
 
 ## 1-Click `nxm://` Protocol Downloads
 
-When DMM is installed via `install.sh`, it registers a desktop MIME protocol handler for
-`x-scheme-handler/nxm`.
+The release installer (`install.sh`) registers the desktop handler for `nxm://` and `ror2mm://`
+links automatically. If you use the **AppImage**, integrate it through an AppImage manager (such as
+Shelly or Gear Lever) or follow the
+[Manual AppImage Desktop Integration](AppImage-Desktop-Integration.md) guide first—otherwise 1-click
+mod manager download links from your browser will not reach DMM.
 
 ### How It Works
 

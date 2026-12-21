@@ -52,11 +52,36 @@ requirement overrides and replacement aliases, or edit metadata for local mods.
 
 ![Local Mod Properties Metadata tab showing editable title, author, version, category, cover image, and description](images/dmm-local-mod-properties-metadata.png)
 
+## Switch mod versions
+
+DMM keeps track of every downloaded version of a mod so you can upgrade or roll back cleanly:
+
+- Right-click a mod and choose **Change Version** (or use the version selector in the **Files** tab)
+  to switch between downloaded archives for that mod.
+- Under **Preferences → Behavior**, you can choose whether switching versions keeps the mod's
+  staged/enabled status, automatically unstages the old version's files, or automatically switches
+  when an update finishes downloading.
+
+## Archive transforms and Mod Recipes
+
+Many mod archives ship with extra wrapper folders or non-standard layouts. DMM handles them
+automatically:
+
+- **Archive transforms** reshape messy archive folders during staging so files land in the right
+  game directories. You can customize or test transform rules for any game under
+  **Preferences → Games → Edit Advanced Settings**.
+- **Mod Recipes** save the layout rules and installer (FOMOD) choices used when staging a mod. When
+  you update or reinstall that mod later, DMM replays your recipe automatically—and prompts you only
+  if the new archive's structure changed.
+
 ## Work with a loadout
 
-Use [Mod Profiles](Mod-Profiles.md) to save a configuration you want to return to. For a collision
-indicator, start in [Deployment Health](Deployment-Health.md). For a missing prerequisite, open
-[Dependency Analyzer](Dependency-Analyzer.md).
+- **Tags**: Right-click a mod and choose **Tags** to organize your library with custom user tags,
+  filter by tag in the filters pane (`Ctrl+Shift+F`), or hide tagged groups from the main list.
+- **Profiles**: Use [Mod Profiles](Mod-Profiles.md) to save a configuration you want to return to.
+- **Conflicts & requirements**: For a collision indicator, start in
+  [Deployment Health](Deployment-Health.md). For a missing prerequisite, open
+  [Dependency Analyzer](Dependency-Analyzer.md).
 
 Before verifying files through Steam, disable the enabled mods in DMM. After Steam finishes, enable
 the same mods again.

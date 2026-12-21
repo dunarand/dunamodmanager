@@ -17,83 +17,44 @@ Built for Linux desktop PCs and handhelds. Download mods from Nexus Mods, Thunde
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/sections/features.png[/img][/center]
 
 [list]
-[*]Import local mods and manage downloads from Nexus Mods, Thunderstore, and GitHub — [url=https://github.com/dunarand/dunamodmanager/wiki/Managing-Mods]Mod Library[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Downloads]Downloads[/url]
-[*]Save separate loadouts for the same game and switch between them cleanly — [url=https://github.com/dunarand/dunamodmanager/wiki/Mod-Profiles]Mod Profiles[/url]
-[*]Fix non-standard archive layouts once with reusable Mod Recipes, resolve shared file conflicts, and check for missing prerequisites — [url=https://github.com/dunarand/dunamodmanager/wiki/Deployment-Health]Deployment Health[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Dependency-Analyzer]Dependency Analyzer[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Dependency-Graph]Dependency Graph[/url]
-[*]Adjust game-specific load order and launch native Linux or Proton modding tools — [url=https://github.com/dunarand/dunamodmanager/wiki/Deploy-Order]Deploy Order[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Modding-Tools-Guide]Modding Tools[/url]
-[*]Read game logs and investigate crashes with guided bisection diagnostics — [url=https://github.com/dunarand/dunamodmanager/wiki/Game-Log-Parser]Game Log Parser[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Game-Troubleshooting-Guide]Game Troubleshooting[/url]
+[*][b]Easy-to-write game configs (99 games supported out of the box):[/b] Works immediately with 99 supported games plus a Universal profile. Want to add another game or tweak deployment folders? Configure it visually in the app or write a simple YAML config by following the guide—no programming knowledge required. ([url=https://github.com/dunarand/dunamodmanager/wiki/Supported-Games]Supported Games[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Game-Config-Schema]Game Config Guide[/url])
+[*][b]Archive transforms & Mod Recipes:[/b] Many mods come packed in non-standard folders that trip up other managers. DMM reshapes archive layouts on the fly so tricky mods deploy cleanly, and saves your layout rules and installer choices as [b]Mod Recipes[/b] so updates and reinstalls replay automatically. ([url=https://github.com/dunarand/dunamodmanager/wiki/Managing-Mods]Mod Library[/url])
+[*][b]Thorough dependency tracking & checks:[/b] Every mod's prerequisites are recorded, analyzed, and checked during deployment and uninstalls. Spot missing or disabled requirements in the [b]Dependency Analyzer[/b] or explore the interactive [b]Dependency Graph[/b] before launching. ([url=https://github.com/dunarand/dunamodmanager/wiki/Dependency-Analyzer]Dependency Analyzer[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Dependency-Graph]Dependency Graph[/url])
+[*][b]Built-in version control:[/b] Keep multiple versions of a mod in your library and switch between them cleanly whenever you need to upgrade or roll back. ([url=https://github.com/dunarand/dunamodmanager/wiki/Managing-Mods#switch-mod-versions]Version Switching[/url])
+[*][b]Mod profiles:[/b] Save separate loadouts for the same game, preview changes safely in draft mode, and switch or export setups anytime. ([url=https://github.com/dunarand/dunamodmanager/wiki/Mod-Profiles]Mod Profiles[/url])
+[*][b]Guided troubleshooting & crash bisection:[/b] Run preflight checks, inspect game and loader logs, and follow targeted fixes—or let DMM step you through an automated bisection of your modlist to pinpoint the exact mod or conflict causing a crash. ([url=https://github.com/dunarand/dunamodmanager/wiki/Game-Log-Parser]Game Log Parser[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Game-Troubleshooting-Guide]Game Troubleshooting[/url])
+[*][b]Downloads, load order, tools & more:[/b] 1-click Nexus Mods, Thunderstore, and GitHub downloads; file conflict resolution and deploy-order control; native Linux and Proton modding tool launchers; plus custom user tags, analytics cards, and themes. ([url=https://github.com/dunarand/dunamodmanager/wiki/Downloads]Downloads[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Deployment-Health]Deployment Health[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Deploy-Order]Deploy Order[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Modding-Tools-Guide]Modding Tools[/url])
 [/list]
-
-Check [url=https://github.com/dunarand/dunamodmanager/wiki/Supported-Games]Supported Games[/url] for game-specific deployment and launch notes.
 
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/sections/requirements.png[/img][/center]
 
-Ubuntu 24.04 is the minimum Ubuntu release. The AppImage bundles Python 3.14 and its Python dependencies, including matching PyGObject and Cairo bindings. It does not use the system Python.
-
-[size=4][b]Source installer prerequisites[/b][/size]
-
-The source installer checks for these prerequisites (not needed for the AppImage):
-
 [list]
-[*][url=https://docs.astral.sh/uv/getting-started/installation/][b]uv[/b][/url] to provision a private Python 3.14 environment and install locked dependencies
-[*][b]A C compiler, pkg-config, Cairo and Cairo GObject development files, and GIRepository 2.0 development files[/b] (GLib 2.80 or newer), for building Python 3.14 bindings
-[*][b]GTK 4, Libadwaita 1, and WebKitGTK 6.0[/b] with their GObject Introspection bindings. The Dependency Graph uses WebKitGTK, and the installer checks for it even if you only plan to use the main window.
-[*][b]Desktop GSettings schemas[/b] ([font=Courier New]gsettings-desktop-schemas[/font]) and [b][font=Courier New]flock[/font][/b] ([font=Courier New]util-linux[/font])
-[*][b]GNU coreutils[/b] for managed installation/rollback and [b]xdg-utils[/b] for mod-manager URL handlers
-[*][b]curl[/b] for the release one-liner or [b]Git[/b] for source checkouts
-[*][b]System Python 3.11+[/b] for the release one-liner's downloader; extracted tarballs use the private interpreter supplied by uv
-[/list]
-
-[size=4][b]Install dependencies via your package manager[/b][/size]
-
-[b]Arch Linux / CachyOS / Manjaro[/b]
-[code]pacman -S --needed uv curl util-linux coreutils xdg-utils gcc pkgconf cairo glib2-devel gobject-introspection gtk4 libadwaita webkitgtk-6.0 gsettings-desktop-schemas adwaita-icon-theme libarchive[/code]
-
-[b]Fedora[/b]
-[code]dnf install uv curl util-linux coreutils xdg-utils gcc pkgconf-pkg-config cairo-devel cairo-gobject-devel glib2-devel gobject-introspection-devel gtk4 libadwaita webkitgtk6.0 gsettings-desktop-schemas adwaita-icon-theme bsdtar[/code]
-
-[b]Ubuntu 24.04+ / Debian 13+ / Linux Mint 22+[/b]
-On Ubuntu, first enable Universe with [font=Courier New]add-apt-repository -y universe[/font]. If that command is missing, install [font=Courier New]software-properties-common[/font] first.
-[code]apt update
-apt install pipx curl util-linux coreutils xdg-utils python3 build-essential pkg-config libcairo2-dev libgirepository-2.0-dev gobject-introspection gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit-6.0 gsettings-desktop-schemas adwaita-icon-theme librsvg2-common libarchive-tools[/code]
-If [font=Courier New]uv[/font] is missing, install it as your normal desktop user:
-[code]pipx install uv
-export PATH="$(pipx environment --value PIPX_BIN_DIR):$PATH"[/code]
-
-[b]openSUSE[/b]
-[code]zypper install uv curl util-linux coreutils xdg-utils gcc pkg-config cairo-devel glib2-devel gobject-introspection-devel libgtk-4-1 libadwaita-1-0 typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-WebKit-6_0 gsettings-desktop-schemas adwaita-icon-theme bsdtar[/code]
-
-See the [url=https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide]Installation Guide[/url] for Alpine, immutable Fedora, and Void limitations. The installer reports only missing dependencies for the detected system; unknown systems receive requirements without commands for unrelated distributions.
-
-Run package-manager commands with the privileges your system requires. Run [font=Courier New]./install.sh[/font] as your normal desktop user. The installer explicitly downloads private Python 3.14 when needed, including with Fedora's manual-download uv configuration, without adding Python executables to your shell's PATH.
-
-[center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/spacers/rule.png[/img][/center]
-
-[size=4][b]Interface icons[/b][/size]
-
-Duna Mod Manager ships its Lucide icons with the application. GTK recolors them to match the selected appearance.
-
-[size=4][b]Optional dependencies (performance & formats)[/b][/size]
-
-[list]
-[*][b]7-Zip ([font=Courier New]7z[/font] / [font=Courier New]7za[/font] / [font=Courier New]7zr[/font]):[/b] Recommended for high-speed [font=Courier New].7z[/font] mod extraction (10x–30x faster than pure-Python extraction on multi-gigabyte archives). If not installed, [font=Courier New]dunamodmanager[/font] falls back to the built-in pure-Python extractor automatically.
+[*][b]For the recommended AppImage:[/b] Any modern 64-bit ([font=Courier New]x86_64[/font]) Linux distribution (Ubuntu 24.04+, Arch, Fedora, SteamOS, etc.). Python 3.14, GTK 4, and all Python bindings are already bundled inside the AppImage.
+[*][b]Optional archive tools[/b] (recommended for both AppImage and source installs):
   [list]
-  [*][b]Arch / CachyOS:[/b] [font=Courier New]pacman -S 7zip[/font]
-  [*][b]Fedora:[/b] [font=Courier New]dnf install p7zip p7zip-plugins[/font]
-  [*][b]Ubuntu / Debian:[/b] [font=Courier New]apt install 7zip[/font]
+  [*][b]7-Zip ([font=Courier New]7z[/font] / [font=Courier New]7za[/font] / [font=Courier New]7zr[/font]):[/b] 10x–30x faster [font=Courier New].7z[/font] extraction on large mods (otherwise DMM falls back to a slower built-in extractor). Arch: [font=Courier New]pacman -S 7zip[/font] · Fedora: [font=Courier New]dnf install p7zip p7zip-plugins[/font] · Ubuntu/Debian: [font=Courier New]apt install 7zip[/font]
+  [*][b][font=Courier New]unrar[/font] / [font=Courier New]bsdtar[/font]:[/b] Required to extract [font=Courier New].rar[/font] mod archives (see [url=https://github.com/dunarand/dunamodmanager/wiki/FAQ]FAQ[/url]). Arch: [font=Courier New]pacman -S libarchive[/font] · Fedora: [font=Courier New]dnf install bsdtar[/font] · Ubuntu/Debian: [font=Courier New]apt install libarchive-tools[/font] · openSUSE: [font=Courier New]zypper install bsdtar[/font]
   [/list]
-[*][b][font=Courier New]unrar[/font] / [font=Courier New]bsdtar[/font]:[/b] Required to extract [font=Courier New].rar[/font] mod archives. If neither is installed, RAR archive extraction will be unavailable (see [url=https://github.com/dunarand/dunamodmanager/wiki/FAQ]FAQ[/url]).
-  [list]
-  [*][b]Arch / CachyOS:[/b] [font=Courier New]pacman -S libarchive[/font]
-  [*][b]Fedora:[/b] [font=Courier New]dnf install bsdtar[/font]
-  [*][b]Ubuntu / Debian:[/b] [font=Courier New]apt install libarchive-tools[/font] (provides [font=Courier New]bsdtar[/font], without requiring the non-free [font=Courier New]unrar[/font] package)
-  [*][b]openSUSE:[/b] [font=Courier New]zypper install bsdtar[/font]
-  [/list]
+[*][b]Source & tarball installer only:[/b] Requires [font=Courier New]uv[/font], GTK 4, Libadwaita 1, WebKitGTK 6.0, and C/PyGObject build headers (not needed for the AppImage). See the [url=https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide]Installation Guide[/url] for copy-paste package commands per distribution.
 [/list]
 
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/sections/installation.png[/img][/center]
 
-[size=4][b]Method 1: Release installer (recommended)[/b][/size]
+[size=4][b]Method 1: AppImage (recommended)[/b][/size]
+
+From the [b]Files[/b] tab on this page, manually download [font=Courier New]dmm - AppImage[/font] ([font=Courier New]dunamodmanager-vX.Y.Z-x86_64-AppImage.zip[/font]) and extract it to get the [font=Courier New]x86_64[/font] AppImage and its SHA-256 file (or download both files directly from [url=https://github.com/dunarand/dunamodmanager/releases]GitHub Releases[/url]), then verify and run it from the download directory:
+
+[code]# If downloaded from Nexus Mods, extract the zip first:
+# unzip dunamodmanager-vX.Y.Z-x86_64-AppImage.zip
+sha256sum -c dunamodmanager-vX.Y.Z-x86_64.AppImage.sha256
+chmod +x dunamodmanager-vX.Y.Z-x86_64.AppImage
+./dunamodmanager-vX.Y.Z-x86_64.AppImage[/code]
+
+Replace the version with the downloaded release. The AppImage supplies Python 3.14 and the GTK stack; the source-install build prerequisites above are not needed. See the [url=https://github.com/dunarand/dunamodmanager/blob/main/packaging/appimage/README.md]AppImage notes[/url] for details.
+
+[b]Important:[/b] The AppImage does not register desktop integration on its own. Without installing it via an AppImage manager (such as [b]Shelly[/b] on Arch Linux, or Gear Lever) or completing the [url=https://github.com/dunarand/dunamodmanager/wiki/AppImage-Desktop-Integration]manual desktop integration setup[/url], Nexus Mods ([font=Courier New]nxm://[/font]) and Thunderstore ([font=Courier New]ror2mm://[/font]) mod manager download URLs will not work.
+
+[size=4][b]Method 2: Release installer[/b][/size]
 
 [b]Option A — One-line installer ([font=Courier New]curl | bash[/font])[/b]
 
@@ -116,20 +77,6 @@ sha256sum -c "${archive}.sha256" &&
 Both install-script methods verify the release tarball against its published SHA-256 before installing into [font=Courier New]~/.local/share/dunamodmanager/app[/font], and set up the desktop launcher, mod manager URL handlers, and the [font=Courier New]dmm[/font] command. They run as your user and use no Git checkout.
 
 Use [font=Courier New]--channel stable[/font] for stable releases only. Stable is the default when you omit the channel. Replace [font=Courier New]--channel preview[/font] with [font=Courier New]--tag vX.Y.Z[/font] to install a specific published release. See the [url=https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide]Installation Guide[/url] for non-interactive options and details.
-
-[size=4][b]Method 2: AppImage (early alpha)[/b][/size]
-
-[b]Note:[/b] AppImage builds may have compatibility issues in early alpha across distributions. Until those are ironed out, the [font=Courier New]install.sh[/font] methods above are recommended.
-
-From the [b]Files[/b] tab on this page, manually download [font=Courier New]dmm - AppImage[/font] ([font=Courier New]dunamodmanager-vX.Y.Z-x86_64-AppImage.zip[/font]) and extract it to get the [font=Courier New]x86_64[/font] AppImage and its SHA-256 file (or download both files directly from [url=https://github.com/dunarand/dunamodmanager/releases]GitHub Releases[/url]), then verify and run it from the download directory:
-
-[code]# If downloaded from Nexus Mods, extract the zip first:
-# unzip dunamodmanager-vX.Y.Z-x86_64-AppImage.zip
-sha256sum -c dunamodmanager-vX.Y.Z-x86_64.AppImage.sha256
-chmod +x dunamodmanager-vX.Y.Z-x86_64.AppImage
-./dunamodmanager-vX.Y.Z-x86_64.AppImage[/code]
-
-Replace the version with the downloaded release. The AppImage supplies Python 3.14 and the GTK stack; the source-install build prerequisites above are not needed. See the [url=https://github.com/dunarand/dunamodmanager/blob/main/packaging/appimage/README.md]AppImage notes[/url] for current limitations.
 
 [size=4][b]Method 3: Local Git checkout[/b][/size]
 
@@ -174,29 +121,12 @@ Open [b]Help[/b] from the Settings menu inside DMM for the bundled offline guide
 
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/sections/uninstallation.png[/img][/center]
 
-To cleanly remove desktop integrations, application binaries, and optionally clear DMM-generated internal files:
-
-[code]./uninstall.sh[/code]
-
-Or if installed via the release one-liner:
-
-[code]bash ~/.local/share/dunamodmanager/app/uninstall.sh[/code]
-
-The uninstaller:
-
 [list]
-[*]Removes desktop entries, icons, and terminal shortcuts ([font=Courier New]~/.local/bin/dmm[/font]).
-[*]Cleans application caches ([font=Courier New]~/.cache/dunamodmanager/[/font]).
-[*]Prompts whether you want to delete DMM-generated internal files (settings in [font=Courier New]~/.config/dunamodmanager/[/font], window state in [font=Courier New]~/.local/state/dunamodmanager/[/font], database, and all default and custom-partition staging roots).
-[*]Preserves settings, staging, databases, and downloaded archives by default, including with [font=Courier New]--yes[/font] or [font=Courier New]--keep-data[/font].
-[*]With [font=Courier New]--purge[/font], removes owned data, including downloaded archives. Custom download locations are discovered from settings; only database-recorded archives are removed from shared custom directories.
-[*]Refuses destructive metadata or staging cleanup while mods are enabled or deployment manifests still contain game files. Disable those mods in DMM first, then rerun the uninstaller. Keeping data leaves deployed mods in place for a later reinstall.
-[*]Removes verified staged mod directories while preserving unrecognized files in shared roots. Exit status [font=Courier New]2[/font] means some data or integration cleanup was incomplete; the printed paths identify what needs review. When shared data remains, configuration/database records are retained for recovery.
+[*][b]AppImage:[/b] Remove it through your AppImage manager, or delete the [font=Courier New].AppImage[/font] file (and any manual [font=Courier New].desktop[/font] entry). Your settings, staging folders, and downloads are kept unless you delete them.
+[*][b]Release installer or Git checkout:[/b] Run [font=Courier New]./uninstall.sh[/font] (or [font=Courier New]bash ~/.local/share/dunamodmanager/app/uninstall.sh[/font]). By default it removes the app, desktop entries, and [font=Courier New]dmm[/font] command while keeping your mods, settings, and downloads. Pass [font=Courier New]--purge[/font] to also delete DMM-managed data (disable active mods first).
 [/list]
 
-Managed updates restore the previous application on failure. After a successful update, the original tree remains at the printed [font=Courier New]app.backup.*[/font] path so ignored files, stashes, and other Git branches remain recoverable. Remove that backup manually after verifying the update; uninstall and purge preserve recovery backups. Updates refuse to replace an installation with local changes. Local repository installs keep their source directory and virtual environment on uninstall.
-
-Installation and removal require [font=Courier New]flock[/font] (util-linux) and share a lock to prevent concurrent operations. Cleanup refuses nested mounts and overlapping download/staging directories; use separate directories before purging.
+See the [url=https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide#uninstallation]Installation Guide[/url] for full uninstaller options and recovery notes.
 
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/spacers/branch.png[/img][/center]
 
