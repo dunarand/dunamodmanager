@@ -137,9 +137,25 @@ def set_wrapping_menu_model(button: Adw.SplitButton | Gtk.MenuButton, menu: Gio.
         and button.get_menu_model() is not None
     ):
         return
+    popover = button.get_popover()
+    existing_model = button.get_menu_model()
+    detached_model: Gio.Menu | None = None
+    if (
+        isinstance(popover, Gtk.PopoverMenu)
+        and isinstance(existing_model, Gio.Menu)
+        and existing_model is not menu
+        and popover.get_menu_model() is existing_model
+    ):
+        # Detach the section stack before mutating the shared Gio.Menu so GTK 4.14
+        # frees previous custom slot entries without duplicate-ID warnings while
+        # keeping the popover parented and preserving its native surface.
+        popover.set_menu_model(None)
+        detached_model = existing_model
     update_button_menu_model(button, menu)
     button._wrapping_menu_source = menu  # type: ignore[attr-defined]
     popover = button.get_popover()
     if isinstance(popover, Gtk.PopoverMenu):
+        if detached_model is not None:
+            popover.set_menu_model(detached_model)
         popover.remove_css_class(COMPACT_MENU_CLASS)
         install_wrapping_menu_rows(popover)
