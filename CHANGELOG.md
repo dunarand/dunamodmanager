@@ -9,6 +9,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
+### Added
+
+- Added a batched Nexus Mods download metadata and requirements queue (up to four mods per GraphQL
+  request) with a live queue banner, countdown controls, and preference toggles to cut API usage
+  during multi-mod downloads.
+- Replaced the Add Game dialog with a Steam library discovery card view during onboarding.
+
+### Changed
+
+- **Nexus, Thunderstore & GitHub API compliance and optimization**:
+  - Removed legacy HTML requirements scraping and added proper application identification on Nexus
+    Mods requests.
+  - Packed update checks, download metadata, and requirement lookups into batched GraphQL calls
+    while reusing cached game info and preserving cached state across incomplete responses.
+  - Hardened Thunderstore and GitHub clients with request pacing, safe retries, conditional caching,
+    and preserved release snapshots.
+- **Documentation & AppImage focus**: Set AppImage as the recommended install method (and primary
+  option for Steam Deck), added a manual desktop integration guide for `nxm://` and `ror2mm://`
+  links, and refreshed user guides across the README, Nexus BBCode, and wiki.
+
+### Fixed
+
+- **GTK 4 crash fixes**: Fixed retained popover surface, focus, and teardown crashes across mod
+  rows, menus, sidebars, and game context popovers—resolving crashes on older GTK 4 systems and
+  removing the need for a custom GTK patch in the AppImage.
+- **UI & desktop integration**: Adapted layouts to constrained windows, prevented right-pane
+  overflow, preserved AppImage window decorations, avoided false activity description overflow, and
+  removed unnecessary quotes in protocol desktop launchers.
+- **Installer**: Added `glib2` to the Arch/pacman GI dependency check and updated SteamOS unminimize
+  guidance.
+
 ## [0.1.4] - 2026-12-18
 
 ### Changed
