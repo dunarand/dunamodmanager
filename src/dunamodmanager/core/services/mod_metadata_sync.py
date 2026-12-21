@@ -303,6 +303,18 @@ def _filter_candidates_for_update(
     return to_fetch
 
 
+def _should_mark_unavailable_placeholder(
+    db: Any,
+    game_domain: str,
+    mod_uid: str,
+    existing: Any,
+) -> bool:
+    """Only mark unavailable stubs provisional when no real metadata row already exists."""
+    if existing is None:
+        return True
+    return bool(db.mods.metadata.get_metadata_provenance(game_domain, mod_uid)[0])
+
+
 def _batch_verify_unavailable_mods(
     game_domain: str,
     candidate_ids: list[str],
@@ -367,7 +379,7 @@ def _batch_verify_unavailable_mods(
         cat_id = existing["category_id"] if existing else None
         updated_ts = existing["updated_timestamp"] if existing else None
 
-        stub_meta = {
+        stub_meta: dict[str, Any] = {
             "name": mod_title,
             "author": author,
             "version": version,
@@ -377,6 +389,8 @@ def _batch_verify_unavailable_mods(
             "updated_timestamp": updated_ts,
             "contains_adult_content": existing["contains_adult_content"] if existing else 0,
         }
+        if _should_mark_unavailable_placeholder(db, game_domain, b_id, existing):
+            stub_meta["metadata_placeholder"] = True
         db.save_mod_metadata(game_domain, b_id, stub_meta)
         unavailable_mod_uids.add(b_id)
 
@@ -627,7 +641,7 @@ def _persist_fetched_mod_result(
             cat_id = existing.get("category_id") if existing else None
             updated_ts = existing.get("updated_timestamp") if existing else None
 
-            stub_meta = {
+            stub_meta: dict[str, Any] = {
                 "name": mod_title,
                 "author": author,
                 "version": version,
@@ -640,6 +654,8 @@ def _persist_fetched_mod_result(
                 if existing
                 else 0,
             }
+            if _should_mark_unavailable_placeholder(db, game_domain, mod_uid, existing):
+                stub_meta["metadata_placeholder"] = True
             db.save_mod_metadata(game_domain, mod_uid, stub_meta)
             try:
                 act_service = ActivityService(db)
@@ -671,6 +687,7 @@ def _persist_fetched_mod_result(
                 saved_cover = was_existing.get("picture_url")
                 if str(saved_cover or "").startswith("file:"):
                     data["picture_url"] = saved_cover
+            data = dict(data, metadata_placeholder=False)
             db.save_mod_metadata(game_domain, mod_uid, data)
             if data.get("is_deprecated"):
                 try:

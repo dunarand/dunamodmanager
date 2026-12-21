@@ -23,6 +23,7 @@ from dunamodmanager.core.constants.network import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_READ_TIMEOUT_SEC,
 )
+from dunamodmanager.core.downloader import DownloadJob
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.services.dependency.sync_service import RequirementsSyncService
 from dunamodmanager.core.services.nxm_service import NxmService
@@ -274,7 +275,14 @@ def test_nxm_close_drains_requirements_and_ignores_late_download_callbacks(
         service.handle_nxm_url("nxm://test_game/mods/100/files/3", on_complete=on_complete)
         _, mod_uid, *_ = queue.queue_download.call_args.args
         completed = queue.queue_download.call_args.kwargs["on_complete"]
-        job = SimpleNamespace(file_path=Path("mod.zip"))
+        job = DownloadJob(
+            "test_game",
+            mod_uid,
+            "3",
+            "https://files.nexus-cdn.com/mod.zip",
+            file_path=Path("mod.zip"),
+            status="Completed",
+        )
         completed(job)
     finally:
         service.close()
