@@ -4,7 +4,7 @@ import logging
 import weakref
 from typing import TYPE_CHECKING, Any, Callable
 
-from gi.repository import Adw, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, Graphene, Gtk, Pango
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.game_domain import get_game_domain
@@ -57,7 +57,6 @@ class RequirementCardRow(Gtk.ListBoxRow):
         self.set_activatable(False)
         self._cleaned_up: bool = False
         self._signal_connections: list[tuple[Any, int]] = []
-        self._popover: Gtk.Popover | None = None
         clean_title = sanitize_display_text(title)
         clean_subtitle = sanitize_display_text(subtitle)
         self._title_text = clean_title
@@ -120,7 +119,7 @@ class RequirementCardRow(Gtk.ListBoxRow):
         self.btn_jump: Gtk.Button | None = None
         self.btn_install_ts: Gtk.Button | None = None
         self.btn_link: Gtk.Button | None = None
-        self.btn_more: Gtk.MenuButton | None = None
+        self.btn_more: Gtk.Button | None = None
         self._destroy_handler_id: int = self.connect("destroy", self._on_destroy)
         if self.get_mapped():
             self._start_pending_updates()
@@ -138,7 +137,6 @@ class RequirementCardRow(Gtk.ListBoxRow):
         for owner, handler_id in connections:
             if handler_id and hash(owner) != 0 and owner.handler_is_connected(handler_id):
                 owner.disconnect(handler_id)
-        self._popover = None
         self._destroy_handler_id = 0
         self.btn_enable = None
         self.btn_jump = None
@@ -153,12 +151,8 @@ class RequirementCardRow(Gtk.ListBoxRow):
         self._signal_connections.append((owner, handler_id))
         return handler_id
 
-    def set_quick_actions_popover(self, menu_button: Gtk.MenuButton, popover: Gtk.Popover) -> None:
-        self._popover = popover
-        menu_button.set_popover(popover)
-
     def cleanup(self) -> None:
-        """Idempotently disconnect owned handlers and tear down child popovers."""
+        """Idempotently disconnect owned handlers on card teardown."""
         if self._cleaned_up:
             return
         self._cleaned_up = True
@@ -168,15 +162,6 @@ class RequirementCardRow(Gtk.ListBoxRow):
         for owner, handler_id in connections:
             if handler_id and owner.handler_is_connected(handler_id):
                 owner.disconnect(handler_id)
-
-        popover = self._popover
-        self._popover = None
-        if popover is not None:
-            popover.popdown()
-            popover.set_child(None)
-
-        if self.btn_more is not None:
-            self.btn_more.set_popover(None)
 
         if self._destroy_handler_id and self.handler_is_connected(self._destroy_handler_id):
             self.disconnect(self._destroy_handler_id)
@@ -213,6 +198,9 @@ class ModRequirementsSection(Gtk.Box):
 
         self._cleaned_up: bool = False
         self._signal_connections: list[tuple[Any, int]] = []
+        self._quick_actions_popover: Gtk.Popover | None = None
+        self._quick_actions_box: Gtk.Box | None = None
+        self._quick_actions_signals: list[tuple[Any, int]] = []
         self._reqs_expanded: bool = True
         self._reqs_total: int = 0
         self._bind_generation: int = 0
@@ -369,6 +357,7 @@ class ModRequirementsSection(Gtk.Box):
         for owner, handler_id in connections:
             if handler_id and hash(owner) != 0 and owner.handler_is_connected(handler_id):
                 owner.disconnect(handler_id)
+        self._release_quick_actions_popover()
         self._destroy_handler_id = 0
         self._reqs_total = 0
         self._get_current_item = lambda: None
@@ -388,7 +377,170 @@ class ModRequirementsSection(Gtk.Box):
         self._signal_connections.append((owner, handler_id))
         return handler_id
 
+    def _dismiss_quick_actions_popover(self) -> None:
+        """Hide the retained quick-actions popover without destroying its native surface."""
+        popover = self._quick_actions_popover
+        if popover is not None:
+            try:
+                popover.popdown()
+            except Exception as e:
+                logger.debug("Failed dismissing requirement quick-actions popover: %s", e)
+
+    def _clear_quick_actions_buttons(self) -> None:
+        signals = self._quick_actions_signals
+        self._quick_actions_signals = []
+        for owner, handler_id in signals:
+            if handler_id and hash(owner) != 0 and owner.handler_is_connected(handler_id):
+                owner.disconnect(handler_id)
+        box = self._quick_actions_box
+        if box is not None:
+            child = box.get_first_child()
+            while child is not None:
+                next_child = child.get_next_sibling()
+                box.remove(child)
+                child = next_child
+
+    def _release_quick_actions_popover(self) -> None:
+        """Disconnect handlers and unparent the retained quick-actions popover on teardown."""
+        self._clear_quick_actions_buttons()
+        popover = self._quick_actions_popover
+        self._quick_actions_popover = None
+        self._quick_actions_box = None
+        if popover is not None:
+            try:
+                popover.popdown()
+                popover.set_child(None)
+                if popover.get_parent() is not None:
+                    popover.unparent()
+            except Exception as e:
+                logger.debug("Failed releasing requirement quick-actions popover: %s", e)
+
+    def _open_quick_actions_popover(
+        self,
+        anchor_btn: Gtk.Widget,
+        *,
+        req_id: str,
+        orig_name: str,
+        is_aliased: bool,
+        effective_id: str,
+        is_custom: bool,
+    ) -> Gtk.Popover | None:
+        """Populate and present the section-owned quick-actions popover for a requirement card."""
+        if self._cleaned_up:
+            return None
+        if self._quick_actions_popover is None or self._quick_actions_box is None:
+            popover = Gtk.Popover()
+            pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            pop_box.set_margin_top(4)
+            pop_box.set_margin_bottom(4)
+            pop_box.set_margin_start(4)
+            pop_box.set_margin_end(4)
+            popover.set_child(pop_box)
+            popover.set_parent(self)
+            self._quick_actions_popover = popover
+            self._quick_actions_box = pop_box
+        else:
+            popover = self._quick_actions_popover
+            pop_box = self._quick_actions_box
+            if popover.get_parent() is None:
+                popover.set_parent(self)
+
+        self._clear_quick_actions_buttons()
+        section_ref = _make_weak_owner(self)
+        popover_ref = weakref.ref(popover)
+
+        def _make_pop_btn(
+            label_text: str,
+            callback: Callable[[Any], None],
+            destructive: bool = False,
+        ) -> Gtk.Button:
+            b = Gtk.Button(label=label_text)
+            b.add_css_class("flat")
+            if destructive:
+                b.add_css_class("destructive-action")
+            lbl_child = b.get_child()
+            if isinstance(lbl_child, Gtk.Label):
+                lbl_child.set_xalign(0.0)
+
+            def _clicked(_btn: Gtk.Button) -> None:
+                owner = section_ref()
+                if owner is None or owner._cleaned_up:
+                    return
+                pop = popover_ref()
+                if pop is not None:
+                    pop.popdown()
+                callback(owner)
+
+            handler_id = b.connect("clicked", _clicked)
+            self._quick_actions_signals.append((b, handler_id))
+            return b
+
+        pop_box.append(
+            _make_pop_btn(
+                translate("ui.mod_details.quick_actions.rule_required"),
+                lambda owner, rid=req_id: owner._set_req_rule(
+                    rid, is_ignored=False, is_optional=False
+                ),
+            )
+        )
+        pop_box.append(
+            _make_pop_btn(
+                translate("ui.mod_details.quick_actions.rule_optional"),
+                lambda owner, rid=req_id: owner._set_req_rule(
+                    rid, is_ignored=False, is_optional=True
+                ),
+            )
+        )
+        pop_box.append(
+            _make_pop_btn(
+                translate("ui.mod_details.quick_actions.rule_ignored"),
+                lambda owner, rid=req_id: owner._set_req_rule(
+                    rid, is_ignored=True, is_optional=False
+                ),
+            )
+        )
+        pop_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        pop_box.append(
+            _make_pop_btn(
+                translate("ui.mod_details.quick_actions.fulfill_with"),
+                lambda owner, rid=req_id, rname=orig_name: owner._on_fulfill_req_clicked(
+                    rid, rname
+                ),
+            )
+        )
+        if is_aliased:
+            pop_box.append(
+                _make_pop_btn(
+                    translate("ui.mod_details.quick_actions.clear_alias"),
+                    lambda owner, rid=req_id, tid=effective_id: owner._on_clear_req_alias(rid, tid),
+                )
+            )
+        pop_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        pop_box.append(
+            _make_pop_btn(
+                translate("ui.mod_details.quick_actions.remove_req"),
+                lambda owner, rid=req_id, cust=is_custom: owner._on_delete_single_req(rid, cust),
+                destructive=True,
+            )
+        )
+
+        ok, point = anchor_btn.compute_point(self, Graphene.Point().init(0.0, 0.0))
+        if ok:
+            rect = Gdk.Rectangle()
+            rect.x = int(point.x)
+            rect.y = int(point.y)
+            rect.width = max(1, anchor_btn.get_width())
+            rect.height = max(1, anchor_btn.get_height())
+            popover.set_pointing_to(rect)
+        else:
+            popover.set_pointing_to(None)
+
+        if self.get_mapped():
+            popover.popup()
+        return popover
+
     def _clear_requirement_rows(self) -> None:
+        self._dismiss_quick_actions_popover()
         child = self._req_items_list.get_first_child()
         while child is not None:
             next_c = child.get_next_sibling()
@@ -400,6 +552,7 @@ class ModRequirementsSection(Gtk.Box):
     def cleanup(self) -> None:
         """Idempotently disconnect owned handlers, clear rows/popovers, and cancel updates."""
         if self._cleaned_up:
+            self._release_quick_actions_popover()
             return
         self._cleaned_up = True
         self._stop_pending_updates()
@@ -407,6 +560,7 @@ class ModRequirementsSection(Gtk.Box):
         if hasattr(self, "_loading_delay"):
             self._loading_delay.cancel()
         self._clear_requirement_rows()
+        self._release_quick_actions_popover()
 
         connections = self._signal_connections
         self._signal_connections = []
@@ -853,102 +1007,36 @@ class ModRequirementsSection(Gtk.Box):
             card.actions_box.append(btn_link)
             card.btn_link = btn_link
 
-        # 4. [⋯] Quick-Actions Popover MenuButton
+        # 4. [⋯] Quick-Actions Popover Button (opens section-owned retained popover)
         if req_id:
-            btn_more = Gtk.MenuButton(icon_name=icons.MORE_ACTIONS)
-            btn_more.add_css_class("flat")
-            btn_more.add_css_class("header-icon-btn")
+            tooltip = translate("ui.mod_details.quick_actions_tooltip")
+            btn_more = icons.create_symbolic_button(
+                icons.MORE_ACTIONS,
+                css_classes=["header-icon-btn"],
+                tooltip_text=tooltip,
+            )
             btn_more.set_valign(Gtk.Align.CENTER)
-            btn_more.set_tooltip_text(translate("ui.mod_details.quick_actions_tooltip"))
 
-            popover = Gtk.Popover()
-            popover_ref = weakref.ref(popover)
-            pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            pop_box.set_margin_top(4)
-            pop_box.set_margin_bottom(4)
-            pop_box.set_margin_start(4)
-            pop_box.set_margin_end(4)
-
-            def _make_pop_btn(
-                label_text: str,
-                callback: Callable[[Any], None],
-                destructive: bool = False,
-            ) -> Gtk.Button:
-                b = Gtk.Button(label=label_text)
-                b.add_css_class("flat")
-                if destructive:
-                    b.add_css_class("destructive-action")
-                lbl_child = b.get_child()
-                if isinstance(lbl_child, Gtk.Label):
-                    lbl_child.set_xalign(0.0)
-
-                def _clicked(_btn: Gtk.Button) -> None:
-                    owner = _live_section()
-                    if owner is None:
-                        return
-                    pop = popover_ref()
-                    if pop is not None:
-                        pop.popdown()
-                    callback(owner)
-
-                card.connect_owned_signal(b, "clicked", _clicked)
-                return b
-
-            pop_box.append(
-                _make_pop_btn(
-                    translate("ui.mod_details.quick_actions.rule_required"),
-                    lambda owner, rid=req_id: owner._set_req_rule(
-                        rid, is_ignored=False, is_optional=False
-                    ),
-                )
-            )
-            pop_box.append(
-                _make_pop_btn(
-                    translate("ui.mod_details.quick_actions.rule_optional"),
-                    lambda owner, rid=req_id: owner._set_req_rule(
-                        rid, is_ignored=False, is_optional=True
-                    ),
-                )
-            )
-            pop_box.append(
-                _make_pop_btn(
-                    translate("ui.mod_details.quick_actions.rule_ignored"),
-                    lambda owner, rid=req_id: owner._set_req_rule(
-                        rid, is_ignored=True, is_optional=False
-                    ),
-                )
-            )
-            pop_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-            pop_box.append(
-                _make_pop_btn(
-                    translate("ui.mod_details.quick_actions.fulfill_with"),
-                    lambda owner, rid=req_id, rname=orig_name: owner._on_fulfill_req_clicked(
-                        rid, rname
-                    ),
-                )
-            )
-            if is_aliased:
-                pop_box.append(
-                    _make_pop_btn(
-                        translate("ui.mod_details.quick_actions.clear_alias"),
-                        lambda owner, rid=req_id, tid=effective_id: owner._on_clear_req_alias(
-                            rid, tid
-                        ),
+            def _on_more_clicked(
+                button: Gtk.Button,
+                rid: str = req_id,
+                rname: str = orig_name,
+                aliased: bool = is_aliased,
+                tid: str = effective_id,
+                cust: bool = is_custom,
+            ) -> None:
+                owner = _live_section()
+                if owner is not None:
+                    owner._open_quick_actions_popover(
+                        button,
+                        req_id=rid,
+                        orig_name=rname,
+                        is_aliased=aliased,
+                        effective_id=tid,
+                        is_custom=cust,
                     )
-                )
-            pop_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-            pop_box.append(
-                _make_pop_btn(
-                    translate("ui.mod_details.quick_actions.remove_req"),
-                    lambda owner, rid=req_id, cust=is_custom: owner._on_delete_single_req(
-                        rid, cust
-                    ),
-                    destructive=True,
-                )
-            )
 
-            popover.set_child(pop_box)
-            card.set_quick_actions_popover(btn_more, popover)
+            card.connect_owned_signal(btn_more, "clicked", _on_more_clicked)
             card.actions_box.append(btn_more)
             card.btn_more = btn_more
 

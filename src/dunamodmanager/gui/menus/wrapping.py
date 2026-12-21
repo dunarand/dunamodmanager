@@ -110,11 +110,52 @@ def install_wrapping_menu_rows(popover: Gtk.PopoverMenu) -> None:
             install_wrapping_menu_rows(submenu_popover)
 
 
-def set_wrapping_menu_model(button: Adw.SplitButton | Gtk.MenuButton, menu: Gio.MenuModel) -> None:
-    """Install a model on a menu button and initialize its wrapping action rows."""
-    if menu == button.get_menu_model():
+def sync_menu_model(target: Gio.Menu, source: Gio.MenuModel) -> None:
+    """Replace target's contents in place so owning popovers keep their native surface."""
+    target.remove_all()
+    for index in range(source.get_n_items()):
+        target.append_item(Gio.MenuItem.new_from_model(source, index))
+
+
+def update_button_menu_model(button: Adw.SplitButton | Gtk.MenuButton, menu: Gio.MenuModel) -> None:
+    """Update a menu/split button's menu without destroying its existing popover surface."""
+    current = button.get_menu_model()
+    if current is menu:
         return
-    button.set_menu_model(menu)
+    if isinstance(current, Gio.Menu):
+        sync_menu_model(current, menu)
+        return
+    persistent = Gio.Menu.new()
+    sync_menu_model(persistent, menu)
+    button.set_menu_model(persistent)
+
+
+def set_wrapping_menu_model(button: Adw.SplitButton | Gtk.MenuButton, menu: Gio.MenuModel) -> None:
+    """Install or update a button's model in place and initialize wrapping action rows."""
+    if (
+        menu is getattr(button, "_wrapping_menu_source", None)
+        and button.get_menu_model() is not None
+    ):
+        return
+    popover = button.get_popover()
+    existing_model = button.get_menu_model()
+    detached_model: Gio.Menu | None = None
+    if (
+        isinstance(popover, Gtk.PopoverMenu)
+        and isinstance(existing_model, Gio.Menu)
+        and existing_model is not menu
+        and popover.get_menu_model() is existing_model
+    ):
+        # Detach the section stack before mutating the shared Gio.Menu so GTK 4.14
+        # frees previous custom slot entries without duplicate-ID warnings while
+        # keeping the popover parented and preserving its native surface.
+        popover.set_menu_model(None)
+        detached_model = existing_model
+    update_button_menu_model(button, menu)
+    button._wrapping_menu_source = menu  # type: ignore[attr-defined]
     popover = button.get_popover()
     if isinstance(popover, Gtk.PopoverMenu):
+        if detached_model is not None:
+            popover.set_menu_model(detached_model)
+        popover.remove_css_class(COMPACT_MENU_CLASS)
         install_wrapping_menu_rows(popover)

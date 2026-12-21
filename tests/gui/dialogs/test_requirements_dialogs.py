@@ -179,9 +179,12 @@ def test_mod_details_pane_requirements_button_states(temp_db, monkeypatch):
         def quick_action(key):
             (card,) = find_widgets(section, RequirementCardRow)
             assert card.btn_more is not None
+            card.btn_more.emit("clicked")
+            popover = section._quick_actions_popover
+            assert popover is not None
             (button,) = [
                 button
-                for button in find_widgets(card.btn_more.get_popover(), Gtk.Button)
+                for button in find_widgets(popover, Gtk.Button)
                 if button.get_label() == translate(key)
             ]
             return button

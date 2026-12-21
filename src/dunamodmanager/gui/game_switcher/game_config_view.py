@@ -43,6 +43,7 @@ from dunamodmanager.gui.game_switcher.game_config_widgets import (
     LogDirectoriesGroup,
     PatternChipsGroup,
 )
+from dunamodmanager.gui.menus.wrapping import update_button_menu_model
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import reveal_in_file_manager
 from dunamodmanager.gui.utils.gtk_types import OrientationValue
@@ -169,6 +170,7 @@ class GameConfigView(Gtk.Box):
         self._generation = 0
         self._cover_generation = 0
         self._chooser_cancel: Gio.Cancellable | None = None
+        self._overflow_menu_signature: tuple[bool, bool] | None = None
 
         self._build_ui()
         self._install_actions()
@@ -330,33 +332,40 @@ class GameConfigView(Gtk.Box):
         self._rebuild_overflow_menu()
 
     def _rebuild_overflow_menu(self) -> None:
-        menu = Gio.Menu.new()
-
-        files_sec = Gio.Menu.new()
-        files_sec.append(translate("ui.game_config.menu.open_yaml"), "game_cfg.open_yaml")
-        if self._plugin and (
-            self._plugin.proxy_overrides
-            or (self._plugin.framework_onboarding and self._plugin.framework_onboarding.enabled)
-        ):
-            files_sec.append(
-                translate("ui.game_config.menu.reset_prompts"),
-                "game_cfg.reset_prompts",
+        has_reset_prompts = bool(
+            self._plugin
+            and (
+                self._plugin.proxy_overrides
+                or (self._plugin.framework_onboarding and self._plugin.framework_onboarding.enabled)
             )
-        menu.append_section(None, files_sec)
-
-        danger_sec = Gio.Menu.new()
-        if self._is_bundled:
-            danger_sec.append(
-                translate("ui.game_config.menu.reset_defaults"),
-                "game_cfg.reset_defaults",
-            )
-        danger_sec.append(
-            translate("ui.game_config.menu.delete_profile"),
-            "game_cfg.delete_profile",
         )
-        menu.append_section(None, danger_sec)
+        signature = (has_reset_prompts, self._is_bundled)
+        if signature != self._overflow_menu_signature:
+            menu = Gio.Menu.new()
 
-        self.more_btn.set_menu_model(menu)
+            files_sec = Gio.Menu.new()
+            files_sec.append(translate("ui.game_config.menu.open_yaml"), "game_cfg.open_yaml")
+            if has_reset_prompts:
+                files_sec.append(
+                    translate("ui.game_config.menu.reset_prompts"),
+                    "game_cfg.reset_prompts",
+                )
+            menu.append_section(None, files_sec)
+
+            danger_sec = Gio.Menu.new()
+            if self._is_bundled:
+                danger_sec.append(
+                    translate("ui.game_config.menu.reset_defaults"),
+                    "game_cfg.reset_defaults",
+                )
+            danger_sec.append(
+                translate("ui.game_config.menu.delete_profile"),
+                "game_cfg.delete_profile",
+            )
+            menu.append_section(None, danger_sec)
+
+            update_button_menu_model(self.more_btn, menu)
+            self._overflow_menu_signature = signature
 
         has_dismissed = bool(
             self._plugin

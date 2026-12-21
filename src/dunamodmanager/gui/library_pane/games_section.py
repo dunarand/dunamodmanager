@@ -4,7 +4,7 @@ import logging
 import weakref
 from typing import Any
 
-from gi.repository import Gdk, Gtk, Pango  # type: ignore
+from gi.repository import Gdk, Gio, Graphene, Gtk, Pango  # type: ignore
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import (
@@ -67,6 +67,14 @@ class GamesSection:
         self._known_games_req_id: int = 0
         self._stats_req_id: int = 0
         self._stats_debounce = DebounceTimer(delay_ms=200)
+        self._game_context_popover: Gtk.PopoverMenu | None = None
+        self._switcher_row: Gtk.ListBoxRow | None = None
+        self._switcher_label: Gtk.Label | None = None
+        self._game_row: Gtk.ListBoxRow | None = None
+        self._game_title_lbl: Gtk.Label | None = None
+        self._game_banner_artwork: Artwork | None = None
+        self._game_banner_game_id: str | None = None
+        self._game_actions_box: Gtk.Box | None = None
 
         # Subscribe to GameSelected and GamePluginsChanged to refresh
         # when active game or plugins change
@@ -102,15 +110,39 @@ class GamesSection:
             section = section_ref()
             if section is not None and not section._is_destroyed:
                 section._stop_updates()
+                section._release_game_context_menu()
 
         self.nav_list.connect("destroy", _on_nav_list_destroy)
 
     def cleanup(self) -> None:
         """Release game rows, pending updates, and event subscriptions."""
         if self._is_destroyed:
+            self._release_game_context_menu()
             return
         self._stop_updates()
+        self._release_game_context_menu()
         self._clear_game_rows()
+
+    def _dismiss_game_context_menu(self) -> None:
+        """Hide the retained game context popover while preserving its native surface."""
+        popover = self._game_context_popover
+        if popover is not None:
+            try:
+                popover.popdown()
+            except Exception as e:
+                logger.debug("Failed dismissing sidebar game popover: %s", e)
+
+    def _release_game_context_menu(self) -> None:
+        """Unparent and discard the retained game context popover during teardown."""
+        popover = self._game_context_popover
+        self._game_context_popover = None
+        if popover is not None:
+            try:
+                popover.popdown()
+                if popover.get_parent() is not None:
+                    popover.unparent()
+            except Exception as e:
+                logger.debug("Failed releasing sidebar game popover: %s", e)
 
     def _stop_updates(self) -> None:
         """Cancel pending updates without accessing the GTK widget hierarchy."""
@@ -150,7 +182,15 @@ class GamesSection:
             self._unsub_profile = None
 
     def _clear_game_rows(self) -> None:
+        self._dismiss_game_context_menu()
         self._stats_lbl = None
+        self._switcher_row = None
+        self._switcher_label = None
+        self._game_row = None
+        self._game_title_lbl = None
+        self._game_banner_artwork = None
+        self._game_banner_game_id = None
+        self._game_actions_box = None
         for button_name in ("launch_game_btn", "profile_btn"):
             button = getattr(self.window, button_name, None)
             if isinstance(button, Gtk.Widget) and button.get_parent():
@@ -315,7 +355,6 @@ class GamesSection:
         self._is_refreshing = True
 
         try:
-            self._clear_game_rows()
             active_game_id = config.get_active_game_id() or config.active_game_id
             if known_games is not None:
                 self._cached_known_games = list(known_games)
@@ -340,6 +379,67 @@ class GamesSection:
             if tools_sec and hasattr(tools_sec, "set_visible"):
                 tools_sec.set_visible(has_active_game)
 
+            managed_title = translate("ui.navigation.sidebar.managed_games")
+            if (
+                has_active_game
+                and self._game_row is not None
+                and self._game_row.get_parent() is self.nav_list
+                and self._switcher_row is not None
+                and self._switcher_row.get_parent() is self.nav_list
+            ):
+                self._dismiss_game_context_menu()
+                self._switcher_row.target_id = "game_switcher"  # type: ignore[attr-defined]
+                self._switcher_row.set_tooltip_text(
+                    translate("ui.navigation.sidebar.switch_games_tooltip")
+                )
+                if self._switcher_label is not None:
+                    self._switcher_label.set_label(managed_title)
+
+                self._game_row.game_id = active_game_id  # type: ignore[attr-defined]
+                from dunamodmanager.core.plugins.registry import plugin_registry
+
+                plugin = plugin_registry.get_plugin(active_game_id) if active_game_id else None
+                display_name = (
+                    plugin.display_name
+                    if plugin and plugin.display_name
+                    else (active_game_id or translate("ui.navigation.sidebar.no_game_selected"))
+                )
+                if self._game_title_lbl is not None:
+                    self._game_title_lbl.set_markup(f"<b>{safe_markup_escape(display_name)}</b>")
+                if self._game_banner_artwork is not None:
+                    if plugin is not None:
+                        if self._game_banner_game_id != active_game_id:
+                            _load_banner(plugin, self._game_banner_artwork)
+                            self._game_banner_game_id = active_game_id
+                    else:
+                        self._game_banner_artwork.reset()
+                        self._game_banner_game_id = None
+                if self._game_actions_box is not None:
+                    for button_name in ("launch_game_btn", "profile_btn"):
+                        btn = getattr(self.window, button_name, None)
+                        if (
+                            isinstance(btn, Gtk.Widget)
+                            and btn.get_parent() is not self._game_actions_box
+                        ):
+                            if btn.get_parent():
+                                btn.unparent()
+                            self._game_actions_box.append(btn)
+                self.refresh_stats()
+                if hasattr(self.window, "update_header_profile_label"):
+                    self.window.update_header_profile_label()
+                current_view = getattr(self.window, "stack", None)
+                visible_name = current_view.get_visible_child_name() if current_view else None
+                library_pane = getattr(self.window, "library_pane", None)
+                if visible_name not in (None, "list", "empty") and library_pane is not None:
+                    library_pane.sync_selection_to_view(visible_name)
+                else:
+                    self.nav_list.select_row(self._game_row)
+                self.window._is_initializing_games = False
+                return
+
+            self._clear_game_rows()
+            self._active_game_id = active_game_id if has_active_game else None
+
             # ── Row 0: "Manage Different Game" / "No Games Managed" ───────────
             switcher_row = Gtk.ListBoxRow()
             switcher_row._is_switcher_row = True  # type: ignore[attr-defined]
@@ -361,7 +461,6 @@ class GamesSection:
             icon = icons.create_symbolic_icon(icons.GAME, ["accent"])
             sbox.append(icon)
 
-            managed_title = translate("ui.navigation.sidebar.managed_games")
             lbl_switcher = Gtk.Label(
                 label=f"{managed_title} ({len(effective_known_games)})"
                 if not has_active_game
@@ -370,6 +469,8 @@ class GamesSection:
             lbl_switcher.set_halign(Gtk.Align.START)
             lbl_switcher.set_hexpand(True)
             sbox.append(lbl_switcher)
+            self._switcher_row = switcher_row
+            self._switcher_label = lbl_switcher
 
             chevron = icons.create_symbolic_icon(icons.CHEVRON_RIGHT, ["dim-label"])
             sbox.append(chevron)
@@ -424,9 +525,13 @@ class GamesSection:
             artwork = Artwork(picture, fallback)
             banner_frame.set_child(artwork.stack)
             game_row._banner_artwork = artwork  # type: ignore[attr-defined]
+            self._game_banner_artwork = artwork
 
             if plugin:
                 _load_banner(plugin, artwork)
+                self._game_banner_game_id = active_game_id
+            else:
+                self._game_banner_game_id = None
 
             # Title label
             lbl_title = Gtk.Label(
@@ -436,6 +541,7 @@ class GamesSection:
                 ellipsize=Pango.EllipsizeMode.END,
             )
             gbox.append(lbl_title)
+            self._game_title_lbl = lbl_title
 
             # Subtitle stats label
             stats_lbl = Gtk.Label(
@@ -468,6 +574,8 @@ class GamesSection:
                 actions_box.append(prof_btn)
 
             gbox.append(actions_box)
+            self._game_actions_box = actions_box
+            self._game_row = game_row
 
             self.refresh_stats()
             if hasattr(self.window, "update_header_profile_label"):
@@ -542,14 +650,39 @@ class GamesSection:
         row: Gtk.ListBoxRow,
         coords: tuple[float, float] | None = None,
     ) -> None:
-        """Build and pop up the game context menu anchored to the sidebar game row."""
+        """Build and pop up the retained game context menu anchored to the sidebar."""
+        if self._is_destroyed:
+            return
+        host = self.nav_list.get_ancestor(Gtk.Box) or self.nav_list
+        if not host.get_mapped():
+            return
+        source_widget = row.get_child() or row
+        translated_coords: tuple[float, float] | None = coords
+        if coords is not None:
+            ok, point = row.compute_point(host, Graphene.Point().init(coords[0], coords[1]))
+            if ok:
+                translated_coords = (point.x, point.y)
+        elif source_widget.get_width() > 0 and source_widget.get_height() > 0:
+            ok, point = source_widget.compute_point(
+                host,
+                Graphene.Point().init(
+                    source_widget.get_width() / 2.0,
+                    source_widget.get_height() / 2.0,
+                ),
+            )
+            if ok:
+                translated_coords = (point.x, point.y)
+
+        if self._game_context_popover is None:
+            self._game_context_popover = Gtk.PopoverMenu.new_from_model(Gio.Menu.new())
+
         popover = build_game_context_menu(
             window=self.window,
             game_id=game_id,
-            coords=coords,
+            coords=translated_coords,
+            parent_widget=host,
+            popover=self._game_context_popover,
         )
-        child = row.get_child()
-        popover.set_parent(child if child is not None else row)
         popover.popup()
 
     def _on_game_row_long_pressed(
@@ -561,7 +694,8 @@ class GamesSection:
         row: Gtk.ListBoxRow,
     ) -> None:
         """Show game context menu on touch long-press."""
-        self._show_game_context_menu(game_id, row, coords=(x, y))
+        resolved_game_id = getattr(row, "game_id", None) or game_id
+        self._show_game_context_menu(resolved_game_id, row, coords=(x, y))
 
     def _on_game_row_key_pressed(
         self,
@@ -575,7 +709,8 @@ class GamesSection:
         """Open game context menu via Menu key or Shift+F10."""
         shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
         if keyval == Gdk.KEY_Menu or (keyval == Gdk.KEY_F10 and shift):
-            self._show_game_context_menu(game_id, row)
+            resolved_game_id = getattr(row, "game_id", None) or game_id
+            self._show_game_context_menu(resolved_game_id, row)
             return True
         return False
 
@@ -595,4 +730,5 @@ class GamesSection:
                 return
             row = widget
 
-        self._show_game_context_menu(game_id, row, coords=(x, y))
+        resolved_game_id = getattr(row, "game_id", None) or game_id
+        self._show_game_context_menu(resolved_game_id, row, coords=(x, y))
