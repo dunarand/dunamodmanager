@@ -855,8 +855,10 @@ class GameSwitcherPane(Gtk.Box):
         favorite_item: Gio.MenuItem | None = None,
         has_arrow: bool = False,
         position: Gtk.PositionType = Gtk.PositionType.BOTTOM,
-    ) -> Gtk.PopoverMenu:
+    ) -> Gtk.PopoverMenu | None:
         """Present the pane-owned game context menu positioned relative to anchor."""
+        if self._destroyed or not self.get_mapped():
+            return None
         if self._game_context_popover is None:
             self._game_context_popover = Gtk.PopoverMenu.new_from_model(Gio.Menu.new())
 

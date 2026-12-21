@@ -637,18 +637,30 @@ def test_games_section_preserves_sidebar_split_button_surfaces_across_refreshes(
             anchor.remove(container)
 
 
-def test_mod_view_status_popover_survives_row_filter_teardown(menu_host):
+def test_mod_view_status_popover_survives_row_filter_teardown(menu_host, caplog):
+    from dunamodmanager.gui.menus.wrapping import COMPACT_MENU_CLASS
+
     window, anchor, actions = menu_host
     _, unstaged = record_action(actions, "unstage_mod", "s")
     view = ModColumnView(window=window)
-    anchor.append(view)
+
+    # Opening status menu while unmapped must be a safe no-op and reset button state.
+    unmapped_btn = Gtk.MenuButton()
+    unmapped_btn.set_active(True)
     item = ModItem(
         mod_uid="test_mod_status",
         title="Synthetic Status Mod",
-        active_file_name="mod.zip",
+        active_file_name="mod-v1.zip",
         active_status="Enabled",
-        files=[{"file_name": "mod.zip", "status": "Enabled"}],
+        files=[
+            {"file_name": "mod-v1.zip", "local_version": "1.0", "status": "Enabled"},
+            {"file_name": "mod-v2.zip", "local_version": "2.0", "status": "Downloaded"},
+        ],
     )
+    assert view.open_status_menu(unmapped_btn, item, "Enabled") is None
+    assert not unmapped_btn.get_active()
+
+    anchor.append(view)
     view.populate_items([item], progressive=False)
     wait_until(lambda: view.column_view.get_mapped() and view.column_view.get_width() > 0)
 
@@ -664,6 +676,18 @@ def test_mod_view_status_popover_survives_row_filter_teardown(menu_host):
         wait_until(popover.get_mapped)
         surface = popover.get_surface()
         assert surface is not None
+        assert popover.has_css_class(COMPACT_MENU_CLASS)
+
+        # Reopening the same multi-version mod's cached menu preserves wrapping rows and CSS.
+        popover.popdown()
+        wait_until(lambda: not popover.get_visible())
+        caplog.clear()
+        status_menu_btn.popup()
+        wait_until(popover.get_mapped)
+        assert popover.get_surface() == surface
+        assert popover.has_css_class(COMPACT_MENU_CLASS)
+        assert action_buttons(popover, "set_active_version")
+        assert "Missing wrapping menu slot" not in caplog.text
 
         # Simulate activating Unstage and immediately filtering the row out of ColumnView.
         assert popover.activate_action("win.unstage_mod", GLib.Variant.new_string(item.group_id))
@@ -677,7 +701,10 @@ def test_mod_view_status_popover_survives_row_filter_teardown(menu_host):
         assert popover.get_realized()
         assert popover.get_surface() == surface
 
+        closed_hid = view._status_popover_closed_hid
+        assert closed_hid != 0
         view._on_view_destroy()
+        assert not popover.handler_is_connected(closed_hid)
         assert popover.get_parent() is None
         assert popover.get_surface() is None
     finally:

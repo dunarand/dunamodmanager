@@ -196,6 +196,7 @@ class ModColumnView(Gtk.Box):
     col_scroll: Gtk.ScrolledWindow
     _active_mod_popover: Gtk.PopoverMenu | None = None
     _status_popover: Gtk.PopoverMenu | None = None
+    _status_popover_closed_hid: int = 0
     _status_popover_anchor_ref: weakref.ref[Gtk.MenuButton] | None = None
     _save_ui_state_timer_id: int = 0
     _populate_generation_id: int = 0
@@ -210,8 +211,10 @@ class ModColumnView(Gtk.Box):
 
         self._active_mod_popover = None
         self._status_popover = None
+        self._status_popover_closed_hid = 0
         self._status_popover_anchor_ref = None
         self._save_ui_state_timer_id = 0
+        self._ensure_lifecycle_hooks()
         self._populate_generation_id = 0
         self._populate_idle_source_id = 0
         self._current_search_query = ""
@@ -459,6 +462,11 @@ class ModColumnView(Gtk.Box):
                 self._active_mod_popover.unparent()
             self._active_mod_popover = None
         if self._status_popover is not None:
+            if self._status_popover_closed_hid and self._status_popover.handler_is_connected(
+                self._status_popover_closed_hid
+            ):
+                self._status_popover.disconnect(self._status_popover_closed_hid)
+            self._status_popover_closed_hid = 0
             if self._status_popover.get_parent() is not None:
                 self._status_popover.unparent()
             self._status_popover = None
@@ -920,20 +928,27 @@ class ModColumnView(Gtk.Box):
         menu_btn: Gtk.MenuButton,
         item: ModItem,
         status: str,
-    ) -> Gtk.PopoverMenu:
+    ) -> Gtk.PopoverMenu | None:
         """Present the view-owned status popover so row recycling preserves its native surface."""
+        if getattr(self, "_is_destroyed", False) or not self.get_mapped():
+            menu_btn.set_active(False)
+            return None
+
         from dunamodmanager.gui.menus.wrapping import (
             COMPACT_MENU_CLASS,
             install_wrapping_menu_rows,
         )
         from dunamodmanager.gui.views.status_cell import build_status_menu
 
+        self._ensure_lifecycle_hooks()
         if self._status_popover is None:
             popover = Gtk.PopoverMenu.new_from_model(Gio.Menu.new())
             popover.set_has_arrow(True)
             popover.set_position(Gtk.PositionType.BOTTOM)
             popover.set_parent(self)
-            popover.connect("closed", self._on_status_popover_closed)
+            self._status_popover_closed_hid = popover.connect(
+                "closed", self._on_status_popover_closed
+            )
             self._status_popover = popover
         else:
             popover = self._status_popover
@@ -946,9 +961,10 @@ class ModColumnView(Gtk.Box):
             prev_btn.set_active(False)
 
         menu = build_status_menu(item, status)
-        popover.set_menu_model(menu)
-        popover.remove_css_class(COMPACT_MENU_CLASS)
-        install_wrapping_menu_rows(popover)
+        if popover.get_menu_model() is not menu:
+            popover.set_menu_model(menu)
+            popover.remove_css_class(COMPACT_MENU_CLASS)
+            install_wrapping_menu_rows(popover)
 
         anchor: Gtk.Widget = menu_btn.get_parent() or menu_btn
         ok, point = anchor.compute_point(self, Graphene.Point().init(0.0, 0.0))
@@ -1080,7 +1096,11 @@ class ModColumnView(Gtk.Box):
             logger.debug("Could not translate mod context menu position to its container")
             return
 
+        if getattr(self, "_is_destroyed", False) or not self.get_mapped():
+            return
+
         game_name = config.get_active_game_id()
+        self._ensure_lifecycle_hooks()
         if self._active_mod_popover is None:
             self._active_mod_popover = Gtk.PopoverMenu.new_from_model_full(
                 Gio.Menu.new(), Gtk.PopoverMenuFlags.NESTED

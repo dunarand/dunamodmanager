@@ -1009,13 +1009,13 @@ class ModRequirementsSection(Gtk.Box):
 
         # 4. [⋯] Quick-Actions Popover Button (opens section-owned retained popover)
         if req_id:
-            btn_more = Gtk.Button(icon_name=icons.MORE_ACTIONS)
-            btn_more.add_css_class("flat")
-            btn_more.add_css_class("header-icon-btn")
-            btn_more.set_valign(Gtk.Align.CENTER)
             tooltip = translate("ui.mod_details.quick_actions_tooltip")
-            btn_more.set_tooltip_text(tooltip)
-            btn_more.update_property([Gtk.AccessibleProperty.LABEL], [tooltip])
+            btn_more = icons.create_symbolic_button(
+                icons.MORE_ACTIONS,
+                css_classes=["header-icon-btn"],
+                tooltip_text=tooltip,
+            )
+            btn_more.set_valign(Gtk.Align.CENTER)
 
             def _on_more_clicked(
                 button: Gtk.Button,

@@ -73,6 +73,7 @@ class GamesSection:
         self._game_row: Gtk.ListBoxRow | None = None
         self._game_title_lbl: Gtk.Label | None = None
         self._game_banner_artwork: Artwork | None = None
+        self._game_banner_game_id: str | None = None
         self._game_actions_box: Gtk.Box | None = None
 
         # Subscribe to GameSelected and GamePluginsChanged to refresh
@@ -109,6 +110,7 @@ class GamesSection:
             section = section_ref()
             if section is not None and not section._is_destroyed:
                 section._stop_updates()
+                section._release_game_context_menu()
 
         self.nav_list.connect("destroy", _on_nav_list_destroy)
 
@@ -187,6 +189,7 @@ class GamesSection:
         self._game_row = None
         self._game_title_lbl = None
         self._game_banner_artwork = None
+        self._game_banner_game_id = None
         self._game_actions_box = None
         for button_name in ("launch_game_btn", "profile_btn"):
             button = getattr(self.window, button_name, None)
@@ -367,7 +370,6 @@ class GamesSection:
                 self._refresh_known_games_async()
 
             has_active_game = bool(active_game_id and effective_known_games)
-            previous_game_id = self._active_game_id
             self._active_game_id = active_game_id if has_active_game else None
 
             # Update game-specific tools visibility
@@ -404,13 +406,14 @@ class GamesSection:
                 )
                 if self._game_title_lbl is not None:
                     self._game_title_lbl.set_markup(f"<b>{safe_markup_escape(display_name)}</b>")
-                if self._game_banner_artwork is not None and (
-                    previous_game_id != active_game_id or plugin is None
-                ):
-                    if plugin:
-                        _load_banner(plugin, self._game_banner_artwork)
+                if self._game_banner_artwork is not None:
+                    if plugin is not None:
+                        if self._game_banner_game_id != active_game_id:
+                            _load_banner(plugin, self._game_banner_artwork)
+                            self._game_banner_game_id = active_game_id
                     else:
                         self._game_banner_artwork.reset()
+                        self._game_banner_game_id = None
                 if self._game_actions_box is not None:
                     for button_name in ("launch_game_btn", "profile_btn"):
                         btn = getattr(self.window, button_name, None)
@@ -526,6 +529,9 @@ class GamesSection:
 
             if plugin:
                 _load_banner(plugin, artwork)
+                self._game_banner_game_id = active_game_id
+            else:
+                self._game_banner_game_id = None
 
             # Title label
             lbl_title = Gtk.Label(
@@ -645,13 +651,15 @@ class GamesSection:
         coords: tuple[float, float] | None = None,
     ) -> None:
         """Build and pop up the retained game context menu anchored to the sidebar."""
+        if self._is_destroyed:
+            return
         host = self.nav_list.get_ancestor(Gtk.Box) or self.nav_list
+        if not host.get_mapped():
+            return
         source_widget = row.get_child() or row
         translated_coords: tuple[float, float] | None = coords
         if coords is not None:
-            ok, point = source_widget.compute_point(
-                host, Graphene.Point().init(coords[0], coords[1])
-            )
+            ok, point = row.compute_point(host, Graphene.Point().init(coords[0], coords[1]))
             if ok:
                 translated_coords = (point.x, point.y)
         elif source_widget.get_width() > 0 and source_widget.get_height() > 0:

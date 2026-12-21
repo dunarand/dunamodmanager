@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from gi.repository import Adw, Gio, Gtk
+from gi.repository import Adw, Gio, Graphene, Gtk
 
 from dunamodmanager.core.config import config
 from dunamodmanager.gui.menus import build_mod_context_menu
@@ -90,8 +90,20 @@ class MainWindowViewsMixin:
             selected_mods = [item]
 
         game_name = config.get_active_game_id()
+        cell_widget = list_item.get_child()
         parent_w = getattr(self, "mod_column_view", None)
-        parent_widget = getattr(parent_w, "column_view", None) or list_item.get_child()
+        parent_widget = (
+            parent_w
+            if isinstance(parent_w, Gtk.Widget)
+            else (self if isinstance(self, Gtk.Widget) else cell_widget)
+        )
+        if parent_widget is None or not parent_widget.get_mapped():
+            return
+        translated_coords: tuple[float, float] = (x, y)
+        if isinstance(cell_widget, Gtk.Widget) and cell_widget is not parent_widget:
+            ok, point = cell_widget.compute_point(parent_widget, Graphene.Point().init(x, y))
+            if ok:
+                translated_coords = (point.x, point.y)
         fallback_popover = getattr(self, "_fallback_mod_popover", None)
         if fallback_popover is None:
             fallback_popover = Gtk.PopoverMenu.new_from_model_full(
@@ -103,7 +115,7 @@ class MainWindowViewsMixin:
             selected_mods=selected_mods,
             active_item=item,
             game_name=game_name,
-            coords=(x, y),
+            coords=translated_coords,
             parent_widget=parent_widget,
             popover=fallback_popover,
         )
