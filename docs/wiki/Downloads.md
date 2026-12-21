@@ -8,6 +8,10 @@ the sidebar. To start a Nexus transfer from a browser, connect your account and 
 
 - **Downloads Queue** shows the current transfer state and progress. The controls on each row let
   you pause, resume, cancel, or retry when those actions are available.
+- **Nexus Metadata Queue** appears above the queue when **Queue Nexus metadata and requirements** is
+  enabled in **Preferences → Behavior**. When unpaused, complete groups of 4 mods for a game fetch
+  automatically while smaller remainders wait for the collection window. Use its controls to pause
+  or resume the countdown timer, fetch queued information immediately, or retry incomplete items.
 - **Download History** helps you find the archive after a transfer completes. Use the mod library to
   check its installation state and choose what to deploy.
 
