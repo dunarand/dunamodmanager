@@ -77,6 +77,7 @@ class DownloadCompleted(Event):
     file_path: Path
     title: str = ""
     is_update: bool = False
+    deferred_information: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,19 @@ class DownloadQueueChanged(Event):
     """A job was queued or retried; idle download monitors may need to restart."""
 
     pass
+
+
+@dataclass(frozen=True)
+class NexusCredentialsChanged(Event):
+    """Explicit account changes invalidate pending provider response ownership."""
+
+
+@dataclass(frozen=True)
+class NexusDownloadInfoUpdated(Event):
+    game_id: str
+    mod_uid: str
+    metadata: bool
+    requirements: bool
 
 
 @dataclass(frozen=True)

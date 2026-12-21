@@ -140,12 +140,18 @@ class NxmService:
                 game_domain=game_domain,
                 mod_id=str(identity.provider_mod_id),
             )
-            if mod_meta is not None:
+            placeholder, adult_override = self.db.mods.metadata.get_metadata_provenance(
+                game_domain, mod_uid
+            )
+            if mod_meta is not None and (adult_override or not placeholder):
                 meta_data = dict(meta_data)
                 meta_data["contains_adult_content"] = mod_meta["contains_adult_content"]
-            self.db.save_mod_metadata(game_domain, mod_uid, meta_data)
+            self.db.save_mod_metadata(
+                game_domain, mod_uid, dict(meta_data, metadata_placeholder=False)
+            )
             if (
-                mod_meta is None
+                (mod_meta is None or placeholder)
+                and not adult_override
                 and getattr(cfg, "auto_tag_adult_content", False)
                 and meta_data.get("contains_adult_content")
             ):
@@ -218,12 +224,16 @@ class NxmService:
         on_complete: Any,
         on_error: Any,
         on_queued: Any,
+        fetch_queue: Any = None,
     ) -> None:
         from dunamodmanager.core.services.provider_download import queue_provider_download
 
         def _after_publish(job: Any) -> None:
             logger.info("Download completed: %s", job.file_path.name)
-            if getattr(cfg, "auto_fetch_requirements_on_download", True):
+            current_cfg = getattr(self.manager, "config", None) or cfg
+            if not getattr(job, "deferred_information", False) and getattr(
+                current_cfg, "auto_fetch_requirements_on_download", True
+            ):
                 with self._requirements_lock:
                     if not self._closed:
                         self._requirements_executor.submit(
@@ -232,6 +242,64 @@ class NxmService:
 
         logger.info("Queued download: %s (%s)", title, expected_filename or resolved_file_id)
 
+        request_id: str | None = None
+
+        def _live_fetch_queue() -> Any:
+            current_cfg = getattr(self.manager, "config", None) or cfg
+            if getattr(current_cfg, "nexus_download_fetch_queue_enabled", False) is not True:
+                return None
+            return getattr(self.manager, "nexus_fetch_queue", None)
+
+        def _accepted(_job: Any) -> None:
+            nonlocal request_id
+            request_id = _job.request_id
+            _job.deferred_information = False
+            live_queue = _live_fetch_queue()
+            if live_queue is None:
+                return
+            current_cfg = getattr(self.manager, "config", None) or cfg
+            cached = self.db.get_mod_metadata(game_domain, mod_uid)
+            needs_metadata = (
+                cached is None
+                or not cached["name"]
+                or cached["category_id"] is None
+                or cached["version"] is None
+                or cached["name"] == f"Mod {mod_uid}"
+            )
+            deferred = live_queue.begin(
+                game_domain,
+                mod_uid,
+                resolved_file_id,
+                metadata=needs_metadata,
+                requirements=bool(
+                    getattr(current_cfg, "auto_fetch_requirements_on_download", True)
+                    or getattr(current_cfg, "refetch_requirements_on_update", False)
+                ),
+                interest_id=request_id,
+            )
+            _job.deferred_information = bool(deferred)
+
+        def _progress(job: Any) -> None:
+            if getattr(job, "cancelled", False) is True or str(job.status) in (
+                "Error",
+                "Cancelled",
+            ):
+                if live_queue := getattr(self.manager, "nexus_fetch_queue", None):
+                    live_queue.remove_interest(
+                        game_domain, mod_uid, resolved_file_id, interest_id=job.request_id
+                    )
+            if on_progress:
+                on_progress(job)
+
+        def _error(message: str) -> None:
+            if live_queue := getattr(self.manager, "nexus_fetch_queue", None):
+                live_queue.remove_interest(
+                    game_domain, mod_uid, resolved_file_id, interest_id=request_id
+                )
+            if on_error:
+                on_error(message)
+
+        admission = {"on_accepted": _accepted} if fetch_queue is not None else {}
         queue_provider_download(
             dl,
             db=self.db,
@@ -252,11 +320,12 @@ class NxmService:
                 ),
             ),
             is_premium=is_premium_download,
-            on_progress=on_progress,
+            on_progress=_progress if fetch_queue is not None else on_progress,
             on_complete=on_complete,
-            on_error=on_error,
+            on_error=_error if fetch_queue is not None else on_error,
             on_queued=on_queued,
             on_after_publish=_after_publish,
+            **admission,
         )
 
     def handle_nxm_url(
@@ -344,9 +413,15 @@ class NxmService:
                 on_error(f"File already downloaded: {existing_file}")
             return
 
+        fetch_queue = getattr(self.manager, "nexus_fetch_queue", None)
+        if getattr(cfg, "nexus_download_fetch_queue_enabled", False) is not True:
+            fetch_queue = None
         # Check metadata cache (if not, fetch)
         try:
-            mod_meta = self._ensure_mod_metadata(client, cfg, game_domain, mod_uid)
+            if fetch_queue is None:
+                mod_meta = self._ensure_mod_metadata(client, cfg, game_domain, mod_uid)
+            else:
+                mod_meta = self.db.get_mod_metadata(game_domain, mod_uid)
         except Exception as e:
             logger.error("Failed to fetch mod metadata: %s", e)
             if on_error:
@@ -364,7 +439,14 @@ class NxmService:
                 on_error(sanitize_text(f"Failed to get download link: {e}"))
             return
 
-        title = dict(mod_meta).get("name", "Unknown Mod") if mod_meta else "Unknown Mod"
+        if fetch_queue is not None:
+            title = (
+                str(mod_meta["name"] or expected_filename or mod_uid)
+                if mod_meta
+                else str(expected_filename or mod_uid)
+            )
+        else:
+            title = dict(mod_meta).get("name", "Unknown Mod") if mod_meta else "Unknown Mod"
 
         # Delegate to downloader
         self._queue_download_job(
@@ -381,4 +463,5 @@ class NxmService:
             on_complete,
             on_error,
             on_queued,
+            fetch_queue=fetch_queue,
         )

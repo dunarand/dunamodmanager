@@ -346,7 +346,11 @@ class PostDownloadScheduler:
             return
 
         # 2. Refetch requirements on update if configured
-        if getattr(config, "refetch_requirements_on_update", False) and event.is_update:
+        if (
+            not event.deferred_information
+            and getattr(config, "refetch_requirements_on_update", False)
+            and event.is_update
+        ):
             try:
                 with self._use_manager() as manager:
                     manager.fetch_and_store_mod_requirements(event.game_domain, event.mod_uid)

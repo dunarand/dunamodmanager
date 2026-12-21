@@ -24,10 +24,9 @@ from tests.integration.identity_helpers import local_mod_identity
 def manager(tmp_path: Path, request):
     db = DatabaseManager(tmp_path / "consumer.sqlite")
     request.addfinalizer(db.close)
-    manager = object.__new__(ModManager)
-    manager._db = db
-    manager._api = Mock()
-    manager._nexus_client = Mock()
+    manager = ModManager(db=db)
+    request.addfinalizer(manager.close)
+    manager.nexus_client = Mock()
     return manager
 
 

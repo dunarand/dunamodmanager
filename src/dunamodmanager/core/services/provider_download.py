@@ -29,6 +29,7 @@ def queue_provider_download(
     on_error: Callable[[Any], None] | None = None,
     on_queued: Callable[[], None] | None = None,
     on_after_publish: Callable[[Any], None] | None = None,
+    on_accepted: Callable[[Any], None] | None = None,
 ) -> None:
     """Queue a provider download and publish DownloadCompleted on completion."""
 
@@ -43,6 +44,7 @@ def queue_provider_download(
                 file_name=job.file_path.name,
                 file_path=job.file_path,
                 title=title,
+                deferred_information=job.deferred_information,
             )
         )
         if on_after_publish:
@@ -58,6 +60,7 @@ def queue_provider_download(
         if on_error:
             on_error(job.error_msg)
 
+    admission = {"on_accepted": on_accepted} if on_accepted is not None else {}
     dl.queue_download(
         game_domain,
         mod_uid,
@@ -72,6 +75,7 @@ def queue_provider_download(
         reference=reference,
         database=db,
         download_dir=download_dir,
+        **admission,
     )
     if on_queued:
         on_queued()
