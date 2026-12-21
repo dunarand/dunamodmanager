@@ -635,3 +635,112 @@ def test_games_section_preserves_sidebar_split_button_surfaces_across_refreshes(
         section.cleanup()
         if container.get_parent() is anchor:
             anchor.remove(container)
+
+
+def test_mod_view_status_popover_survives_row_filter_teardown(menu_host):
+    window, anchor, actions = menu_host
+    _, unstaged = record_action(actions, "unstage_mod", "s")
+    view = ModColumnView(window=window)
+    anchor.append(view)
+    item = ModItem(
+        mod_uid="test_mod_status",
+        title="Synthetic Status Mod",
+        active_file_name="mod.zip",
+        active_status="Enabled",
+        files=[{"file_name": "mod.zip", "status": "Enabled"}],
+    )
+    view.populate_items([item], progressive=False)
+    wait_until(lambda: view.column_view.get_mapped() and view.column_view.get_width() > 0)
+
+    try:
+        menu_buttons = find_widgets(view.column_view, Gtk.MenuButton)
+        assert menu_buttons
+        status_menu_btn = menu_buttons[0]
+        status_menu_btn.popup()
+
+        popover = view._status_popover
+        assert popover is not None
+        assert popover.get_parent() is view
+        wait_until(popover.get_mapped)
+        surface = popover.get_surface()
+        assert surface is not None
+
+        # Simulate activating Unstage and immediately filtering the row out of ColumnView.
+        assert popover.activate_action("win.unstage_mod", GLib.Variant.new_string(item.group_id))
+        view.list_store.remove_all()
+        popover.popdown()
+        wait_until(lambda: not popover.get_visible())
+        dispatch_idle_barrier()
+
+        assert unstaged == [item.group_id]
+        assert popover.get_parent() is view
+        assert popover.get_realized()
+        assert popover.get_surface() == surface
+
+        view._on_view_destroy()
+        assert popover.get_parent() is None
+        assert popover.get_surface() is None
+    finally:
+        view._on_view_destroy()
+        if view.get_parent() is anchor:
+            anchor.remove(view)
+
+
+def test_requirements_section_retains_popover_surface_across_reload(menu_host, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from dunamodmanager.gui.mod_details.requirements_section import (
+        ModRequirementsSection,
+        RequirementCardRow,
+    )
+
+    window, anchor, _actions = menu_host
+    monkeypatch.setattr(
+        "dunamodmanager.gui.mod_details.requirements_section.run_in_background",
+        lambda *a, **k: None,
+    )
+    manager = MagicMock()
+    manager.nexus_fetch_queue = None
+    item = ModItem(mod_uid="test_mod_req", title="Synthetic Host Mod")
+    section = ModRequirementsSection(
+        manager=manager,
+        get_current_item=lambda: item,
+        get_root_window=lambda: window,
+    )
+    anchor.append(section)
+    req_entry = {
+        "req_mod_uid": "test_dep_1",
+        "req_mod_name": "Synthetic Dependency",
+        "status": "disabled",
+    }
+    section.populate_requirements(([req_entry], []), item, "test_game", True)
+    wait_until(lambda: section.get_mapped() and section.get_width() > 0)
+
+    try:
+        (card,) = find_widgets(section, RequirementCardRow)
+        assert card.btn_more is not None
+        wait_until(card.btn_more.get_mapped)
+        card.btn_more.emit("clicked")
+
+        popover = section._quick_actions_popover
+        assert popover is not None
+        assert popover.get_parent() is section
+        wait_until(popover.get_mapped)
+        surface = popover.get_surface()
+        assert surface is not None
+
+        # Replacing all requirement rows must hide the popover without destroying its surface.
+        section.populate_requirements(([req_entry], []), item, "test_game", True)
+        wait_until(lambda: not popover.get_visible())
+        dispatch_idle_barrier()
+        assert popover.get_parent() is section
+        assert popover.get_realized()
+        assert popover.get_surface() == surface
+
+        section.cleanup()
+        assert popover.get_parent() is None
+        assert popover.get_surface() is None
+    finally:
+        section.cleanup()
+        if section.get_parent() is anchor:
+            anchor.remove(section)

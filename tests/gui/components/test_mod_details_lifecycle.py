@@ -146,6 +146,9 @@ def test_sidebar_game_rows_and_banners_reclaim_after_switches_and_cleanup(monkey
     retired_widgets = []
 
     try:
+        initial_switcher_ref = None
+        initial_row_ref = None
+        initial_banner_ptr = None
         for game_id in game_ids * 3:
             settings.active_game_id = game_id
             section.refresh_game_list(known_games=game_ids)
@@ -160,10 +163,16 @@ def test_sidebar_game_rows_and_banners_reclaim_after_switches_and_cleanup(monkey
             assert banner.get_child() is not None
             assert window.launch_game_btn.is_ancestor(row)
             assert window.profile_btn.is_ancestor(row)
+            if initial_switcher_ref is None:
+                initial_switcher_ref = weakref.ref(switcher)
+                initial_row_ref = weakref.ref(row)
+                initial_banner_ptr = hash(banner)
+            else:
+                assert switcher is initial_switcher_ref()
+                assert row is initial_row_ref()
+                assert hash(banner) == initial_banner_ptr
             retired_widgets.extend((weakref.ref(switcher), weakref.ref(row), weakref.ref(banner)))
             del switcher, row, banner
-        reclaim_weakrefs(*retired_widgets[:-3])
-        assert all(ref() is None for ref in retired_widgets[:-3])
     finally:
         section.cleanup()
 
@@ -342,7 +351,7 @@ def test_requirements_popovers_reclaim_on_replacement_reset_and_cleanup(monkeypa
     )
 
     card_refs: list[weakref.ref[RequirementCardRow]] = []
-    popover_refs: list[weakref.ref[Gtk.Popover]] = []
+    shared_popover_ref: weakref.ref[Gtk.Popover] | None = None
 
     for cycle in range(5):
         req_entry = {
@@ -359,33 +368,39 @@ def test_requirements_popovers_reclaim_on_replacement_reset_and_cleanup(monkeypa
         assert row.btn_more is not None
         # Hostile markup characters remain safely escaped in rendered labels.
         assert f"<{cycle}>" in row.title_label.get_text()
-        popover = row.btn_more.get_popover()
+        row.btn_more.emit("clicked")
+        popover = section._quick_actions_popover
         assert isinstance(popover, Gtk.Popover)
+        if shared_popover_ref is None:
+            shared_popover_ref = weakref.ref(popover)
+        else:
+            assert shared_popover_ref() is popover
         card_refs.append(weakref.ref(row))
-        popover_refs.append(weakref.ref(popover))
         del popover, row
 
-    # Replacing rows in populate_requirements must release all earlier cards and popovers.
-    reclaim_weakrefs(*card_refs[:-1], *popover_refs[:-1])
+    # Replacing rows in populate_requirements must release all earlier cards while retaining
+    # the section-owned popover across reloads.
+    reclaim_weakrefs(*card_refs[:-1])
     assert sum(r() is not None for r in card_refs[:-1]) == 0
-    assert sum(r() is not None for r in popover_refs[:-1]) == 0
     assert card_refs[-1]() is not None
-    assert popover_refs[-1]() is not None
+    assert shared_popover_ref is not None
+    assert shared_popover_ref() is not None
 
-    # reset_to_empty must release the final active card and popover too.
+    # reset_to_empty must release the final active card while keeping the popover for reuse.
     section.reset_to_empty()
-    reclaim_weakrefs(*card_refs, *popover_refs)
+    reclaim_weakrefs(*card_refs)
     assert sum(r() is not None for r in card_refs) == 0
-    assert sum(r() is not None for r in popover_refs) == 0
+    assert shared_popover_ref() is not None
 
-    # Idempotent section cleanup reclaims the section itself.
+    # Idempotent section cleanup releases the shared popover and reclaims the section itself.
     section_ref = weakref.ref(section)
     section.cleanup()
     section.cleanup()
     assert section.is_cleaned_up
     del section
-    reclaim_weakrefs(section_ref)
+    reclaim_weakrefs(section_ref, shared_popover_ref)
     assert section_ref() is None
+    assert shared_popover_ref() is None
 
 
 def test_requirements_live_quick_actions_and_stale_callback_isolation(monkeypatch):
@@ -430,7 +445,8 @@ def test_requirements_live_quick_actions_and_stale_callback_isolation(monkeypatc
     assert card.btn_jump is not None
     assert card.btn_link is not None
     assert card.btn_more is not None
-    popover = card.btn_more.get_popover()
+    card.btn_more.emit("clicked")
+    popover = section._quick_actions_popover
     assert isinstance(popover, Gtk.Popover)
     pop_buttons = _collect_popover_buttons(popover)
 
@@ -519,17 +535,18 @@ def test_mod_details_pane_reclaims_file_tree_and_popovers_across_bind_none_multi
     fw_a_ref = weakref.ref(pane._file_widget)
     (row_a,) = find_widgets(pane.reqs_section, RequirementCardRow)
     assert row_a.btn_more is not None
-    pop_a_ref = weakref.ref(row_a.btn_more.get_popover())
+    row_a.btn_more.emit("clicked")
+    shared_pop_ref = weakref.ref(pane.reqs_section._quick_actions_popover)
     row_a_ref = weakref.ref(row_a)
     del row_a
 
     pane.bind_item(None)
-    reclaim_weakrefs(fw_a_ref, row_a_ref, pop_a_ref)
+    reclaim_weakrefs(fw_a_ref, row_a_ref)
     assert fw_a_ref() is None
     assert row_a_ref() is None
-    assert pop_a_ref() is None
+    assert shared_pop_ref() is pane.reqs_section._quick_actions_popover
 
-    # 2. Materialize 150-file lazy tree + popover on item_b, then switch to multi-select.
+    # 2. Materialize 150-file lazy tree + requirement row on item_b, then switch to multi-select.
     pane.current_item = item_b
     pane.view_stack.set_visible_child_name("files")
     pane._render_file_tree(item_b, paths_b, True)
@@ -545,15 +562,17 @@ def test_mod_details_pane_reclaims_file_tree_and_popovers_across_bind_none_multi
     )
     (row_b,) = find_widgets(pane.reqs_section, RequirementCardRow)
     assert row_b.btn_more is not None
-    pop_b_ref = weakref.ref(row_b.btn_more.get_popover())
+    row_b.btn_more.emit("clicked")
+    assert pane.reqs_section._quick_actions_popover is shared_pop_ref()
+    row_b_ref = weakref.ref(row_b)
     del more_btn_b, row_b
 
     pane.bind_item(None, count=2, selected_mods=[item_a, item_b])
-    reclaim_weakrefs(fw_b_ref, pop_b_ref)
+    reclaim_weakrefs(fw_b_ref, row_b_ref)
     assert fw_b_ref() is None
-    assert pop_b_ref() is None
+    assert row_b_ref() is None
 
-    # 3. Teardown cleans up pane itself and blocks stale queued batch-calc callbacks.
+    # 3. Teardown cleans up pane + shared popover and blocks stale queued batch-calc callbacks.
     stale_batch_job = jobs.pop()
     jobs.clear()
     pane_ref = weakref.ref(pane)
@@ -562,5 +581,6 @@ def test_mod_details_pane_reclaims_file_tree_and_popovers_across_bind_none_multi
     _run_queued(stale_batch_job)
     assert pane.current_item is None
     del stale_batch_job, pane
-    reclaim_weakrefs(pane_ref)
+    reclaim_weakrefs(pane_ref, shared_pop_ref)
     assert pane_ref() is None
+    assert shared_pop_ref() is None

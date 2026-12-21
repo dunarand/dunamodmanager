@@ -95,12 +95,10 @@ def apply_status_css(
     btn._active_status_class = target_cls
 
 
-def build_status_menu_for_btn(
-    split_btn: Adw.SplitButton | Gtk.MenuButton,
+def build_status_menu(
     item: ModItem,
     status: str,
-    window: Any = None,
-) -> None:
+) -> Gio.Menu:
     """Construct or reuse the Gio.Menu for status actions."""
     is_tool = getattr(item, "is_tool", False) or status == ModStatus.ACTIVE_TOOL
     is_isolated = getattr(item, "is_isolated_tool", False)
@@ -113,114 +111,115 @@ def build_status_menu_for_btn(
         is_isolated,
     )
     if getattr(item, "_status_menu_key", None) == menu_key:
-        menu = item._status_menu
-    else:
-        mod_uid_variant = GLib.Variant.new_string(item.group_id)
-        menu = Gio.Menu.new()
+        return item._status_menu
 
-        status_section = Gio.Menu.new()
-        if item.needs_repair:
-            i_repair = Gio.MenuItem.new(translate("ui.library.status.repair"), "win.repair_mod")
-            i_repair.set_action_and_target_value("win.repair_mod", mod_uid_variant)
-            status_section.append_item(i_repair)
+    mod_uid_variant = GLib.Variant.new_string(item.group_id)
+    menu = Gio.Menu.new()
 
-            i_ignore = Gio.MenuItem.new(
-                translate("ui.library.status.ignore"), "win.ignore_repair_mod"
-            )
-            i_ignore.set_action_and_target_value("win.ignore_repair_mod", mod_uid_variant)
-            status_section.append_item(i_ignore)
+    status_section = Gio.Menu.new()
+    if item.needs_repair:
+        i_repair = Gio.MenuItem.new(translate("ui.library.status.repair"), "win.repair_mod")
+        i_repair.set_action_and_target_value("win.repair_mod", mod_uid_variant)
+        status_section.append_item(i_repair)
 
-            i_disable = Gio.MenuItem.new(translate("ui.library.status.disable"), "win.disable_mod")
-            i_disable.set_action_and_target_value("win.disable_mod", mod_uid_variant)
-            status_section.append_item(i_disable)
+        i_ignore = Gio.MenuItem.new(translate("ui.library.status.ignore"), "win.ignore_repair_mod")
+        i_ignore.set_action_and_target_value("win.ignore_repair_mod", mod_uid_variant)
+        status_section.append_item(i_ignore)
 
+        i_disable = Gio.MenuItem.new(translate("ui.library.status.disable"), "win.disable_mod")
+        i_disable.set_action_and_target_value("win.disable_mod", mod_uid_variant)
+        status_section.append_item(i_disable)
+
+        i_unstage = Gio.MenuItem.new(translate("ui.library.status.unstage"), "win.unstage_mod")
+        i_unstage.set_action_and_target_value("win.unstage_mod", mod_uid_variant)
+        status_section.append_item(i_unstage)
+    elif is_tool and is_isolated:
+        # Isolated tool: 2 states (Downloaded <-> Enabled/Active)
+        if status == ModStatus.DOWNLOADED:
+            i = Gio.MenuItem.new(translate("ui.library.status.activate_tool"), "win.stage_mod")
+            i.set_action_and_target_value("win.stage_mod", mod_uid_variant)
+            status_section.append_item(i)
+        else:
+            i = Gio.MenuItem.new(translate("ui.library.status.disable"), "win.disable_mod")
+            i.set_action_and_target_value("win.disable_mod", mod_uid_variant)
+            status_section.append_item(i)
             i_unstage = Gio.MenuItem.new(translate("ui.library.status.unstage"), "win.unstage_mod")
             i_unstage.set_action_and_target_value("win.unstage_mod", mod_uid_variant)
             status_section.append_item(i_unstage)
-        elif is_tool and is_isolated:
-            # Isolated tool: 2 states (Downloaded <-> Enabled/Active)
-            if status == ModStatus.DOWNLOADED:
-                i = Gio.MenuItem.new(translate("ui.library.status.activate_tool"), "win.stage_mod")
-                i.set_action_and_target_value("win.stage_mod", mod_uid_variant)
-                status_section.append_item(i)
-            else:
-                i = Gio.MenuItem.new(translate("ui.library.status.disable"), "win.disable_mod")
-                i.set_action_and_target_value("win.disable_mod", mod_uid_variant)
-                status_section.append_item(i)
-                i_unstage = Gio.MenuItem.new(
-                    translate("ui.library.status.unstage"), "win.unstage_mod"
-                )
-                i_unstage.set_action_and_target_value("win.unstage_mod", mod_uid_variant)
-                status_section.append_item(i_unstage)
+    else:
+        # Standard mod or game directory tool (3 states)
+        # Staging options
+        if status == ModStatus.DOWNLOADED:
+            i = Gio.MenuItem.new(translate("ui.library.status.stage"), "win.stage_mod")
+            i.set_action_and_target_value("win.stage_mod", mod_uid_variant)
+            status_section.append_item(i)
         else:
-            # Standard mod or game directory tool (3 states)
-            # Staging options
-            if status == ModStatus.DOWNLOADED:
-                i = Gio.MenuItem.new(translate("ui.library.status.stage"), "win.stage_mod")
-                i.set_action_and_target_value("win.stage_mod", mod_uid_variant)
-                status_section.append_item(i)
-            else:
-                # If Staged, Enabled, Disabled, or Active Tool, it can be Unstaged
-                i = Gio.MenuItem.new(translate("ui.library.status.unstage"), "win.unstage_mod")
-                i.set_action_and_target_value("win.unstage_mod", mod_uid_variant)
-                status_section.append_item(i)
+            # If Staged, Enabled, Disabled, or Active Tool, it can be Unstaged
+            i = Gio.MenuItem.new(translate("ui.library.status.unstage"), "win.unstage_mod")
+            i.set_action_and_target_value("win.unstage_mod", mod_uid_variant)
+            status_section.append_item(i)
 
-            # Enable/Disable options
-            if status in (ModStatus.DOWNLOADED, ModStatus.STAGED, ModStatus.DISABLED):
-                label = (
-                    translate("ui.library.status.activate_tool")
-                    if is_tool
-                    else translate("ui.library.status.enable")
-                )
-                i = Gio.MenuItem.new(label, "win.enable_mod")
-                i.set_action_and_target_value("win.enable_mod", mod_uid_variant)
-                status_section.append_item(i)
-            if status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL):
-                i = Gio.MenuItem.new(translate("ui.library.status.disable"), "win.disable_mod")
-                i.set_action_and_target_value("win.disable_mod", mod_uid_variant)
-                status_section.append_item(i)
-
-        if status_section.get_n_items() > 0:
-            menu.append_section(None, status_section)
-
-        if getattr(item, "has_conflict", False):
-            conflict_section = Gio.Menu.new()
-            i_conf = Gio.MenuItem.new(
-                translate("ui.library.status.resolve_conflict"), "win.open_deployment_health"
+        # Enable/Disable options
+        if status in (ModStatus.DOWNLOADED, ModStatus.STAGED, ModStatus.DISABLED):
+            label = (
+                translate("ui.library.status.activate_tool")
+                if is_tool
+                else translate("ui.library.status.enable")
             )
-            i_conf.set_action_and_target_value("win.open_deployment_health", mod_uid_variant)
-            conflict_section.append_item(i_conf)
-            menu.append_section(None, conflict_section)
+            i = Gio.MenuItem.new(label, "win.enable_mod")
+            i.set_action_and_target_value("win.enable_mod", mod_uid_variant)
+            status_section.append_item(i)
+        if status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL):
+            i = Gio.MenuItem.new(translate("ui.library.status.disable"), "win.disable_mod")
+            i.set_action_and_target_value("win.disable_mod", mod_uid_variant)
+            status_section.append_item(i)
 
-        other_section = Gio.Menu.new()
-        # Multi-file version picker in dropdown
-        if len(item.files) > 1:
-            version_menu = Gio.Menu.new()
-            for f in item.files:
-                f_name = f.get("file_name")
-                f_version = f.get("local_version", "Unknown")
-                f_status = f.get("status", "Unknown")
-                ver_label = f"{f_version} ({f_status})"
-                if f_name == item.active_file_name:
-                    ver_label = "✓ " + ver_label
-                variant = GLib.Variant.new_tuple(
-                    GLib.Variant.new_string(item.group_id),
-                    GLib.Variant.new_string(f_name),
-                )
-                append_wrapping_menu_item(
-                    version_menu, ver_label, "win.set_active_version", variant
-                )
-            other_section.append_submenu(
-                translate("ui.library.status.change_version"), version_menu
+    if status_section.get_n_items() > 0:
+        menu.append_section(None, status_section)
+
+    if getattr(item, "has_conflict", False):
+        conflict_section = Gio.Menu.new()
+        i_conf = Gio.MenuItem.new(
+            translate("ui.library.status.resolve_conflict"), "win.open_deployment_health"
+        )
+        i_conf.set_action_and_target_value("win.open_deployment_health", mod_uid_variant)
+        conflict_section.append_item(i_conf)
+        menu.append_section(None, conflict_section)
+
+    other_section = Gio.Menu.new()
+    # Multi-file version picker in dropdown
+    if len(item.files) > 1:
+        version_menu = Gio.Menu.new()
+        for f in item.files:
+            f_name = f.get("file_name")
+            f_version = f.get("local_version", "Unknown")
+            f_status = f.get("status", "Unknown")
+            ver_label = f"{f_version} ({f_status})"
+            if f_name == item.active_file_name:
+                ver_label = "✓ " + ver_label
+            variant = GLib.Variant.new_tuple(
+                GLib.Variant.new_string(item.group_id),
+                GLib.Variant.new_string(f_name),
             )
+            append_wrapping_menu_item(version_menu, ver_label, "win.set_active_version", variant)
+        other_section.append_submenu(translate("ui.library.status.change_version"), version_menu)
 
-        if other_section.get_n_items() > 0:
-            menu.append_section(None, other_section)
+    if other_section.get_n_items() > 0:
+        menu.append_section(None, other_section)
 
-        item._status_menu = menu
-        item._status_menu_key = menu_key
+    item._status_menu = menu
+    item._status_menu_key = menu_key
+    return menu
 
-    set_wrapping_menu_model(split_btn, menu)
+
+def build_status_menu_for_btn(
+    split_btn: Adw.SplitButton | Gtk.MenuButton,
+    item: ModItem,
+    status: str,
+    window: Any = None,
+) -> None:
+    """Construct or reuse the Gio.Menu for status actions and install it on split_btn."""
+    set_wrapping_menu_model(split_btn, build_status_menu(item, status))
 
 
 _build_status_menu_for_btn = build_status_menu_for_btn
@@ -250,6 +249,12 @@ def create_status_popup(
     if not isinstance(item, ModItem):
         return
     status = item.active_status or ModStatus.DOWNLOADED
+    from dunamodmanager.gui.views.mod_column_view import ModColumnView
+
+    mod_view = menu_btn.get_ancestor(ModColumnView)
+    if isinstance(mod_view, ModColumnView):
+        mod_view.open_status_menu(menu_btn, item, status)
+        return
     build_status_menu_for_btn(menu_btn, item, status, window=win)
 
 
