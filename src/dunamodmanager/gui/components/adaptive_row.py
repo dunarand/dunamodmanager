@@ -26,8 +26,8 @@ class AdaptiveActionRow(Adw.PreferencesRow):
         self._actions.set_margin_top(SPACING_COMPACT)
         self._actions.set_margin_bottom(SPACING_COMPACT)
         self.set_child(AdaptiveActions(text_list, self._actions))
-        self.connect("notify::title", self._sync_title)
-        self.connect("notify::use-markup", self._sync_markup)
+        self.connect("notify::title", AdaptiveActionRow._sync_title)
+        self.connect("notify::use-markup", AdaptiveActionRow._sync_markup)
 
     def _sync_title(self, *_args: object) -> None:
         self._text_row.set_title(self.get_title())

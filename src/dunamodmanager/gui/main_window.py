@@ -214,8 +214,9 @@ class MainWindow(
         monitor = monitors.get_item(0) if monitors is not None and monitors.get_n_items() else None
         if isinstance(monitor, Gdk.Monitor):
             geometry = monitor.get_geometry()
-            saved_w = max(MAIN_WINDOW_MIN_WIDTH, min(saved_w, geometry.width))
-            saved_h = max(MAIN_WINDOW_MIN_HEIGHT, min(saved_h, geometry.height))
+            if geometry.width > 0 and geometry.height > 0:
+                saved_w = max(MAIN_WINDOW_MIN_WIDTH, min(saved_w, geometry.width))
+                saved_h = max(MAIN_WINDOW_MIN_HEIGHT, min(saved_h, geometry.height))
         self.set_default_size(saved_w, saved_h)
         self.set_size_request(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
         if config.ui_state.get("window_maximized", False):
@@ -793,14 +794,21 @@ class MainWindow(
         # Restore Paned split positions
         def _apply_initial_paned_positions(*_args: object) -> None:
             saved_sidebar_w = config.ui_state.get("sidebar_width", SIDEBAR_DEFAULT_WIDTH)
-            if self._compact_details:
-                self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
-            elif saved_sidebar_w and saved_sidebar_w >= SIDEBAR_DEFAULT_WIDTH:
-                self.main_paned.set_position(
-                    min(int(saved_sidebar_w), max(SIDEBAR_DEFAULT_WIDTH, self.get_width() - 500))
-                )
-            else:
-                self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
+            self._positioning_sidebar = True
+            try:
+                if self._compact_details:
+                    self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
+                elif saved_sidebar_w and saved_sidebar_w >= SIDEBAR_DEFAULT_WIDTH:
+                    self.main_paned.set_position(
+                        min(
+                            int(saved_sidebar_w),
+                            max(SIDEBAR_DEFAULT_WIDTH, self.get_width() - 500),
+                        )
+                    )
+                else:
+                    self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
+            finally:
+                self._positioning_sidebar = False
 
             # Restore right pane state
             preview_visible = config.ui_state.get("preview_pane_visible", True)
