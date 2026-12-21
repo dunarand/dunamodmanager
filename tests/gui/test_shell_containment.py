@@ -146,6 +146,86 @@ def test_compact_preview_returns_to_library_and_preserves_width(monkeypatch):
         win.destroy()
 
 
+def test_right_pane_header_fits_within_window_without_duplicate_collapse(monkeypatch):
+    manager = MagicMock()
+    manager.nexus_fetch_queue = None
+    manager.get_known_games.return_value = []
+    manager.get_local_mods.return_value = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.main_window.ModManager",
+        lambda *, defer_nexus_download_info=False: manager,
+    )
+    monkeypatch.setattr("dunamodmanager.gui.main_window.run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.controllers.mod_sync.run_in_background", run_in_background_sync
+    )
+    settings = Gtk.Settings.get_default()
+    original_layout = settings.get_property("gtk-decoration-layout")
+    original_dpi = settings.get_property("gtk-xft-dpi")
+    settings.set_property("gtk-decoration-layout", ":minimize,maximize,close")
+    settings.set_property("gtk-xft-dpi", 96 * 1024)
+    win = MainWindow()
+    try:
+        win.stack.set_visible_child_name("list")
+        win.set_default_size(1200, 700)
+        Gtk.Widget.set_visible(win, True)
+        wait_until(
+            lambda: (
+                win.get_mapped()
+                and not win._compact_details
+                and win.right_pane_container.get_width() > 0
+            )
+        )
+
+        # Details and Filters toggles live in list_header, and only one collapse button is visible.
+        assert win.preview_toggle_btn.is_ancestor(win.list_header)
+        assert win.filter_toggle_btn.is_ancestor(win.list_header)
+        assert win.sidebar_toggle_btn.get_visible()
+        assert not win.right_header_close_btn.get_visible()
+
+        long_mod = ModItem(
+            mod_uid="00000000-0000-0000-0000-000000000001",
+            title="SyntheticModWithVeryLongUnbreakableTitle_" + ("A" * 80),
+            author="SyntheticAuthorWithVeryLongName_" + ("B" * 40),
+            version="1.2.3.4.5.6.7.8.9",
+            category="Gameplay / Overhaul / Extended",
+        )
+        win.details_pane.bind_item(long_mod, force_rebuild=True)
+
+        for show_pane in (win._show_details_pane, win._show_filters_pane):
+            show_pane()
+            wait_until(lambda: win.right_pane_container.get_width() > 0)
+            # Attempting to drag the divider past the right pane's minimum width must not crush it.
+            win.details_paned.set_position(win.details_paned.get_width() - 50)
+            wait_until(
+                lambda: (
+                    win.right_header.measure(Gtk.Orientation.HORIZONTAL, -1).minimum
+                    <= win.right_pane_container.get_width()
+                )
+            )
+            rh_min = win.right_header.measure(Gtk.Orientation.HORIZONTAL, -1).minimum
+            assert rh_min <= win.right_pane_container.get_width()
+            controls = [
+                control
+                for control in find_widgets(win, Gtk.WindowControls)
+                if control.get_mapped() and not control.get_empty()
+            ]
+            assert controls
+            for control in controls:
+                ok, bounds = control.compute_bounds(win)
+                assert ok
+                assert bounds.get_x() + bounds.get_width() <= win.get_width() + 1
+
+        # In compact mode, list_header is hidden so the inner collapse button becomes visible.
+        win.set_default_size(800, 480)
+        wait_until(lambda: win._compact_details)
+        assert win.right_header_close_btn.get_visible()
+    finally:
+        win.destroy()
+        settings.set_property("gtk-decoration-layout", original_layout)
+        settings.set_property("gtk-xft-dpi", original_dpi)
+
+
 @pytest.mark.parametrize(
     "layout", [":minimize,maximize,close", "close,minimize,maximize:", "close:minimize,maximize"]
 )

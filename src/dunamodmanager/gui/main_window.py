@@ -230,7 +230,7 @@ class MainWindow(
         self.main_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.main_paned.set_shrink_start_child(False)
         self.main_paned.set_resize_start_child(False)
-        self.main_paned.set_shrink_end_child(True)
+        self.main_paned.set_shrink_end_child(False)
         self.main_paned.set_resize_end_child(True)
 
         self.root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -475,6 +475,32 @@ class MainWindow(
         self.sidebar_toggle_btn.add_css_class("header-icon-btn")
         self.list_header.pack_end(self.sidebar_toggle_btn)
 
+        self.preview_toggle_btn = Gtk.ToggleButton(
+            active=True, child=icons.create_symbolic_icon(icons.TEXT_DOCUMENT)
+        )
+        self.filter_toggle_btn = Gtk.ToggleButton(
+            child=icons.create_symbolic_icon(icons.SHOW_FILTERS)
+        )
+        self.filter_toggle_btn.set_group(self.preview_toggle_btn)
+        for button, tooltip, show_view in (
+            (
+                self.filter_toggle_btn,
+                translate("ui.navigation.header.switch_to_filters_tooltip"),
+                self._show_filters_pane,
+            ),
+            (
+                self.preview_toggle_btn,
+                translate("ui.navigation.header.switch_to_details_tooltip"),
+                self._show_details_pane,
+            ),
+        ):
+            button.set_tooltip_text(tooltip)
+            _set_accessible_label(button, tooltip)
+            button.add_css_class("flat")
+            button.add_css_class("header-icon-btn")
+            button.connect("toggled", self._on_pane_view_toggled, show_view)
+            self.list_header.pack_end(button)
+
         register_window_actions(self)
 
         # Keyboard shortcuts controller
@@ -600,7 +626,7 @@ class MainWindow(
         self.details_paned.set_resize_start_child(True)
         self.details_paned.set_shrink_start_child(True)
         self.details_paned.set_resize_end_child(False)
-        self.details_paned.set_shrink_end_child(True)
+        self.details_paned.set_shrink_end_child(False)
         self.stack.add_named(self.details_paned, "list")
 
         # ColumnView in a scrolled window
@@ -680,7 +706,8 @@ class MainWindow(
         self.side_scroll.set_child(self.details_clamp)
         self.side_scroll.set_min_content_width(MOD_DETAILS_MIN_WIDTH)
         self.side_scroll.set_hexpand(True)
-        self.side_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.side_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.AUTOMATIC)
+        self.side_scroll.set_propagate_natural_width(False)
 
         # Right Stack hosting Details and Filters
         self.right_stack = Gtk.Stack()
@@ -697,32 +724,6 @@ class MainWindow(
         self.right_header.set_show_end_title_buttons(True)
         self.right_header.set_show_title(False)
 
-        self.preview_toggle_btn = Gtk.ToggleButton(
-            active=True, child=icons.create_symbolic_icon(icons.TEXT_DOCUMENT)
-        )
-        self.filter_toggle_btn = Gtk.ToggleButton(
-            child=icons.create_symbolic_icon(icons.SHOW_FILTERS)
-        )
-        self.filter_toggle_btn.set_group(self.preview_toggle_btn)
-        for button, tooltip, show_view in (
-            (
-                self.preview_toggle_btn,
-                translate("ui.navigation.header.switch_to_details_tooltip"),
-                self._show_details_pane,
-            ),
-            (
-                self.filter_toggle_btn,
-                translate("ui.navigation.header.switch_to_filters_tooltip"),
-                self._show_filters_pane,
-            ),
-        ):
-            button.set_tooltip_text(tooltip)
-            _set_accessible_label(button, tooltip)
-            button.add_css_class("flat")
-            button.add_css_class("header-icon-btn")
-            button.connect("toggled", self._on_pane_view_toggled, show_view)
-            self.right_header.pack_start(button)
-
         self.right_header_title = Gtk.Label(label=translate("ui.mod_details.tabs.info"))
         self.right_header_title.set_ellipsize(Pango.EllipsizeMode.END)
         self.right_header_title.add_css_class("heading")
@@ -738,11 +739,16 @@ class MainWindow(
         self.right_pane_container.append(self.right_header)
         self.right_pane_container.append(self.right_stack)
 
-        close_pane = icons.create_symbolic_button(icons.CLOSE_PREVIEW)
-        close_pane.set_tooltip_text(translate("ui.navigation.header.collapse_pane_tooltip"))
-        _set_accessible_label(close_pane, translate("ui.navigation.header.collapse_pane_tooltip"))
-        close_pane.connect("clicked", lambda _button: self._collapse_right_pane())
-        self.right_header.pack_end(close_pane)
+        self.right_header_close_btn = icons.create_symbolic_button(icons.CLOSE_PREVIEW)
+        self.right_header_close_btn.set_tooltip_text(
+            translate("ui.navigation.header.collapse_pane_tooltip")
+        )
+        _set_accessible_label(
+            self.right_header_close_btn, translate("ui.navigation.header.collapse_pane_tooltip")
+        )
+        self.right_header_close_btn.connect("clicked", lambda _button: self._collapse_right_pane())
+        self.right_header_close_btn.set_visible(False)
+        self.right_header.pack_end(self.right_header_close_btn)
 
         self.details_paned.set_end_child(self.right_pane_container)
         self._compact_details = False

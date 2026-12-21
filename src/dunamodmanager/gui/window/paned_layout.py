@@ -32,11 +32,13 @@ class MainWindowLayoutMixin:
     def _sync_compact_details(self: Any) -> None:
         if not hasattr(self, "details_paned"):
             return
+        compact_open = bool(getattr(self, "_compact_details", False) and not self._pane_collapsed)
         child = self.details_paned.get_start_child()
         if child is not None:
-            child.set_visible(
-                not (getattr(self, "_compact_details", False) and not self._pane_collapsed)
-            )
+            child.set_visible(not compact_open)
+        close_btn = getattr(self, "right_header_close_btn", None)
+        if close_btn is not None:
+            close_btn.set_visible(compact_open)
 
     def _cleanup_sources(self: Any) -> None:
         """Cancel all pending paned layout GLib timeout and idle sources."""

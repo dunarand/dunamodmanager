@@ -5,8 +5,12 @@ bundle=$(dirname -- "$(readlink -f -- "$0")")
 export DMM_APPIMAGE=1
 export GI_TYPELIB_PATH="$bundle/usr/lib/girepository-1.0"
 export GIO_MODULE_DIR="$bundle/usr/lib/gio/modules"
-export GSETTINGS_SCHEMA_DIR="$bundle/usr/share/glib-2.0/schemas"
-export XDG_DATA_DIRS="$bundle/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Keep bundled GTK 4 schemas highest-priority so GTK 4 never loads an older host
+# schema, while appending $bundle/usr/share to XDG_DATA_DIRS so host desktop
+# schemas (such as Ubuntu's window button-layout overrides) take precedence over
+# the bundled fallback.
+export GSETTINGS_SCHEMA_DIR="$bundle/usr/share/glib-2.0/gtk-schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$bundle/usr/share"
 export PATH="$bundle/usr/bin:$PATH"
 # The Ubuntu OpenSSL default paths may not exist outside the build distro.
 if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ]; then

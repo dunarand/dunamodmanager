@@ -285,7 +285,8 @@ class ModDetailsPane(Gtk.Box):
 
         # --- Page 1: Info (Details List, Tags, Description Excerpt) ---
         info_scroll = Gtk.ScrolledWindow()
-        info_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        info_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.AUTOMATIC)
+        info_scroll.set_propagate_natural_width(False)
         info_scroll.set_vexpand(True)
         self._info_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         info_scroll.set_child(self._info_box)
@@ -466,7 +467,8 @@ class ModDetailsPane(Gtk.Box):
 
         # --- Page 2: Requirements container (Persistent Skeleton, 100% height) ---
         reqs_scroll = Gtk.ScrolledWindow()
-        reqs_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        reqs_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.AUTOMATIC)
+        reqs_scroll.set_propagate_natural_width(False)
         reqs_scroll.set_vexpand(True)
         self.reqs_section = ModRequirementsSection(
             manager=self.manager,
@@ -494,7 +496,8 @@ class ModDetailsPane(Gtk.Box):
 
         # --- Page 3: File structure container (Persistent Skeleton, 100% height) ---
         files_scroll = Gtk.ScrolledWindow()
-        files_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        files_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.AUTOMATIC)
+        files_scroll.set_propagate_natural_width(False)
         files_scroll.set_vexpand(True)
         self._file_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._file_box.set_vexpand(True)

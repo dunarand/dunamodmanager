@@ -618,6 +618,19 @@ def test_appimage_build_uses_runtime_only_venv_and_blocks_dev_packages():
         assert package in build_script
 
 
+def test_appimage_bundles_dconf_and_preserves_host_desktop_gsettings_schemas():
+    appimage_dockerfile = (ROOT / "packaging/appimage/Dockerfile").read_text(encoding="utf-8")
+    build_script = (ROOT / "packaging/appimage/build.sh").read_text(encoding="utf-8")
+    app_run = (ROOT / "packaging/appimage/AppRun").read_text(encoding="utf-8")
+    assert "dconf-gsettings-backend" in appimage_dockerfile
+    assert "libdconfsettings.so" in build_script
+    assert "glib-2.0/gtk-schemas" in build_script
+    assert "glib-compile-schemas" in build_script
+    assert 'GSETTINGS_SCHEMA_DIR="$bundle/usr/share/glib-2.0/gtk-schemas' in app_run
+    assert 'GSETTINGS_SCHEMA_DIR="$bundle/usr/share/glib-2.0/schemas"' not in app_run
+    assert 'XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$bundle/usr/share"' in app_run
+
+
 def test_docker_workflow_routes_smoke_and_full_suites_and_keeps_tag_images_unfiltered():
     workflow = yaml.safe_load((ROOT / ".github/workflows/docker.yml").read_text())
     events = workflow.get("on", workflow.get(True))

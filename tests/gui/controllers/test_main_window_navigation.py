@@ -953,7 +953,8 @@ def test_main_window_sidebar_controls_select_and_restore_each_view() -> None:
                 (filters, details, "filters", icons.SHOW_FILTERS),
                 (details, filters, "details", icons.TEXT_DOCUMENT),
             ):
-                assert button.is_ancestor(win.right_header)
+                assert button.is_ancestor(win.list_header)
+                assert not win.right_header_close_btn.get_visible()
                 button.emit("clicked")
                 assert win.right_stack.get_visible_child_name() == view
                 assert button.get_active() and not other.get_active()
@@ -970,6 +971,16 @@ def test_main_window_sidebar_controls_select_and_restore_each_view() -> None:
                 assert not win.right_pane_container.get_visible()
                 assert sidebar.get_visible()
                 assert sidebar.get_child().get_icon_name() == icons.OPEN_PREVIEW
+
+                # Clicking Details or Filters while collapsed opens that view directly.
+                button.emit("clicked")
+                assert win.right_pane_container.get_visible()
+                assert win.right_stack.get_visible_child_name() == view
+                assert button.get_active() and not other.get_active()
+                assert sidebar.get_child().get_icon_name() == icons.CLOSE_PREVIEW
+
+                sidebar.emit("clicked")
+                assert not win.right_pane_container.get_visible()
 
                 sidebar.emit("clicked")
                 assert win.right_pane_container.get_visible()

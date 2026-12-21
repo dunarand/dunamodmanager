@@ -62,7 +62,14 @@ done
 cp -L "$prefix/bin/python3.14" "$app/usr/bin/python3.14"
 ln -s python3.14 "$app/usr/bin/python3"
 cp -a "$system_lib"/{webkitgtk-6.0,girepository-1.0,gio,gdk-pixbuf-2.0} "$lib/"
+test -f "$lib/gio/modules/libdconfsettings.so"
 cp -a /usr/share/{glib-2.0,gtk-4.0,mime} "$share/"
+# Compile GTK 4's own schemas separately so AppRun can keep them highest-priority
+# while letting host desktop schemas (e.g. window button-layout overrides) take
+# precedence over the bundled desktop schema fallback.
+mkdir -p "$share/glib-2.0/gtk-schemas"
+cp /usr/share/glib-2.0/schemas/org.gtk.gtk4.*.gschema.xml "$share/glib-2.0/gtk-schemas/"
+glib-compile-schemas "$share/glib-2.0/gtk-schemas"
 cp -a /usr/share/icons/Adwaita "$share/icons/"
 install -Dm644 /usr/share/icons/hicolor/index.theme "$share/icons/hicolor/index.theme"
 install -Dm644 "share/icons/hicolor/scalable/apps/$app_id.svg" \
