@@ -97,6 +97,8 @@ class DownloadJob:
     on_progress: Callable[["DownloadJob"], None] | None = None
     on_complete: Callable[["DownloadJob"], None] | None = None
     on_error: Callable[["DownloadJob"], None] | None = None
+    on_accepted: Callable[["DownloadJob"], None] | None = None
+    deferred_information: bool = False
     database: DatabaseManager | None = field(default=None, repr=False)
     download_dir: Path | None = None
 
@@ -109,6 +111,11 @@ class DownloadJob:
     @property
     def source(self) -> ModSourceType:
         return self.reference.source if self.reference else ModSourceType.OFFSITE
+
+    @property
+    def request_id(self) -> str:
+        """Stable identity for this transfer, including retries of the same job."""
+        return self._partial_id
 
     @property
     def provider_mod_id(self) -> str | None:
@@ -143,6 +150,7 @@ class DownloadManager:
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._workers: dict[int, tuple[threading.Thread, threading.Event]] = {}
+        self._admitting_jobs: dict[int, str] = {}
         self._targets: dict[Path, int] = {}
         self._blocked_games: set[str] = set()
 
@@ -178,10 +186,15 @@ class DownloadManager:
         with self._lock:
             remaining: list[DownloadJob] = []
             for job in self.jobs:
-                is_active = id(job) in self._workers or job.status in (
-                    DownloadStatus.QUEUED,
-                    DownloadStatus.DOWNLOADING,
-                    DownloadStatus.PAUSED,
+                is_active = (
+                    id(job) in self._workers
+                    or id(job) in self._admitting_jobs
+                    or job.status
+                    in (
+                        DownloadStatus.QUEUED,
+                        DownloadStatus.DOWNLOADING,
+                        DownloadStatus.PAUSED,
+                    )
                 )
                 if job.game_domain == normalized and not is_active:
                     self._clear_callbacks(job)
@@ -211,7 +224,11 @@ class DownloadManager:
                 )
                 for job in self.jobs
             )
-            if busy or game_domain in self._blocked_games:
+            if (
+                busy
+                or game_domain in self._blocked_games
+                or game_domain in self._admitting_jobs.values()
+            ):
                 raise GameDownloadInProgressError(game_domain)
             self._blocked_games.add(game_domain)
         try:
@@ -222,6 +239,7 @@ class DownloadManager:
 
     def remove_job(self, mod_uid: str, file_id: str, game_domain: str | None = None) -> None:
         """Remove a job from the active jobs list."""
+        callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
         with self._lock:
             remaining = []
             for job in self.jobs:
@@ -230,14 +248,32 @@ class DownloadManager:
                     and str(job.file_id) == str(file_id)
                     and (game_domain is None or str(job.game_domain) == str(game_domain))
                 ):
+                    if job.status != DownloadStatus.COMPLETED:
+                        job.cancel_event.set()
+                        job.cancelled = True
+                        if worker := self._workers.get(id(job)):
+                            worker[1].set()
+                        if job.status not in (
+                            DownloadStatus.ERROR,
+                            DownloadStatus.CANCELLED,
+                        ):
+                            job.status = DownloadStatus.CANCELLED
+                        if job.on_progress is not None:
+                            callbacks.append((job, job.on_progress))
                     self._clear_callbacks(job)
                 else:
                     remaining.append(job)
             self.jobs = remaining
+        for job, on_progress in callbacks:
+            try:
+                on_progress(job)
+            except Exception:
+                logger.debug("Progress callback failed during job removal", exc_info=True)
 
     @staticmethod
     def _clear_callbacks(job: DownloadJob) -> None:
         job.on_progress = job.on_complete = job.on_error = None
+        job.on_accepted = None
 
     def _discard_cancelled_partial(self, job: DownloadJob, *, locked: bool = False) -> None:
         part_path = job.part_file_path
@@ -341,6 +377,7 @@ class DownloadManager:
     def resume_job(self, mod_uid: str, file_id: str, game_domain: str | None = None) -> None:
         """Resume a paused or errored download job."""
         callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
+        resumed_from_error: DownloadJob | None = None
         with self._lock:
             for job in self.jobs:
                 if (
@@ -351,6 +388,8 @@ class DownloadManager:
                 ):
                     if job.game_domain in self._blocked_games:
                         raise GameDownloadInProgressError(job.game_domain)
+                    if job.status == DownloadStatus.ERROR:
+                        resumed_from_error = job
                     job.paused = False
                     job.cancelled = False
                     if id(job) not in self._workers:
@@ -364,6 +403,8 @@ class DownloadManager:
                     if job.on_progress:
                         callbacks.append((job, job.on_progress))
                     break
+        if resumed_from_error is not None:
+            self._clear_terminal_archive_status(resumed_from_error)
         for job, on_progress in callbacks:
             on_progress(job)
 
@@ -490,23 +531,84 @@ class DownloadManager:
                 job.file_id,
             )
 
+    @staticmethod
+    def _clear_terminal_archive_status(job: DownloadJob) -> None:
+        """Clear stale Cancelled/Error archive history once a file is actively queued."""
+        if job.database is None:
+            return
+        try:
+            with job.database.get_connection() as conn:
+                conn.execute(
+                    "DELETE FROM downloaded_archives "
+                    "WHERE game_id = ? AND mod_uid = ? AND file_id = ? "
+                    "AND status IN ('Cancelled', 'Error')",
+                    (job.game_domain, job.mod_uid, job.file_id),
+                )
+        except Exception:
+            logger.debug(
+                "Failed clearing stale archive status for %s/%s",
+                job.mod_uid,
+                job.file_id,
+                exc_info=True,
+            )
+
+    def _commit_retry_locked(self, job: DownloadJob) -> None:
+        job.status = DownloadStatus.QUEUED
+        job.error_msg = ""
+        job.cancelled = False
+        job.paused = False
+        job.end_time = 0.0
+        job.cancel_event.clear()
+        if job not in self.jobs:
+            self.jobs.append(job)
+
     def retry_job(self, job: DownloadJob) -> None:
         """Reset an Error or Cancelled job and put it back in the queue."""
+        on_accepted: Callable[[DownloadJob], None] | None = None
+        on_progress: Callable[[DownloadJob], None] | None = None
+        previous_status: DownloadStatus | str | None = None
+        committed = False
         with self._lock:
             if job.game_domain in self._blocked_games:
                 raise GameDownloadInProgressError(job.game_domain)
             if (
                 job.status in (DownloadStatus.ERROR, DownloadStatus.CANCELLED)
                 and id(job) not in self._workers
+                and id(job) not in self._admitting_jobs
             ):
-                job.status = DownloadStatus.QUEUED
-                job.error_msg = ""
-                job.cancelled = False
-                job.paused = False
-                job.end_time = 0.0
-                job.cancel_event.clear()
-                if job not in self.jobs:
-                    self.jobs.append(job)
+                previous_status = job.status
+                on_accepted = job.on_accepted
+                on_progress = job.on_progress
+                if on_accepted is not None:
+                    self._admitting_jobs[id(job)] = job.game_domain
+                else:
+                    self._commit_retry_locked(job)
+                    committed = True
+        if on_accepted is not None:
+            try:
+                on_accepted(job)
+                with self._lock:
+                    if job.game_domain in self._blocked_games:
+                        raise GameDownloadInProgressError(job.game_domain)
+                    if (
+                        job.status == previous_status
+                        and id(job) not in self._workers
+                        and job.on_accepted is on_accepted
+                    ):
+                        self._commit_retry_locked(job)
+                        committed = True
+            finally:
+                with self._lock:
+                    self._admitting_jobs.pop(id(job), None)
+            if not committed and on_progress is not None and job.cancelled:
+                try:
+                    on_progress(job)
+                except Exception:
+                    logger.debug(
+                        "Progress callback failed cleaning up cancelled retry", exc_info=True
+                    )
+        if committed:
+            self._clear_terminal_archive_status(job)
         event_bus.publish(DownloadQueueChanged())
 
     def get_total_speed(self) -> float:
@@ -532,6 +634,7 @@ class DownloadManager:
         *,
         database: DatabaseManager | None = None,
         download_dir: Path | None = None,
+        on_accepted: Callable[[DownloadJob], None] | None = None,
     ) -> DownloadJob:
         job = DownloadJob(
             game_domain=game_domain,
@@ -544,6 +647,7 @@ class DownloadManager:
             on_progress=on_progress,
             on_complete=on_complete,
             on_error=on_error,
+            on_accepted=on_accepted,
             is_premium=is_premium,
             database=database,
             download_dir=download_dir,
@@ -551,7 +655,21 @@ class DownloadManager:
         with self._lock:
             if job.game_domain in self._blocked_games:
                 raise GameDownloadInProgressError(job.game_domain)
-            self.jobs.append(job)
+            if on_accepted is not None:
+                self._admitting_jobs[id(job)] = job.game_domain
+            else:
+                self.jobs.append(job)
+        if on_accepted is not None:
+            try:
+                on_accepted(job)
+                with self._lock:
+                    if job.game_domain in self._blocked_games:
+                        raise GameDownloadInProgressError(job.game_domain)
+                    self.jobs.append(job)
+            finally:
+                with self._lock:
+                    self._admitting_jobs.pop(id(job), None)
+        self._clear_terminal_archive_status(job)
         event_bus.publish(DownloadQueueChanged())
         return job
 
@@ -607,6 +725,7 @@ class DownloadManager:
 
     def reset(self) -> None:
         """Cancel and clear all download jobs and reset state."""
+        callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
         with self._lock:
             for job in self.jobs:
                 job.cancel_event.set()
@@ -621,8 +740,15 @@ class DownloadManager:
                     job.status = DownloadStatus.CANCELLED
                 if id(job) not in self._workers and job.status != DownloadStatus.COMPLETED:
                     self._discard_cancelled_partial(job)
+                if job.status != DownloadStatus.COMPLETED and job.on_progress is not None:
+                    callbacks.append((job, job.on_progress))
                 self._clear_callbacks(job)
             self.jobs.clear()
+        for job, on_progress in callbacks:
+            try:
+                on_progress(job)
+            except Exception:
+                logger.debug("Progress callback failed during downloader reset", exc_info=True)
 
     def _open_download(
         self,

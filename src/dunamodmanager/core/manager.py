@@ -93,11 +93,16 @@ class ModManager:
         db: DatabaseManager | None = None,
         *,
         own_nexus_client: bool = False,
+        defer_nexus_download_info: bool = False,
         _post_download_scheduler: PostDownloadScheduler | None = None,
     ) -> None:
         """Create a manager, sharing the default Nexus client unless requested otherwise."""
         self._close_lock = threading.Lock()
         self._closed = False
+        self._defer_nexus_download_info = defer_nexus_download_info
+        self._owned_fetch_queue = None
+        self._fetch_queue_stopping = False
+        self._fetch_queue_lock = threading.Lock()
         self._vanilla_dirs_cache: dict[str, set[str]] = {}
         self._api = None
         self._owned_nexus_client = NexusAPIClient() if own_nexus_client else None
@@ -151,7 +156,13 @@ class ModManager:
         with self._close_lock:
             if self._closed:
                 return
-            self._closed = True
+            with self._fetch_queue_lock:
+                self._fetch_queue_stopping = True
+                queue = self._owned_fetch_queue
+            if queue is not None and not queue.close():
+                raise RuntimeError("Nexus download fetch queue did not close safely")
+            with self._fetch_queue_lock:
+                self._closed = True
 
         with ExitStack() as cleanup:
             if self._owns_db:
@@ -176,9 +187,52 @@ class ModManager:
 
         return api.nexus_client
 
+    @property
+    def nexus_fetch_queue(self) -> Any:
+        """Memory-only lookup of the application's explicitly enabled queue."""
+        from dunamodmanager.core.services.nexus_download_fetch import find_nexus_fetch_queue
+
+        return find_nexus_fetch_queue(self)
+
+    def _enable_nexus_fetch_queue_locked(self) -> Any:
+        from dunamodmanager.core.services.nexus_download_fetch import enable_nexus_fetch_queue
+
+        if self._fetch_queue_stopping or self._closed:
+            raise RuntimeError("Nexus fetch owner is shutting down")
+        return enable_nexus_fetch_queue(self)
+
+    def enable_nexus_fetch_queue(self) -> Any:
+        """Restore the deferred service from a background owner task."""
+        with self._fetch_queue_lock:
+            return self._enable_nexus_fetch_queue_locked()
+
+    def configure_nexus_fetch_queue(self) -> None:
+        """Apply preferences off-main, retaining any manually held work."""
+        with self._fetch_queue_lock:
+            if self._fetch_queue_stopping or self._closed:
+                return
+            queue = self.nexus_fetch_queue
+            if queue is None:
+                journal = self.config.state.get_runtime_section("nexus_download_fetch_queue")
+                if self.config.nexus_download_fetch_queue_enabled or (
+                    journal and (journal.get("intents") or journal.get("paused"))
+                ):
+                    queue = self._enable_nexus_fetch_queue_locked()
+        if queue is not None:
+            queue.configure()
+
+    def stop_nexus_fetch_queue(self) -> bool:
+        """Prevent replacement service creation during application teardown."""
+        with self._fetch_queue_lock:
+            self._fetch_queue_stopping = True
+            queue = self._owned_fetch_queue
+        return queue is None or queue.close()
+
     @api.setter
     def api(self, val: Any) -> None:
-        self._api = val
+        from dunamodmanager.core.services.nexus_download_fetch import replace_nexus_fetch_client
+
+        replace_nexus_fetch_client(self, val)
         client = self.api
         self.dependency_service.api = client
         self.update_service.api = client
@@ -200,6 +254,8 @@ class ModManager:
         previous = getattr(self, "_db", None)
         if previous is val:
             return
+        if self.nexus_fetch_queue is not None:
+            raise ValueError("Close the Nexus fetch owner before replacing its database")
         owned_previous = getattr(self, "_owns_db", False)
         self._owns_db = False
         self._db = val
@@ -238,6 +294,8 @@ class ModManager:
 
     @config.setter
     def config(self, val: Any) -> None:
+        if self.nexus_fetch_queue is not None and val is not self.config:
+            raise ValueError("Close the Nexus fetch owner before replacing its configuration")
         self._config = val
 
     def extract_mod_info(self, *args: Any, **kwargs: Any) -> Any:
@@ -328,6 +386,8 @@ class ModManager:
         Parses an nxm:// URL, validates if the file needs downloading,
         fetches metadata/links, and starts the download.
         """
+        if self._defer_nexus_download_info:
+            self.configure_nexus_fetch_queue()
         return self.nxm_service.handle_nxm_url(
             nxm_url,
             on_progress=on_progress,
@@ -802,12 +862,20 @@ class ModManager:
 
     def save_api_key(self, api_key: str) -> None:
         set_api_key(api_key)
+        self._notify_nexus_credentials_changed()
 
     def get_api_key(self) -> str | None:
         return get_api_key()
 
     def set_api_key(self, api_key: str) -> None:
         set_api_key(api_key)
+        self._notify_nexus_credentials_changed()
+
+    @staticmethod
+    def _notify_nexus_credentials_changed() -> None:
+        from dunamodmanager.core.events import NexusCredentialsChanged, event_bus
+
+        event_bus.publish(NexusCredentialsChanged())
 
     @property
     def provider_identity_service(self) -> ProviderIdentityService:
@@ -826,15 +894,18 @@ class ModManager:
 
     def delete_api_key(self) -> None:
         delete_api_key()
+        self._notify_nexus_credentials_changed()
 
     def get_oauth_tokens(self) -> dict[str, Any] | None:
         return get_oauth_tokens()
 
     def set_oauth_tokens(self, access_token: str, refresh_token: str = "") -> None:
         set_oauth_tokens(access_token, refresh_token)
+        self._notify_nexus_credentials_changed()
 
     def clear_oauth_tokens(self) -> None:
         clear_oauth_tokens()
+        self._notify_nexus_credentials_changed()
 
     def check_api_limits(self) -> dict[str, Any]:
         """Check the remaining Nexus API rate limits."""
@@ -869,11 +940,14 @@ class ModManager:
         timeout: float = 180.0,
     ) -> dict[str, Any]:
         """Execute OAuth login flow."""
-        return self.nexus_client.login_oauth(open_browser_fn, client_id, timeout)
+        result = self.nexus_client.login_oauth(open_browser_fn, client_id, timeout)
+        self._notify_nexus_credentials_changed()
+        return result
 
     def logout_oauth(self) -> None:
         """Log out of OAuth session."""
         self.nexus_client.logout_oauth()
+        self._notify_nexus_credentials_changed()
 
     def launch_game(
         self,
@@ -1293,6 +1367,16 @@ class ModManager:
         allow_v3_fallback: bool = True,
     ) -> dict[str, Any]:
         """Fetch mod requirements from Nexus API and save to DB with anti-abuse throttling."""
+        queue = self.nexus_fetch_queue
+        game = get_game_domain(game_name)
+        if queue is not None and "requirements" in queue.portions(game, str(mod_uid)):
+            return queue.refresh_requirements(
+                game,
+                str(mod_uid),
+                overwrite_overrides=overwrite_overrides,
+                bypass_cooldown=bypass_cooldown,
+                allow_v3_fallback=allow_v3_fallback,
+            )
         return self.dependency_service.fetch_and_store_mod_requirements(
             game_name,
             str(mod_uid),
@@ -2125,6 +2209,56 @@ class ModManager:
             )
             url = links[0].get("URI") if links else None
         if url:
+            if self._defer_nexus_download_info:
+                self.configure_nexus_fetch_queue()
+            queue = self.nexus_fetch_queue
+            if (
+                self.config.nexus_download_fetch_queue_enabled is not True
+                or identity.source != ModSourceType.NEXUS
+            ):
+                queue = None
+
+            def accepted(_job: Any) -> None:
+                _job.deferred_information = False
+                if (
+                    self.config.nexus_download_fetch_queue_enabled is not True
+                    or identity.source != ModSourceType.NEXUS
+                ):
+                    return
+                live_queue = self.nexus_fetch_queue
+                if live_queue is None:
+                    return
+                meta = self.db.get_mod_metadata(identity.game_domain, identity.mod_uid)
+                deferred = live_queue.begin(
+                    identity.game_domain,
+                    identity.mod_uid,
+                    str_fid,
+                    metadata=meta is None
+                    or not meta["name"]
+                    or meta["category_id"] is None
+                    or meta["version"] is None
+                    or meta["name"] == f"Mod {identity.mod_uid}",
+                    requirements=bool(self.config.refetch_requirements_on_update),
+                    policy="update",
+                    interest_id=_job.request_id,
+                )
+                _job.deferred_information = bool(deferred)
+
+            def progress(job: Any) -> None:
+                if job.cancelled or str(job.status) in ("Error", "Cancelled"):
+                    if live_queue := self.nexus_fetch_queue:
+                        live_queue.remove_interest(
+                            identity.game_domain,
+                            identity.mod_uid,
+                            str_fid,
+                            interest_id=job.request_id,
+                        )
+
+            admission = (
+                {"on_accepted": accepted, "on_progress": progress, "on_error": progress}
+                if queue is not None
+                else {}
+            )
             return downloader.queue_download(
                 game_domain=identity.game_domain,
                 mod_uid=identity.mod_uid,
@@ -2134,6 +2268,7 @@ class ModManager:
                 reference=reference,
                 database=self.db,
                 download_dir=self.config.get_game_download_dir(identity.game_domain),
+                **admission,
             )
         return None
 

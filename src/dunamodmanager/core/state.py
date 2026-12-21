@@ -5,6 +5,7 @@ Persists dynamic runtime state in ~/.local/state/dunamodmanager/state.json,
 keeping user configuration files (~/.config/dunamodmanager/) strictly uncontaminated.
 """
 
+import copy
 import json
 import logging
 import math
@@ -158,6 +159,60 @@ class StateManager:
         """Return active game ID from state or fallback default."""
         with self._lock:
             return self.active_game_id if self.active_game_id is not None else default
+
+    def get_runtime_section(self, key: str) -> dict[str, Any] | None:
+        """Read detached service state without exposing the shared state mapping."""
+        with self._lock:
+            value = self._extra_state.get(key)
+            if value is not None and not isinstance(value, dict):
+                raise ValueError(f"Invalid runtime section: {key}")
+            return copy.deepcopy(value)
+
+    def save_runtime_section(self, key: str, value: dict[str, Any]) -> None:
+        """Persist a service journal from its worker, reporting write failures."""
+        if self.read_only:
+            raise PermissionError("read-only state")
+        copied_value = copy.deepcopy(value)
+        json.dumps(copied_value)
+        confirmation = None
+        sentinel = object()
+        previous: Any = sentinel
+        with self._lock:
+            if self._state_load_failed:
+                raise ValueError("Cannot overwrite state after a failed load")
+            previous = self._extra_state.get(key, sentinel)
+            self._extra_state[key] = copied_value
+            data = copy.deepcopy(self._extra_state)
+            data.update(
+                active_game_id=self.active_game_id,
+                last_update_check_timestamp=self.last_update_check_timestamp,
+                ui_state=copy.deepcopy(self.ui_state),
+            )
+            try:
+                if self.persistence_queue is not None:
+                    confirmation = self.persistence_queue.submit(
+                        self.state_path, data, confirm=True
+                    )
+                    assert confirmation is not None
+                else:
+                    atomic_write_json(self.state_path, data, indent=4, lock=self._lock)
+            except Exception:
+                if previous is sentinel:
+                    self._extra_state.pop(key, None)
+                else:
+                    self._extra_state[key] = previous
+                raise
+        if confirmation is not None:
+            try:
+                confirmation.result()
+            except Exception:
+                with self._lock:
+                    if self._extra_state.get(key) is copied_value:
+                        if previous is sentinel:
+                            self._extra_state.pop(key, None)
+                        else:
+                            self._extra_state[key] = previous
+                raise
 
     def set_active_game_id(self, game_id: str | None, auto_save: bool = True) -> None:
         """Update active game ID and optionally persist immediately."""
