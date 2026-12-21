@@ -74,6 +74,28 @@ update-desktop-database ~/.local/share/applications
 
 ---
 
+## Queued Download Metadata & Requirements (API Optimization)
+
+When downloading many Nexus mods in a single session, fetching each mod's metadata and requirements
+individually consumes extra Nexus API requests. You can enable batched download fetching under
+**Preferences → Behavior → Nexus download optimization**:
+
+* **Queue Nexus metadata and requirements**: Defers metadata and requirements lookups for incoming
+  Nexus downloads and sends them in combined batches (up to four mods per GraphQL request). When
+  unpaused, complete groups of four mods for the same game dispatch automatically while smaller
+  remainders wait for the collection timer. Archives still download immediately, while full mod
+  titles, categories, adult-content tags, and requirements arrive when the batch completes.
+* **Collection window (minutes)**: Sets how long DMM waits after the last queued download before
+  sending a partial batch of fewer than four mods (default `2` minutes, range `1`–`60` minutes).
+* **Start new sessions with the timer paused**: Holds new download sessions until you manually
+  resume the timer or trigger an immediate fetch from the **Downloads** view.
+
+While items are queued, the **Nexus Metadata Queue** banner in **Downloads** displays the countdown
+timer and icon controls to pause or resume the timer, fetch immediately, or retry incomplete items.
+Queued work is persisted across restarts so pending metadata and requirements are not lost.
+
+---
+
 ## Automatic Update Checking & Endorsements
 
 ### Checking for Mod Updates
