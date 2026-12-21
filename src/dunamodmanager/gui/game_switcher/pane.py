@@ -28,8 +28,9 @@ from dunamodmanager.gui.cache.texture_cache import texture_cache
 from dunamodmanager.gui.components.artwork import Artwork
 from dunamodmanager.gui.components.game_icon import GameIcon
 from dunamodmanager.gui.components.rounded_image import RoundedAspectFrame
-from dunamodmanager.gui.game_switcher.add_game_dialog import AddGameDialog
+from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 from dunamodmanager.gui.game_switcher.game_config_view import GameConfigView
+from dunamodmanager.gui.game_switcher.layout import CARD_SPACING, CARD_WIDTHS, GRID_SIDE_MARGIN
 from dunamodmanager.gui.menus import build_game_context_menu
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_action_row, safe_markup_escape
@@ -39,10 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-CARD_WIDTHS = {"small": 240, "medium": 320, "large": 400}
 MAX_COLUMN_OPTIONS = range(1, 7)
-CARD_SPACING = 24
-GRID_SIDE_MARGIN = 24
 LIST_WIDTH = 760
 PANE_STATE_KEY = "game_switcher"
 
@@ -607,6 +605,7 @@ class GameSwitcherPane(Gtk.Box):
         self._relayout()
 
         self._game_config_view: GameConfigView | None = None
+        self._add_game_view: AddGameView | None = None
         self.main_stack.add_named(Gtk.Box(), "config")
 
         def _on_game_evt(_e: Any) -> None:
@@ -831,6 +830,9 @@ class GameSwitcherPane(Gtk.Box):
         self._reload_generation += 1
         if self._game_config_view is not None:
             self._game_config_view.dispose()
+        if self._add_game_view is not None:
+            self._add_game_view.dispose()
+            self._add_game_view = None
         context = GLib.MainContext.default()
         for source_id in self._sources:
             if context.find_source_by_id(source_id) is not None:
@@ -1069,8 +1071,11 @@ class GameSwitcherPane(Gtk.Box):
             self.game_config_view.confirm_delete_profile(plugin)
 
     def show_grid(self, *, force: bool = False) -> None:
-        """Return to the selected Managed Games layout from configuration."""
+        """Return to Managed Games from configuration or discovery."""
         if self._destroyed:
+            return
+        if self.main_stack.get_visible_child_name() == "add_game":
+            self._close_add_game()
             return
         if self.main_stack.get_visible_child_name() != "config":
             return
@@ -1123,12 +1128,29 @@ class GameSwitcherPane(Gtk.Box):
             self.window.stack.set_visible_child_name("list")
 
     def _on_add_game_clicked(self, _btn: Gtk.Button) -> None:
-        dlg = AddGameDialog(
-            parent=self.window,
-            manager=self.manager,
-            on_game_added=lambda _name: self._schedule_idle(self.reload),
-        )
-        dlg.present()
+        if self._destroyed:
+            return
+        if self._add_game_view is None:
+            self._add_game_view = AddGameView(
+                window=self.window,
+                manager=self.manager,
+                on_close=self._close_add_game,
+                on_game_added=self._on_discovered_game_added,
+            )
+            self.main_stack.add_named(self._add_game_view, "add_game")
+        self.main_stack.set_visible_child_name("add_game")
+
+    def _close_add_game(self) -> None:
+        self.main_stack.set_visible_child_name("grid")
+        if self._add_game_view is not None:
+            self._add_game_view.dispose()
+            self.main_stack.remove(self._add_game_view)
+            self._add_game_view = None
+        self.add_game_btn.grab_focus()
+
+    def _on_discovered_game_added(self, _name: str) -> None:
+        self._close_add_game()
+        self._schedule_idle(self.reload)
 
     def _on_search_changed(self, _entry: Gtk.SearchEntry) -> None:
         self._relayout()

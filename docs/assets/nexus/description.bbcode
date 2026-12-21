@@ -5,7 +5,7 @@
 
 [size=4][b]Native Linux mod manager built to keep complex modlists working[/b][/size]
 
-[url=https://github.com/dunarand/dunamodmanager]GitHub Repository[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki]Wiki & Docs[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Supported-Games.md]Supported Games[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Steam-Deck-Setup.md]Steam Deck[/url] · [url=https://github.com/dunarand/dunamodmanager/releases]Releases[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/CHANGELOG.md]Changelog[/url] · [url=https://github.com/dunarand/dunamodmanager/issues]Issues[/url]
+[url=https://github.com/dunarand/dunamodmanager]GitHub Repository[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki]Wiki & Docs[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Supported-Games]Supported Games[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Steam-Deck-Setup]Steam Deck[/url] · [url=https://github.com/dunarand/dunamodmanager/releases]Releases[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/CHANGELOG.md]Changelog[/url] · [url=https://github.com/dunarand/dunamodmanager/issues]Issues[/url]
 
 Built for Linux desktop PCs and handhelds. Download mods from Nexus Mods, Thunderstore, and GitHub or add local archives, organize loadouts per game, and deploy them cleanly.
 
@@ -17,20 +17,20 @@ Built for Linux desktop PCs and handhelds. Download mods from Nexus Mods, Thunde
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/sections/features.png[/img][/center]
 
 [list]
-[*]Import local mods and manage downloads from Nexus Mods, Thunderstore, and GitHub — [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Managing-Mods.md]Mod Library[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Downloads.md]Downloads[/url]
-[*]Save separate loadouts for the same game and switch between them cleanly — [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Mod-Profiles.md]Mod Profiles[/url]
-[*]Fix non-standard archive layouts once with reusable Mod Recipes, resolve shared file conflicts, and check for missing prerequisites — [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Deployment-Health.md]Deployment Health[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Dependency-Analyzer.md]Dependency Analyzer[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Dependency-Graph.md]Dependency Graph[/url]
-[*]Adjust game-specific load order and launch native Linux or Proton modding tools — [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Deploy-Order.md]Deploy Order[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Modding-Tools-Guide.md]Modding Tools[/url]
-[*]Read game logs and investigate crashes with guided bisection diagnostics — [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Game-Log-Parser.md]Game Log Parser[/url] · [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Game-Troubleshooting-Guide.md]Game Troubleshooting[/url]
+[*]Import local mods and manage downloads from Nexus Mods, Thunderstore, and GitHub — [url=https://github.com/dunarand/dunamodmanager/wiki/Managing-Mods]Mod Library[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Downloads]Downloads[/url]
+[*]Save separate loadouts for the same game and switch between them cleanly — [url=https://github.com/dunarand/dunamodmanager/wiki/Mod-Profiles]Mod Profiles[/url]
+[*]Fix non-standard archive layouts once with reusable Mod Recipes, resolve shared file conflicts, and check for missing prerequisites — [url=https://github.com/dunarand/dunamodmanager/wiki/Deployment-Health]Deployment Health[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Dependency-Analyzer]Dependency Analyzer[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Dependency-Graph]Dependency Graph[/url]
+[*]Adjust game-specific load order and launch native Linux or Proton modding tools — [url=https://github.com/dunarand/dunamodmanager/wiki/Deploy-Order]Deploy Order[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Modding-Tools-Guide]Modding Tools[/url]
+[*]Read game logs and investigate crashes with guided bisection diagnostics — [url=https://github.com/dunarand/dunamodmanager/wiki/Game-Log-Parser]Game Log Parser[/url] · [url=https://github.com/dunarand/dunamodmanager/wiki/Game-Troubleshooting-Guide]Game Troubleshooting[/url]
 [/list]
 
-Check [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Supported-Games.md]Supported Games[/url] for game-specific deployment and launch notes.
+Check [url=https://github.com/dunarand/dunamodmanager/wiki/Supported-Games]Supported Games[/url] for game-specific deployment and launch notes.
 
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/sections/requirements.png[/img][/center]
 
 Ubuntu 24.04 is the minimum Ubuntu release. The AppImage bundles Python 3.14 and its Python dependencies, including matching PyGObject and Cairo bindings. It does not use the system Python.
 
-[b]Known GTK issue:[/b] tarball and Git installations use system GTK. Stable GTK versions older than 4.18 without the upstream popup surface backport may crash when unstaging a mod; successful retries do not establish that it is resolved. The current AppImage includes the backport. See [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/DMM-Troubleshooting-Guide.md#intermittent-crash-when-unstaging-a-mod-on-older-gtk]GTK crash troubleshooting[/url].
+[b]Known GTK issue:[/b] tarball and Git installations use system GTK. Stable GTK versions older than 4.18 without the upstream popup surface backport may crash when unstaging a mod; successful retries do not establish that it is resolved. The current AppImage includes the backport. See [url=https://github.com/dunarand/dunamodmanager/wiki/DMM-Troubleshooting-Guide#intermittent-crash-when-unstaging-a-mod-on-older-gtk]GTK crash troubleshooting[/url].
 
 [size=4][b]Source installer prerequisites[/b][/size]
 
@@ -65,7 +65,7 @@ export PATH="$(pipx environment --value PIPX_BIN_DIR):$PATH"[/code]
 [b]openSUSE[/b]
 [code]zypper install uv curl util-linux coreutils xdg-utils gcc pkg-config cairo-devel glib2-devel gobject-introspection-devel libgtk-4-1 libadwaita-1-0 typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-WebKit-6_0 gsettings-desktop-schemas adwaita-icon-theme bsdtar[/code]
 
-See the [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Installation-Guide.md]Installation Guide[/url] for Alpine, immutable Fedora, and Void limitations. The installer reports only missing dependencies for the detected system; unknown systems receive requirements without commands for unrelated distributions.
+See the [url=https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide]Installation Guide[/url] for Alpine, immutable Fedora, and Void limitations. The installer reports only missing dependencies for the detected system; unknown systems receive requirements without commands for unrelated distributions.
 
 Run package-manager commands with the privileges your system requires. Run [font=Courier New]./install.sh[/font] as your normal desktop user. The installer explicitly downloads private Python 3.14 when needed, including with Fedora's manual-download uv configuration, without adding Python executables to your shell's PATH.
 
@@ -84,7 +84,7 @@ Duna Mod Manager ships its Lucide icons with the application. GTK recolors them 
   [*][b]Fedora:[/b] [font=Courier New]dnf install p7zip p7zip-plugins[/font]
   [*][b]Ubuntu / Debian:[/b] [font=Courier New]apt install 7zip[/font]
   [/list]
-[*][b][font=Courier New]unrar[/font] / [font=Courier New]bsdtar[/font]:[/b] Required to extract [font=Courier New].rar[/font] mod archives. If neither is installed, RAR archive extraction will be unavailable (see [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/FAQ.md]FAQ[/url]).
+[*][b][font=Courier New]unrar[/font] / [font=Courier New]bsdtar[/font]:[/b] Required to extract [font=Courier New].rar[/font] mod archives. If neither is installed, RAR archive extraction will be unavailable (see [url=https://github.com/dunarand/dunamodmanager/wiki/FAQ]FAQ[/url]).
   [list]
   [*][b]Arch / CachyOS:[/b] [font=Courier New]pacman -S libarchive[/font]
   [*][b]Fedora:[/b] [font=Courier New]dnf install bsdtar[/font]
@@ -117,7 +117,7 @@ sha256sum -c "${archive}.sha256" &&
 
 Both install-script methods verify the release tarball against its published SHA-256 before installing into [font=Courier New]~/.local/share/dunamodmanager/app[/font], and set up the desktop launcher, mod manager URL handlers, and the [font=Courier New]dmm[/font] command. They run as your user and use no Git checkout.
 
-Use [font=Courier New]--channel stable[/font] for stable releases only. Stable is the default when you omit the channel. Replace [font=Courier New]--channel preview[/font] with [font=Courier New]--tag vX.Y.Z[/font] to install a specific published release. See the [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Installation-Guide.md]Installation Guide[/url] for non-interactive options and details.
+Use [font=Courier New]--channel stable[/font] for stable releases only. Stable is the default when you omit the channel. Replace [font=Courier New]--channel preview[/font] with [font=Courier New]--tag vX.Y.Z[/font] to install a specific published release. See the [url=https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide]Installation Guide[/url] for non-interactive options and details.
 
 [size=4][b]Method 2: AppImage (early alpha)[/b][/size]
 
@@ -154,10 +154,10 @@ Use [font=Courier New]./install.sh --yes[/font] to add desktop integration while
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/sections/getting-started.png[/img][/center]
 
 [list=1]
-[*]Follow the [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Installation-Guide.md]Installation Guide[/url] for your distribution or the [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Steam-Deck-Setup.md]Steam Deck guide[/url] for SteamOS.
+[*]Follow the [url=https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide]Installation Guide[/url] for your distribution or the [url=https://github.com/dunarand/dunamodmanager/wiki/Steam-Deck-Setup]Steam Deck guide[/url] for SteamOS.
 [*]Launch [b]Duna Mod Manager[/b] from your desktop application menu or run [font=Courier New]dmm[/font] in a terminal.
-[*]Follow the [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Quickstart-Tutorial.md]First Mod Quickstart[/url] to add a game and launch it with your first mod enabled.
-[*]Connect your Nexus Mods account if you want 1-click browser downloads and update checks — [url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Nexus-Mods-Integration.md]Nexus Mods setup[/url].
+[*]Follow the [url=https://github.com/dunarand/dunamodmanager/wiki/Quickstart-Tutorial]First Mod Quickstart[/url] to add a game and launch it with your first mod enabled.
+[*]Connect your Nexus Mods account if you want 1-click browser downloads and update checks — [url=https://github.com/dunarand/dunamodmanager/wiki/Nexus-Mods-Integration]Nexus Mods setup[/url].
 [/list]
 
 [center][img]https://raw.githubusercontent.com/dunarand/dunamodmanager/main/docs/assets/brand/sections/support.png[/img][/center]
@@ -165,11 +165,11 @@ Use [font=Courier New]./install.sh --yes[/font] to add desktop integration while
 Open [b]Help[/b] from the Settings menu inside DMM for the bundled offline guides, or browse online:
 
 [list]
-[*][url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Home.md]Documentation Home[/url] — full feature guides and reference pages
-[*][url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Supported-Games.md]Supported Games[/url] — per-game deployment, loader, and Proton notes
-[*][url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/FAQ.md]FAQ[/url] — archive formats, SteamOS, and storage across drives
-[*][url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/CLI-Reference.md]CLI Reference[/url] — terminal launch, inspection, logs, and updates
-[*][url=https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/DMM-Troubleshooting-Guide.md]DMM Troubleshooting[/url] — GTK, rendering, and icon fixes
+[*][url=https://github.com/dunarand/dunamodmanager/wiki/Home]Documentation Home[/url] — full feature guides and reference pages
+[*][url=https://github.com/dunarand/dunamodmanager/wiki/Supported-Games]Supported Games[/url] — per-game deployment, loader, and Proton notes
+[*][url=https://github.com/dunarand/dunamodmanager/wiki/FAQ]FAQ[/url] — archive formats, SteamOS, and storage across drives
+[*][url=https://github.com/dunarand/dunamodmanager/wiki/CLI-Reference]CLI Reference[/url] — terminal launch, inspection, logs, and updates
+[*][url=https://github.com/dunarand/dunamodmanager/wiki/DMM-Troubleshooting-Guide]DMM Troubleshooting[/url] — GTK, rendering, and icon fixes
 [*][url=https://github.com/dunarand/dunamodmanager/issues]Issue Tracker[/url] — bug reports and feature requests
 [*][url=https://github.com/dunarand/dunamodmanager/blob/main/CONTRIBUTING.md]Contributing[/url] — game plugins, bug reports, and development
 [/list]

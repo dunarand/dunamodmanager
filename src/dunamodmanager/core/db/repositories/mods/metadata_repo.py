@@ -122,6 +122,31 @@ class ModMetadataRepo:
     def __init__(self, connection_mgr: ConnectionManager) -> None:
         self.conn_mgr = connection_mgr
 
+    @staticmethod
+    def _save_provenance(
+        conn: sqlite3.Connection, game_id: str, mod_uid: str, data: dict[str, Any]
+    ) -> None:
+        if "metadata_placeholder" not in data:
+            return
+        placeholder = data["metadata_placeholder"]
+        if type(placeholder) is not bool:
+            raise ValueError("Metadata placeholder provenance must be a boolean")
+        conn.execute(
+            "INSERT INTO mod_metadata_provenance (game_id, mod_uid, placeholder) VALUES (?, ?, ?) "
+            "ON CONFLICT(game_id, mod_uid) DO UPDATE SET placeholder=excluded.placeholder",
+            (game_id, mod_uid, int(placeholder)),
+        )
+
+    def get_metadata_provenance(self, game_id: str, mod_uid: str) -> tuple[bool, bool]:
+        """Return whether metadata is provisional and whether adulthood was explicitly edited."""
+        with self.conn_mgr.get_connection() as conn:
+            row = conn.execute(
+                "SELECT placeholder, adult_override FROM mod_metadata_provenance "
+                "WHERE game_id=? AND mod_uid=?",
+                (game_id, mod_uid),
+            ).fetchone()
+        return (bool(row[0]), bool(row[1])) if row is not None else (False, False)
+
     def save_mod_metadata(self, game_id: str, mod_uid: str, data: dict[str, Any]) -> None:
         """Save or update mod metadata in the database."""
         contains_adult = (
@@ -167,6 +192,7 @@ class ModMetadataRepo:
                     data.get("custom_url"),
                 ),
             )
+            self._save_provenance(conn, game_id, mod_uid, data)
 
     def save_mod_metadata_batch(
         self,
@@ -223,6 +249,8 @@ class ModMetadataRepo:
                 """,
                 params,
             )
+            for game_id, mod_uid, data in records:
+                self._save_provenance(conn, game_id, mod_uid, data)
 
     def delete_mods_batch(self, game_id: str, mod_uids: list[str]) -> None:
         """Remove owned library records atomically, retaining stable identity stubs."""
@@ -257,6 +285,11 @@ class ModMetadataRepo:
                     contains_adult_content = excluded.contains_adult_content
                 """,
                 (game_id, str(mod_uid), 1 if is_adult else 0),
+            )
+            conn.execute(
+                "INSERT INTO mod_metadata_provenance (game_id, mod_uid, adult_override) "
+                "VALUES (?, ?, 1) ON CONFLICT(game_id, mod_uid) DO UPDATE SET adult_override=1",
+                (game_id, str(mod_uid)),
             )
 
     def is_mod_adult(self, game_id: str, mod_uid: str) -> bool:

@@ -2,19 +2,34 @@
 
 All notable changes to **dunamodmanager** will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-18
+
+### Changed
+
+- Use sidebar progress tasks instead of redundant loading spinners.
+- Updated PyGObject to 3.58.1.
+
+### Fixed
+
+- Show link destination previews consistently in rich text, including spoilers and tables.
+- Remeasure rich text after width changes to keep layout correct.
+- Prevent automatic title selection in mod properties.
+- Hide the staging action for mods that are already staged.
+- Use the supported typelib inspector version flag during installation.
+
 ## [0.1.3] - 2026-12-17
 
 ### Added
 
-- Enabled the interactive Dependency Graph in the AppImage via a WebKitGTK 6.0 relocation shim,
-  with a sandbox preflight check and Ubuntu AppArmor Bubblewrap troubleshooting guidance.
+- Enabled the interactive Dependency Graph in the AppImage via a WebKitGTK 6.0 relocation shim, with
+  a sandbox preflight check and Ubuntu AppArmor Bubblewrap troubleshooting guidance.
 - Added an automatic application update check preference in General Preferences.
 
 ### Fixed
@@ -51,8 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Updated Wiki & Docs links in `README.md` and the Nexus Mods description to point to the
-  GitHub Wiki.
+- Updated Wiki & Docs links in `README.md` and the Nexus Mods description to point to the GitHub
+  Wiki.
 - Updated contributor documentation and protected-path rules in `CONTRIBUTING.md`.
 
 ## [0.1.0] - 2026-12-15
@@ -63,8 +78,8 @@ testing, and share compatibility results or bug reports in GitHub Discussions an
 ### Added
 
 - Native GTK 4 / Libadwaita desktop GUI and full `dmm` CLI for managing Linux and Proton modlists.
-- Mod downloads and imports from Nexus Mods (`nxm://`), Thunderstore (`ror2mm://`), GitHub
-  Releases, and local archives (`.zip`, `.7z`, `.rar`, `.tar.*`), with FOMOD installer support.
+- Mod downloads and imports from Nexus Mods (`nxm://`), Thunderstore (`ror2mm://`), GitHub Releases,
+  and local archives (`.zip`, `.7z`, `.rar`, `.tar.*`), with FOMOD installer support.
 - Non-destructive staging deployment with per-game Mod Profiles, custom deploy and load order,
   multi-drive staging, and reusable Mod Recipes.
 - Conflict resolution, Deployment Health diagnostics, Dependency Analyzer, and interactive

@@ -114,7 +114,8 @@ def test_loading_without_a_game_clears_old_mods_without_scanning() -> None:
             win.manager.get_local_mods.assert_not_called()
             assert win.list_store.get_n_items() == 0
             assert controller.get_mod_item_by_id("101") is None
-            win.end_busy.assert_called_once()
+            assert not controller.is_load_pending
+            win.begin_busy.assert_not_called()
             win.stack.set_visible_child_name.assert_called_with("empty")
             win.show_toast.assert_not_called()
             completed.assert_called_once_with()
@@ -395,7 +396,7 @@ def test_mod_sync_invalidate_pending_loads_cancels_inflight_and_deferred_finish(
 
 
 def test_mod_sync_load_error_and_teardown_guards() -> None:
-    """Worker errors stop spinner cleanly and skip mutations once subscriptions are cleaned."""
+    """Worker errors clear pending loads and skip mutations once subscriptions are cleaned."""
     win = _create_mock_window()
     win._selection_idle_id = 0
     win.mod_column_view = None
@@ -423,15 +424,16 @@ def test_mod_sync_load_error_and_teardown_guards() -> None:
         get_config.return_value.active_game_id = "Test Game"
         try:
             controller.load_mods_from_db(immediate=True, on_loaded=completed)
-            win.end_busy.assert_called_once()
+            assert not controller.is_load_pending
+            win.begin_busy.assert_not_called()
+            win.end_busy.assert_not_called()
             win.show_toast.assert_called_once()
             win.stack.set_visible_child_name.assert_called_with("empty")
             completed.assert_not_called()
 
-            win.end_busy.reset_mock()
             win._subscriptions_cleaned = True
             controller.load_mods_from_db(immediate=True)
-            win.end_busy.assert_not_called()
+            win.manager.get_local_mods.assert_called_once()
         finally:
             controller.cleanup()
 

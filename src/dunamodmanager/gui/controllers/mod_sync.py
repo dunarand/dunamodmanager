@@ -115,11 +115,6 @@ class ModSyncController(BaseController):
         """Whether a library load is queued or still populating the model."""
         return self._loading or self._load_debounce_source_id != 0
 
-    def _finish_loading(self) -> None:
-        if self._loading:
-            self._loading = False
-            self.window.end_busy()
-
     def cleanup(self) -> None:
         """Cancel pending debounce and progressive load sources."""
         self.invalidate_pending_loads()
@@ -168,9 +163,7 @@ class ModSyncController(BaseController):
         )
         saved_scroll_pos = v_adj.get_value() if v_adj else 0.0
 
-        if not self._loading:
-            self._loading = True
-            self.window.begin_busy()
+        self._loading = True
 
         viewed_pid = getattr(self.window, "viewed_profile_id", None)
         draft_session = getattr(self.window, "profile_draft_session", None)
@@ -212,7 +205,7 @@ class ModSyncController(BaseController):
                 or getattr(self.window, "viewed_profile_id", None) != viewed_pid
                 or getattr(self.window, "profile_draft_session", None) is not draft_session
             ):
-                self._finish_loading()
+                self._loading = False
                 return
             if draft_session is not None and draft_session.draft_states != draft_states:
                 self.load_mods_from_db(immediate=True)
@@ -339,7 +332,7 @@ class ModSyncController(BaseController):
             ):
                 return
             self._on_loaded_callbacks.clear()
-            self._finish_loading()
+            self._loading = False
             self.show_toast(translate("ui.controllers.mod_sync.failed_load_mods", error=str(err)))
             current_page = self.window.stack.get_visible_child_name()
             if current_page in ("empty", "list"):
@@ -415,7 +408,7 @@ class ModSyncController(BaseController):
         self._load_request_id += 1
         self._on_loaded_callbacks.clear()
         self._cancel_load_sources()
-        self._finish_loading()
+        self._loading = False
         if (
             self.window
             and hasattr(self.window, "mod_column_view")
@@ -528,7 +521,7 @@ class ModSyncController(BaseController):
                 )
 
             # Dispatch pending completion callbacks
-            self._finish_loading()
+            self._loading = False
             callbacks = list(self._on_loaded_callbacks)
             self._on_loaded_callbacks.clear()
             for cb in callbacks:

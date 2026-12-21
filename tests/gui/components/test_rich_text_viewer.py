@@ -588,22 +588,173 @@ def test_rich_text_image_placeholder_link():
     assert "View Image" in img_spans2[0].text
 
 
-def test_rich_text_container_overlay_hover():
-    """Verify RichTextContainer floating URL preview overlay on hover."""
+def test_rich_text_container_link_destination_preview():
+    """Hover/focus previews clear on leave, document replacement, and cleanup."""
+    from gi.repository import Gtk
+
     from dunamodmanager.gui.components.rich_text_viewer import RichTextContainer
 
     container = RichTextContainer()
-    assert container.reader_view is not None
-    assert container._url_pill.get_visible() is False
+    destination = "https://example.org/" + "long-path/" * 30 + "?first=1&second=<value>"
+    try:
+        container.set_rich_text(f"[url={destination}]Link[/url]")
+        view = next(w for w in _descendants(container.content_box) if isinstance(w, RichTextView))
+        label = container._url_label
+        assert label.get_text() == ""
+        assert not label.get_visible()
+        with patch.object(view, "_get_url_at_coords", return_value=destination):
+            view._on_motion(None, 0.0, 0.0)
+        assert label.get_text() == destination
+        assert label.get_visible()
+        assert label.get_use_markup() is False
+        view._on_leave(None)
+        assert label.get_text() == ""
+        assert not label.get_visible()
 
-    # Simulate link hover
-    container._handle_url_hover("https://example.com/mod")
-    assert container._url_pill.get_text() == "https://example.com/mod"
-    assert container._url_pill.get_visible() is True
+        # Keyboard traversal uses the same destination preview.
+        view._on_focus_enter(None)
+        assert label.get_text() == destination
+        view._on_focus_leave(None)
+        assert label.get_text() == ""
+        view._on_focus_enter(None)
+        container.set_rich_text("Replacement document without links")
+        assert label.get_text() == ""
+        assert not label.get_visible()
 
-    # Simulate hover leave
-    container._handle_url_hover(None)
-    assert container._url_pill.get_visible() is False
+        assert isinstance(container.get_child(), Gtk.ScrolledWindow)
+        container._handle_url_hover(destination)
+        container.cleanup()
+        assert label.get_text() == ""
+        assert not label.get_visible()
+        container._handle_url_hover(destination)
+        assert label.get_text() == ""
+    finally:
+        container.cleanup()
+
+
+@pytest.mark.parametrize("reader", [False, True])
+def test_spoiler_links_preview_and_activate_in_container(reader):
+    from dunamodmanager.gui.components.rich_text_viewer import RichTextContainer, SpoilerBlockWidget
+
+    destination = "https://example.org/docs?first=1&second=2"
+    handler = Mock(return_value=True)
+    container = RichTextContainer(on_link_clicked=handler)
+    try:
+        container.set_rich_text(f"[spoiler=Details][url={destination}]Docs[/url][/spoiler]")
+        root = container.reader_view if reader else container.content_box
+        spoiler = next(w for w in _descendants(root) if isinstance(w, SpoilerBlockWidget))
+        spoiler.set_expanded(True)
+        view = next(w for w in _descendants(spoiler) if isinstance(w, RichTextView))
+        with patch.object(view, "_get_url_at_coords", return_value=destination):
+            view._on_motion(None, 0.0, 0.0)
+            assert container._url_label.get_visible()
+            assert container._url_label.get_text() == destination
+            if reader:
+                controller = Mock()
+                controller.is_pointer.return_value = False
+                root._on_motion(controller, 0.0, 0.0)
+                assert container._url_label.get_text() == destination
+            view._on_click_released(None, 1, 0.0, 0.0)
+        handler.assert_called_once_with(destination)
+        view._on_leave(None)
+        assert not container._url_label.get_visible()
+        view._on_focus_enter(None)
+        assert container._url_label.get_text() == destination
+        container.set_rich_text("Replacement")
+        assert not container._url_label.get_visible()
+    finally:
+        container.cleanup()
+
+
+@pytest.mark.parametrize("reader", [False, True])
+def test_table_links_preview_headers_cells_and_clear_on_leave(reader):
+    from gi.repository import Gtk
+
+    from dunamodmanager.gui.components.rich_text_viewer import RichTextContainer, TableBlockWidget
+
+    first = "https://example.org/first?x=1&y=2"
+    second = "https://example.org/second"
+    container = RichTextContainer()
+    try:
+        container.set_rich_text(
+            f"| [Header]({first}) |\n| --- |\n| [First]({first}) and [Second]({second}) |"
+        )
+        root = container.reader_view if reader else container.content_box
+        table = next(w for w in _descendants(root) if isinstance(w, TableBlockWidget))
+        cells = [w for w in _descendants(table) if isinstance(w, Gtk.Label)]
+        assert len(cells) == 2
+        motions = []
+        for cell in cells:
+            controllers = cell.get_parent().observe_controllers()
+            motion = next(
+                controllers.get_item(i)
+                for i in range(controllers.get_n_items())
+                if isinstance(controllers.get_item(i), Gtk.EventControllerMotion)
+            )
+            motions.append(motion)
+            # GTK resolves the current anchor; one cell can contain several links.
+            for destination in (first, second, None):
+                with patch.object(cell, "get_current_uri", return_value=destination):
+                    motion.emit("motion", 0.0, 0.0)
+                assert container._url_label.get_text() == (destination or "")
+                assert container._url_label.get_visible() == bool(destination)
+            with patch.object(cell, "get_current_uri", return_value=first):
+                motion.emit("motion", 0.0, 0.0)
+            motion.emit("leave")
+            assert not container._url_label.get_visible()
+        container.set_rich_text("Replacement")
+        table.cleanup()
+        for motion in motions:
+            assert motion.get_widget() is None
+            motion.emit("motion", 0.0, 0.0)
+        assert not container._url_label.get_visible()
+    finally:
+        container.cleanup()
+
+
+def test_link_destination_overlay_preserves_scrolling_and_pointer_access():
+    """A long URL stays inside a narrow viewport without stealing pointer events."""
+    from gi.repository import Gtk
+
+    from dunamodmanager.gui.components.rich_text_viewer import RichTextContainer
+    from tests.async_helpers import wait_until
+
+    container = RichTextContainer()
+    container.set_rich_text("\n\n".join(f"Paragraph {i}" for i in range(40)))
+    window = Gtk.Window(default_width=360, default_height=240)
+    window.set_child(container)
+    try:
+        Gtk.Widget.set_visible(window, True)
+        scroller = container.get_child()
+        wait_until(lambda: scroller.get_height() > 0)
+        adjustment = scroller.get_vadjustment()
+        adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+        before = (scroller.get_width(), scroller.get_height(), adjustment.get_value())
+        destination = "https://example.org/" + "long-destination/" * 40
+        container._handle_url_hover(destination)
+        label = container._url_label
+        wait_until(lambda: label.get_width() > 0)
+        label_ok, label_bounds = label.compute_bounds(container)
+        assert label_ok
+        assert label_bounds.get_x() >= 0
+        assert label_bounds.get_y() >= 0
+        assert label_bounds.get_x() + label_bounds.get_width() <= container.get_width()
+        assert label_bounds.get_y() + label_bounds.get_height() <= container.get_height()
+        assert (
+            container.pick(
+                label_bounds.get_x() + 1, label_bounds.get_y() + 1, Gtk.PickFlags.DEFAULT
+            )
+            is not label
+        )
+        assert (scroller.get_width(), scroller.get_height(), adjustment.get_value()) == before
+        assert label.get_text() == destination
+        assert label.get_tooltip_text() == destination
+        container._handle_url_hover(None)
+        assert not label.get_visible()
+        assert (scroller.get_width(), scroller.get_height(), adjustment.get_value()) == before
+    finally:
+        container.cleanup()
+        window.destroy()
 
 
 def test_rich_text_container_content_box_population():

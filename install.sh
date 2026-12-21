@@ -369,7 +369,7 @@ typelib_available() {
     if command -v g-ir-inspect &>/dev/null; then
         g-ir-inspect "$1" --version="$2" --print-shlibs &>/dev/null
     elif command -v gi-inspect-typelib &>/dev/null; then
-        gi-inspect-typelib "$1" --version="$2" --print-shlibs &>/dev/null
+        gi-inspect-typelib "$1" --typelib-version="$2" --print-shlibs &>/dev/null
     else
         return 1
     fi
@@ -814,6 +814,10 @@ def atomic_write(path, text):
             os.unlink(temporary)
 
 def quoted_argument(value):
+    value = str(value)
+    # xdg-open's generic launcher treats unnecessary quotes as literal characters.
+    if value and all(char.isascii() and (char.isalnum() or char in "/._-") for char in value):
+        return value
     return '"' + ''.join('\\' + char if char in '\\"`$' else char for char in str(value)) + '"'
 
 def keyfile_string(value):

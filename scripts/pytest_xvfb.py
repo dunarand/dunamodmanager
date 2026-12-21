@@ -78,7 +78,14 @@ def _qa_report_mount() -> list[str]:
 def main() -> int:
     bwrap = shutil.which("bwrap")
     if not bwrap:
-        print("Isolated Xvfb requires Bubblewrap (bwrap) on PATH.", file=sys.stderr)
+        print(
+            "Isolated Xvfb requires Bubblewrap (bwrap) on PATH. "
+            "Use just test-broadway for the slower GUI backend without namespaces.",
+            file=sys.stderr,
+        )
+        return 4
+    if not shutil.which("Xvfb"):
+        print("Isolated GUI tests require Xvfb on PATH.", file=sys.stderr)
         return 4
 
     checkout = Path(__file__).resolve().parents[1]

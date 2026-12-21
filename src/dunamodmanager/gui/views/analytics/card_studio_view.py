@@ -130,8 +130,7 @@ class CardStudioView(Gtk.Box):
         if not (get_api_key() or get_oauth_tokens()):
             return ""
         try:
-            limits = nexus_client.transport.check_api_limits()
-            name = limits.get("name")
+            name = nexus_client.transport.get_account_name()
             if name and str(name).strip() and str(name).strip() != "Unknown":
                 return str(name).strip()
         except Exception as e:

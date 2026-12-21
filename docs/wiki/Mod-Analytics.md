@@ -4,9 +4,9 @@ Open **Game Tools** → **Mod Analytics** to inspect your library or build a sha
 
 ## Explore your library
 
-Choose **Technical Analytics** for charts such as mod categories, release timeline, and disk
-usage. Switch between **Active Game** and **Managed Library** to change the scope where available.
-Refresh the view after changing the library if the displayed data is out of date.
+Choose **Technical Analytics** for charts such as mod categories, release timeline, and disk usage.
+Switch between **Active Game** and **Managed Library** to change the scope where available. Refresh
+the view after changing the library if the displayed data is out of date.
 
 ![Mod Analytics Technical Analytics showing mod source composition, deployed file type breakdown, complexity distribution, release timeline, and disk usage](images/dmm-mod-analytics-technical-charts.png)
 

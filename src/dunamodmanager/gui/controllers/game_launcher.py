@@ -40,17 +40,6 @@ class GameLauncher(BaseController):
         self._launch_cancel: threading.Event | None = None
         self._closed = False
         self._game_checks: dict[str, threading.Event] = {}
-        self._checks_busy = False
-
-    def _begin_checks_busy(self) -> None:
-        if not self._checks_busy:
-            self._checks_busy = True
-            self._begin_busy()
-
-    def _end_checks_busy(self) -> None:
-        if self._checks_busy:
-            self._checks_busy = False
-            self._end_busy()
 
     def close(self) -> None:
         """Detach launch workers and suppress callbacks after window teardown."""
@@ -60,7 +49,6 @@ class GameLauncher(BaseController):
         for token in self._game_checks.values():
             token.set()
         self._game_checks.clear()
-        self._checks_busy = False
         self.manager.launcher_service.close()
 
     def cancel_game_checks(self) -> None:
@@ -71,7 +59,6 @@ class GameLauncher(BaseController):
             token.set()
             self.window.remove_batch_task(task_id)
         self._game_checks.clear()
-        self._end_checks_busy()
 
     def _is_current(self, game_name: str) -> bool:
         return not self._closed and get_active_game_id() == game_name
@@ -82,7 +69,6 @@ class GameLauncher(BaseController):
             previous.set()
         token = threading.Event()
         self._game_checks[task_id] = token
-        self._begin_checks_busy()
         return token
 
     def _settle_game_check(
@@ -101,8 +87,6 @@ class GameLauncher(BaseController):
         elif get_active_game_id() not in allowed_active_games:
             return False
         del self._game_checks[task_id]
-        if not self._game_checks:
-            self._end_checks_busy()
         return True
 
     def _report_check_progress(

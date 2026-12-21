@@ -737,6 +737,70 @@ def test_download_row_history_retry_preserves_nexus_source_and_sanitizes_errors(
             pane._on_destroy()
 
 
+def test_retry_admission_runs_off_main_thread_and_preserves_deferred_completion(
+    tmp_path, monkeypatch
+):
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from dunamodmanager.core.downloader import DownloadManager
+    from dunamodmanager.core.events import DownloadCompleted, event_bus
+    from dunamodmanager.core.models import ModSourceType, ProviderModReference
+    from dunamodmanager.gui.downloads import row as row_module
+    from tests.async_helpers import wait_until
+
+    main_thread = threading.get_ident()
+    admissions = []
+    successes = []
+    completions = []
+    manager = DownloadManager(max_concurrent=0)
+    monkeypatch.setattr(row_module, "downloader", manager)
+
+    def accepted(job):
+        admissions.append(threading.get_ident())
+        job.deferred_information = True
+
+    job = DownloadJob(
+        game_domain="test_game",
+        mod_uid=uid("deferred_retry"),
+        file_id="42",
+        url="https://cf-files.nexusmods.com/archive.zip",
+        title="Sample Mod",
+        status="Error",
+        error_msg="Interrupted",
+        database=Mock(),
+        download_dir=tmp_path,
+        reference=ProviderModReference("test_game", ModSourceType.NEXUS, "101"),
+        on_accepted=accepted,
+    )
+    row = DownloadRow(
+        job,
+        get_manager=lambda: SimpleNamespace(),
+        on_retry_succeeded=lambda: successes.append(threading.get_ident()),
+    )
+    unsubscribe = event_bus.subscribe(DownloadCompleted, completions.append)
+    try:
+        row.retry_btn.emit("clicked")
+        wait_until(lambda: bool(successes))
+        assert admissions and admissions[0] != main_thread
+        assert successes == [main_thread]
+        assert job.status == "Queued"
+        assert job.error_msg == ""
+        assert job in manager.get_jobs()
+        assert row.retry_btn.get_sensitive()
+        assert job.on_complete is not None
+        job.file_path = tmp_path / "archive.zip"
+        job.on_complete(job)
+        assert len(completions) == 1
+        assert completions[0].mod_uid == job.mod_uid
+        assert completions[0].deferred_information is True
+    finally:
+        unsubscribe()
+        row.run_dispose()
+        manager.shutdown()
+
+
 def test_download_row_displays_allocated_file_path_name(tmp_path) -> None:
     allocated = tmp_path / "archive-0123456789abcdef0123.zip"
     job = DownloadJob(
@@ -756,6 +820,113 @@ def test_download_row_displays_allocated_file_path_name(tmp_path) -> None:
     row.update(job)
     assert row.file_lbl.get_text() == f"• {allocated.name}"
     assert row.file_lbl.get_tooltip_text() == allocated.name
+
+
+def test_downloads_pane_fetch_timer_lifecycle_and_row_pending_init() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from gi.repository import Gtk
+
+    from dunamodmanager.core.i18n import translate
+    from dunamodmanager.gui.downloads import DownloadsPane
+    from tests.async_helpers import wait_until
+
+    queued_uid = uid("queued_pending_mod")
+    history_uid = uid("history_pending_mod")
+    portions_map = {
+        ("test_game", queued_uid): frozenset({"metadata"}),
+        ("test_game", history_uid): frozenset({"requirements"}),
+    }
+
+    class FakeQueue:
+        def snapshot(self):
+            return SimpleNamespace(
+                pending=1,
+                active=0,
+                completed=0,
+                failed=0,
+                paused=False,
+                remaining_seconds=30,
+                status="collecting",
+            )
+
+        def portions(self, game: str, mod_uid: str) -> frozenset[str]:
+            return portions_map.get((game, mod_uid), frozenset())
+
+    mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = FakeQueue()
+    mock_manager.db.get_download_history_stats.return_value = (1, 1024)
+    mock_manager.db.get_download_history.return_value = [
+        {
+            "game_id": "test_game",
+            "mod_uid": history_uid,
+            "file_id": "901",
+            "file_name": "history_mod.zip",
+            "file_size": 1024,
+            "title": "History Mod",
+            "status": "Completed",
+            "downloaded_timestamp": 1000,
+        }
+    ]
+    active_job = DownloadJob(
+        game_domain="test_game",
+        mod_uid=queued_uid,
+        file_id="902",
+        url="https://example.com/queued.zip",
+        title="Queued Mod",
+        status="Downloading",
+    )
+
+    pane = DownloadsPane(manager=mock_manager)
+    window = Gtk.Window()
+    window.set_child(pane)
+    try:
+        # Unmapped pane must not start the 1s fetch timer
+        assert pane._fetch_timer_id == 0
+
+        with patch("dunamodmanager.gui.downloads.pane.downloader") as mock_dl:
+            mock_dl.get_jobs.return_value = [active_job]
+            mock_dl.get_total_speed.return_value = 0.0
+            pane.update_ui()
+            pane.reload_history()
+
+        q_row = pane.queue_rows[f"test_game_{queued_uid}_902"]
+        h_row = pane.history_rows[f"test_game_{history_uid}_901"]
+        assert q_row.information_pending_lbl.get_visible() is True
+        assert q_row.information_pending_lbl.get_text() == translate(
+            "ui.downloads.fetch_queue.metadata_pending"
+        )
+        assert h_row.information_pending_lbl.get_visible() is True
+        assert h_row.information_pending_lbl.get_text() == translate(
+            "ui.downloads.fetch_queue.requirements_pending"
+        )
+
+        # Mapping refreshes immediately and enables the 1s timer; unmapping stops it
+        with patch("dunamodmanager.gui.downloads.pane.downloader") as mock_dl:
+            mock_dl.get_jobs.return_value = []
+            Gtk.Widget.set_visible(window, True)
+            wait_until(pane.get_mapped)
+            assert pane._fetch_timer_id > 0
+            assert pane.fetch_banner.get_visible() is True
+
+        Gtk.Widget.set_visible(window, False)
+        wait_until(lambda: not pane.get_mapped())
+        assert pane._fetch_timer_id == 0
+
+        with patch("dunamodmanager.gui.downloads.pane.downloader") as mock_dl:
+            mock_dl.get_jobs.return_value = []
+            Gtk.Widget.set_visible(window, True)
+            wait_until(pane.get_mapped)
+            assert pane._fetch_timer_id > 0
+
+        pane.stop_polling()
+        assert pane._fetch_timer_id == 0
+    finally:
+        pane._on_destroy()
+        assert pane.fetch_banner._closed is True
+        assert pane._fetch_timer_id == 0
+        window.destroy()
 
 
 pytestmark = pytest.mark.usefixtures("test_plugin")

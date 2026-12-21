@@ -10,6 +10,7 @@ import requests
 from dunamodmanager.core.api.constants import (
     V3_BASE_URL,
 )
+from dunamodmanager.core.api.endpoints.download_info import DownloadInfoEndpoint
 from dunamodmanager.core.api.endpoints.mods import ModsEndpoint
 from dunamodmanager.core.api.endpoints.requirements import RequirementsEndpoint
 from dunamodmanager.core.api.endpoints.social import SocialEndpoint
@@ -211,6 +212,23 @@ class NexusAPIClient:
             return fake.get_mod_v3(game_domain, game_scoped_id)
         return self._mods.get_mod_v3(game_domain, game_scoped_id)
 
+    def get_mod_metadata_batch(
+        self,
+        game_domain: str,
+        mod_ids: Sequence[str | int],
+        cancel_token: threading.Event | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch complete persisted metadata together; omitted IDs need individual REST lookup."""
+        ids = list(dict.fromkeys(_nexus_provider_mod_id(value) for value in mod_ids))
+        if fake := self._get_dev_delegate():
+            results = {}
+            for mid in ids:
+                if cancel_token and cancel_token.is_set():
+                    break
+                results[mid] = fake.get_mod(game_domain, mid)
+            return results
+        return self._mods.get_mod_metadata_batch(game_domain, ids, cancel_token)
+
     def get_mods_batch(
         self, game_id_or_domain: str | int, mod_ids: Sequence[str | int]
     ) -> list[dict[str, Any]]:
@@ -310,12 +328,48 @@ class NexusAPIClient:
 
     # --- Requirements Endpoints ---
 
-    def _fetch_legacy_mod_requirements(
-        self, game_id_or_domain: str | int, numeric_game_id: str | int, mod_id: str | int
-    ) -> dict[str, Any]:
-        """Scrape legacy requirements HTML widget when GraphQL returns legacyModRequirements."""
-        return self._requirements._fetch_legacy_mod_requirements(
-            game_id_or_domain, numeric_game_id, mod_id
+    def get_mod_download_info_batch(
+        self,
+        game_domain: str,
+        mod_ids: Sequence[str | int],
+        *,
+        metadata_ids: set[str] | None = None,
+        requirement_ids: set[str] | None = None,
+        allow_v3_fallback: bool = True,
+        cancel_token: threading.Event | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch independently validated metadata and requirements for queued downloads."""
+        ids = list(dict.fromkeys(_nexus_provider_mod_id(mid) for mid in mod_ids))
+        metadata = (
+            None if metadata_ids is None else {_nexus_provider_mod_id(mid) for mid in metadata_ids}
+        )
+        requirements = (
+            None
+            if requirement_ids is None
+            else {_nexus_provider_mod_id(mid) for mid in requirement_ids}
+        )
+        if fake := self._get_dev_delegate():
+            results = {}
+            for mid in ids:
+                if cancel_token and cancel_token.is_set():
+                    break
+                portions = {}
+                if metadata is None or mid in metadata:
+                    portions["metadata"] = fake.get_mod(game_domain, mid)
+                if requirements is None or mid in requirements:
+                    portions["requirements"] = fake.get_mod_requirements(
+                        game_domain, mid, allow_v3_fallback=allow_v3_fallback
+                    )
+                if portions:
+                    results[mid] = portions
+            return results
+        return DownloadInfoEndpoint(self).get_mod_download_info_batch(
+            game_domain,
+            ids,
+            metadata_ids=metadata,
+            requirement_ids=requirements,
+            allow_v3_fallback=allow_v3_fallback,
+            cancel_token=cancel_token,
         )
 
     def _fetch_v3_mod_requirements(
@@ -339,6 +393,28 @@ class NexusAPIClient:
                 )
         return self._requirements.get_mod_requirements(
             game_id_or_domain, mod_id, allow_v3_fallback=allow_v3_fallback
+        )
+
+    def get_mod_requirements_batch(
+        self,
+        game_id_or_domain: str | int,
+        mod_ids: Sequence[str | int],
+        allow_v3_fallback: bool = True,
+        cancel_token: threading.Event | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch complete requirements together; omitted IDs require individual lookup."""
+        ids = list(dict.fromkeys(_nexus_provider_mod_id(mid) for mid in mod_ids))
+        if fake := self._get_dev_delegate():
+            results = {}
+            for mid in ids:
+                if cancel_token and cancel_token.is_set():
+                    break
+                results[mid] = fake.get_mod_requirements(
+                    game_id_or_domain, mid, allow_v3_fallback=allow_v3_fallback
+                )
+            return results
+        return self._requirements.get_mod_requirements_batch(
+            game_id_or_domain, ids, allow_v3_fallback, cancel_token
         )
 
 

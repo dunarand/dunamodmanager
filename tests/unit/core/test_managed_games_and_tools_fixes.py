@@ -75,14 +75,16 @@ def test_directory_watcher_debounces_plugin_changes_and_drains_notifications(
         watcher.stop()
 
 
-def test_known_games_filters_out_deleted_plugins():
+def test_known_games_filters_out_deleted_plugins(isolated_db, monkeypatch, request):
     """Verify ModManager.get_known_games filters out games whose plugins were deleted."""
     from dunamodmanager.core.manager import ModManager
 
-    manager = ModManager.__new__(ModManager)
-    manager.db = MagicMock()
+    manager = ModManager(db=isolated_db)
+    request.addfinalizer(manager.close)
     # DB has an orphaned game whose plugin was deleted
-    manager.db.get_known_games.return_value = ["test_game", "deleted_game_domain"]
+    monkeypatch.setattr(
+        manager.db, "get_known_games", MagicMock(return_value=["test_game", "deleted_game_domain"])
+    )
 
     with patch("dunamodmanager.core.manager.plugin_registry") as mock_registry:
         mock_registry.get_all_plugins.return_value = []
@@ -102,7 +104,9 @@ def test_known_games_filters_out_deleted_plugins():
         assert "deleted_game_domain" not in known_games
 
 
-def test_known_games_excludes_deleted_bundled_preset_with_db_rows(tmp_path: Path):
+def test_known_games_excludes_deleted_bundled_preset_with_db_rows(
+    tmp_path: Path, isolated_db, monkeypatch, request
+):
     """Unconfigured bundled presets with leftover DB rows must not reappear as managed games."""
     from dunamodmanager.core.manager import ModManager
     from dunamodmanager.core.plugins.base import BaseGamePlugin
@@ -131,9 +135,11 @@ def test_known_games_excludes_deleted_bundled_preset_with_db_rows(tmp_path: Path
         p.domain_name: p for p in (unconfigured_bundled, unmounted_configured, mounted_configured)
     }
 
-    manager = ModManager.__new__(ModManager)
-    manager.db = MagicMock()
-    manager.db.get_known_games.return_value = ["deleted_bundled", "unmounted_game"]
+    manager = ModManager(db=isolated_db)
+    request.addfinalizer(manager.close)
+    monkeypatch.setattr(
+        manager.db, "get_known_games", MagicMock(return_value=["deleted_bundled", "unmounted_game"])
+    )
 
     with patch("dunamodmanager.core.manager.plugin_registry") as mock_registry:
         mock_registry.get_all_plugins.return_value = list(plugins_by_domain.values())

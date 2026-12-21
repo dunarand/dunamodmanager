@@ -29,11 +29,21 @@ class CompactWrapBox(Gtk.Widget):
                 yield child
             child = child.get_next_sibling()
 
+    def get_unwrapped_width(self) -> int:
+        """Measure the room needed to keep all visible controls on one line."""
+        widths = [
+            child.measure(Gtk.Orientation.HORIZONTAL, -1).natural
+            for child in self._visible_children()
+        ]
+        return sum(widths) + self._spacing * max(0, len(widths) - 1)
+
     def _placements(self, width: int) -> Iterator[tuple[Gtk.Widget, int, int, int, int]]:
         x = y = line_height = 0
         for child in self._visible_children():
             natural_width = child.measure(Gtk.Orientation.HORIZONTAL, -1).natural
             child_width = min(natural_width, width) if width >= 0 else natural_width
+            if width >= 0 and child.get_hexpand():
+                child_width = width
             if width >= 0 and x > 0 and x + child_width > width:
                 x = 0
                 y += line_height + self._spacing

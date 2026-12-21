@@ -12,6 +12,46 @@ from dunamodmanager.core.state import StateManager
 from dunamodmanager.core.utils.atomic_io import atomic_write_json
 
 
+def test_nexus_fetch_preferences_default_and_sparse_round_trip(tmp_path):
+    state = StateManager(tmp_path / "runtime")
+    cfg = AppConfig(config_dir=tmp_path / "preferences", state_manager=state)
+    assert cfg.nexus_download_fetch_queue_enabled is False
+    assert cfg.nexus_download_fetch_window_seconds == 120
+    assert cfg.nexus_download_fetch_start_paused is False
+    cfg.nexus_download_fetch_queue_enabled = True
+    cfg.nexus_download_fetch_window_seconds = 60
+    cfg.nexus_download_fetch_start_paused = True
+    cfg.save_settings()
+    data = json.loads(cfg.settings_path.read_text())
+    assert data["nexus_download_fetch_queue_enabled"] is True
+    assert data["nexus_download_fetch_window_seconds"] == 60
+    reloaded = AppConfig(config_dir=cfg.config_dir, state_manager=state)
+    assert reloaded.nexus_download_fetch_queue_enabled is True
+    assert reloaded.nexus_download_fetch_start_paused is True
+    assert reloaded.nexus_download_fetch_window_seconds == 60
+    reloaded.nexus_download_fetch_queue_enabled = False
+    reloaded.nexus_download_fetch_window_seconds = 120
+    reloaded.nexus_download_fetch_start_paused = False
+    reloaded.save_settings()
+    data = json.loads(cfg.settings_path.read_text())
+    assert "nexus_download_fetch_queue_enabled" not in data
+    assert "nexus_download_fetch_window_seconds" not in data
+    assert "nexus_download_fetch_start_paused" not in data
+
+
+@pytest.mark.parametrize("invalid", [0, 59, 3601, True, [], "bad"])
+def test_invalid_nexus_fetch_window_preserves_settings(tmp_path, invalid):
+    directory = tmp_path / "preferences"
+    directory.mkdir()
+    path = directory / "settings.json"
+    original = json.dumps({"nexus_download_fetch_window_seconds": invalid})
+    path.write_text(original)
+    cfg = AppConfig(config_dir=directory, state_manager=StateManager(tmp_path / "runtime"))
+    cfg.save_settings()
+    assert path.read_text() == original
+    assert cfg.nexus_download_fetch_window_seconds == 120
+
+
 @pytest.mark.parametrize("saved", [None, True, False])
 def test_application_update_preference_load_and_persist(tmp_path: Path, saved) -> None:
     settings = tmp_path / "preferences"

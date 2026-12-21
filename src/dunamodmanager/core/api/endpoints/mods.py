@@ -1,13 +1,23 @@
 """Mod metadata, file versions, download links, and game resolution endpoints."""
 
 import logging
+import re
 import threading
 from collections.abc import Sequence
 from typing import Any
 
-from dunamodmanager.core.api.constants import V1_BASE_URL, V3_BASE_URL
+from dunamodmanager.core.api.constants import V1_BASE_URL, V2_GRAPHQL_URL, V3_BASE_URL
+from dunamodmanager.core.api.validation import validate_mod_files, validate_mod_metadata
+from dunamodmanager.core.utils.formatting import parse_iso_timestamp
 
 logger = logging.getLogger("dunamodmanager.core.api")
+
+# Local bound for complete metadata reads, independent of provider query limits.
+MOD_METADATA_BATCH_SIZE = 4
+_MOD_METADATA_FIELDS = """
+    gameId modId status name version author description pictureUrl adultContent updatedAt
+    modCategory { categoryId gameId }
+"""
 
 
 class ModsEndpoint:
@@ -25,11 +35,9 @@ class ModsEndpoint:
             f"/games/{game_domain}/mods/{game_scoped_id}.json",
             base_url=V1_BASE_URL,
         )
-        data = response.json()
-        if isinstance(data, dict):
-            # Normalize contains_adult_content to boolean
-            data["contains_adult_content"] = bool(data.get("contains_adult_content", False))
-        return data
+        return validate_mod_metadata(
+            response.json(), game_domain=game_domain, mod_id=game_scoped_id
+        )
 
     def get_mod_files(self, game_domain: str, game_scoped_id: str) -> dict[str, Any]:
         """Fetches files for a specific mod using v1 API."""
@@ -38,7 +46,117 @@ class ModsEndpoint:
             f"/games/{game_domain}/mods/{game_scoped_id}/files.json",
             base_url=V1_BASE_URL,
         )
-        return response.json()
+        return validate_mod_files(response.json())
+
+    def get_mod_metadata_batch(
+        self,
+        game_domain: str,
+        mod_ids: Sequence[str],
+        cancel_token: threading.Event | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch persisted metadata fields; omitted IDs require the existing REST lookup."""
+        results: dict[str, dict[str, Any]] = {}
+        ids = list(dict.fromkeys(mod_ids))
+        if not ids or (cancel_token and cancel_token.is_set()):
+            return results
+        game_id = self.client.resolve_numeric_game_id(game_domain)
+        for start in range(0, len(ids), MOD_METADATA_BATCH_SIZE):
+            if cancel_token and cancel_token.is_set():
+                break
+            chunk = ids[start : start + MOD_METADATA_BATCH_SIZE]
+            declarations = ["$gameId: ID!"]
+            fields = []
+            variables = {"gameId": str(game_id)}
+            for index, mod_id in enumerate(chunk):
+                declarations.append(f"$modId{index}: ID!")
+                variables[f"modId{index}"] = mod_id
+                fields.append(
+                    f"mod_{index}: mod(gameId: $gameId, modId: $modId{index}) {{"
+                    + _MOD_METADATA_FIELDS
+                    + "}"
+                )
+            response = self.client._request_with_backoff(
+                "POST",
+                "",
+                base_url=V2_GRAPHQL_URL,
+                read_only_graphql=True,
+                json={
+                    "query": "query GetModMetadataBatch("
+                    + ", ".join(declarations)
+                    + ") {"
+                    + "\n".join(fields)
+                    + "}",
+                    "variables": variables,
+                },
+            )
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+                continue
+            errors = payload.get("errors") or []
+            if not isinstance(errors, list) or any(
+                not isinstance(error, dict)
+                or not isinstance(error.get("path"), list)
+                or not error["path"]
+                or not isinstance(error["path"][0], str)
+                for error in errors
+            ):
+                continue
+            rejected = {error["path"][0] for error in errors}
+            for index, mod_id in enumerate(chunk):
+                if cancel_token and cancel_token.is_set():
+                    return results
+                alias = f"mod_{index}"
+                if alias in rejected:
+                    continue
+                try:
+                    results[mod_id] = self._normalize_mod_metadata(
+                        payload["data"].get(alias), str(game_id), mod_id
+                    )
+                except ValueError as error:
+                    logger.debug("Metadata for %s needs individual REST lookup: %s", mod_id, error)
+        return results
+
+    @staticmethod
+    def _normalize_mod_metadata(data: Any, game_id: str, mod_id: str) -> dict[str, Any]:
+        """Map complete published-mod fields without guessing missing metadata values."""
+        if (
+            not isinstance(data, dict)
+            or str(data.get("gameId")) != game_id
+            or str(data.get("modId")) != mod_id
+            or data.get("status") != "published"
+        ):
+            raise ValueError("Missing, unavailable or mismatched metadata")
+        mapping = {
+            "name": "name",
+            "version": "version",
+            "author": "author",
+            "description": "description",
+            "picture_url": "pictureUrl",
+        }
+        if any(not isinstance(data.get(source), str) for source in mapping.values()):
+            raise ValueError("Incomplete metadata strings")
+        category = data.get("modCategory")
+        if (
+            not isinstance(category, dict)
+            or str(category.get("gameId")) != game_id
+            or type(category.get("categoryId")) is not int
+            or category["categoryId"] <= 0
+            or type(data.get("adultContent")) is not bool
+        ):
+            raise ValueError("Incomplete metadata category or adult flag")
+        updated = data.get("updatedAt")
+        # A timezone-less date must never be interpreted in the host's timezone.
+        if not isinstance(updated, str) or not re.search(r"(?:Z|[+-]\d{2}:\d{2})$", updated):
+            raise ValueError("Metadata timestamp has no explicit timezone")
+        timestamp = parse_iso_timestamp(updated)
+        if timestamp is None or timestamp < 0:
+            raise ValueError("Invalid metadata timestamp")
+        return {
+            **{target: data[source] for target, source in mapping.items()},
+            "category_id": category["categoryId"],
+            "updated_timestamp": int(timestamp),
+            "contains_adult_content": data["adultContent"],
+        }
 
     def get_mod_v3(self, game_domain: str, game_scoped_id: str) -> dict[str, Any]:
         """Fetches metadata for a specific mod using v3 API."""
@@ -150,7 +268,23 @@ class ModsEndpoint:
         response = self.client._request_with_backoff(
             "GET", f"/games/{game_id}.json", base_url=V1_BASE_URL
         )
-        return response.json()
+        info = response.json()
+        if isinstance(info, dict):
+            self._remember_numeric_game_id(str(game_id).strip(), info.get("id"))
+        return info
+
+    def _remember_numeric_game_id(self, game_key: str, numeric_id: Any) -> str:
+        """Share game IDs from game-info fetches without caching mutable game details."""
+        cache = getattr(self.client, "_numeric_game_id_cache", None)
+        lock = getattr(self.client, "_numeric_game_id_cache_lock", None)
+        if not isinstance(cache, dict) or lock is None:
+            cache = self._local_numeric_game_id_cache
+            lock = self._local_numeric_game_id_cache_lock
+        value = str(numeric_id).strip()
+        with lock:
+            if value.isascii() and value.isdecimal() and int(value) > 0:
+                return cache.setdefault(game_key, value)
+            return cache.get(game_key, game_key)
 
     def resolve_numeric_game_id(self, game_id_or_domain: str | int) -> str:
         """Resolve a game domain name or ID to numeric game ID string."""
@@ -169,11 +303,7 @@ class ModsEndpoint:
             return cached
 
         info = self.client.get_game_info(str_val)
-        numeric_id = str(info.get("id", ""))
-        with lock:
-            if numeric_id:
-                return cache.setdefault(str_val, numeric_id)
-            return cache.get(str_val, str_val)
+        return self._remember_numeric_game_id(str_val, info.get("id"))
 
 
 def get_mod(client: Any, game_domain: str, game_scoped_id: str) -> dict[str, Any]:

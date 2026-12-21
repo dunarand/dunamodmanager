@@ -7,10 +7,10 @@ Project artwork, visual identity, and external publishing assets.
 - [`dunamodmanager.png`](dunamodmanager.png): 512 × 512 app icon export used by the repository
   README and packaged source distributions.
 - [`brand/`](brand/): Standalone marks, section headers, dividers, and color palette.
-- [`github/`](github/): 2:1 social preview and repository banner with safe-zone margins (1280 ×
-  640 px).
-- [`nexus/`](nexus/): Nexus Mods page header banner (1300 × 372 px), card thumbnail (1600 × 900
-  px), and ordered 1080p showcase gallery.
+- [`github/`](github/): 2:1 social preview and repository banner with safe-zone margins (1280 × 640
+  px).
+- [`nexus/`](nexus/): Nexus Mods page header banner (1300 × 372 px), card thumbnail (1600 × 900 px),
+  and ordered 1080p showcase gallery.
 
 ## Related asset directories
 

@@ -14,6 +14,8 @@ from dunamodmanager.core.services.nexus_service import NexusService
 from dunamodmanager.core.services.nxm_service import NxmService
 from dunamodmanager.core.services.offsite_service import OffsiteModService
 from tests.integration.identity_helpers import local_mod_identity
+from tests.nexus_payloads import nexus_file as mod_file
+from tests.nexus_payloads import nexus_metadata as mod_metadata
 
 
 @pytest.mark.parametrize("cached_metadata", [False, True])
@@ -23,8 +25,11 @@ def test_browser_download_resolves_categories_for_each_game(
     db = isolated_db
     monkeypatch.setattr(config, "auto_fetch_requirements_on_download", False)
     api = Mock()
-    api.get_mod.return_value = {"name": "Test Mod", "version": "1", "category_id": 17}
-    api.get_mod_files.return_value = {"files": [{"file_id": "42", "file_name": "test-mod.zip"}]}
+    api.get_mod.return_value = mod_metadata(category_id=17)
+    api.get_mod_files.return_value = {
+        "files": [mod_file(file_id=42, file_name="test-mod.zip")],
+        "file_updates": [],
+    }
     api.get_download_link.return_value = [{"URI": "https://example.test/mod.zip"}]
     api.get_game_info.side_effect = lambda game: {
         "categories": [{"category_id": 17, "name": f"{game} category"}]
@@ -86,8 +91,11 @@ def test_invalid_catalogue_preserves_cached_names(isolated_db, response):
 )
 def test_category_network_failure_does_not_block_download(isolated_db, error):
     api = Mock()
-    api.get_mod.return_value = {"name": "Test Mod", "version": "1", "category_id": 17}
-    api.get_mod_files.return_value = {"files": [{"file_id": "42", "file_name": "test-mod.zip"}]}
+    api.get_mod.return_value = mod_metadata(category_id=17)
+    api.get_mod_files.return_value = {
+        "files": [mod_file(file_id=42, file_name="test-mod.zip")],
+        "file_updates": [],
+    }
     api.get_download_link.return_value = [{"URI": "https://example.test/mod.zip"}]
     api.get_game_info.side_effect = error
     queue = Mock()
@@ -124,9 +132,7 @@ def test_refresh_repairs_catalogue_without_refetching_cached_mods(
     db = isolated_db
     game = "test_game"
     identity = db.identities.get_or_create(ProviderModReference(game, ModSourceType.NEXUS, "100"))
-    db.save_mod_metadata(
-        game, identity.mod_uid, {"name": "Test Mod", "version": "1", "category_id": 17}
-    )
+    db.save_mod_metadata(game, identity.mod_uid, mod_metadata(category_id=17))
     monkeypatch.setattr(config, "db_path", db.db_path)
     monkeypatch.setattr(config, "get_game_download_dir", lambda _: tmp_path)
     api = Mock()
@@ -142,7 +148,7 @@ def test_refresh_repairs_catalogue_without_refetching_cached_mods(
 
 def test_linking_local_mod_to_nexus_loads_its_category(isolated_db, monkeypatch):
     api = Mock()
-    api.get_mod.return_value = {"name": "Test Mod", "version": "1", "category_id": 17}
+    api.get_mod.return_value = mod_metadata(category_id=17)
     api.get_game_info.return_value = {"categories": [{"category_id": 17, "name": "Gameplay"}]}
     api.__enter__ = Mock(return_value=api)
     api.__exit__ = Mock(return_value=False)

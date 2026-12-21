@@ -18,6 +18,7 @@ from gi.repository import (
     Gdk,
     Gio,
     GLib,
+    GObject,
     Gtk,
     Pango,
 )
@@ -44,6 +45,7 @@ from dunamodmanager.core.events import (
     GamePluginsChanged,
     GameSelected,
     ModVersionSwitched,
+    NexusDownloadInfoUpdated,
     ProfileActivated,
     event_bus,
 )
@@ -185,7 +187,7 @@ class MainWindow(
         self.appearance = appearance
         self.set_title(translate("ui.navigation.window_title"))
         self.current_game = config.get_active_game_id() or ""
-        self.manager = ModManager()
+        self.manager = ModManager(defer_nexus_download_info=True)
         self._subscriptions_cleaned = False
         self._window_idle_sources: set[int] = set()
         self._busy_count = 0
@@ -206,6 +208,15 @@ class MainWindow(
 
         saved_w = config.ui_state.get("window_width", MAIN_WINDOW_DEFAULT_WIDTH)
         saved_h = config.ui_state.get("window_height", MAIN_WINDOW_DEFAULT_HEIGHT)
+        # Saved desktop geometry may exceed the display used for this launch.
+        display = Gdk.Display.get_default()
+        monitors = display.get_monitors() if display is not None else None
+        monitor = monitors.get_item(0) if monitors is not None and monitors.get_n_items() else None
+        if isinstance(monitor, Gdk.Monitor):
+            geometry = monitor.get_geometry()
+            if geometry.width > 0 and geometry.height > 0:
+                saved_w = max(MAIN_WINDOW_MIN_WIDTH, min(saved_w, geometry.width))
+                saved_h = max(MAIN_WINDOW_MIN_HEIGHT, min(saved_h, geometry.height))
         self.set_default_size(saved_w, saved_h)
         self.set_size_request(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
         if config.ui_state.get("window_maximized", False):
@@ -281,6 +292,9 @@ class MainWindow(
         title_label.set_ellipsize(Pango.EllipsizeMode.END)
         left_header.set_title_widget(title_label)
 
+        self._saved_sidebar_width = max(
+            SIDEBAR_DEFAULT_WIDTH, config.ui_state.get("sidebar_width", SIDEBAR_DEFAULT_WIDTH)
+        )
         self.main_paned.connect("notify::position", self._on_main_paned_position_changed)
 
         # Launch Game SplitButton for active game card in sidebar (icon-only)
@@ -361,6 +375,11 @@ class MainWindow(
             event_bus.subscribe(
                 DownloadCompleted, self._on_download_completed, dispatch_to_ui=True
             ),
+            event_bus.subscribe(
+                NexusDownloadInfoUpdated,
+                self._on_nexus_download_info_updated,
+                dispatch_to_ui=True,
+            ),
             # Update headerbar profile badge when profile is activated
             event_bus.subscribe(
                 ProfileActivated, self._on_profile_activated_event, dispatch_to_ui=True
@@ -430,10 +449,6 @@ class MainWindow(
         self.add_mod_btn.add_css_class("flat")
         self.add_mod_btn.add_css_class("header-icon-btn")
         self.list_header.pack_start(self.add_mod_btn)
-
-        self.spinner = Gtk.Spinner()
-        self.spinner.set_visible(False)
-        self.list_header.pack_start(self.spinner)
 
         # Centered Clamped Search Entry
         self.search_entry = Gtk.SearchEntry()
@@ -537,7 +552,10 @@ class MainWindow(
 
         empty_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         empty_page.append(empty_header)
-        empty_page.append(empty_container)
+        empty_scroll = Gtk.ScrolledWindow(vexpand=True)
+        empty_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        empty_scroll.set_child(empty_container)
+        empty_page.append(empty_scroll)
         self.stack.add_named(empty_page, "empty")
 
         self.onboarding_view = FirstRunOnboardingView(self)
@@ -580,9 +598,9 @@ class MainWindow(
         # ── List container: column_view | details_paned ───────────────────────
         self.details_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.details_paned.set_resize_start_child(True)
-        self.details_paned.set_shrink_start_child(False)
+        self.details_paned.set_shrink_start_child(True)
         self.details_paned.set_resize_end_child(False)
-        self.details_paned.set_shrink_end_child(False)
+        self.details_paned.set_shrink_end_child(True)
         self.stack.add_named(self.details_paned, "list")
 
         # ColumnView in a scrolled window
@@ -620,7 +638,16 @@ class MainWindow(
             on_enable_mod=self._on_enable_framework_mod,
             has_disabled_framework_mod=self._has_disabled_framework_mod,
         )
-        list_box.append(self.framework_onboarding_card)
+        # Bound setup independently so the table retains its own viewport.
+        setup_scroll = Gtk.ScrolledWindow()
+        setup_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        setup_scroll.set_propagate_natural_height(True)
+        setup_scroll.set_max_content_height(200)
+        setup_scroll.set_child(self.framework_onboarding_card)
+        self.framework_onboarding_card.bind_property(
+            "visible", setup_scroll, "visible", GObject.BindingFlags.SYNC_CREATE
+        )
+        list_box.append(setup_scroll)
 
         list_box.append(self.mod_column_view)
         self.details_paned.set_start_child(list_box)
@@ -657,6 +684,8 @@ class MainWindow(
 
         # Right Stack hosting Details and Filters
         self.right_stack = Gtk.Stack()
+        self.right_stack.set_hhomogeneous(False)
+        self.right_stack.set_vhomogeneous(False)
         self.right_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.right_stack.set_transition_duration(150)
         self.right_stack.add_named(self.side_scroll, "details")
@@ -709,7 +738,18 @@ class MainWindow(
         self.right_pane_container.append(self.right_header)
         self.right_pane_container.append(self.right_stack)
 
+        close_pane = icons.create_symbolic_button(icons.CLOSE_PREVIEW)
+        close_pane.set_tooltip_text(translate("ui.navigation.header.collapse_pane_tooltip"))
+        _set_accessible_label(close_pane, translate("ui.navigation.header.collapse_pane_tooltip"))
+        close_pane.connect("clicked", lambda _button: self._collapse_right_pane())
+        self.right_header.pack_end(close_pane)
+
         self.details_paned.set_end_child(self.right_pane_container)
+        self._compact_details = False
+        compact = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1100sp"))
+        compact.connect("apply", lambda _bp: self._set_compact_details(True))
+        compact.connect("unapply", lambda _bp: self._set_compact_details(False))
+        self.add_breakpoint(compact)
         self.details_paned.connect("notify::position", self._on_details_paned_position_changed)
         self.sidebar_toggle_btn.connect("toggled", self._on_sidebar_toggled)
 
@@ -742,6 +782,11 @@ class MainWindow(
         self.load_mods_from_db(immediate=True)
         self.update_header_profile_label()
         self._setup_scheduled_updates()
+        run_in_background(
+            self.manager.configure_nexus_fetch_queue,
+            lambda _result: None,
+            lambda error: logger.error("Could not restore Nexus fetch queue: %s", error),
+        )
         self._schedule_window_idle(
             lambda: self.update_checker.check_for_dmm_updates_async(manual=False)
         )
@@ -749,10 +794,21 @@ class MainWindow(
         # Restore Paned split positions
         def _apply_initial_paned_positions(*_args: object) -> None:
             saved_sidebar_w = config.ui_state.get("sidebar_width", SIDEBAR_DEFAULT_WIDTH)
-            if saved_sidebar_w and saved_sidebar_w >= SIDEBAR_DEFAULT_WIDTH:
-                self.main_paned.set_position(int(saved_sidebar_w))
-            else:
-                self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
+            self._positioning_sidebar = True
+            try:
+                if self._compact_details:
+                    self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
+                elif saved_sidebar_w and saved_sidebar_w >= SIDEBAR_DEFAULT_WIDTH:
+                    self.main_paned.set_position(
+                        min(
+                            int(saved_sidebar_w),
+                            max(SIDEBAR_DEFAULT_WIDTH, self.get_width() - 500),
+                        )
+                    )
+                else:
+                    self.main_paned.set_position(SIDEBAR_DEFAULT_WIDTH)
+            finally:
+                self._positioning_sidebar = False
 
             # Restore right pane state
             preview_visible = config.ui_state.get("preview_pane_visible", True)
@@ -1253,7 +1309,6 @@ class MainWindow(
             self._requirement_sync.set()
             self._requirement_sync = None
             self.remove_batch_task("requirements")
-            self._stop_spinner()
         self.game_launcher.cancel_game_checks()
         for task_id, token in tuple(self._game_batch_tasks.items()):
             token.set()
@@ -1694,7 +1749,6 @@ class MainWindow(
         if self._requirement_sync is not None:
             self._requirement_sync.set()
             self._requirement_sync = None
-            self._stop_spinner()
         for token in self._game_batch_tasks.values():
             token.set()
         self._game_batch_tasks.clear()
@@ -1857,7 +1911,7 @@ class MainWindow(
         if hasattr(self, "main_paned"):
             main_pos = self.main_paned.get_position()
             if main_pos >= SIDEBAR_DEFAULT_WIDTH:
-                config.ui_state["sidebar_width"] = main_pos
+                config.ui_state["sidebar_width"] = self._saved_sidebar_width
         if (
             hasattr(self, "_saved_preview_width")
             and self._saved_preview_width >= MOD_DETAILS_MIN_WIDTH
@@ -2787,25 +2841,17 @@ class MainWindow(
             self.update_header_profile_label()
 
     def begin_busy(self) -> None:
-        """Hold the header spinner visible while an operation is running."""
+        """Keep sidebar progress visible for operations that share the busy state."""
         self._busy_count += 1
         if self._busy_count == 1:
-            self.spinner.set_visible(True)
-            self.spinner.start()
+            self.start_batch_task("window_busy", translate("ui.common.working"))
 
     def end_busy(self) -> None:
-        """Release one operation's reference to the header spinner."""
+        """Release one operation's reference to the shared progress task."""
         if self._busy_count > 0:
             self._busy_count -= 1
             if self._busy_count == 0:
-                self.spinner.stop()
-                self.spinner.set_visible(False)
-
-    def _start_spinner(self) -> None:
-        self.begin_busy()
-
-    def _stop_spinner(self) -> None:
-        self.end_busy()
+                self.remove_batch_task("window_busy")
 
     def update_header_profile_label(self) -> None:
         """Update headerbar profile button tooltip to match active/viewed profile."""
@@ -3031,7 +3077,7 @@ class MainWindow(
         """Trigger background parse and fetch."""
         if self._subscriptions_cleaned or self._refresh_request is not None:
             return
-        self._start_spinner()
+        self.begin_busy()
         game_name = config.get_active_game_id()
         request = self._refresh_request = object()
 
@@ -3055,7 +3101,7 @@ class MainWindow(
         if self._refresh_request is None:
             return
         self._refresh_request = None
-        self._stop_spinner()
+        self.end_busy()
 
     def on_fetch_success(self, result: Any, game_name: str | None = None) -> None:
         active_game = config.get_active_game_id()
@@ -3167,6 +3213,19 @@ class MainWindow(
             return GLib.SOURCE_REMOVE
 
         self._deps_updated_timeout_id = GLib.timeout_add(150, _do_refresh)
+
+    def _on_nexus_download_info_updated(self, event: NexusDownloadInfoUpdated) -> None:
+        """Refresh a published mod's presentation after deferred metadata arrives."""
+        if self._subscriptions_cleaned or not event.metadata:
+            return
+        active_game = config.get_active_game_id()
+        if not active_game or not self.current_game:
+            return
+        if event.game_id != get_game_domain(active_game) or event.game_id != get_game_domain(
+            self.current_game
+        ):
+            return
+        self.reload_mod_item(event.mod_uid)
 
     def _refresh_unsatisfied_ids(self) -> None:
         """Asynchronously recalculate core, utility, and unsatisfied IDs and update filter."""

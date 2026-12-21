@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import gi
 
@@ -20,6 +20,8 @@ from dunamodmanager.core.services.proton.environment import (
     ProtonEnvironmentService,
 )
 from dunamodmanager.gui import symbolic_icons as icons
+from dunamodmanager.gui.components.adaptive_actions import AdaptiveActions
+from dunamodmanager.gui.components.compact_wrap_box import CompactWrapBox
 from dunamodmanager.gui.constants import SPACING_COMPACT, SPACING_NORMAL
 from dunamodmanager.gui.controllers.base import run_in_background
 from dunamodmanager.gui.dialogs.override_detail_dialog import (
@@ -67,13 +69,15 @@ class FrameworkOnboardingCard(Gtk.Box):
         self._destroyed = False
 
         self.preferences_group = Adw.PreferencesGroup()
-        self.append(self.preferences_group)
+        header_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SPACING_COMPACT)
+        self._heading = Gtk.Label(xalign=0, wrap=True, use_markup=True)
+        self._heading.add_css_class("heading")
+        self._description = Gtk.Label(xalign=0, wrap=True, use_markup=True)
+        self._description.add_css_class("dim-label")
+        header_text.append(self._heading)
+        header_text.append(self._description)
 
-        header_suffix = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=SPACING_COMPACT,
-            valign=Gtk.Align.CENTER,
-        )
+        header_suffix = CompactWrapBox(spacing=SPACING_COMPACT)
 
         self.btn_recheck = icons.create_symbolic_button(
             icons.REFRESH,
@@ -93,7 +97,8 @@ class FrameworkOnboardingCard(Gtk.Box):
         hid_dismiss = self.btn_dismiss.connect("clicked", self._on_dismiss_clicked)
         self._signal_connections.append((self.btn_dismiss, hid_dismiss))
         header_suffix.append(self.btn_dismiss)
-        self.preferences_group.set_header_suffix(header_suffix)
+        self.append(AdaptiveActions(header_text, header_suffix))
+        self.append(self.preferences_group)
 
         # Primary check widget references for direct inspection
         self.dll_override_row: Adw.ActionRow | None = None
@@ -196,7 +201,7 @@ class FrameworkOnboardingCard(Gtk.Box):
         evals: list[OverrideEvaluationResult],
     ) -> None:
         self._clear_rows()
-        self.preferences_group.set_title(
+        self._heading.set_label(
             safe_markup_escape(
                 translate(
                     "ui.framework_onboarding.group_title",
@@ -205,7 +210,7 @@ class FrameworkOnboardingCard(Gtk.Box):
             )
         )
         is_linux_native = any(ev.is_linux_native for ev in evals)
-        self.preferences_group.set_description(
+        self._description.set_label(
             safe_markup_escape(
                 translate(
                     "ui.framework_onboarding.group_description_linux"
@@ -220,13 +225,13 @@ class FrameworkOnboardingCard(Gtk.Box):
             dll_row, details_btn, copy_btn, apply_btn = self._build_dll_override_row(ev)
             core_row, core_btn = self._build_core_files_row(ev)
 
-            self.preferences_group.add(dll_row)
-            self.preferences_group.add(core_row)
-            self._active_rows.extend([dll_row, core_row])
+            for row in (dll_row, core_row):
+                self.preferences_group.add(row)
+                self._active_rows.append(row)
 
             if idx == 0:
-                self.dll_override_row = dll_row
-                self.core_files_row = core_row
+                self.dll_override_row = cast(Adw.ActionRow, dll_row.text)
+                self.core_files_row = cast(Adw.ActionRow, core_row.text)
                 self.btn_details = details_btn
                 self.btn_copy_steam_option = copy_btn
                 self.btn_apply_prefix = apply_btn
@@ -235,7 +240,7 @@ class FrameworkOnboardingCard(Gtk.Box):
     def _build_dll_override_row(
         self,
         ev: OverrideEvaluationResult,
-    ) -> tuple[Adw.ActionRow, Gtk.Button, Gtk.Button, Gtk.Button]:
+    ) -> tuple[AdaptiveActions, Gtk.Button, Gtk.Button, Gtk.Button]:
         rule = ev.rule
         if ev.is_linux_native:
             wrapper_name = ev.linux_wrapper_name
@@ -324,11 +329,7 @@ class FrameworkOnboardingCard(Gtk.Box):
 
         row.set_subtitle(safe_markup_escape(subtitle))
 
-        actions_box = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=SPACING_COMPACT,
-            valign=Gtk.Align.CENTER,
-        )
+        actions_box = CompactWrapBox(spacing=SPACING_COMPACT)
 
         btn_details = create_labeled_icon_button(
             icons.INFORMATION,
@@ -387,13 +388,13 @@ class FrameworkOnboardingCard(Gtk.Box):
             )
 
         actions_box.append(btn_apply)
-        row.add_suffix(actions_box)
-        return row, btn_details, btn_copy, btn_apply
+        return AdaptiveActions(row, actions_box), btn_details, btn_copy, btn_apply
 
     def _build_core_files_row(
         self,
         ev: OverrideEvaluationResult,
-    ) -> tuple[Adw.ActionRow, Gtk.Button]:
+    ) -> tuple[AdaptiveActions, Gtk.Button]:
+        actions = CompactWrapBox(spacing=SPACING_COMPACT)
         rule = ev.rule
         row = Adw.ActionRow(
             title=safe_markup_escape(
@@ -415,14 +416,14 @@ class FrameworkOnboardingCard(Gtk.Box):
                 )
                 status_lbl.add_css_class("warning")
                 status_lbl.add_css_class("caption")
-                row.add_suffix(status_lbl)
+                actions.append(status_lbl)
                 btn_action = Gtk.Button(
                     label=translate("ui.framework_onboarding.core_files_installed"),
                     sensitive=False,
                     visible=False,
                 )
-                row.add_suffix(btn_action)
-                return row, btn_action
+                actions.append(btn_action)
+                return AdaptiveActions(row, actions), btn_action
 
             row.set_subtitle(
                 safe_markup_escape(
@@ -436,14 +437,14 @@ class FrameworkOnboardingCard(Gtk.Box):
             )
             status_lbl.add_css_class("success")
             status_lbl.add_css_class("caption")
-            row.add_suffix(status_lbl)
+            actions.append(status_lbl)
             btn_action = Gtk.Button(
                 label=translate("ui.framework_onboarding.core_files_installed"),
                 sensitive=False,
                 visible=False,
             )
-            row.add_suffix(btn_action)
-            return row, btn_action
+            actions.append(btn_action)
+            return AdaptiveActions(row, actions), btn_action
 
         row.set_subtitle(
             safe_markup_escape(
@@ -483,8 +484,8 @@ class FrameworkOnboardingCard(Gtk.Box):
                 lambda _b, url=target_url: open_url(url) if url else None,
             )
 
-        row.add_suffix(btn_action)
-        return row, btn_action
+        actions.append(btn_action)
+        return AdaptiveActions(row, actions), btn_action
 
     def _resolve_download_url(self, ev: OverrideEvaluationResult) -> str:
         if ev.rule.url:
@@ -537,12 +538,16 @@ class FrameworkOnboardingCard(Gtk.Box):
                 return
             if ok and self.on_toast is not None:
                 self.on_toast(translate("ui.framework_onboarding.linux_made_executable_toast"))
+            if not ok and self.on_toast is not None:
+                self.on_toast(translate("ui.framework_onboarding.linux_executable_error_toast"))
             self.refresh_for_game(game_id)
 
         def _on_error(exc: Exception) -> None:
             if self._destroyed or self.game_id != game_id:
                 return
             logger.debug("Failed setting executable permissions: %s", exc)
+            if self.on_toast is not None:
+                self.on_toast(translate("ui.framework_onboarding.linux_executable_error_toast"))
             self.refresh_for_game(game_id)
 
         run_in_background(_task, _on_success, _on_error)

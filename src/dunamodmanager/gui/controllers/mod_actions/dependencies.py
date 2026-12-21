@@ -33,7 +33,6 @@ class DependencyActionsMixin(ControllerAccessMixin):
             or self.window._requirement_sync is not None
         ):
             return
-        self.window._start_spinner()
         self.show_toast(translate("ui.main_window.toasts.fetching_requirements"))
 
         cancel_token = threading.Event()
@@ -50,7 +49,6 @@ class DependencyActionsMixin(ControllerAccessMixin):
             if not _is_current():
                 return False
             self.window._requirement_sync = None
-            self.window._stop_spinner()
             if cancel_token.is_set():
                 self.window.finish_batch_task(
                     "requirements",
@@ -176,7 +174,6 @@ class DependencyActionsMixin(ControllerAccessMixin):
         manager = self.manager
         cancel_token = threading.Event()
         self.window._requirement_sync = cancel_token
-        self.window._start_spinner()
         self.window.start_batch_task(
             "requirements",
             translate("ui.main_window.toasts.fetching_requirements_task"),
@@ -232,7 +229,6 @@ class DependencyActionsMixin(ControllerAccessMixin):
             if not _current():
                 return False
             self.window._requirement_sync = None
-            self.window._stop_spinner()
             return True
 
         def _success(result: tuple[list[str], list[str]]) -> None:

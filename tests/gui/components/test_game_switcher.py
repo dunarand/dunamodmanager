@@ -55,6 +55,7 @@ def test_game_card_active_state_and_selection(tmp_path: Path) -> None:
 
 def test_game_switcher_pane_reload_and_filtering(tmp_path: Path) -> None:
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.db = DatabaseManager(tmp_path / "test.db")
     try:
         mock_manager.get_known_games.return_value = ["test_game", "other_game", "third_game"]
@@ -112,6 +113,7 @@ def test_reopening_managed_games_keeps_cover_and_refreshes_stats(test_plugin, mo
 
     game = test_plugin.game_id
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [game]
     manager.db.get_game_loadout_metrics.return_value = {"total_mods": 1, "enabled_mods": 1}
     texture = create_scaled_texture_from_bytes(TINY_PNG, 24, 14)
@@ -267,6 +269,7 @@ def test_management_section_activity_feed_badge_reactive_updates(monkeypatch) ->
         lambda task, done: done(task()),
     )
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_activity_unread_count.return_value = 3
 
     mock_window = MagicMock()
@@ -353,10 +356,11 @@ def test_game_switcher_add_game_action() -> None:
     assert pane.empty_status.get_child() == pane.empty_add_btn
 
 
-def test_add_game_dialog_lifecycle(tmp_path: Path) -> None:
-    """Ensure AddGameDialog renders discovered candidates and handles search filtering."""
+def test_add_game_view_lifecycle(tmp_path: Path) -> None:
+    """Ensure AddGameView renders discovered candidates and handles search filtering."""
+    from dunamodmanager.core.i18n import translate_plural
     from dunamodmanager.core.plugins.base import BaseGamePlugin
-    from dunamodmanager.gui.game_switcher.add_game_dialog import AddGameDialog
+    from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 
     mock_plugin_a = BaseGamePlugin.generic()
     mock_plugin_a.game_id = "test_game_a"
@@ -391,45 +395,104 @@ def test_add_game_dialog_lifecycle(tmp_path: Path) -> None:
     mock_window = MagicMock()
     with (
         patch(
-            "dunamodmanager.gui.game_switcher.add_game_dialog.run_in_background",
+            "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
             side_effect=fake_run_in_background,
         ),
         patch(
-            "dunamodmanager.gui.game_switcher.add_game_dialog.get_discoverable_games",
+            "dunamodmanager.gui.game_switcher.add_game_view.get_discoverable_games",
             return_value=fake_candidates,
         ),
         patch(
-            "dunamodmanager.gui.game_switcher.add_game_dialog.fetch_steam_app_thumbnail_bytes",
+            "dunamodmanager.gui.game_switcher.add_game_view.fetch_steam_app_thumbnail_bytes",
             return_value=None,
         ),
     ):
-        dlg = AddGameDialog(parent=mock_window)
+        dlg = AddGameView(
+            window=mock_window, manager=MagicMock(), on_close=MagicMock(), on_game_added=MagicMock()
+        )
 
     assert dlg.stack.get_visible_child_name() == "discovered"
-    # Both candidates rendered in results_list
+    # Both discovered games are available before filtering.
     assert len(dlg._all_candidates) == 2
-    row0 = dlg.results_list.get_first_child()
+    row0 = dlg.results_grid.get_first_child()
     assert row0 is not None
-    from tests.async_helpers import widget_markup_label
-
-    assert "Synthetic Game A" in row0.get_title()
-    assert "foreground='#26a269'" in widget_markup_label(row0, "subtitle")
+    assert "Synthetic Game A" in row0.title_label.get_text()
+    assert dlg.results_count.get_text() == translate_plural(
+        "ui.game_switcher.add_game_dialog.results_count", 2
+    )
+    assert row0.get_tooltip_text() is None
+    detail_labels = [
+        label
+        for label in find_widgets(row0, Gtk.Label)
+        if str(fake_candidates[0]["path"]) in (label.get_tooltip_text() or "")
+    ]
+    assert len(detail_labels) == 1
+    assert fake_candidates[0]["appid"] in detail_labels[0].get_tooltip_text()
 
     # Search filter matching Game B
     dlg.search_entry.set_text("Game B")
     dlg._render_candidates()
-    row_filtered = dlg.results_list.get_first_child()
+    row_filtered = dlg.results_grid.get_first_child()
     assert row_filtered is not None
-    assert "Synthetic Game B" in row_filtered.get_title()
+    assert "Synthetic Game B" in row_filtered.title_label.get_text()
+    assert dlg.results_count.get_text() == translate_plural(
+        "ui.game_switcher.add_game_dialog.results_count", 1
+    )
+
+    # IDs and installation paths remain searchable when hidden from the subtitle.
+    for query in ("12345", str(tmp_path / "game_a")):
+        dlg.search_entry.set_text(query)
+        dlg._render_candidates()
+        assert dlg.results_grid.get_first_child() is row0
+
+    with patch.object(dlg, "_on_manage_clicked") as add_game:
+        row0.add_button.emit("clicked")
+        add_game.assert_called_once_with(fake_candidates[0])
 
     # Search filter with zero matches -> empty notice row
     dlg.search_entry.set_text("Nonexistent")
     dlg._render_candidates()
-    empty_row = dlg.results_list.get_first_child()
-    assert empty_row is not None
-    assert "No Games Found" in empty_row.get_title()
+    empty_row = dlg.results_grid.get_first_child()
+    assert empty_row is None
+    assert dlg.empty_search.get_visible()
+    assert dlg.results_count.get_text() == translate_plural(
+        "ui.game_switcher.add_game_dialog.results_count", 0
+    )
 
-    dlg.destroy()
+    dlg.dispose()
+
+
+@pytest.mark.parametrize("scan_fails", [False, True])
+def test_add_game_manual_folder_available_without_discovered_games(monkeypatch, scan_fails):
+    from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
+
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
+        lambda task, success, error=None: jobs.append((success, error)),
+    )
+    manual_folder = MagicMock()
+    monkeypatch.setattr(AddGameView, "_on_manual_folder_clicked", manual_folder)
+    dialog = AddGameView(
+        window=MagicMock(), manager=MagicMock(), on_close=MagicMock(), on_game_added=MagicMock()
+    )
+    try:
+        assert dialog.stack.get_visible_child_name() == "scanning"
+        dialog.btn_manual_folder.emit("clicked")
+        manual_folder.assert_called_once()
+        manual_folder.reset_mock()
+        success, error = jobs.pop()
+        if scan_fails:
+            error(OSError("Discovery unavailable"))
+        else:
+            success([])
+        assert dialog.stack.get_visible_child_name() == "no_results"
+        assert dialog.btn_manual_folder.get_sensitive()
+        assert dialog.btn_manual_folder.get_visible()
+        dialog.btn_manual_folder.emit("clicked")
+        manual_folder.assert_called_once()
+    finally:
+        dialog.dispose()
 
 
 def test_create_scaled_texture_from_bytes_empty_and_invalid() -> None:
@@ -668,6 +731,7 @@ def test_game_card_selects_on_tap_and_opens_menu_on_long_press() -> None:
 def test_game_switcher_resizes_cards_and_search_from_layout_controls(monkeypatch) -> None:
     """Window width, size choice, column limit and filtering determine usable grid width."""
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = ["game_a", "game_b", "game_c"]
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.pane.run_in_background", run_in_background_sync
@@ -771,6 +835,7 @@ def test_game_switcher_pins_favorites_across_sorts_and_restart(monkeypatch) -> N
     from dunamodmanager.gui.game_switcher import pane as switcher
 
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = ["game_a", "game_b", "game_c"]
     counts = {"game_a": 10, "game_b": 3, "game_c": 0}
     manager.db.get_game_loadout_metrics.side_effect = lambda game: {
@@ -826,6 +891,7 @@ def test_managed_games_list_actions_filter_and_restore_layout(monkeypatch) -> No
     from dunamodmanager.gui.game_switcher import pane as switcher
 
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = ["game_a", "game_b"]
     plugins = {name: BaseGamePlugin(name, name, name) for name in manager.get_known_games()}
     counts = {"game_a": 2, "game_b": 8}
@@ -939,26 +1005,156 @@ def test_management_badge_discards_stale_and_destroyed_results(monkeypatch):
 
 
 def test_add_game_search_reuses_rows_and_thumbnail_requests(monkeypatch):
-    from dunamodmanager.gui.game_switcher.add_game_dialog import AddGameDialog
+    from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 
     jobs = []
     monkeypatch.setattr(
-        "dunamodmanager.gui.game_switcher.add_game_dialog.run_in_background",
+        "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
         lambda task, success, error=None: jobs.append((task, success)),
     )
-    dialog = AddGameDialog()
+    dialog = AddGameView(
+        window=MagicMock(), manager=MagicMock(), on_close=MagicMock(), on_game_added=MagicMock()
+    )
     candidate = {"name": "Test Game", "appid": "42", "path": "/test"}
     jobs.pop(0)[1]([candidate])
-    row = dialog.results_list.get_first_child()
+    row = dialog.results_grid.get_first_child()
     assert row is not None
     assert len(jobs) == 1
     dialog.search_entry.set_text("missing")
     dialog._render_candidates()
     dialog.search_entry.set_text("")
     dialog._render_candidates()
-    assert dialog.results_list.get_first_child() is row
+    assert dialog.results_grid.get_first_child() is row
     assert len(jobs) == 1
-    dialog.destroy()
+    dialog.dispose()
+
+
+def test_add_game_page_back_preserves_managed_games_and_discards_late_scan(
+    monkeypatch, test_plugin
+):
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
+        lambda task, success, error=None: jobs.append((task, success, error)),
+    )
+    monkeypatch.setattr("dunamodmanager.gui.game_switcher.pane.run_in_background", MagicMock())
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.add_game_view.event_bus.publish", MagicMock()
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.gui.utils.secondary_staging.check_and_prompt_secondary_staging", MagicMock()
+    )
+    window = MagicMock()
+    pane = GameSwitcherPane(window)
+    try:
+        pane.search_entry.set_text("test search")
+        pane.add_game_btn.emit("clicked")
+        assert pane.main_stack.get_visible_child_name() == "add_game"
+        page = pane.main_stack.get_visible_child()
+        _, scan_success, _ = jobs.pop()
+        page.back_button.emit("clicked")
+        assert pane.main_stack.get_visible_child_name() == "grid"
+        assert pane.search_entry.get_text() == "test search"
+        scan_success([{"name": "Late Game", "appid": "42"}])
+        assert page.results_grid.get_first_child() is None
+        assert pane.main_stack.get_visible_child_name() == "grid"
+
+        pane.empty_add_btn.emit("clicked")
+        assert pane.main_stack.get_visible_child_name() == "add_game"
+        assert pane.main_stack.get_visible_child() is not page
+        pane.show_grid()
+        assert pane.main_stack.get_visible_child_name() == "grid"
+
+        reload = MagicMock()
+        monkeypatch.setattr(pane, "reload", reload)
+        pane.add_game_btn.emit("clicked")
+        page = pane.main_stack.get_visible_child()
+        jobs.pop()[1]([{"name": test_plugin.display_name, "plugin": test_plugin}])
+        page.results_grid.get_first_child().add_button.emit("clicked")
+        jobs.pop()[1](test_plugin)
+        assert pane.main_stack.get_visible_child_name() == "grid"
+        wait_until(lambda: reload.called)
+    finally:
+        pane._on_destroy()
+
+
+@pytest.mark.parametrize("failure", [PermissionError("denied"), OSError("disk full")])
+def test_add_game_can_retry_failed_save(monkeypatch, test_plugin, failure):
+    from dunamodmanager.core.config import config
+    from dunamodmanager.core.events import GamePluginsChanged, GameSelected
+    from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
+
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
+        lambda task, success, error=None: jobs.append((task, success, error)),
+    )
+    save = MagicMock(side_effect=[failure, None])
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.add_game_view.plugin_registry.save_plugin", save
+    )
+    save_settings = MagicMock()
+    monkeypatch.setattr(config, "save_settings", save_settings)
+    monkeypatch.setattr(config, "active_game_id", config.active_game_id)
+    publish = MagicMock()
+    monkeypatch.setattr("dunamodmanager.gui.game_switcher.add_game_view.event_bus.publish", publish)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.utils.secondary_staging.check_and_prompt_secondary_staging", MagicMock()
+    )
+    on_added = MagicMock()
+    on_close = MagicMock()
+    window = MagicMock()
+    page = AddGameView(window, window.manager, on_close, on_added)
+    try:
+        candidate = {"name": test_plugin.display_name, "plugin": test_plugin}
+        jobs.pop()[1]([candidate])
+        card = page.results_grid.get_first_child()
+        card.add_button.emit("clicked")
+        page.back_button.emit("clicked")
+        page.close()
+        on_close.assert_not_called()
+        task, success, error = jobs.pop()
+        with pytest.raises(type(failure)):
+            task()
+        error(failure)
+        on_added.assert_not_called()
+        save_settings.assert_not_called()
+        publish.assert_not_called()
+        assert page.results_grid.get_sensitive()
+        assert page.back_button.get_sensitive()
+        assert window.show_toast.call_count == 1
+
+        card.add_button.emit("clicked")
+        task, success, _ = jobs.pop()
+        success(task())
+        on_added.assert_called_once_with(test_plugin.display_name or test_plugin.game_id)
+        save_settings.assert_called_once()
+        assert save.call_count == 2
+        assert [type(call.args[0]) for call in publish.call_args_list] == [
+            GamePluginsChanged,
+            GameSelected,
+        ]
+    finally:
+        page.dispose()
+
+
+def test_add_game_disposal_ignores_pending_artwork(monkeypatch):
+    from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
+
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
+        lambda task, success, error=None: jobs.append((task, success, error)),
+    )
+    page = AddGameView(MagicMock(), MagicMock(), MagicMock(), MagicMock())
+    jobs.pop()[1]([{"name": "Test Game", "appid": "42"}])
+    card = page.results_grid.get_first_child()
+    _, loaded, failed = jobs.pop()
+    page.dispose()
+    loaded(b"invalid image")
+    failed(OSError("network unavailable"))
+    assert card.artwork.picture.get_paintable() is None
+    assert card.artwork.stack.get_visible_child_name() == "placeholder"
 
 
 @pytest.mark.parametrize("has_mods", [True, False])
@@ -977,6 +1173,7 @@ def test_game_switcher_manage_mods_and_switch_game_navigate_to_modlist(
             GLib.MainContext.default().iteration(False)
 
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [test_plugin.game_id, "other_game"]
     sample_mod = [{"mod_uid": "c1eadddb-e1c2-5adf-9f58-198d45560e11", "title": "Test Mod"}]
     active_ids = {test_plugin.game_id, test_plugin.domain_name, test_plugin.display_name}
@@ -1002,7 +1199,9 @@ def test_game_switcher_manage_mods_and_switch_game_navigate_to_modlist(
         if on_success:
             on_success(res)
 
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(main_window, "run_in_background", _sync_bg)
     monkeypatch.setattr("dunamodmanager.gui.controllers.mod_sync.run_in_background", _sync_bg)
     monkeypatch.setattr("dunamodmanager.gui.game_switcher.pane.run_in_background", _sync_bg)

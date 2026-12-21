@@ -6,8 +6,8 @@ import concurrent.futures
 import logging
 import threading
 import time
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, closing
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,9 @@ from typing import Any
 import requests
 
 from dunamodmanager.core.api import NexusAPIClient
+from dunamodmanager.core.api.endpoints.mods import MOD_METADATA_BATCH_SIZE
 from dunamodmanager.core.api.transport import RateLimitError
+from dunamodmanager.core.api.validation import validate_mod_files, validate_mod_metadata
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.game_domain import get_game_domain, is_version_strictly_newer
@@ -30,6 +32,16 @@ from dunamodmanager.core.services.provider_identity_service import ProviderIdent
 from dunamodmanager.core.utils.strings import clean_title_for_grouping
 
 logger = logging.getLogger(__name__)
+
+type _MetadataCandidate = tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None]
+type _MetadataResult = tuple[
+    str,
+    dict[str, Any] | None,
+    list[dict[str, Any]] | None,
+    list[dict[str, Any]] | None,
+    dict[str, Any] | None,
+    Exception | None,
+]
 
 
 class ModCheckStatus(StrEnum):
@@ -291,6 +303,18 @@ def _filter_candidates_for_update(
     return to_fetch
 
 
+def _should_mark_unavailable_placeholder(
+    db: Any,
+    game_domain: str,
+    mod_uid: str,
+    existing: Any,
+) -> bool:
+    """Only mark unavailable stubs provisional when no real metadata row already exists."""
+    if existing is None:
+        return True
+    return bool(db.mods.metadata.get_metadata_provenance(game_domain, mod_uid)[0])
+
+
 def _batch_verify_unavailable_mods(
     game_domain: str,
     candidate_ids: list[str],
@@ -355,7 +379,7 @@ def _batch_verify_unavailable_mods(
         cat_id = existing["category_id"] if existing else None
         updated_ts = existing["updated_timestamp"] if existing else None
 
-        stub_meta = {
+        stub_meta: dict[str, Any] = {
             "name": mod_title,
             "author": author,
             "version": version,
@@ -365,6 +389,8 @@ def _batch_verify_unavailable_mods(
             "updated_timestamp": updated_ts,
             "contains_adult_content": existing["contains_adult_content"] if existing else 0,
         }
+        if _should_mark_unavailable_placeholder(db, game_domain, b_id, existing):
+            stub_meta["metadata_placeholder"] = True
         db.save_mod_metadata(game_domain, b_id, stub_meta)
         unavailable_mod_uids.add(b_id)
 
@@ -376,12 +402,22 @@ def _batch_verify_unavailable_mods(
     return unavailable_mod_uids
 
 
+def _fetch_metadata_refresh(
+    client: NexusAPIClient, game_domain: str, provider_id: str
+) -> dict[str, Any]:
+    """Reject partial REST refreshes before they can clear cached provider fields."""
+    return validate_mod_metadata(
+        client.get_mod(game_domain, provider_id), game_domain=game_domain, mod_id=provider_id
+    )
+
+
 def _fetch_single_mod_metadata(
     game_domain: str,
     client: NexusAPIClient,
     args: tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None],
     identity: ModIdentity,
     cancel_token: threading.Event | None = None,
+    metadata_requests: set[str] | None = None,
 ) -> tuple[
     str,
     dict[str, Any] | None,
@@ -390,7 +426,7 @@ def _fetch_single_mod_metadata(
     dict[str, Any] | None,
     Exception | None,
 ]:
-    """Fetch metadata and files for a single mod candidate."""
+    """Fetch files and metadata, optionally grouping best-effort metadata refreshes."""
     (
         f_mod_uid,
         f_needs_meta,
@@ -407,17 +443,17 @@ def _fetch_single_mod_metadata(
     file_updates = None
     try:
         if not f_existing or f_needs_meta:
-            data = client.get_mod(game_domain, str(identity.provider_mod_id))
+            data = _fetch_metadata_refresh(client, game_domain, str(identity.provider_mod_id))
 
         if cancel_token and cancel_token.is_set():
             return f_mod_uid, None, None, None, f_existing, InterruptedError("Cancelled")
 
         if not f_existing_files or f_force:
-            files_data = client.get_mod_files(game_domain, str(identity.provider_mod_id))
-            if not isinstance(files_data, dict) or not isinstance(files_data.get("files"), list):
-                raise ValueError("Nexus mod files response did not contain a file list")
+            files_data = validate_mod_files(
+                client.get_mod_files(game_domain, str(identity.provider_mod_id))
+            )
             files = files_data["files"]
-            file_updates = files_data.get("file_updates", [])
+            file_updates = files_data["file_updates"]
 
             # Preserve original categories
             existing_cat_map = {
@@ -435,17 +471,107 @@ def _fetch_single_mod_metadata(
                 )
                 new_files_found = any(str(f.get("file_id")) not in existing_cat_map for f in files)
                 if new_files_found or file_updates or has_newer_files:
-                    try:
-                        data = client.get_mod(game_domain, str(identity.provider_mod_id))
-                    except Exception as me:
-                        logger.debug(
-                            "Could not refresh metadata for updated mod %s: %s", f_mod_uid, me
-                        )
+                    if metadata_requests is not None:
+                        metadata_requests.add(f_mod_uid)
+                    else:
+                        try:
+                            data = _fetch_metadata_refresh(
+                                client, game_domain, str(identity.provider_mod_id)
+                            )
+                        except Exception as me:
+                            logger.debug(
+                                "Could not refresh metadata for updated mod %s: %s", f_mod_uid, me
+                            )
 
         return f_mod_uid, data, files, file_updates, f_existing, None
     except Exception as e:
         logger.debug("Fetch failed for mod %s: %s", f_mod_uid, e)
         return f_mod_uid, None, None, None, f_existing, e
+
+
+def _iter_mod_metadata_results(
+    game_domain: str,
+    client: NexusAPIClient,
+    candidates: list[_MetadataCandidate],
+    identities: dict[str, ModIdentity],
+    cancel_token: threading.Event | None = None,
+) -> Generator[_MetadataResult]:
+    """Pack eligible refreshes across the check while publishing ready file results."""
+    fetch_batch = getattr(client, "get_mod_metadata_batch", None)
+
+    def _fetch_candidate(candidate: _MetadataCandidate) -> tuple[_MetadataResult, bool]:
+        requested: set[str] = set()
+        result = _fetch_single_mod_metadata(
+            game_domain,
+            client,
+            candidate,
+            identities[candidate[0]],
+            cancel_token,
+            requested if callable(fetch_batch) else None,
+        )
+        return result, result[-1] is None and result[0] in requested
+
+    pending: list[_MetadataResult] = []
+    # Retain eight concurrent file reads, independently of metadata batch occupancy.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        for result, eligible in executor.map(_fetch_candidate, candidates):
+            if cancel_token and cancel_token.is_set():
+                yield (result[0], None, None, None, result[4], InterruptedError("Cancelled"))
+                continue
+            if eligible:
+                pending.append(result)
+                if len(pending) == MOD_METADATA_BATCH_SIZE:
+                    yield from _refresh_mod_metadata_results(
+                        game_domain, client, pending, identities, cancel_token
+                    )
+                    pending = []
+            else:
+                yield result
+        if pending:
+            yield from _refresh_mod_metadata_results(
+                game_domain, client, pending, identities, cancel_token
+            )
+
+
+def _refresh_mod_metadata_results(
+    game_domain: str,
+    client: NexusAPIClient,
+    fetched: list[_MetadataResult],
+    identities: dict[str, ModIdentity],
+    cancel_token: threading.Event | None,
+) -> list[_MetadataResult]:
+    """Refresh one bounded pack, preserving per-mod REST fallback and file snapshots."""
+    fetch_batch = getattr(client, "get_mod_metadata_batch", None)
+    eligible = [result[0] for result in fetched]
+    batch: dict[str, dict[str, Any]] = {}
+    if len(eligible) > 1 and callable(fetch_batch) and not (cancel_token and cancel_token.is_set()):
+        try:
+            result = fetch_batch(
+                game_domain,
+                [str(identities[uid].provider_mod_id) for uid in eligible],
+                cancel_token=cancel_token,
+            )
+            if isinstance(result, dict):
+                batch = result
+        except (requests.RequestException, RateLimitError, ValueError) as error:
+            logger.debug("Metadata batch unavailable; using individual REST lookups: %s", error)
+    results = []
+    for uid, data, files, updates, existing, error in fetched:
+        if cancel_token and cancel_token.is_set():
+            results.append((uid, None, None, None, existing, InterruptedError("Cancelled")))
+            continue
+        if uid in eligible:
+            provider_id = str(identities[uid].provider_mod_id)
+            data = batch.get(provider_id)
+            if data is None:
+                try:
+                    data = _fetch_metadata_refresh(client, game_domain, provider_id)
+                except Exception as metadata_error:
+                    logger.debug(
+                        "Could not refresh metadata for updated mod %s: %s", uid, metadata_error
+                    )
+        results.append((uid, data, files, updates, existing, error))
+    return results
 
 
 def _persist_fetched_mod_result(
@@ -515,7 +641,7 @@ def _persist_fetched_mod_result(
             cat_id = existing.get("category_id") if existing else None
             updated_ts = existing.get("updated_timestamp") if existing else None
 
-            stub_meta = {
+            stub_meta: dict[str, Any] = {
                 "name": mod_title,
                 "author": author,
                 "version": version,
@@ -528,6 +654,8 @@ def _persist_fetched_mod_result(
                 if existing
                 else 0,
             }
+            if _should_mark_unavailable_placeholder(db, game_domain, mod_uid, existing):
+                stub_meta["metadata_placeholder"] = True
             db.save_mod_metadata(game_domain, mod_uid, stub_meta)
             try:
                 act_service = ActivityService(db)
@@ -559,6 +687,7 @@ def _persist_fetched_mod_result(
                 saved_cover = was_existing.get("picture_url")
                 if str(saved_cover or "").startswith("file:"):
                     data["picture_url"] = saved_cover
+            data = dict(data, metadata_placeholder=False)
             db.save_mod_metadata(game_domain, mod_uid, data)
             if data.get("is_deprecated"):
                 try:
@@ -592,7 +721,7 @@ def _persist_fetched_mod_result(
                     db.add_mod_tag(game_domain, mod_uid, "system_adult")
                 except Exception as te:
                     logger.debug("Failed to auto-tag adult mod %s: %s", mod_uid, te)
-        if files:
+        if files is not None and (files or identity.source == ModSourceType.NEXUS):
             if was_existing:
                 try:
                     act_service = ActivityService(db)
@@ -707,30 +836,12 @@ def parse_and_fetch_mods(
         completed_fetch = 0
 
         if active_nexus_to_fetch:
-
-            def _worker(
-                item: tuple[str, bool, bool, dict[str, Any] | None, list[dict[str, Any]] | None],
-            ) -> tuple[
-                str,
-                dict[str, Any] | None,
-                list[dict[str, Any]] | None,
-                list[dict[str, Any]] | None,
-                dict[str, Any] | None,
-                Exception | None,
-            ]:
-                return _fetch_single_mod_metadata(
-                    game_domain, client, item, identities[item[0]], cancel_token
+            with closing(
+                _iter_mod_metadata_results(
+                    game_domain, client, active_nexus_to_fetch, identities, cancel_token
                 )
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-                for (
-                    mod_uid,
-                    data,
-                    files,
-                    file_updates,
-                    was_existing,
-                    err,
-                ) in executor.map(_worker, active_nexus_to_fetch):
+            ) as results:
+                for mod_uid, data, files, file_updates, was_existing, err in results:
                     if cancel_token and cancel_token.is_set():
                         logger.info("parse_and_fetch_mods cancelled by user")
                         break

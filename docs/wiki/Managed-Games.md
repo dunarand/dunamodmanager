@@ -19,7 +19,7 @@ If the game is on another drive, DMM may offer a staging folder on that filesyst
 
 ## Launch the active game
 
-Use **Launch Game** in the header or press `Ctrl+G`. When the game offers multiple launch
-targets, check **Game Launch Preferences** for the configured target. Some mods require a
-particular loader or Proton setup. Follow the game's and framework's instructions when choosing
-the launch target. [Modding Tools](Modding-Tools-Guide.md)
+Use **Launch Game** in the header or press `Ctrl+G`. When the game offers multiple launch targets,
+check **Game Launch Preferences** for the configured target. Some mods require a particular loader
+or Proton setup. Follow the game's and framework's instructions when choosing the launch target.
+[Modding Tools](Modding-Tools-Guide.md)

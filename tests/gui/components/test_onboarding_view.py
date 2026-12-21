@@ -2,18 +2,40 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from gi.repository import Gtk  # type: ignore
 
-from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.i18n import translate_plural
 from dunamodmanager.gui.library_pane.games_section import GamesSection
 from dunamodmanager.gui.library_pane.tools_section import ToolsSection
 from dunamodmanager.gui.views.onboarding_view import FirstRunOnboardingView
-from tests.async_helpers import widget_markup_label
+from tests.async_helpers import find_widgets, run_in_background_sync
 
 
-def test_onboarding_view_initial_state() -> None:
+@pytest.fixture
+def make_view(monkeypatch):
+    monkeypatch.setattr(
+        "dunamodmanager.gui.views.onboarding_view.run_in_background", run_in_background_sync
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.gui.views.onboarding_view.fetch_steam_app_thumbnail_bytes",
+        lambda _appid: None,
+    )
+    views = []
+
+    def create(window):
+        view = FirstRunOnboardingView(window=window)
+        views.append(view)
+        return view
+
+    yield create
+    for view in views:
+        view._on_destroy()
+
+
+def test_onboarding_view_initial_state(make_view) -> None:
     mock_window = MagicMock()
-    view = FirstRunOnboardingView(window=mock_window)
+    view = make_view(mock_window)
 
     assert view.stack.get_visible_child_name() == "welcome"
     assert view.stack.get_child_by_name("welcome") is not None
@@ -33,9 +55,9 @@ def test_onboarding_view_initial_state() -> None:
     assert len(buttons) > 0
 
 
-def test_onboarding_view_display_scan_results() -> None:
+def test_onboarding_view_display_scan_results(make_view) -> None:
     mock_window = MagicMock()
-    view = FirstRunOnboardingView(window=mock_window)
+    view = make_view(mock_window)
 
     synthetic_apps = [
         {"appid": "1001", "name": "Synthetic RPG", "path": "/path/to/game1"},
@@ -45,9 +67,9 @@ def test_onboarding_view_display_scan_results() -> None:
     view._display_scan_results(synthetic_apps)
     assert view.stack.get_visible_child_name() == "results"
 
-    # Count rows in results_list
+    # Count rows in results_grid
     rows: list[Gtk.Widget] = []
-    child = view.results_list.get_first_child()
+    child = view.results_grid.get_first_child()
     while child:
         rows.append(child)
         child = child.get_next_sibling()
@@ -55,9 +77,9 @@ def test_onboarding_view_display_scan_results() -> None:
     assert len(rows) == 2
 
 
-def test_onboarding_view_display_no_results() -> None:
+def test_onboarding_view_display_no_results(make_view) -> None:
     mock_window = MagicMock()
-    view = FirstRunOnboardingView(window=mock_window)
+    view = make_view(mock_window)
 
     view._display_scan_results([])
     assert view.stack.get_visible_child_name() == "no_results"
@@ -118,26 +140,28 @@ def test_games_section_clean_state_without_games() -> None:
         assert getattr(first_row, "_is_game_row", False) is False
 
 
-def test_onboarding_view_result_row_uncached_thumbnail() -> None:
+def test_onboarding_view_card_without_thumbnail_can_add_game(make_view) -> None:
     mock_window = MagicMock()
-    view = FirstRunOnboardingView(window=mock_window)
+    view = make_view(mock_window)
 
     app = {"appid": "555", "name": "Synthetic Game", "path": "/path/to/game"}
     with patch(
         "dunamodmanager.gui.views.onboarding_view.fetch_steam_app_thumbnail_bytes",
         return_value=None,
     ):
-        row = view._create_game_result_row(app)
-        assert row is not None
-        assert row.get_title() == "Synthetic Game"
-        assert hasattr(row, "btn_manage")
-        assert isinstance(row.btn_manage, Gtk.Button)
+        view._display_scan_results([app])
+        card = view.results_grid.get_first_child()
+        assert card.title_label.get_text() == app["name"]
+        assert card.artwork.stack.get_visible_child_name() == "placeholder"
+        with patch.object(view, "_on_manage_game_clicked") as add_game:
+            card.add_button.emit("clicked")
+            add_game.assert_called_once_with(app)
 
 
-def test_onboarding_view_scan_shows_preset_available_badges() -> None:
+def test_onboarding_view_scan_shows_preset_available_badges(make_view) -> None:
     mock_window = MagicMock()
     mock_window.manager.get_known_games.return_value = []
-    view = FirstRunOnboardingView(window=mock_window)
+    view = make_view(mock_window)
 
     discovered = [
         {
@@ -183,28 +207,32 @@ def test_onboarding_view_scan_shows_preset_available_badges() -> None:
     assert view.stack.get_visible_child_name() == "results"
 
     rows: list[Gtk.Widget] = []
-    child = view.results_list.get_first_child()
+    child = view.results_grid.get_first_child()
     while child:
         rows.append(child)
         child = child.get_next_sibling()
     assert len(rows) == 2
 
-    preset_badge = translate("ui.game_switcher.add_game_dialog.preset_badge")
-    preset_subtitle = widget_markup_label(rows[0], "subtitle")
-    assert preset_badge in preset_subtitle
-    assert "foreground='#26a269'" in preset_subtitle
-    assert "1001" in preset_subtitle
+    for card, app in zip(rows, discovered, strict=True):
+        assert card.get_tooltip_text() is None
+        details = [
+            label.get_tooltip_text()
+            for label in find_widgets(card, Gtk.Label)
+            if app["path"] in (label.get_tooltip_text() or "")
+        ]
+        assert len(details) == 1
+        assert "None" not in details[0]
+        if app["appid"]:
+            assert app["appid"] in details[0]
+        with patch.object(view, "_on_manage_game_clicked") as add_game:
+            card.add_button.emit("clicked")
+            add_game.assert_called_once_with(app)
 
-    plain_subtitle = widget_markup_label(rows[1], "subtitle")
-    assert preset_badge not in plain_subtitle
-    assert "None" not in plain_subtitle
-    assert "/path/to/custom_game" in plain_subtitle
 
-
-def test_onboarding_view_scan_error_transitions_to_no_results() -> None:
+def test_onboarding_view_scan_error_transitions_to_no_results(make_view) -> None:
     mock_window = MagicMock()
     mock_window.manager.get_known_games.return_value = []
-    view = FirstRunOnboardingView(window=mock_window)
+    view = make_view(mock_window)
 
     def fake_run_in_background(task, success, error=None):
         try:
@@ -228,3 +256,70 @@ def test_onboarding_view_scan_error_transitions_to_no_results() -> None:
         view._on_start_scan_clicked(MagicMock())
 
     assert view.stack.get_visible_child_name() == "no_results"
+
+
+def test_onboarding_search_preserves_cards_and_hidden_metadata(make_view, monkeypatch):
+    fetch = MagicMock(return_value=None)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.views.onboarding_view.fetch_steam_app_thumbnail_bytes", fetch
+    )
+    view = make_view(MagicMock())
+    apps = [
+        {"name": "Synthetic First Game", "appid": "101", "path": "/games/first"},
+        {"name": "Synthetic Second Game", "appid": "202", "path": "/games/second"},
+    ]
+    view._display_scan_results(apps)
+    first = view.results_grid.get_first_child()
+    for query in ("FIRST", "101", "/games/first"):
+        view.search_entry.set_text(query)
+        view._render_results()
+        assert view.results_grid.get_first_child() is first
+        assert first.get_next_sibling() is None
+        assert view.lbl_results_count.get_text() == translate_plural(
+            "ui.onboarding.found_games_count", 1
+        )
+    view.search_entry.set_text("missing")
+    view._render_results()
+    assert view.results_grid.get_first_child() is None
+    assert view.empty_search.get_visible()
+    assert view.lbl_results_count.get_text() == translate_plural(
+        "ui.onboarding.found_games_count", 0
+    )
+    view.search_entry.set_text("")
+    view._render_results()
+    assert view.results_grid.get_first_child() is first
+    assert view.lbl_results_count.get_text() == translate_plural(
+        "ui.onboarding.found_games_count", 2
+    )
+    assert fetch.call_count == 2
+
+
+def test_onboarding_rescan_discards_old_artwork_and_destroyed_results(make_view, monkeypatch):
+    pending = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.views.onboarding_view.run_in_background",
+        lambda task, success, error=None: pending.append((task, success, error)),
+    )
+    view = make_view(MagicMock())
+    view._display_scan_results([{"name": "Old Game", "appid": "101", "path": "/games/old"}])
+    old_card = view.results_grid.get_first_child()
+    _, old_loaded, old_failed = pending.pop()
+    view.rescan_button.emit("clicked")
+    assert view.stack.get_visible_child_name() == "scanning"
+    _, scan_success, _ = pending.pop()
+    old_loaded(b"invalid image")
+    old_failed(OSError("network unavailable"))
+    assert old_card.artwork.stack.get_visible_child_name() == "placeholder"
+    assert old_card.artwork.picture.get_paintable() is None
+    view._on_destroy()
+    scan_success([{"name": "Late Game", "appid": "202", "path": "/games/late"}])
+    assert view.results_grid.get_first_child() is None
+
+
+def test_onboarding_manual_icon_opens_custom_game_dialog(make_view):
+    window = MagicMock()
+    view = make_view(window)
+    with patch("dunamodmanager.gui.views.onboarding_view.AddCustomGameDialog") as dialog:
+        view.manual_button.emit("clicked")
+        dialog.assert_called_once_with(parent=window)
+        dialog.return_value.present.assert_called_once()

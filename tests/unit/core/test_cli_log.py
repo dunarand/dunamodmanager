@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import closing
 from unittest.mock import patch
 
 import pytest
@@ -39,7 +40,7 @@ def library(home, *, strategy="copy", manifest=True):
     downloads = home / "downloads/test_installation"
     downloads.mkdir(parents=True)
     (downloads / "test.zip").write_bytes(b"archive")
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE local_files SET status='Enabled' WHERE mod_uid=?", (UID_A,))
         conn.execute(
             "INSERT INTO mod_requirements_sync VALUES ('test_game', ?, ?)",

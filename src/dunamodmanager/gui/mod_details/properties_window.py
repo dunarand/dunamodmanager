@@ -664,6 +664,11 @@ class ModPropertiesWindow(Adw.Window):
             target_tab = "description"
 
         self.view_stack.set_visible_child_name(target_tab)
+        if target_tab == "description":
+            # GTK otherwise focuses the first selectable label and selects its title.
+            self.set_focus(self.btn_origin)
+            self.desc_title_label.select_region(0, 0)
+            self.desc_subtitle_label.select_region(0, 0)
 
         if self.view_stack.get_visible_child_name() == "dependencies":
             self._load_dependencies_page_async()

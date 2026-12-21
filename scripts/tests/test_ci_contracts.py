@@ -143,6 +143,14 @@ def test_release_waits_for_reusable_validation_of_event_revision():
     assert set(gate["needs"]) == set(jobs) - {"ci-gate"}
 
 
+def test_tooling_workflow_cancels_only_superseded_pull_requests():
+    tooling = yaml.safe_load((ROOT / ".github/workflows/qa-tools.yml").read_text())
+    assert tooling["concurrency"] == {
+        "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
 def test_tooling_workflow_is_scoped_and_not_called_by_regular_ci():
     tooling = yaml.safe_load((ROOT / ".github/workflows/qa-tools.yml").read_text())
     events = tooling.get("on", tooling.get(True))
@@ -611,10 +619,16 @@ def test_appimage_build_uses_runtime_only_venv_and_blocks_dev_packages():
         assert package in build_script
 
 
-def test_docker_workflow_scopes_push_and_pr_paths_and_keeps_tag_images_unfiltered():
+def test_docker_workflow_routes_smoke_and_full_suites_and_keeps_tag_images_unfiltered():
     workflow = yaml.safe_load((ROOT / ".github/workflows/docker.yml").read_text())
     events = workflow.get("on", workflow.get(True))
-    assert {"workflow_call", "workflow_dispatch", "push", "pull_request"} <= events.keys()
+    assert {
+        "workflow_call",
+        "workflow_dispatch",
+        "schedule",
+        "push",
+        "pull_request",
+    } <= events.keys()
     assert events["workflow_call"] is None
     assert events["workflow_dispatch"] is None
     pr_paths = events["pull_request"]["paths"]
@@ -632,9 +646,42 @@ def test_docker_workflow_scopes_push_and_pr_paths_and_keeps_tag_images_unfiltere
         "!src/dunamodmanager/translations/**"
     )
     jobs = workflow["jobs"]
-    assert "if" not in jobs["environment"]
-    assert jobs["images"]["if"] == "github.event_name != 'pull_request'"
-    assert "needs" not in jobs["images"]
+    assert jobs["environment"]["if"] == "needs.changes.outputs.image_suite == 'full'"
+    assert jobs["images"]["if"] == "needs.changes.outputs.image_suite != 'none'"
+    assert jobs["environment"]["needs"] == jobs["images"]["needs"] == "changes"
+    changes = jobs["changes"]
+    checkout = changes["steps"][0]
+    assert checkout["with"]["fetch-depth"] == 0
+    classify = next(step for step in changes["steps"] if step.get("id") == "classify")
+    assert "python -m scripts.ci_docker_changes" in classify["run"]
+    assert all(flag in classify["run"] for flag in ("--ref", "--base", "--before", "--head"))
+    assert changes["outputs"]["image_suite"] == "${{ steps.classify.outputs.image_suite }}"
+    full = next(
+        step
+        for step in jobs["images"]["steps"]
+        if step.get("name", "").startswith("Required real-image")
+    )
+    assert full["if"] == "needs.changes.outputs.image_suite == 'full'"
+    assert " -- " not in full["run"]
+    smoke = next(
+        step
+        for step in jobs["images"]["steps"]
+        if step.get("name") == "Application image smoke tests"
+    )
+    assert smoke["if"] == "needs.changes.outputs.image_suite == 'smoke'"
+    smoke_args = shlex.split(smoke["run"])
+    selectors = smoke_args[smoke_args.index("--") + 1 :]
+    assert len(selectors) == 3
+    # Resolve every selected test without requiring Docker setup or executing containers.
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "-o", "addopts=", "--collect-only", "-q", *selectors],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    assert "3 tests collected" in collected.stdout
     # Image setup can spend 32 minutes in bounded commands and image QA another 15.
     assert jobs["images"]["timeout-minutes"] > 32 + 15
     for job in jobs.values():
@@ -742,6 +789,12 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
     assert "--xvfb" in qa_step["run"]
     assert "-n auto --dist worksteal" in qa_step["run"]
     assert "${{ matrix.pytest-args }}" in qa_step["run"]
+    assert '--profile "$QA_PROFILE"' in qa_step["run"]
+    assert qa_step["env"]["QA_PROFILE"] == "${{ matrix.qa-profile }}"
+    assert env_job["strategy"]["fail-fast"] is False
+    assert {
+        entry["lane"]: entry["qa-profile"] for entry in env_job["strategy"]["matrix"]["include"]
+    } == {"core": "docker", "benchmarks-ui": "docker-tests"}
     lanes = {
         entry["lane"]: shlex.split(entry["pytest-args"])
         for entry in env_job["strategy"]["matrix"]["include"]

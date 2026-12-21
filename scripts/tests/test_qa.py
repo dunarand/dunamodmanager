@@ -19,6 +19,10 @@ import qa
 def _isolate_github_actions_env(monkeypatch):
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    which = shutil.which
+    monkeypatch.setattr(
+        qa.shutil, "which", lambda name: "/fixture/bwrap" if name == "bwrap" else which(name)
+    )
 
 
 def test_default_gate_does_not_reformat_source(tmp_path, monkeypatch, capsys):
@@ -57,7 +61,7 @@ def test_plugin_failure_propagates_and_controls_later_checks(monkeypatch, capsys
     assert qa.main() == 7
     assert any("scripts/lint_rules.py" in command for command in commands)
     assert any("scripts/i18n.py" in command for command in commands)
-    assert any("pytest" in command for command in commands) is keep_going
+    assert any(qa._is_pytest_command(command) for command in commands) is keep_going
     assert "invalid plugin" in capsys.readouterr().out
 
 
@@ -66,7 +70,7 @@ def test_skip_and_narrowed_runs_report_their_scope(monkeypatch, capsys):
 
     def execute(command, **kwargs):
         commands.append(command)
-        if command[1:3] == ["-m", "pytest"]:
+        if qa._is_pytest_command(command):
             record_test_results(kwargs["env"])
         return 0, ""
 
@@ -74,7 +78,7 @@ def test_skip_and_narrowed_runs_report_their_scope(monkeypatch, capsys):
     monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
     monkeypatch.setattr(sys, "argv", ["qa.py", "--compact", "--skip-tests"])
     assert qa.main() == 0
-    assert not any("pytest" in command for command in commands)
+    assert not any(qa._is_pytest_command(command) for command in commands)
     assert "tests skipped" in capsys.readouterr().out
     monkeypatch.setattr(
         sys, "argv", ["qa.py", "--compact", "--profile", "tests", "--", "-k", "example"]
@@ -285,8 +289,11 @@ def test_regular_profiles_select_application_tests_only(monkeypatch, tmp_path, p
     steps = qa.build_steps(
         Path(__file__).resolve().parents[2], sys.executable, profile, [], tmp_path
     )
-    commands = [command for _, group in steps for command in group if "pytest" in command]
+    commands = [
+        command for _, group in steps for command in group if qa._is_pytest_command(command)
+    ]
     assert len(commands) == 1
+    assert commands[0][1:3] == ["-m", "scripts.pytest_xvfb"]
     assert "scripts/tests" not in commands[0]
     assert "--ignore=" + str(Path(__file__).resolve().parents[2] / "tests/docker") in commands[0]
     assert not any(arg.startswith("--durations") for arg in commands[0])
@@ -335,6 +342,30 @@ def record_test_results(env, name="test_example"):
     report = Path(env["DMM_QA_JUNIT"])
     report.write_text(f'<testsuite><testcase name="{name}"/></testsuite>')
     report.with_name("session-complete").touch()
+
+
+@pytest.mark.parametrize("tool", ["ruff", "pyright", "shellcheck"])
+def test_shared_docker_check_failure_still_fails_with_keep_going(tmp_path, monkeypatch, tool):
+    commands = []
+
+    def execute(command, **kwargs):
+        commands.append(command)
+        if qa._is_pytest_command(command):
+            record_test_results(kwargs["env"])
+        return (7, "shared check failed") if command[0] == tool else (0, "")
+
+    monkeypatch.setattr(qa, "find_tool", lambda name, root: name)
+    monkeypatch.setattr(qa, "run_command", execute)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["qa.py", "--compact", "--keep-going", "--profile", "docker", "--log-dir", str(tmp_path)],
+    )
+    assert qa.main() == 7
+    assert any(qa._is_pytest_command(command) for command in commands)
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["exit_code"] == 7
+    assert any(check["status"] == "failed" for check in summary["checks"])
 
 
 def test_image_profile_forwards_selection_and_reports_narrowed_scope(tmp_path, monkeypatch):
@@ -536,7 +567,7 @@ def test_display_startup_failure_respects_pytest_selection(
         assert "1 passed" in result.stdout
 
 
-def test_qa_leaves_display_ownership_to_pytest(monkeypatch, capsys):
+def test_explicit_broadway_does_not_require_bubblewrap(monkeypatch, capsys):
     commands = []
     monkeypatch.setenv("GDK_BACKEND", "wayland")
     monkeypatch.setattr(
@@ -549,15 +580,18 @@ def test_qa_leaves_display_ownership_to_pytest(monkeypatch, capsys):
         return 0, ""
 
     monkeypatch.setattr(qa, "run_command", execute)
-    monkeypatch.setattr(sys, "argv", ["qa.py", "--compact", "--profile", "tests"])
+    monkeypatch.setenv("DMM_TEST_DISPLAY", "xvfb")
+    monkeypatch.setattr(sys, "argv", ["qa.py", "--compact", "--broadway", "--profile", "tests"])
     assert qa.main() == 0
     assert commands[0][0][1:3] == ["-m", "pytest"]
     assert commands[0][1]["GDK_BACKEND"] == "wayland"
+    assert commands[0][1]["DMM_TEST_DISPLAY"] == "broadway"
     assert os.environ["GDK_BACKEND"] == "wayland"
     assert "profile=tests passed" in capsys.readouterr().out
 
 
-def test_qa_xvfb_uses_isolated_launcher_and_verifies_junit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("flags", [[], ["--xvfb"]])
+def test_qa_xvfb_uses_isolated_launcher_and_verifies_junit(tmp_path, monkeypatch, flags):
     commands = []
 
     def execute(command, **kwargs):
@@ -575,7 +609,7 @@ def test_qa_xvfb_uses_isolated_launcher_and_verifies_junit(tmp_path, monkeypatch
         [
             "qa.py",
             "--compact",
-            "--xvfb",
+            *flags,
             "--profile",
             "tests",
             "--log-dir",
@@ -594,13 +628,14 @@ def test_qa_xvfb_uses_isolated_launcher_and_verifies_junit(tmp_path, monkeypatch
     assert Path(check["junit"]).exists()
 
 
-def test_qa_xvfb_reports_missing_bubblewrap_without_launching(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("flags", [[], ["--xvfb"]])
+def test_qa_xvfb_reports_missing_bubblewrap_without_launching(tmp_path, monkeypatch, capsys, flags):
     monkeypatch.setattr(qa.shutil, "which", lambda name: None)
     monkeypatch.setattr(
         qa, "run_command", lambda *a, **k: pytest.fail("launched without Bubblewrap")
     )
     monkeypatch.setattr(
-        sys, "argv", ["qa.py", "--xvfb", "--profile", "tests", "--log-dir", str(tmp_path)]
+        sys, "argv", ["qa.py", *flags, "--profile", "tests", "--log-dir", str(tmp_path)]
     )
     assert qa.main() == 2
     assert "requires Bubblewrap" in capsys.readouterr().err
@@ -971,7 +1006,9 @@ def qa_checkout(tmp_path, monkeypatch):
     run_command = qa.run_command
 
     def execute(command, **kwargs):
-        if command[1:3] == ["-m", "pytest"]:
+        if qa._is_pytest_command(command):
+            # This synthetic checkout exercises report/process contracts, without a display.
+            command = [command[0], "-m", "pytest", *command[3:]]
             return run_command(command, **kwargs)
         return 0, ""
 
@@ -1034,6 +1071,8 @@ def test_normal_qa_mirrors_pytest_output_and_compact_keeps_it_in_the_log(
         ("tests", [], ["test_first", "test_second"]),
         ("tests", ["-k", "second", "-r", "a"], ["test_second"]),
         ("docker", [], ["test_environment", "test_other"]),
+        ("docker-tests", [], ["test_environment", "test_other"]),
+        ("docker-tests", ["tests/docker/test_environment.py"], ["test_environment"]),
         ("docker", ["tests/docker/test_environment.py::test_environment"], ["test_environment"]),
         ("docker-images", [], ["test_image_first", "test_image_second"]),
         ("docker-images", [f"{qa.IMAGE_TEST_MODULE}::test_image_second"], ["test_image_second"]),
@@ -1049,6 +1088,24 @@ def test_qa_executes_only_the_selected_tests(
     ] == names
 
 
+@pytest.mark.parametrize("outcome", ["pass", "fail", "empty"])
+def test_docker_tests_profile_runs_only_tests_and_preserves_failures(
+    qa_checkout, tmp_path, monkeypatch, outcome
+):
+    test = qa_checkout / "tests/docker/test_environment.py"
+    test.write_text(
+        "" if outcome == "empty" else f"def test_environment():\n    assert {outcome == 'pass'}\n"
+    )
+    log_dir = tmp_path / "logs"
+    code, check = invoke_qa(monkeypatch, "docker-tests", log_dir, str(test), qa_args=("--xvfb",))
+    assert (code == 0) is (outcome == "pass")
+    assert check["status"] == ("passed" if outcome == "pass" else "failed")
+    summary = json.loads((log_dir / "summary.json").read_text())
+    assert summary["checks"] == [check]
+    assert summary["scope"]["lane"] == "docker"
+    assert summary["scope"]["narrowed"] is True
+
+
 @pytest.mark.parametrize(
     ("profile", "selector", "inherited"),
     [
@@ -1056,6 +1113,8 @@ def test_qa_executes_only_the_selected_tests(
         ("tests", "tests/docker", False),
         ("tests", "scripts/tests/test_tool.py", True),
         ("docker", str(qa.IMAGE_TEST_MODULE), False),
+        ("docker-tests", str(qa.IMAGE_TEST_MODULE), False),
+        ("docker-tests", "tests/test_app.py", False),
         ("docker-images", "tests/docker", False),
     ],
 )
@@ -1318,7 +1377,7 @@ def test_keep_going_skips_only_the_unavailable_commands(tmp_path, monkeypatch, c
         "passed"
     ] * 5
     assert result["checks"][0]["reason"] == result["checks"][1]["reason"]
-    assert executed[-1][1:3] == ["-m", "pytest"]
+    assert executed[-1][1:3] == ["-m", "scripts.pytest_xvfb"]
     assert ["pyright"] in executed
     assert capsys.readouterr().err.count("Install the project Ruff") == 1
 
@@ -1540,7 +1599,7 @@ def test_forwarded_args_narrow_selection_is_fail_closed(pytest_args, expected_na
 
 def test_ci_profile_with_coverage_flags_is_not_marked_narrowed(tmp_path, monkeypatch, capsys):
     def execute(command, **kwargs):
-        if command[1:3] == ["-m", "pytest"]:
+        if qa._is_pytest_command(command):
             record_test_results(kwargs["env"])
         return 0, ""
 
@@ -1595,7 +1654,7 @@ def test_failure_excerpt_truncation_expands_for_full_failures_and_ci(
             kwargs["log_path"].parent.mkdir(parents=True, exist_ok=True)
             kwargs["log_path"].write_text(long_output)
             return 1, long_output
-        if command[1:3] == ["-m", "pytest"]:
+        if qa._is_pytest_command(command):
             record_test_results(kwargs["env"])
         return 0, ""
 
@@ -1647,7 +1706,7 @@ def test_github_step_summary_renders_table_and_failure_details(tmp_path, monkeyp
         if "shellcheck" in command[0]:
             kwargs["log_path"].write_text(shellcheck_output)
             return 1, shellcheck_output
-        if command[1:3] == ["-m", "pytest"]:
+        if qa._is_pytest_command(command):
             record_test_results(kwargs["env"])
             kwargs["log_path"].write_text("TOTAL 10 2 80%\n")
         return 0, ""

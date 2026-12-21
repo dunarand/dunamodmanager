@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -529,7 +530,7 @@ def test_permission_failure_is_explicit_and_does_not_rewrite(observation_home, m
 def test_multiple_archive_versions_and_tool_role_are_observed(observation_home):
     configured_game(observation_home)
     path = baseline_database(observation_home)
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute(
             "INSERT INTO downloaded_archives (game_id,mod_uid,file_id,file_name) "
             "VALUES ('test_game',?,'2','test_v2.zip')",
@@ -561,7 +562,7 @@ def test_multiple_archive_versions_and_tool_role_are_observed(observation_home):
 def test_unsafe_registered_archive_is_refused(observation_home):
     configured_game(observation_home)
     path = baseline_database(observation_home)
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("UPDATE local_files SET file_name='../outside.zip' WHERE mod_uid=?", (UID_B,))
     before = snapshot(observation_home)
     status, result = invoke(observation_home, "mod", "list")
@@ -628,7 +629,7 @@ def test_protocol_like_mod_title_is_not_desktop_routed(observation_home):
     configured_game(observation_home)
     path = baseline_database(observation_home)
     title = "nxm://test_game/test_title"
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("UPDATE mod_metadata SET name=? WHERE mod_uid=?", (title, UID_A))
     status, result = invoke(observation_home, "mod", "info", title)
     assert status == 0 and result["data"]["mod"]["mod_uid"] == UID_A
@@ -670,7 +671,7 @@ def test_readonly_connection_is_closed_on_completion_and_failure(observation_hom
 def test_registered_mods_honors_active_profile_override(observation_home):
     configured_game(observation_home)
     path = baseline_database(observation_home)
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("UPDATE local_files SET status='Disabled' WHERE mod_uid=?", (UID_A,))
         conn.execute(
             "INSERT INTO mod_profile_states (game_id, profile_id, mod_uid, file_name, status) "

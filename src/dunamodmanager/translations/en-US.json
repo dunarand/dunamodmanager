@@ -23,6 +23,7 @@
       "confirm": "Confirm",
       "view": "View",
       "loading": "Loading…",
+      "working": "Working…",
       "error": "Error",
       "success": "Success",
       "warning": "Warning",
@@ -227,10 +228,10 @@
         },
         "github_api": {
           "title": "GitHub API",
-          "description": "Optional Personal Access Token (PAT) for GitHub release checks and downloads. Increases the GitHub API rate limit from 60 to 5,000 requests per hour.",
+          "description": "Optional Personal Access Token (PAT) for GitHub release lookups and update checks. Raises the API limit from 60 to 5,000 requests per hour (shared across your tokens). Use a fine-grained PAT with public repositories read-only access and no extra permissions. Stored locally in your OS keyring.",
           "pat_title": "Personal Access Token",
           "get_token_btn": "Create Token",
-          "get_token_tooltip": "Open GitHub Personal Access Tokens settings in your browser"
+          "get_token_tooltip": "Create a fine-grained GitHub token with public repositories read-only access and no extra permissions"
         }
       },
       "behavior": {
@@ -321,6 +322,16 @@
           "sync_complete": "Requirements sync complete: {success} updated ({failed} failed).",
           "reset_keywords_confirm_heading": "Reset Keyword Rules to Defaults?",
           "reset_keywords_confirm_body": "This will replace all custom optional-dependency keyword rules with the default list."
+        },
+        "nexus_fetch": {
+          "title": "Nexus download optimization",
+          "description": "Batch Nexus metadata and requirement lookups across multiple downloads into fewer API requests to conserve hourly and daily rate limits. Mod names, categories, adult-content tags, and requirements may arrive slightly after archives finish; pause or trigger fetching anytime from Downloads.",
+          "enabled": "Queue Nexus metadata and requirements",
+          "enabled_subtitle": "Fetch mod details and dependencies in full batches of 4 automatically, waiting for the collection window only for smaller remainders.",
+          "window": "Collection window (minutes)",
+          "window_subtitle": "How long to wait after the last queued download before sending a partial batch of fewer than 4 mods.",
+          "start_paused": "Start new sessions with the timer paused",
+          "start_paused_subtitle": "Hold automatic batch requests when the app starts until you resume the timer or click Fetch now in Downloads."
         }
       },
       "logging": {
@@ -1020,7 +1031,9 @@
       "assign_tag_tooltip": "Assign '{name}' to this mod",
       "tag_hidden_tooltip": "'{name}' is hidden by default. Mods with this tag are hidden from library unless selected in filters.",
       "tag_visible_tooltip": "'{name}' is visible by default. Click to hide mods with this tag from library by default.",
-      "system_tag": "System Tag"
+      "system_tag": "System Tag",
+      "system_adult_title": "Adult",
+      "system_adult_description": "Nexus Mods adult content"
     },
     "game_logs": {
       "window_title": "Log Locations",
@@ -1673,6 +1686,10 @@
       "queue_title": "Downloads Queue",
       "errors": {
         "github_asset_unavailable": "The selected GitHub release asset is unavailable.",
+        "github_rate_limit": "GitHub API rate limit reached. Please try again later.",
+        "github_rate_limit_reset": "GitHub API rate limit reached. Quota resets at {reset}.",
+        "github_api_redirect": "GitHub API redirects are not allowed. Please check the repository URL.",
+        "github_cache_missing": "GitHub returned unchanged metadata without a cached copy. Please try again.",
         "thunderstore_version_unavailable": "The selected Thunderstore package version is unavailable.",
         "invalid_destination": "The download destination is invalid or unauthorized.",
         "invalid_redirect": "The download server returned an invalid redirect.",
@@ -1728,7 +1745,41 @@
       "status_paused": "Paused",
       "paused_tooltip": "Download is paused",
       "status_queued": "Queued",
-      "queued_tooltip": "Waiting in queue…"
+      "queued_tooltip": "Waiting in queue…",
+      "fetch_queue": {
+        "title": "Nexus Metadata Queue",
+        "pause_timer": "Pause timer",
+        "resume_timer": "Resume timer",
+        "timer_paused": "Paused · {remaining}",
+        "fetch_now": "Fetch now",
+        "retry": "Retry incomplete information",
+        "pause_tooltip": "Hold automatic fetching indefinitely. Downloads continue, and a fetch cycle already underway may finish. Fetch now does not resume a paused timer.",
+        "collecting": {
+          "one": "Information queued for 1 mod · Fetching in {remaining}",
+          "other": "Information queued for {count} mods · Fetching in {remaining}"
+        },
+        "paused": {
+          "zero": "Fetch timer paused · New requests will wait",
+          "one": "Fetch timer paused · 1 mod queued",
+          "other": "Fetch timer paused · {count} mods queued"
+        },
+        "fetching": {
+          "one": "Fetching information for 1 mod · {completed} complete",
+          "other": "Fetching information for {count} mods · {completed} complete"
+        },
+        "failed": {
+          "one": "Information incomplete for 1 mod",
+          "other": "Information incomplete for {count} mods"
+        },
+        "auth": "Fetching needs attention. Check your Nexus account in Preferences.",
+        "cooldown": "Nexus requests are waiting for the provider cooldown. Fetch now cannot bypass this limit.",
+        "action_failed": "Could not update the fetch queue. Please try again.",
+        "metadata_pending": "Metadata pending",
+        "requirements_pending": "Requirements pending",
+        "both_pending": "Metadata and requirements pending",
+        "account": "Nexus account settings",
+        "persistence_failed": "Could not save the fetch queue. Pending work may not survive a restart."
+      }
     },
     "logs": {
       "export_tooltip": "Copy sanitized diagnostic report to clipboard",
@@ -1776,15 +1827,26 @@
       "sort_most_mods": "Most Installed Mods",
       "sort_fewest_mods": "Fewest Installed Mods",
       "add_game_dialog": {
-        "title": "Add Game to Manage",
-        "search_placeholder": "Search discovered installed games…",
+        "title": "Add Game",
+        "back_tooltip": "Back to Managed Games",
+        "scan_failed": "Could Not Discover Games",
+        "scan_failed_desc": "Game discovery failed. You can still choose a game folder manually.",
+        "save_failed": "Could not add the game. Please try again.",
+        "search_placeholder": "Search installed games…",
+        "discovered_heading": "Discovered Games",
+        "results_count": {
+          "one": "1 game",
+          "other": "{count} games"
+        },
+        "manual_hint": "Can’t find your game?",
+        "steam_source": "Steam",
         "scanning_title": "Scanning Steam Libraries…",
         "scanning_desc": "Locating installed games and matching presets…",
         "no_games_title": "No Unmanaged Games Found",
         "no_games_desc": "All detected Steam games are already managed, or no Steam libraries were found.",
-        "manual_folder_btn": "Manually Select Folder…",
+        "manual_folder_btn": "Choose Folder…",
         "select_folder_btn": "Select Game Folder Manually",
-        "manage_btn": "Manage",
+        "manage_btn": "Add",
         "preset_badge": "Preset Available",
         "steam_badge": "Steam App ID: {appid}",
         "added_toast": "Added '{name}' to managed games"
@@ -3121,13 +3183,13 @@
       "add_manually_btn": "Add Game Manually",
       "scanning_title": "Scanning Steam Libraries…",
       "scanning_desc": "Looking for installed games across library folders and storage mounts.",
-      "discovered_heading": "Discovered Installed Games",
+      "discovered_heading": "Discovered Games",
       "found_games_count": {
-        "zero": "No games found",
-        "one": "Found 1 installed game",
-        "other": "Found {count} installed games"
+        "zero": "No games",
+        "one": "1 game",
+        "other": "{count} games"
       },
-      "manage_game_btn": "Manage Game",
+      "manage_game_btn": "Add",
       "no_steam_games_title": "No Supported Games Found",
       "no_steam_games_desc": "We couldn't find supported games in your Steam libraries. You can add any game directory manually.",
       "rescan_btn": "Rescan Libraries",
@@ -3543,6 +3605,7 @@
       "linux_launch_wrapper_subtitle_missing": "Required in Steam Launch Options ({cmd}) to hook the Linux native runtime. Steam saves launch options to disk after launching the game once or restarting Steam.",
       "linux_launch_wrapper_subtitle_pending": "Install {name} first to detect the required Steam launch wrapper script",
       "linux_not_executable_warning": "Loader script is present but not marked executable (+x)",
+      "linux_executable_error_toast": "Could not set executable permissions on the loader script.",
       "linux_make_executable_button": "Make Executable",
       "linux_make_executable_tooltip": "Set executable permissions on the loader script (chmod +x)",
       "linux_made_executable_toast": "Loader script permissions updated (+x).",

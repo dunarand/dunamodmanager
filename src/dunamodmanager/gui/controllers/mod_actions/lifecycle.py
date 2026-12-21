@@ -223,7 +223,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
 
         unstaged = [i for i in valid_items if i.active_status == ModStatus.DOWNLOADED]
         if unstaged:
-            self._begin_busy()
             stage_cancel = threading.Event()
             total_unstaged = len(unstaged)
             self.window.start_batch_task(
@@ -247,7 +246,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 )
 
             def _stage_success(res):
-                self._end_busy()
                 if not self._lifecycle_context_current(game_name):
                     return
                 successful, failed = res
@@ -291,7 +289,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                     )
 
             def _stage_error(err):
-                self._end_busy()
                 if not self._lifecycle_context_current(game_name):
                     return
                 self.window.finish_batch_task(
@@ -1017,7 +1014,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             return
 
         manager = self.manager
-        self._begin_busy()
 
         def _task() -> list[tuple[ModItem, dict[str, Any]]]:
             results: list[tuple[ModItem, dict[str, Any]]] = []
@@ -1046,7 +1042,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             return results
 
         def _success(results: list[tuple[ModItem, dict[str, Any]]]) -> None:
-            self._end_busy()
             if not self._lifecycle_context_current(game_name):
                 return
             for it, iss in results:
@@ -1059,7 +1054,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             )
 
         def _error(err: Exception) -> None:
-            self._end_busy()
             if not self._lifecycle_context_current(game_name):
                 return
             logger.error("Failed inspecting mod structure: %s", err, exc_info=True)
@@ -1902,8 +1896,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             on_proceed()
             return
 
-        self._begin_busy()
-
         def _dep_task() -> list[dict[str, Any]]:
             manager = self.manager
             issues: list[dict[str, Any]] = []
@@ -1958,7 +1950,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             return issues
 
         def _dep_success(issues: list[dict[str, Any]]) -> None:
-            self._end_busy()
             if not self._lifecycle_context_current(game_name):
                 return
             if not issues:
@@ -2043,7 +2034,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 dialog.present(self.window)
 
         def _dep_error(err: Exception):
-            self._end_busy()
             if not self._lifecycle_context_current(game_name):
                 return
             logger.error(f"Failed to check dependencies: {err}")
@@ -2082,7 +2072,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             if not self._live_deployment_context_current(game_name) or cancel_token.is_set():
                 _cancel_enable()
                 return
-            self._begin_busy()
             total_mods = len(valid_items)
             order = plugin_registry.get_plugin(game_name).deploy_order
             if confirmation is None and order.enabled and order.is_bethesda_strategy:
@@ -2138,7 +2127,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                     return BatchResult()
 
             def _success(res):
-                self._end_busy()
                 if isinstance(res, BethesdaDependencyConfirmationError):
                     if confirmation is not None and self._lifecycle_context_current(game_name):
                         confirmation.present(res.report, _proceed, _cancel_enable)
@@ -2205,7 +2193,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
 
             def _error(err):
                 _release_confirmation()
-                self._end_busy()
                 if not self._lifecycle_context_current(game_name):
                     return
                 self.window.finish_batch_task(
@@ -2320,7 +2307,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
         def _do_execute_disable():
             if not self._live_deployment_context_current(game_name):
                 return
-            self._begin_busy()
             cancel_token = threading.Event()
             total_mods = len(valid_items)
             self.window.start_batch_task(
@@ -2346,7 +2332,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 )
 
             def _success(res):
-                self._end_busy()
                 if not self._lifecycle_context_current(game_name):
                     return
                 successful, failed = res
@@ -2385,7 +2370,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 self.schedule_collision_check(game_name)
 
             def _error(err):
-                self._end_busy()
                 if not self._lifecycle_context_current(game_name):
                     return
                 self.window.finish_batch_task(
@@ -2414,7 +2398,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             return
 
         manager = self.manager
-        self._begin_busy()
 
         cancel_token = threading.Event()
         total_mods = len(valid_items)
@@ -2437,7 +2420,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             )
 
         def _success(res):
-            self._end_busy()
             if not self._lifecycle_context_current(game_name):
                 return
             successful, failed = res
@@ -2485,7 +2467,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 )
 
         def _error(err):
-            self._end_busy()
             if not self._lifecycle_context_current(game_name):
                 return
             self.window.finish_batch_task(
@@ -2515,8 +2496,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
         def _do_execute_unstage():
             if not self._live_deployment_context_current(game_name):
                 return
-            self._begin_busy()
-
             cancel_token = threading.Event()
             total_mods = len(valid_items)
             self.window.start_batch_task(
@@ -2541,7 +2520,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 )
 
             def _success(res):
-                self._end_busy()
                 if not self._lifecycle_context_current(game_name):
                     return
                 successful, failed = res
@@ -2580,7 +2558,6 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 self.schedule_collision_check(game_name)
 
             def _error(err):
-                self._end_busy()
                 if not self._lifecycle_context_current(game_name):
                     return
                 self.window.finish_batch_task(

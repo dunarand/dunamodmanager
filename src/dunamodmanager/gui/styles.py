@@ -15,6 +15,16 @@ _HAS_COLOR_VARIABLES = Gtk.check_version(4, 16, 0) is None and Adw.get_minor_ver
 _NAMED_COLOR = re.compile(r"@([a-z][a-z0-9_]*_color)\b")
 
 _CSS = """
+/* The enclosing preference row owns the card background. */
+list.adaptive-row-text {
+    background: transparent;
+}
+
+/* The enclosing row already supplies the generic row padding. */
+list.adaptive-row-text > row {
+    padding: 0;
+}
+
 /* ── Status button color codes ─────────────────────────────────────────── */
 
 .status-cell-box,
@@ -200,6 +210,28 @@ button.compact-cancel-btn {
 /* ── Download Row Title Link ────────────────────────────────────────────── */
 .download-title-link:hover {
     text-decoration: underline;
+}
+
+/* ── Nexus Fetch Queue Banner ───────────────────────────────────────────── */
+.fetch-timer-pill {
+    border-radius: 6px;
+    padding: 0 10px;
+    min-height: 34px;
+    background-color: alpha(@window_fg_color, 0.08);
+    border: 1px solid alpha(@window_fg_color, 0.14);
+}
+.fetch-timer-pill .symbolic-icon {
+    -gtk-icon-size: 16px;
+}
+.fetch-timer-label {
+    font-size: 1.05em;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+}
+.fetch-timer-pill.paused {
+    background-color: alpha(#e5a50a, 0.16);
+    border-color: alpha(#e5a50a, 0.35);
+    color: #785300;
 }
 
 /* ── Status Pills & Badges ─────────────────────────────────────────────── */
@@ -603,6 +635,15 @@ textview.rich-text-view text,
     background: transparent;
 }
 
+.rich-text-url-preview {
+    background-color: @popover_bg_color;
+    color: @popover_fg_color;
+    border: 1px solid @borders;
+    border-radius: 6px;
+    padding: 6px 10px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
 /* ── Rich Text Markdown Tables ───────────────────────────────────────────── */
 .markdown-table-frame {
     background-color: alpha(@card_bg_color, 0.5);
@@ -902,6 +943,9 @@ label.status-pill.mod-status-warning {
 .accent-warning {
     color: #f8e45c;
 }
+.fetch-timer-pill.paused {
+    color: #f8e45c;
+}
 
 .badge-always-include {
     background-color: alpha(#26a269, 0.2);
@@ -976,6 +1020,7 @@ _HIGH_CONTRAST_CSS = """
 .status-pill,
 .scoping-badge,
 .tag-chip,
+.fetch-timer-pill,
 .metric-card,
 button.activity-filter,
 button.activity-download,

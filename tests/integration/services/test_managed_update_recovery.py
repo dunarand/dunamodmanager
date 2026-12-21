@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import zipfile
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import patch
@@ -568,7 +569,7 @@ def _create_managed_fixture(
 
     # Seed user data alongside the managed app directory
     user_db = app_parent / "dmm.sqlite"
-    with sqlite3.connect(user_db) as conn:
+    with closing(sqlite3.connect(user_db)) as conn, conn:
         conn.execute("CREATE TABLE user_state (key TEXT PRIMARY KEY, value TEXT)")
         conn.execute("INSERT INTO user_state VALUES ('profile', 'preserved')")
     cfg_dir = config_home / "dunamodmanager"
@@ -602,7 +603,7 @@ def _create_managed_fixture(
 
 
 def _assert_user_data_preserved(fixture: ManagedFixture) -> None:
-    with sqlite3.connect(fixture.user_db) as conn:
+    with closing(sqlite3.connect(fixture.user_db)) as conn:
         row = conn.execute("SELECT value FROM user_state WHERE key = 'profile'").fetchone()
     assert row == ("preserved",)
     assert json.loads(fixture.user_settings.read_text(encoding="utf-8")) == {"theme": "dark"}

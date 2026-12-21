@@ -791,6 +791,68 @@ def test_unrelated_updates_during_dismissal_are_reloaded_without_losing_page(
         view._on_destroy()
 
 
+@pytest.mark.parametrize(
+    "description",
+    ["Fixed a typo.", "First fix.\nSecond fix.\nThird fix.", "release " * 35],
+    ids=["single-line", "multiline", "wrapped"],
+)
+def test_fitting_description_does_not_offer_read_more(context, description):
+    apply_app_css()
+    _, window = context
+    card = module.ActivityFeedCard(
+        dict(_activity(), description=description), window, lambda *_: None
+    )
+    host = Adw.Window(default_width=900, default_height=640, content=card)
+    try:
+        Gtk.Widget.set_visible(host, True)
+        preview = card.desc_view
+        scroller = card.desc_scroller
+        assert preview is not None and scroller is not None
+        adjustment = scroller.get_vadjustment()
+        wait_until(lambda: preview.get_mapped() and adjustment.get_page_size() > 0)
+        label = translate("ui.activity_feed.card.read_more")
+        (button,) = [b for b in find_widgets(card, Gtk.Button) if b.get_label() == label]
+        wait_until(lambda: adjustment.get_upper() <= adjustment.get_page_size())
+        wait_until(lambda: not button.get_mapped() and scroller.get_can_target())
+        assert not button.get_mapped()
+        assert scroller.get_can_target()
+    finally:
+        card.cleanup()
+        host.destroy()
+
+
+def test_read_more_tracks_description_wrapping_after_resize(context):
+    apply_app_css()
+    _, window = context
+    card = module.ActivityFeedCard(
+        dict(_activity(), description="release " * 35), window, lambda *_: None
+    )
+    host = Adw.Window(default_width=900, default_height=640, content=card)
+    try:
+        Gtk.Widget.set_visible(host, True)
+        preview = card.desc_view
+        scroller = card.desc_scroller
+        assert preview is not None and scroller is not None
+        adjustment = scroller.get_vadjustment()
+        label = translate("ui.activity_feed.card.read_more")
+        (button,) = [b for b in find_widgets(card, Gtk.Button) if b.get_label() == label]
+        for width, clipped in [(900, False), (400, True), (900, False)]:
+            host.set_default_size(width, 640)
+            wait_until(
+                lambda: (
+                    preview.get_mapped()
+                    and adjustment.get_page_size() > 0
+                    and (adjustment.get_upper() > adjustment.get_page_size()) == clipped
+                    and button.get_mapped() == clipped
+                    and scroller.get_can_target() != clipped
+                )
+            )
+            assert adjustment.get_value() == adjustment.get_lower()
+    finally:
+        card.cleanup()
+        host.destroy()
+
+
 @pytest.mark.parametrize("width", [900, 400], ids=["wide", "narrow"])
 def test_read_more_opens_full_description_and_covers_align_with_titles(context, width):
     apply_app_css()
@@ -880,11 +942,7 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
         assert ok
         ok, read_more_bounds = read_more.compute_bounds(card)
         assert ok
-        if width == 900 and hasattr(Adw, "WrapBox"):
-            assert read_more_bounds.get_x() >= preview_bounds.get_x() + preview_bounds.get_width()
-            assert read_more_bounds.get_y() < preview_bounds.get_y() + preview_bounds.get_height()
-        else:
-            assert read_more_bounds.get_y() >= preview_bounds.get_y() + preview_bounds.get_height()
+        assert read_more_bounds.get_y() >= preview_bounds.get_y() + preview_bounds.get_height()
         for activity_card in (card, short_card):
             (title_label,) = [
                 label
@@ -910,6 +968,57 @@ def test_read_more_opens_full_description_and_covers_align_with_titles(context, 
     finally:
         card.cleanup()
         short_card.cleanup()
+        host.destroy()
+
+
+@pytest.mark.parametrize("delayed", [False, True], ids=["before-layout", "after-layout"])
+def test_changelog_link_text_is_visible_on_first_open(context, monkeypatch, delayed):
+    from dunamodmanager.gui.components import rich_text_viewer
+
+    apply_app_css()
+    _, window = context
+    pending = []
+
+    def defer(task, on_success, on_error):
+        pending.append((task, on_success))
+
+    monkeypatch.setattr(rich_text_viewer, "run_in_background", defer)
+    card = module.ActivityFeedCard(_activity(), window, lambda *_: None)
+    host = Adw.Window(default_width=900, default_height=700, content=card)
+    Gtk.Widget.set_visible(host, True)
+    try:
+        wait_until(lambda: card.get_mapped() and card.get_width() > 0 and card.get_height() > 0)
+        description = (
+            "Thanks to a contributor "
+            "([url=https://example.org/profile/test]profile[/url]) for this update."
+        )
+        card._show_description("Release notes", description)
+        dialog = host.get_visible_dialog()
+        assert dialog is not None
+        (reader,) = find_widgets(dialog, rich_text_viewer.RichTextContainer)
+        if delayed:
+            wait_until(lambda: reader.get_mapped() and reader.get_height() > 0)
+        assert len(pending) == 1
+        task, on_success = pending.pop()
+        on_success(task())
+        (view,) = find_widgets(reader, rich_text_viewer.RichTextView)
+        wait_until(lambda: view.get_mapped() and view.get_width() > 0 and view.get_height() > 0)
+        # Exercise the same link focus that displays the destination on opening.
+        view.grab_focus()
+        wait_until(lambda: reader._url_label.get_mapped())
+        scroller = reader.get_child()
+        adjustment = scroller.get_vadjustment()
+        wait_until(lambda: adjustment.get_upper() <= adjustment.get_page_size())
+        start = view.get_buffer().get_start_iter()
+        wait_until(lambda: view.get_iter_location(start).height > 0)
+        location = view.get_iter_location(start)
+        visible = view.get_visible_rect()
+        assert visible.y <= location.y < visible.y + visible.height
+        assert adjustment.get_value() == adjustment.get_lower()
+        assert dialog.close()
+        wait_until(lambda: host.get_visible_dialog() is None)
+    finally:
+        card.cleanup()
         host.destroy()
 
 

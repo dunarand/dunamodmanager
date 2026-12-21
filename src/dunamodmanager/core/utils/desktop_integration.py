@@ -20,6 +20,9 @@ _LAUNCHER_MARKER = "# DMM_MANAGED_LAUNCHER v1"
 
 
 def _quoted_argument(value: str) -> str:
+    # xdg-open's generic launcher treats unnecessary quotes as literal characters.
+    if value and all(char.isascii() and (char.isalnum() or char in "/._-") for char in value):
+        return value
     return '"' + "".join("\\" + char if char in '\\"$`' else char for char in value) + '"'
 
 

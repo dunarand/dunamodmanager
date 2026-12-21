@@ -34,7 +34,8 @@ if TYPE_CHECKING:
 
 
 APPLICATION_PROFILES = {"full", "tests", "ci"}
-TEST_PROFILES = APPLICATION_PROFILES | {"docker", "docker-images"}
+DOCKER_ENVIRONMENT_PROFILES = {"docker", "docker-tests"}
+TEST_PROFILES = APPLICATION_PROFILES | DOCKER_ENVIRONMENT_PROFILES | {"docker-images"}
 NATIVE_PACKAGES = {
     "shellcheck": "shellcheck (Debian/Ubuntu) or ShellCheck (Fedora)",
     "appstreamcli": "appstream",
@@ -277,7 +278,7 @@ def _in_test_lane(path: Path, root: Path, profile: str) -> bool:
     image = root / IMAGE_TEST_MODULE
     if profile == "docker-images":
         return path == image
-    if profile == "docker":
+    if profile in DOCKER_ENVIRONMENT_PROFILES:
         return path.is_relative_to(docker) and path != image
     return path.is_relative_to(root / "tests") and not path.is_relative_to(docker)
 
@@ -309,6 +310,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if not config.getoption("file_or_dir"):
         config.args = {
             "docker": ["tests/docker/"],
+            "docker-tests": ["tests/docker/"],
             "docker-images": [str(IMAGE_TEST_MODULE)],
         }.get(profile, ["tests/"])
     if not config.getoption("pyargs"):
@@ -506,10 +508,12 @@ def build_steps(
     test_args: list[str],
     artifact_dir: Path,
     *,
-    xvfb: bool = False,
+    xvfb: bool | None = None,
 ) -> list[tuple[str, list[list[str]]]]:
     """One check selection contract used by local and reusable CI jobs."""
     steps: list[tuple[str, list[list[str]]]] = []
+    if xvfb is None:
+        xvfb = profile in APPLICATION_PROFILES
     pytest_command = [
         python,
         "-m",
@@ -606,17 +610,14 @@ def build_steps(
                         ]
                     ],
                 ),
-                (
-                    "Docker environment tests (daemon-free)",
-                    [
-                        [
-                            *pytest_command,
-                            "--ignore=" + str(root / IMAGE_TEST_MODULE),
-                            *test_args,
-                        ]
-                    ],
-                ),
             ]
+        )
+    if profile in DOCKER_ENVIRONMENT_PROFILES:
+        steps.append(
+            (
+                "Docker environment tests (daemon-free)",
+                [[*pytest_command, "--ignore=" + str(root / IMAGE_TEST_MODULE), *test_args]],
+            )
         )
     if profile == "docker-images":
         steps.append(
@@ -719,7 +720,10 @@ def preflight_command(
                 "Unset DMM_TEST_FORCE_EXIT for completion checks. The tests require normal finalization."
             )
         if command[2] == XVFB_TEST_MODULE and not shutil.which("bwrap"):
-            return command, "--xvfb requires Bubblewrap (bwrap) on PATH."
+            return command, (
+                "Isolated Xvfb requires Bubblewrap (bwrap) on PATH. "
+                "Use --broadway for the slower GUI backend without namespaces."
+            )
         if profile != "docker-images":
             return command, None
         if not all(env.get(key) for key in ("DMM_DOCKER_IMAGE", "DMM_DOCKER_UID_IMAGE")):
@@ -1094,15 +1098,32 @@ def main() -> int:
         action="store_true",
         help="Print complete failure output without line-count truncation",
     )
-    parser.add_argument(
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument(
         "--xvfb",
         action="store_true",
-        help="Run application tests with Xvfb inside Bubblewrap (default: Broadway)",
+        default=None,
+        help="Run tests with isolated Xvfb (default for application profiles)",
+    )
+    display.add_argument(
+        "--broadway",
+        dest="xvfb",
+        action="store_false",
+        help="Use the slower Broadway GUI backend without Bubblewrap namespaces",
     )
     parser.add_argument("--keep-going", "-k", action="store_true")
     parser.add_argument(
         "--profile",
-        choices=("full", "static", "tests", "packaging", "ci", "docker", "docker-images"),
+        choices=(
+            "full",
+            "static",
+            "tests",
+            "packaging",
+            "ci",
+            "docker",
+            "docker-tests",
+            "docker-images",
+        ),
         default="full",
     )
     parser.add_argument(
@@ -1147,8 +1168,12 @@ def main() -> int:
                 "--skip-tests is only supported with the default full profile; use --profile"
             )
         args.profile = "static"
-    if args.xvfb and args.profile not in (APPLICATION_PROFILES | {"docker"}):
-        parser.error("--xvfb requires the full, tests, ci, or docker profile")
+    if args.xvfb is not None and args.profile not in (
+        APPLICATION_PROFILES | DOCKER_ENVIRONMENT_PROFILES
+    ):
+        parser.error("--xvfb/--broadway requires an application or Docker environment profile")
+    if args.xvfb is None:
+        args.xvfb = args.profile in APPLICATION_PROFILES
     if test_args and args.profile not in TEST_PROFILES:
         parser.error("pytest arguments require a profile that runs tests")
     root = Path(__file__).resolve().parent.parent
@@ -1174,8 +1199,11 @@ def main() -> int:
     scope = {
         "profile": args.profile,
         "pytest_args": test_args,
-        "narrowed": narrowed_tests or args.profile in {"static", "tests", "packaging"},
-        "lane": "docker" if args.profile in {"docker", "docker-images"} else "application",
+        "narrowed": narrowed_tests
+        or args.profile in {"static", "tests", "packaging", "docker-tests"},
+        "lane": "docker"
+        if args.profile in DOCKER_ENVIRONMENT_PROFILES | {"docker-images"}
+        else "application",
         "tests_run": args.profile in TEST_PROFILES,
     }
 
@@ -1270,6 +1298,8 @@ def main() -> int:
     python = str(candidate) if python_ready or args.profile != "packaging" else sys.executable
     python_ready = python_ready or args.profile == "packaging"
     env = os.environ.copy()
+    if args.xvfb is False and args.profile in APPLICATION_PROFILES | DOCKER_ENVIRONMENT_PROFILES:
+        env["DMM_TEST_DISPLAY"] = "broadway"
     env.setdefault("GSK_RENDERER", "cairo")
     env.setdefault("GTK_A11Y", "test")
     env["PYTHONUNBUFFERED"] = "1"
@@ -1356,7 +1386,7 @@ def main() -> int:
         if args.profile in {"full", "static", "ci"}:
             print("[QA] Translation and plugin checks require PyYAML in the project environment.")
         if args.xvfb:
-            print("[QA] --xvfb requires Bubblewrap and namespace support. GUI tests require Xvfb.")
+            print("[QA] Isolated Xvfb requires Bubblewrap, Xvfb and namespace support.")
         elif args.profile in APPLICATION_PROFILES:
             print("[QA] Selected GUI tests require gtk4-broadwayd (libgtk-4-bin on Debian/Ubuntu).")
         if args.profile == "docker-images":

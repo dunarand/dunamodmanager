@@ -22,7 +22,6 @@ from dunamodmanager.core.plugins.registry import plugin_registry  # noqa: E402
 from dunamodmanager.core.utils import fs  # noqa: E402
 from dunamodmanager.gui import main_window  # noqa: E402
 from dunamodmanager.gui import symbolic_icons as icons  # noqa: E402
-from dunamodmanager.gui.constants import MOD_DETAILS_MIN_WIDTH  # noqa: E402
 from dunamodmanager.gui.main_window import MainWindow, ModItem  # noqa: E402
 from dunamodmanager.gui.utils import secondary_staging  # noqa: E402
 from tests.async_helpers import run_in_background_sync, wait_until  # noqa: E402
@@ -31,13 +30,16 @@ from tests.async_helpers import run_in_background_sync, wait_until  # noqa: E402
 @pytest.mark.parametrize("has_mods", [True, False])
 def test_return_to_active_game_library(test_plugin, monkeypatch, has_mods) -> None:
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [test_plugin.game_id]
     manager.get_local_mods.return_value = (
         [{"mod_uid": "c1eadddb-e1c2-5adf-9f58-198d45560e11", "title": "Test Mod"}]
         if has_mods
         else []
     )
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(main_window, "run_in_background", MagicMock())
     monkeypatch.setattr(
         "dunamodmanager.gui.controllers.mod_sync.run_in_background",
@@ -90,9 +92,12 @@ def test_redirects_follow_visible_view_and_allow_single_activation_return(
     test_plugin, monkeypatch
 ) -> None:
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [test_plugin.game_id]
     manager.get_local_mods.return_value = []
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(main_window, "run_in_background", MagicMock())
     win = MainWindow()
     try:
@@ -171,10 +176,13 @@ def test_game_list_refresh_loads_replacement_after_active_game_removal(
     plugin_registry.register(replacement)
     monkeypatch.setattr(config, "active_game_id", test_plugin.display_name)
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [test_plugin.display_name, replacement.display_name]
     manager.get_local_mods.return_value = []
     manager.db.get_installed_mod_summaries.return_value = []
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(main_window, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         "dunamodmanager.gui.controllers.mod_sync.run_in_background", run_in_background_sync
@@ -201,6 +209,7 @@ def test_game_list_refresh_loads_replacement_after_active_game_removal(
 def test_main_window_debounce_coalesces_multiple_reloads() -> None:
     """Multiple rapid calls to load_mods_from_db collapse into one debounce."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
 
@@ -230,6 +239,7 @@ def test_main_window_debounce_coalesces_multiple_reloads() -> None:
 def test_main_window_selection_preservation() -> None:
     """Selection is preserved across list reload."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = [
         {"mod_uid": "c1eadddb-e1c2-5adf-9f58-198d45560e11", "title": "Mod A", "author": "Author A"},
@@ -274,6 +284,7 @@ def test_main_window_selection_preservation() -> None:
 def test_main_window_applies_update_snapshot_in_place() -> None:
     """The update snapshot updates the target item without clearing the list store."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mod_uid = "c1eadddb-e1c2-5adf-9f58-198d45560e11"
     mock_manager.get_local_mods.return_value = [
@@ -424,24 +435,26 @@ def test_game_switch_discards_draft_and_exits_bisection_scoping(monkeypatch) -> 
         win.destroy()
 
 
-def test_overlapping_busy_operations_keep_spinner_visible(monkeypatch) -> None:
+def test_overlapping_busy_operations_keep_sidebar_progress_visible(monkeypatch) -> None:
     monkeypatch.setattr(main_window, "ModManager", MagicMock())
     monkeypatch.setattr(main_window, "run_in_background", MagicMock())
     win = MainWindow()
     try:
         win.mod_sync.invalidate_pending_loads()
         win.begin_busy()
-        win._start_spinner()
-        win._stop_spinner()
-        assert win.spinner.get_visible() and win.spinner.get_spinning()
+        win.begin_busy()
+        wait_until(win.batch_progress.get_reveal_child)
         win.end_busy()
-        assert not win.spinner.get_visible() and not win.spinner.get_spinning()
+        assert win.batch_progress.get_reveal_child()
+        win.end_busy()
+        assert not win.batch_progress.get_reveal_child()
     finally:
         win.destroy()
 
 
 def test_main_window_switch_to_mods_list() -> None:
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
     mock_manager.db.conn.cursor.return_value.fetchone.return_value = (1,)
@@ -473,6 +486,7 @@ def test_main_window_switch_to_mods_list_unavailable_shows_toast() -> None:
     change selection.
     """
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
     mock_manager.db.conn.cursor.return_value.fetchone.return_value = None
@@ -501,6 +515,7 @@ def test_main_window_switch_to_mods_list_unavailable_shows_toast() -> None:
 def test_main_window_switch_to_mods_list_available_focuses_mod() -> None:
     """Available mod in switch_to_mods_list selects and binds the item."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
     mock_manager.db.conn.cursor.return_value.fetchone.return_value = (1,)
@@ -535,6 +550,7 @@ def test_main_window_switch_to_mods_list_available_focuses_mod() -> None:
 def test_main_window_switch_to_mods_list_group_id_and_file_name() -> None:
     """Test switch_to_mods_list with group_id and file_name."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
     mock_manager.db.conn.cursor.return_value.fetchone.return_value = None
@@ -567,6 +583,7 @@ def test_main_window_switch_to_mods_list_group_id_and_file_name() -> None:
 def test_main_window_selection_debounce() -> None:
     """Rapid selection changes debounce and replace timer."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
 
@@ -603,6 +620,7 @@ def test_main_window_selection_debounce() -> None:
 def test_main_window_scroll_to_mod_timer_cancelled_on_close() -> None:
     """Verify that _scroll_to_mod_source_id is cleaned up on close."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
 
@@ -618,6 +636,7 @@ def test_main_window_scroll_to_mod_timer_cancelled_on_close() -> None:
 def test_main_window_scroll_position_preserved_on_delete() -> None:
     """Scroll position in col_scroll is preserved when an item is deleted."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
 
@@ -675,6 +694,7 @@ def test_main_window_scroll_position_preserved_on_delete() -> None:
 def test_focus_dmm_from_dependency_graph() -> None:
     """DependencyGraphWindow.actions.focus_dmm calls switch_to_mods_list."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
     mock_main = MagicMock()
@@ -695,6 +715,7 @@ def test_focus_dmm_from_dependency_graph() -> None:
 
 def test_main_window_reorder_columns() -> None:
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
 
@@ -715,6 +736,7 @@ def test_main_window_reorder_columns() -> None:
 
 def test_main_window_toggle_preview_pane() -> None:
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
 
@@ -776,9 +798,12 @@ def test_details_stay_open_when_the_window_and_splitter_are_narrow(
     monkeypatch, test_plugin
 ) -> None:
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [test_plugin.game_id]
     manager.get_local_mods.return_value = []
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(MainWindow, "load_mods_from_db", lambda *_args, **_kwargs: None)
     win = MainWindow()
     try:
@@ -788,6 +813,7 @@ def test_details_stay_open_when_the_window_and_splitter_are_narrow(
         paned = win.details_paned
         right_pane = win.right_pane_container
         wait_until(lambda: right_pane.get_mapped() and right_pane.get_width() > 0)
+        win._show_details_pane()
         assert win.get_width() < 900
         wait_until(
             lambda: (
@@ -796,16 +822,19 @@ def test_details_stay_open_when_the_window_and_splitter_are_narrow(
             )
         )
 
+        saved_width = win._saved_preview_width
+        assert not paned.get_start_child().get_visible()
         paned.set_position(paned.get_width())
-        wait_until(
-            lambda: (
-                paned.get_position() == paned.get_property("max-position")
-                and right_pane.get_width() >= MOD_DETAILS_MIN_WIDTH
-            )
-        )
         assert right_pane.get_mapped()
-        assert right_pane.get_width() >= MOD_DETAILS_MIN_WIDTH
+        ok, bounds = right_pane.compute_bounds(win)
+        assert ok and bounds.get_x() >= 0
+        assert bounds.get_x() + bounds.get_width() <= win.get_width()
         assert config.ui_state["preview_pane_visible"]
+        win._collapse_right_pane()
+        assert paned.get_start_child().get_visible()
+        win._show_details_pane()
+        assert not paned.get_start_child().get_visible()
+        assert win._saved_preview_width == saved_width
     finally:
         win.close()
 
@@ -813,6 +842,7 @@ def test_details_stay_open_when_the_window_and_splitter_are_narrow(
 def test_select_mod_by_id_switches_stack_to_list() -> None:
     """Test select_mod_by_id switches main stack back to list from other views."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
     mock_manager.db.conn.cursor.return_value.fetchone.return_value = (1,)
@@ -843,9 +873,12 @@ def test_navigation_immediately_reveals_mod_excluded_by_search(
     test_plugin, monkeypatch, switch_to_list
 ) -> None:
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [test_plugin.game_id]
     manager.get_local_mods.return_value = []
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(main_window, "run_in_background", MagicMock())
     win = MainWindow()
     context = GLib.MainContext.default()
@@ -903,6 +936,7 @@ def test_navigation_immediately_reveals_mod_excluded_by_search(
 
 def test_main_window_sidebar_controls_select_and_restore_each_view() -> None:
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game"]
     mock_manager.get_local_mods.return_value = []
 
@@ -949,6 +983,7 @@ def test_main_window_sidebar_controls_select_and_restore_each_view() -> None:
 def test_on_game_selected_runs_summary_check_and_settings_save_off_main() -> None:
     """Game switching dispatches summary check and settings persistence off the main loop."""
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_known_games.return_value = ["Test Game", "Second Game", "Third Game"]
     mock_manager.get_local_mods.return_value = []
     mock_manager.db.get_installed_mod_summaries.return_value = []
@@ -1039,6 +1074,7 @@ def test_on_game_selected_runs_summary_check_and_settings_save_off_main() -> Non
 
 def test_main_window_startup_and_switch_avoid_sync_known_games(test_plugin) -> None:
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     main_thread_known_game_calls = 0
 
     def _tracked_known_games() -> list[str]:
@@ -1159,9 +1195,12 @@ def test_secondary_staging_handoff(scenario, tmp_path, test_plugin, monkeypatch,
         dialogs.append((dialog, parent, callback))
 
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [plugin.display_name]
     manager.get_local_mods.return_value = []
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(main_window, "run_in_background", capture)
     monkeypatch.setattr(secondary_staging, "run_in_background", capture)
     win = MainWindow()
@@ -1248,6 +1287,7 @@ def test_removing_last_game_clears_state_and_readding_reloads_fully(
     """Removing the last game clears active window state, then re-adding reloads cleanly."""
     monkeypatch.setattr(config, "active_game_id", test_plugin.display_name)
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [test_plugin.display_name]
     sample_mod = [
         {
@@ -1258,7 +1298,9 @@ def test_removing_last_game_clears_state_and_readding_reloads_fully(
     ]
     manager.get_local_mods.return_value = sample_mod
     manager.db.get_installed_mod_summaries.return_value = sample_mod
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(main_window, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         "dunamodmanager.gui.controllers.mod_sync.run_in_background", run_in_background_sync

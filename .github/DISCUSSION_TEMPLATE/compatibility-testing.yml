@@ -75,7 +75,7 @@ body:
     id: game_domain
     attributes:
       label: Game Domain
-      description: Copy the Domain Identifier from the [Supported Games list](https://github.com/dunarand/dunamodmanager/blob/main/docs/wiki/Supported-Games.md).
+      description: Copy the Domain Identifier from the [Supported Games list](https://github.com/dunarand/dunamodmanager/wiki/Supported-Games).
 
   - type: dropdown
     id: game_runtime

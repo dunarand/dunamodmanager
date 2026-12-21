@@ -54,25 +54,29 @@ qa *args:
 
 # Run headless test suite
 test *args:
-    pytest "$@"
+    python -m scripts.pytest_xvfb "$@"
 
 alias t := test
 
 # Run test suite and report slowest test durations (default: top 10)
 test-time *args:
-    count="${1:-10}"; if [ "$#" -gt 0 ]; then shift; fi; pytest --durations="$count" "$@"
+    count="${1:-10}"; if [ "$#" -gt 0 ]; then shift; fi; python -m scripts.pytest_xvfb --durations="$count" "$@"
 
 # Run unit and core service tests only
 test-unit *args:
-    pytest tests/unit tests/core "$@"
+    python -m scripts.pytest_xvfb tests/unit tests/core "$@"
 
 # Run integration tests only
 test-int *args:
-    pytest tests/integration "$@"
+    python -m scripts.pytest_xvfb tests/integration "$@"
 
 # Run GTK 4 GUI tests headlessly
 test-gui *args:
-    pytest tests/gui "$@"
+    python -m scripts.pytest_xvfb tests/gui "$@"
+
+# Explicit slower GUI fallback for environments that cannot create namespaces
+test-broadway *args:
+    DMM_TEST_DISPLAY=broadway pytest "$@"
 
 # Run maintenance script tests
 test-scripts *args:
@@ -80,11 +84,11 @@ test-scripts *args:
 
 # Run tests with coverage summary
 test-cov *args:
-    pytest --cov=dunamodmanager --cov-report=term-missing "$@"
+    python -m scripts.pytest_xvfb --cov=dunamodmanager --cov-report=term-missing "$@"
 
 # Re-run only previously failed tests
 test-failed *args:
-    @python -m pytest -p scripts.pytest_cached_failures --last-failed --last-failed-no-failures=none -o verbosity_test_cases=1 "$@"
+    @python -m scripts.pytest_xvfb -p scripts.pytest_cached_failures --last-failed --last-failed-no-failures=none -o verbosity_test_cases=1 "$@"
 
 # -----------------------------------------------------------------------------
 # Localization (i18n) & Game Plugins

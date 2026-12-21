@@ -2,6 +2,8 @@
 
 import logging
 import time
+import weakref
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +23,139 @@ from .dialogs.ignored_updates import IgnoredUpdatesDialog
 from .dialogs.keyword_rule import KeywordRuleDialog
 
 logger = logging.getLogger(__name__)
+
+
+def _make_weak_window_ref(win: Any) -> Callable[[], Any]:
+    try:
+        return weakref.ref(win)
+    except TypeError:
+        return lambda: win
+
+
+def _save_fetch_preferences(win: Any, on_revert: Callable[[], None] | None = None) -> None:
+    manager = win.manager
+    win_ref = _make_weak_window_ref(win)
+
+    def save() -> None:
+        config.save_settings()
+        manager.configure_nexus_fetch_queue()
+
+    def failed(error: Exception) -> None:
+        logger.warning("Failed configuring Nexus download fetch queue: %s", error)
+        live_win = win_ref()
+        if live_win is None or getattr(live_win, "_closed", False):
+            return
+        if on_revert is not None:
+            on_revert()
+        if hasattr(live_win, "add_toast"):
+            live_win.add_toast(
+                make_plain_toast(translate("ui.downloads.fetch_queue.action_failed"))
+            )
+
+    run_in_background(save, on_error=failed)
+
+
+def _build_nexus_fetch_preferences(win: Any, page: Adw.PreferencesPage) -> None:
+    group = make_plain_preferences_group(
+        title=translate("ui.preferences.behavior.nexus_fetch.title"),
+        description=translate("ui.preferences.behavior.nexus_fetch.description"),
+    )
+    page.add(group)
+    enabled = Adw.SwitchRow(
+        title=translate("ui.preferences.behavior.nexus_fetch.enabled"),
+        subtitle=translate("ui.preferences.behavior.nexus_fetch.enabled_subtitle"),
+    )
+    enabled.set_active(config.nexus_download_fetch_queue_enabled)
+
+    window_row = make_plain_action_row(
+        title=translate("ui.preferences.behavior.nexus_fetch.window"),
+        subtitle=translate("ui.preferences.behavior.nexus_fetch.window_subtitle"),
+    )
+    window_spin = Gtk.SpinButton.new_with_range(1, 60, 1)
+    window_spin.set_valign(Gtk.Align.CENTER)
+    window_spin.set_value(config.nexus_download_fetch_window_seconds / 60)
+    window_row.add_suffix(window_spin)
+
+    paused = Adw.SwitchRow(
+        title=translate("ui.preferences.behavior.nexus_fetch.start_paused"),
+        subtitle=translate("ui.preferences.behavior.nexus_fetch.start_paused_subtitle"),
+    )
+    paused.set_active(config.nexus_download_fetch_start_paused)
+
+    for row in (enabled, window_row, paused):
+        group.add(row)
+
+    is_enabled = enabled.get_active()
+    window_row.set_sensitive(is_enabled)
+    window_spin.set_sensitive(is_enabled)
+    paused.set_sensitive(is_enabled)
+
+    reverting = False
+
+    def _on_enabled_changed(_row: Any, _pspec: Any = None) -> None:
+        nonlocal reverting
+        if reverting:
+            return
+        prev_enabled = config.nexus_download_fetch_queue_enabled
+        active = enabled.get_active()
+        config.nexus_download_fetch_queue_enabled = active
+        window_row.set_sensitive(active)
+        window_spin.set_sensitive(active)
+        paused.set_sensitive(active)
+
+        def _revert() -> None:
+            nonlocal reverting
+            reverting = True
+            try:
+                config.nexus_download_fetch_queue_enabled = prev_enabled
+                enabled.set_active(prev_enabled)
+                window_row.set_sensitive(prev_enabled)
+                window_spin.set_sensitive(prev_enabled)
+                paused.set_sensitive(prev_enabled)
+            finally:
+                reverting = False
+
+        _save_fetch_preferences(win, on_revert=_revert)
+
+    def _on_window_changed(_spin: Gtk.SpinButton) -> None:
+        nonlocal reverting
+        if reverting:
+            return
+        prev_window = config.nexus_download_fetch_window_seconds
+        config.nexus_download_fetch_window_seconds = int(window_spin.get_value()) * 60
+
+        def _revert() -> None:
+            nonlocal reverting
+            reverting = True
+            try:
+                config.nexus_download_fetch_window_seconds = prev_window
+                window_spin.set_value(prev_window / 60)
+            finally:
+                reverting = False
+
+        _save_fetch_preferences(win, on_revert=_revert)
+
+    def _on_paused_changed(_row: Any, _pspec: Any = None) -> None:
+        nonlocal reverting
+        if reverting:
+            return
+        prev_paused = config.nexus_download_fetch_start_paused
+        config.nexus_download_fetch_start_paused = paused.get_active()
+
+        def _revert() -> None:
+            nonlocal reverting
+            reverting = True
+            try:
+                config.nexus_download_fetch_start_paused = prev_paused
+                paused.set_active(prev_paused)
+            finally:
+                reverting = False
+
+        _save_fetch_preferences(win, on_revert=_revert)
+
+    enabled.connect("notify::active", _on_enabled_changed)
+    window_spin.connect("value-changed", _on_window_changed)
+    paused.connect("notify::active", _on_paused_changed)
 
 
 def build_behavior_page(win: Any) -> None:
@@ -334,12 +469,30 @@ def build_behavior_page(win: Any) -> None:
         getattr(config, "auto_fetch_requirements_on_download", True)
     )
 
+    reverting_auto_fetch = False
+
     def _on_auto_fetch_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
+        nonlocal reverting_auto_fetch
+        if reverting_auto_fetch:
+            return
+        prev_val = getattr(config, "auto_fetch_requirements_on_download", True)
         config.auto_fetch_requirements_on_download = switch.get_active()
-        config.save_settings()
+
+        def _revert() -> None:
+            nonlocal reverting_auto_fetch
+            reverting_auto_fetch = True
+            try:
+                config.auto_fetch_requirements_on_download = prev_val
+                switch.set_active(prev_val)
+            finally:
+                reverting_auto_fetch = False
+
+        _save_fetch_preferences(win, on_revert=_revert)
 
     win.auto_fetch_download_switch.connect("notify::active", _on_auto_fetch_changed)
     dep_group.add(win.auto_fetch_download_switch)
+
+    _build_nexus_fetch_preferences(win, behavior_page)
 
     win.refetch_update_switch = Adw.SwitchRow(
         title=translate("ui.preferences.behavior.dependencies.refetch_update_title"),
@@ -347,9 +500,25 @@ def build_behavior_page(win: Any) -> None:
     )
     win.refetch_update_switch.set_active(getattr(config, "refetch_requirements_on_update", True))
 
+    reverting_refetch = False
+
     def _on_refetch_update_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
+        nonlocal reverting_refetch
+        if reverting_refetch:
+            return
+        prev_val = getattr(config, "refetch_requirements_on_update", True)
         config.refetch_requirements_on_update = switch.get_active()
-        config.save_settings()
+
+        def _revert() -> None:
+            nonlocal reverting_refetch
+            reverting_refetch = True
+            try:
+                config.refetch_requirements_on_update = prev_val
+                switch.set_active(prev_val)
+            finally:
+                reverting_refetch = False
+
+        _save_fetch_preferences(win, on_revert=_revert)
 
     win.refetch_update_switch.connect("notify::active", _on_refetch_update_changed)
     dep_group.add(win.refetch_update_switch)

@@ -20,6 +20,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from dunamodmanager.core.constants.app import APP_DISPLAY_NAME, APP_ID
+from dunamodmanager.gui.dpi_compat import DpiCompatibility
 
 if TYPE_CHECKING:
     from dunamodmanager.core.db import DatabaseManager
@@ -96,6 +97,7 @@ class DunaModManagerApp(Adw.Application):
         )
         self.win: MainWindow | None = None
         self.appearance: AppearanceController | None = None
+        self._dpi_compat: DpiCompatibility | None = None
         self.exit_code: int = 0
         self._scenario_init_error: Exception | None = None
         self._gapplication_service: bool = gapplication_service
@@ -274,6 +276,9 @@ class DunaModManagerApp(Adw.Application):
                 5, self._collect_cyclic_garbage, priority=GLib.PRIORITY_LOW
             )
         Adw.Application.do_startup(self)
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            self._dpi_compat = DpiCompatibility(settings)
         register_symbolic_icons()
         Gtk.Window.set_default_icon_name(APP_ID)
         try:
@@ -389,6 +394,9 @@ class DunaModManagerApp(Adw.Application):
                 GLib.source_remove(source)
             self._scenario_sources.clear()
         self.startup_ready = False
+        if self._dpi_compat is not None:
+            self._dpi_compat.close()
+            self._dpi_compat = None
         if self._abort_source:
             GLib.source_remove(self._abort_source)
             self._abort_source = 0
@@ -437,9 +445,15 @@ class DunaModManagerApp(Adw.Application):
         )
         scheduler_drained = True
         if manager is not None:
+            scheduler_drained = _shutdown_step(
+                "Nexus download fetch queue", manager.stop_nexus_fetch_queue
+            )
             scheduler = manager.post_download_scheduler
             _shutdown_step("Post-download scheduler shutdown", scheduler.shutdown)
-            scheduler_drained = _shutdown_step("Post-download scheduler drain", scheduler.stop)
+            scheduler_drained = (
+                _shutdown_step("Post-download scheduler drain", scheduler.stop)
+                and scheduler_drained
+            )
             if scheduler._worker_thread.is_alive():
                 logger.error("Post-download scheduler worker is still running")
                 scheduler_drained = False

@@ -152,6 +152,9 @@ class AppConfig:
         # Requirements handling preferences
         self.auto_fetch_requirements_on_download: bool = True
         self.refetch_requirements_on_update: bool = False
+        self.nexus_download_fetch_queue_enabled: bool = False
+        self.nexus_download_fetch_window_seconds: int = 120
+        self.nexus_download_fetch_start_paused: bool = False
 
         # Steam Library discovery overrides
         self.custom_steam_libraries: list[str] = []
@@ -457,6 +460,11 @@ class AppConfig:
                 isinstance(value, list) and not all(isinstance(item, str) for item in value)
             ):
                 raise ValueError(f"invalid setting type for {key}")
+            if key == "nexus_download_fetch_window_seconds":
+                if not isinstance(value, int) or isinstance(value, bool) or not 60 <= value <= 3600:
+                    raise ValueError(
+                        "nexus_download_fetch_window_seconds must be between 60 and 3600"
+                    )
             settings[key] = value.copy() if isinstance(value, list) else value
 
         set_locale(settings["locale"])
@@ -506,6 +514,9 @@ class AppConfig:
                 "auto_switch_version_on_update": self.auto_switch_version_on_update,
                 "auto_fetch_requirements_on_download": self.auto_fetch_requirements_on_download,
                 "refetch_requirements_on_update": self.refetch_requirements_on_update,
+                "nexus_download_fetch_queue_enabled": self.nexus_download_fetch_queue_enabled,
+                "nexus_download_fetch_window_seconds": self.nexus_download_fetch_window_seconds,
+                "nexus_download_fetch_start_paused": self.nexus_download_fetch_start_paused,
                 "custom_steam_libraries": self.custom_steam_libraries,
                 "ignored_steam_libraries": self.ignored_steam_libraries,
                 "aggressive_cache_eviction": self.aggressive_cache_eviction,

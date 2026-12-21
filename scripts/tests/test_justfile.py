@@ -81,11 +81,45 @@ def run_just(project, *args, check=True):
                 "another.py",
             ],
         ),
-        (".venv/bin/pytest", ["test-time"], ["--durations=10"]),
+        (".venv/bin/python", ["test"], ["-m", "scripts.pytest_xvfb"]),
+        (".venv/bin/python", ["t"], ["-m", "scripts.pytest_xvfb"]),
         (
-            ".venv/bin/pytest",
+            ".venv/bin/python",
+            ["test-gui", "-k", "alpha or beta"],
+            ["-m", "scripts.pytest_xvfb", "tests/gui", "-k", "alpha or beta"],
+        ),
+        (
+            ".venv/bin/python",
+            ["test-unit"],
+            ["-m", "scripts.pytest_xvfb", "tests/unit", "tests/core"],
+        ),
+        (
+            ".venv/bin/python",
+            ["test-int"],
+            ["-m", "scripts.pytest_xvfb", "tests/integration"],
+        ),
+        (
+            ".venv/bin/python",
+            ["test-cov"],
+            ["-m", "scripts.pytest_xvfb", "--cov=dunamodmanager", "--cov-report=term-missing"],
+        ),
+        (
+            ".venv/bin/python",
+            ["test-time"],
+            ["-m", "scripts.pytest_xvfb", "--durations=10"],
+        ),
+        (
+            ".venv/bin/python",
             ["test-time", "3", "-k", "alpha or beta", "--", "spec with spaces.py"],
-            ["--durations=3", "-k", "alpha or beta", "--", "spec with spaces.py"],
+            [
+                "-m",
+                "scripts.pytest_xvfb",
+                "--durations=3",
+                "-k",
+                "alpha or beta",
+                "--",
+                "spec with spaces.py",
+            ],
         ),
         (
             "docker/run.sh",
@@ -133,6 +167,20 @@ def test_argument_boundaries(project, command, arguments, expected):
     assert run_just(project, *arguments).stdout.split("\0") == [*expected, ""]
 
 
+def test_broadway_fallback_is_explicit_and_forwards_selection(project):
+    write_executable(project / ".venv/bin/pytest", r'''printf '%s\0' "$DMM_TEST_DISPLAY" "$@"''')
+    result = run_just(project, "test-broadway", "tests/gui", "-k", "alpha or beta")
+    assert result.stdout.split("\0") == ["broadway", "tests/gui", "-k", "alpha or beta", ""]
+
+
+def test_unavailable_default_launcher_does_not_fall_back(project):
+    write_executable(project / ".venv/bin/python", "exit 4")
+    write_executable(project / ".venv/bin/pytest", "echo unexpected-fallback")
+    result = run_just(project, "test-gui", check=False)
+    assert result.returncode == 4
+    assert "unexpected-fallback" not in result.stdout
+
+
 def test_docker_shortcuts_dispatch_commands(project):
     write_executable(project / "docker/run.sh", r"""printf '%s\n' "$@" """)
     commands = ["native", "shell", "test", "reset", "build"]
@@ -152,6 +200,10 @@ def test_only_cached_failures_run(project):
     scripts.mkdir()
     shutil.copy(ROOT / "scripts/__init__.py", scripts)
     shutil.copy(ROOT / "scripts/pytest_cached_failures.py", scripts)
+    # Exercise failure-cache behavior without requiring a real display or namespaces.
+    (scripts / "pytest_xvfb.py").write_text(
+        "import sys\nimport pytest\nraise SystemExit(pytest.main(sys.argv[1:]))\n"
+    )
     (project / "test_cases.py").write_text(
         "def test_alpha():\n    assert False, 'cached failure'\n\n"
         "def test_beta():\n    assert False, 'uncached failure'\n"

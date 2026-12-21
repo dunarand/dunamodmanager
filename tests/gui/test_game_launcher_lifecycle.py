@@ -135,7 +135,8 @@ def test_verify_non_active_game_target_runs_without_mutating_active_ui(
 
     on_success(result)
     window.finish_batch_task.assert_called_once_with("verification", "Verified: 1/2 healthy")
-    window.spinner.stop.assert_called_once()
+    window.begin_busy.assert_not_called()
+    window.end_busy.assert_not_called()
     # Active game's list_store and deployment_health_pane must NOT be mutated for non-active game_b
     window.list_store.get_n_items.assert_not_called()
     window.deployment_health_pane.run_scan.assert_not_called()

@@ -766,56 +766,77 @@ def test_mark_as_optional_default_argument(isolated_db, request):
     assert reqs_after[0]["is_optional_override"] is True
 
 
-def test_api_legacy_widget_requirements_fallback(request):
-    """Test falling back to legacy HTML widget when GraphQL returns empty nodes for legacy mods."""
-    parent_1 = "32668"
+def test_legacy_author_requirements_use_graphql_without_website(request):
     client = NexusAPIClient()
     request.addfinalizer(client.close)
-
-    mock_gql_response = MagicMock()
-    mock_gql_response.status_code = 200
-    mock_gql_response.headers = {}
-    mock_gql_response.json.return_value = {
+    payload = {
         "data": {
             "mod": {
-                "modId": 32668,
-                "name": "Draped Mini Dress - AXL",
+                "modId": 101,
+                "name": "Test Parent",
                 "legacyModRequirementsEnabled": True,
                 "modRequirements": {
-                    "nexusRequirements": {"nodes": []},
+                    "nexusRequirements": {
+                        "totalCount": 2,
+                        "nodes": [
+                            {
+                                "id": "a",
+                                "gameId": "42",
+                                "modId": "201",
+                                "modName": "Test Archive Framework",
+                                "notes": "Required for custom items",
+                                "url": "https://www.nexusmods.com/test_game/mods/201",
+                                "externalRequirement": False,
+                            },
+                            {
+                                "id": "b",
+                                "gameId": "42",
+                                "modId": "202",
+                                "modName": "Test Framework",
+                                "notes": "Required for tweaks",
+                                "url": "https://www.nexusmods.com/test_game/mods/202",
+                                "externalRequirement": False,
+                            },
+                        ],
+                    },
                     "dlcRequirements": [],
-                    "modsRequiringThisMod": {"nodes": []},
+                    "modsRequiringThisMod": {"totalCount": 0, "nodes": []},
                 },
             }
         }
     }
-
-    mock_html = """
-    <table class="table">
-      <tr>
-        <td><a href="https://www.nexusmods.com/test_game/mods/4198">Test Archive Framework</a></td>
-        <td>Required for custom items</td>
-      </tr>
-      <tr>
-        <td><a href="/test_game/mods/2380">Test Framework</a></td>
-        <td>Required for tweaks</td>
-      </tr>
-    </table>
-    """
-    mock_widget_response = MagicMock()
-    mock_widget_response.status_code = 200
-    mock_widget_response.text = mock_html
-
-    with patch.object(client, "_request_with_backoff", return_value=mock_gql_response):
-        with patch.object(client.session, "get", return_value=mock_widget_response):
-            data = client.get_mod_requirements("test_game", parent_1)
-
-    assert data["legacy_enabled"] is True
-    assert len(data["nexus_requirements"]) == 2
-    assert data["nexus_requirements"][0]["mod_id"] == "4198"
-    assert data["nexus_requirements"][0]["mod_name"] == "Test Archive Framework"
-    assert data["nexus_requirements"][0]["notes"] == "Required for custom items"
-    assert data["nexus_requirements"][1]["mod_id"] == "2380"
+    response = MagicMock(status_code=200)
+    response.json.return_value = payload
+    with (
+        patch.object(client, "resolve_numeric_game_id", return_value="42"),
+        patch.object(client, "_request_with_backoff", return_value=response) as transport,
+        patch.object(
+            client.session, "get", side_effect=AssertionError("Website requested")
+        ) as website,
+    ):
+        data = client.get_mod_requirements("test_game", "101")
+    assert data["nexus_requirements"] == [
+        {
+            "record_id": "a",
+            "game_id": "42",
+            "mod_id": "201",
+            "mod_name": "Test Archive Framework",
+            "notes": "Required for custom items",
+            "url": "https://www.nexusmods.com/test_game/mods/201",
+            "is_external": False,
+        },
+        {
+            "record_id": "b",
+            "game_id": "42",
+            "mod_id": "202",
+            "mod_name": "Test Framework",
+            "notes": "Required for tweaks",
+            "url": "https://www.nexusmods.com/test_game/mods/202",
+            "is_external": False,
+        },
+    ]
+    assert transport.call_count == 1
+    website.assert_not_called()
 
 
 def test_api_v3_requirements_fallback(request):
@@ -824,14 +845,13 @@ def test_api_v3_requirements_fallback(request):
     client = NexusAPIClient()
     request.addfinalizer(client.close)
 
-    mock_gql_response = MagicMock()
-    mock_gql_response.status_code = 200
+    mock_gql_response = MagicMock(status_code=200)
     mock_gql_response.headers = {}
     mock_gql_response.json.return_value = {
         "data": {
             "mod": {
                 "modId": 32668,
-                "name": "Draped Mini Dress - AXL",
+                "name": "Test Parent",
                 "legacyModRequirementsEnabled": False,
                 "modRequirements": {
                     "nexusRequirements": {"totalCount": 0, "nodes": []},
@@ -842,37 +862,32 @@ def test_api_v3_requirements_fallback(request):
         }
     }
 
-    mock_v3_mod = MagicMock()
-    mock_v3_mod.status_code = 200
-    mock_v3_mod.json.return_value = {"data": {"id": "14315126030236"}}
-
-    mock_v3_files = MagicMock()
-    mock_v3_files.status_code = 200
+    mock_v3_files = MagicMock(status_code=200)
     mock_v3_files.json.return_value = {
         "data": {"mod_files": [{"id": "7840449", "is_active": True}]}
     }
 
-    mock_v3_versions = MagicMock()
-    mock_v3_versions.status_code = 200
+    mock_v3_versions = MagicMock(status_code=200)
     mock_v3_versions.json.return_value = {
-        "data": {"versions": [{"id": "14315126154672", "is_primary": True}]}
+        "data": {"versions": [{"id": "14315126154672", "is_primary": True, "category": "main"}]}
     }
 
-    mock_v3_deps = MagicMock()
-    mock_v3_deps.status_code = 200
+    mock_v3_deps = MagicMock(status_code=200)
     mock_v3_deps.json.return_value = {
         "dependency_definitions": [
             {
+                "id": "definition-1",
                 "ranges": [
                     {
                         "target_mod_file": {
                             "mod": {
                                 "game_scoped_id": "4198",
                                 "name": "Test Archive Framework",
+                                "game": {"id": "42", "domain_name": "test_game"},
                             }
                         }
                     }
-                ]
+                ],
             }
         ],
         "dlc_dependency_definitions": [],
@@ -881,9 +896,7 @@ def test_api_v3_requirements_fallback(request):
     def side_effect(method, url, **kwargs):
         if "graphql" in kwargs.get("base_url", ""):
             return mock_gql_response
-        if "/games/test_game/mods/32668" in url:
-            return mock_v3_mod
-        if "/mods/14315126030236/files" in url:
+        if "/files" in url:
             return mock_v3_files
         if "/mod-files/7840449/versions" in url:
             return mock_v3_versions
@@ -891,12 +904,19 @@ def test_api_v3_requirements_fallback(request):
             return mock_v3_deps
         return MagicMock(status_code=404)
 
-    with patch.object(client, "_request_with_backoff", side_effect=side_effect):
+    with (
+        patch.object(client, "resolve_numeric_game_id", return_value="42"),
+        patch.object(client, "_request_with_backoff", side_effect=side_effect),
+        patch.object(
+            client.session, "get", side_effect=AssertionError("Website requested")
+        ) as website,
+    ):
         data = client.get_mod_requirements("test_game", parent_1)
 
     assert len(data["nexus_requirements"]) == 1
     assert data["nexus_requirements"][0]["mod_id"] == "4198"
     assert data["nexus_requirements"][0]["mod_name"] == "Test Archive Framework"
+    website.assert_not_called()
 
 
 def test_api_v3_requirements_fallback_with_numeric_game_id(request):
@@ -905,14 +925,13 @@ def test_api_v3_requirements_fallback_with_numeric_game_id(request):
     client = NexusAPIClient()
     request.addfinalizer(client.close)
 
-    mock_gql_response = MagicMock()
-    mock_gql_response.status_code = 200
+    mock_gql_response = MagicMock(status_code=200)
     mock_gql_response.headers = {}
     mock_gql_response.json.return_value = {
         "data": {
             "mod": {
                 "modId": 35509,
-                "name": "Joytoys - Lizzies Bar Work",
+                "name": "Test Parent",
                 "legacyModRequirementsEnabled": False,
                 "modRequirements": {
                     "nexusRequirements": {"totalCount": 0, "nodes": []},
@@ -924,33 +943,32 @@ def test_api_v3_requirements_fallback_with_numeric_game_id(request):
     }
 
     # (3333 << 32) | 35509 = 14315126033077
-    mock_v3_files = MagicMock()
-    mock_v3_files.status_code = 200
+    mock_v3_files = MagicMock(status_code=200)
     mock_v3_files.json.return_value = {
         "data": {"mod_files": [{"id": "8194446", "is_active": True}]}
     }
 
-    mock_v3_versions = MagicMock()
-    mock_v3_versions.status_code = 200
+    mock_v3_versions = MagicMock(status_code=200)
     mock_v3_versions.json.return_value = {
-        "data": {"versions": [{"id": "115160", "is_primary": True}]}
+        "data": {"versions": [{"id": "115160", "is_primary": True, "category": "main"}]}
     }
 
-    mock_v3_deps = MagicMock()
-    mock_v3_deps.status_code = 200
+    mock_v3_deps = MagicMock(status_code=200)
     mock_v3_deps.json.return_value = {
         "dependency_definitions": [
             {
+                "id": "definition-1",
                 "ranges": [
                     {
                         "target_mod_file": {
                             "mod": {
                                 "game_scoped_id": "107",
                                 "name": "Core Framework",
+                                "game": {"id": "3333", "domain_name": "test_game"},
                             }
                         }
                     }
-                ]
+                ],
             }
         ],
         "dlc_dependency_definitions": [],
@@ -973,14 +991,17 @@ def test_api_v3_requirements_fallback_with_numeric_game_id(request):
     with (
         patch.object(client, "_request_with_backoff", side_effect=side_effect),
         patch.object(client, "resolve_numeric_game_id", return_value="3333"),
+        patch.object(
+            client.session, "get", side_effect=AssertionError("Website requested")
+        ) as website,
     ):
         data = client.get_mod_requirements("test_game", parent_1)
 
     assert len(data["nexus_requirements"]) == 1
     assert data["nexus_requirements"][0]["mod_id"] == "107"
     assert data["nexus_requirements"][0]["mod_name"] == "Core Framework"
-    # Ensure redundant GET /games/test_game/mods/35509 was NOT called
     assert not any("/games/test_game/mods/35509" in u for u in requested_urls)
+    website.assert_not_called()
 
 
 def test_classify_mod_tier_no_false_positives(isolated_db):

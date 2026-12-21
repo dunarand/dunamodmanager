@@ -48,7 +48,9 @@ Companion optional files:
    python scripts/validate_plugin.py src/dunamodmanager/configs/plugins/<nexus_domain_name>/
    ```
 
-5. Read the **[Plugin Archetypes Guide](../../wiki/Plugin-Archetypes-Guide.md)**,
-   [game configuration schema](../../wiki/Game-Config-Schema.md),
-   [troubleshooter schema](../../wiki/Troubleshooter-Schema.md), and
-   [modding tools guide](../../wiki/Modding-Tools-Guide.md) for deeper guidance.
+5. Read the
+   **[Plugin Archetypes Guide](https://github.com/dunarand/dunamodmanager/wiki/Plugin-Archetypes-Guide)**,
+   [game configuration schema](https://github.com/dunarand/dunamodmanager/wiki/Game-Config-Schema),
+   [troubleshooter schema](https://github.com/dunarand/dunamodmanager/wiki/Troubleshooter-Schema),
+   and [modding tools guide](https://github.com/dunarand/dunamodmanager/wiki/Modding-Tools-Guide)
+   for deeper guidance.

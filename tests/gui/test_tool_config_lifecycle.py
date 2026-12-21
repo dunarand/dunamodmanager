@@ -446,6 +446,10 @@ def test_dialog_edit_preserves_unexposed_execution_fields(tool):
 def test_unsaved_launch_preparation_error_preserves_form_and_database(
     tmp_path, test_plugin, monkeypatch
 ):
+    clock = SimpleNamespace(now=1234)
+    monkeypatch.setattr(
+        "dunamodmanager.core.models.tool.time", SimpleNamespace(time=lambda: clock.now)
+    )
     monkeypatch.setattr(ToolRunnerService, "get_tool_log_dir", lambda: tmp_path / "logs")
     manager = ModManager(db=DatabaseManager(tmp_path / "library.sqlite"))
     view = ToolConfigView(manager)
@@ -456,10 +460,22 @@ def test_unsaved_launch_preparation_error_preserves_form_and_database(
         view.exe_row.set_text(str(tmp_path / "missing-script"))
         view.runner_combo.set_selected(1)
         before = view._collect_tool()
+        assert before is not None
+        clock.now += 1
         view._on_test_launch()
         assert not view.test_btn.get_sensitive()
         wait_until(lambda: view.test_btn.get_sensitive())
-        assert view._collect_tool() == before
+        after = view._collect_tool()
+        assert after is not None
+        # Unsaved snapshots get collection-time timestamps, independent of form edits.
+        assert (
+            replace(
+                after,
+                created_timestamp=before.created_timestamp,
+                updated_timestamp=before.updated_timestamp,
+            )
+            == before
+        )
         assert view.banner.get_revealed()
         assert str(tmp_path / "missing-script") in view.banner.get_title()
         assert manager.get_registered_tools(test_plugin.game_id) == []

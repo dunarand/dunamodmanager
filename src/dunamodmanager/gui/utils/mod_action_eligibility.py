@@ -26,8 +26,8 @@ def state_actions_for_mod(item: "ModItem", is_viewing_inactive: bool = False) ->
         actions.add("disable")
     if status in (ModStatus.DOWNLOADED, ModStatus.STAGED, ModStatus.DISABLED):
         actions.add("enable")
-        if not item.is_tool:
-            actions.add("stage")
+    if status == ModStatus.DOWNLOADED and not item.is_tool:
+        actions.add("stage")
     if status in (ModStatus.STAGED, ModStatus.ENABLED, ModStatus.DISABLED, ModStatus.ACTIVE_TOOL):
         actions.add("unstage")
     return actions

@@ -18,14 +18,18 @@ from dunamodmanager.core.api.client import NexusAPIClient
 from dunamodmanager.core.api.constants import V2_GRAPHQL_URL
 from dunamodmanager.core.api.transport import RateLimitError, TransportHandler
 from dunamodmanager.core.config import config
+from dunamodmanager.core.constants.app import APP_VERSION
 from dunamodmanager.core.constants.network import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_READ_TIMEOUT_SEC,
 )
+from dunamodmanager.core.downloader import DownloadJob
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.services.dependency.sync_service import RequirementsSyncService
 from dunamodmanager.core.services.nxm_service import NxmService
 from tests.integration.identity_helpers import local_mod_identity
+from tests.nexus_payloads import nexus_file as mod_file
+from tests.nexus_payloads import nexus_metadata as mod_metadata
 
 
 def response(status, payload=None, headers=None):
@@ -35,6 +39,44 @@ def response(status, payload=None, headers=None):
     result._content_consumed = True
     result.headers.update(headers or {})
     return result
+
+
+@pytest.mark.parametrize("use_oauth", [False, True])
+@pytest.mark.parametrize("status", [200, 403])
+def test_nexus_requests_identify_application_with_either_credential(monkeypatch, use_oauth, status):
+    monkeypatch.setattr(
+        "dunamodmanager.core.api.endpoints.mods.V1_BASE_URL", "https://127.0.0.1/v1"
+    )
+    monkeypatch.setattr("dunamodmanager.core.api.get_api_key", lambda: "inert-api-key")
+    monkeypatch.setattr(
+        "dunamodmanager.core.api.get_oauth_tokens",
+        lambda: {"access_token": "inert-access-token"} if use_oauth else None,
+    )
+
+    def send(request, **_kwargs):
+        result = response(status, mod_metadata())
+        result.request = request
+        result.url = request.url
+        return result
+
+    adapter = Mock(side_effect=send)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", adapter)
+    with NexusAPIClient() as client:
+        if status == 403:
+            with pytest.raises(requests.HTTPError):
+                client.get_mod("test_game", "123")
+        else:
+            assert client.get_mod("test_game", "123")["name"] == "Test Mod"
+
+    adapter.assert_called_once()
+    sent_request = adapter.call_args.args[0]
+    assert sent_request.headers["Application-Name"] == "dunamodmanager"
+    assert sent_request.headers["Application-Version"] == APP_VERSION
+    if use_oauth:
+        assert sent_request.headers["Authorization"] == "Bearer inert-access-token"
+        assert "apikey" not in sent_request.headers
+    else:
+        assert sent_request.headers["apikey"] == "inert-api-key"
 
 
 @pytest.fixture
@@ -132,7 +174,7 @@ def test_write_request_is_never_retried(monkeypatch, keyring_store, failure, exp
 @pytest.mark.parametrize(
     ("method", "base_url", "status", "retry_after", "expected_delay"),
     [
-        ("GET", None, 429, "999999", 60.0),
+        ("GET", None, 429, "3", 3.0),
         ("HEAD", None, 503, formatdate(1_700_000_010, usegmt=True), 10.0),
         ("POST", V2_GRAPHQL_URL, 502, "0", 0.5),
         ("GET", None, 504, formatdate(1_699_999_980, usegmt=True), 0.5),
@@ -143,7 +185,9 @@ def test_read_requests_retry_with_bounded_delays(
 ):
     auth.set_api_key("test-api-key")
     monkeypatch.setattr("dunamodmanager.core.api.transport.time.time", lambda: 1_700_000_000)
-    delay = Mock()
+    clock = [100.0]
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.monotonic", lambda: clock[0])
+    delay = Mock(side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     monkeypatch.setattr("dunamodmanager.core.api.transport.time.sleep", delay)
     ok = response(200)
     send = Mock(side_effect=[response(status, headers={"Retry-After": retry_after}), ok])
@@ -192,19 +236,19 @@ def test_nxm_resumes_file_resolution_after_quota_reset(monkeypatch, keyring_stor
             client.session, "request", Mock(return_value=response(200, headers=headers))
         )
         client._request_with_backoff("GET", "/example")
-        get_files = Mock(return_value={"files": []})
+        get_files = Mock(return_value={"files": [], "file_updates": []})
         monkeypatch.setattr(client, "get_mod_files", get_files)
         monkeypatch.setattr(client, "log_api_limits", Mock())
         notify = Mock()
         with closing(NxmService(isolated_db, api=client)) as nxm:
             url = "nxm://test_game/mods/100/files/300"
-            for advance in (0, 10):
+            for advance in (0,):
                 now += advance
                 nxm.handle_nxm_url(url, on_error=notify)
                 notify.assert_called_with("API rate limit exceeded.")
             get_files.assert_not_called()
 
-            now += 10
+            now += 20
             nxm.handle_nxm_url(url, on_error=notify)
             get_files.assert_called_once_with("test_game", "100")
             assert "Could not find a file matching 300" in notify.call_args.args[0]
@@ -215,8 +259,11 @@ def test_nxm_close_drains_requirements_and_ignores_late_download_callbacks(
 ):
     monkeypatch.setattr(config, "auto_fetch_requirements_on_download", True)
     api = SimpleNamespace(
-        get_mod_files=lambda *_: {"files": [{"file_id": 3, "file_name": "mod.zip"}]},
-        get_mod=lambda *_: {"name": "Test Mod", "version": "1"},
+        get_mod_files=lambda *_: {
+            "files": [mod_file(file_id=3, file_name="mod.zip")],
+            "file_updates": [],
+        },
+        get_mod=lambda *_: mod_metadata(),
         get_download_link=lambda *_, **__: [{"URI": "https://files.nexus-cdn.com/mod.zip"}],
     )
     queue = Mock()
@@ -228,7 +275,14 @@ def test_nxm_close_drains_requirements_and_ignores_late_download_callbacks(
         service.handle_nxm_url("nxm://test_game/mods/100/files/3", on_complete=on_complete)
         _, mod_uid, *_ = queue.queue_download.call_args.args
         completed = queue.queue_download.call_args.kwargs["on_complete"]
-        job = SimpleNamespace(file_path=Path("mod.zip"))
+        job = DownloadJob(
+            "test_game",
+            mod_uid,
+            "3",
+            "https://files.nexus-cdn.com/mod.zip",
+            file_path=Path("mod.zip"),
+            status="Completed",
+        )
         completed(job)
     finally:
         service.close()
@@ -371,7 +425,7 @@ def test_dev_keyring_update_preserves_unreadable_contents(monkeypatch, failure):
     assert target.read_bytes() == raw
 
 
-@pytest.mark.parametrize("failure", ["graphql", "legacy_http", "legacy_network", "v3_http"])
+@pytest.mark.parametrize("failure", ["graphql", "http", "network", "v3_http", "partial"])
 def test_requirement_fetch_error_preserves_cached_requirements(isolated_db, monkeypatch, failure):
     db = isolated_db
     parent = db.identities.get_or_create(
@@ -383,24 +437,39 @@ def test_requirement_fetch_error_preserves_cached_requirements(isolated_db, monk
         conn.execute("UPDATE mod_requirements_sync SET synced_timestamp = 1")
 
     with NexusAPIClient() as client:
-        mod = {"legacyModRequirementsEnabled": True, "modRequirements": {}}
+        mod = {
+            "modId": 100,
+            "name": "Test Mod",
+            "legacyModRequirementsEnabled": failure != "v3_http",
+            "modRequirements": {
+                "nexusRequirements": {"totalCount": 0, "nodes": []},
+                "modsRequiringThisMod": {"totalCount": 0, "nodes": []},
+                "dlcRequirements": [],
+            },
+        }
+        payload = {"data": {"mod": mod}}
         if failure == "graphql":
-            payload = {"errors": [{"message": "Try again later"}], "data": {"mod": None}}
+            payload["errors"] = [{"message": "Try again later"}]
+        elif failure == "partial":
+            del mod["modRequirements"]["dlcRequirements"]
+        if failure == "v3_http":
+            request = Mock(side_effect=[response(200, payload), response(503)])
         else:
-            payload = {"data": {"mod": mod}}
-        request = Mock(side_effect=[response(200, payload), response(503)])
-        legacy = Mock(return_value=response(503))
-        if failure == "legacy_network":
-            legacy.side_effect = requests.ConnectionError("offline")
+            request = Mock(return_value=response(503 if failure == "http" else 200, payload))
+        if failure == "network":
+            request.side_effect = requests.ConnectionError("offline")
+        website = Mock(side_effect=AssertionError("Website requested"))
         monkeypatch.setattr(client, "resolve_numeric_game_id", lambda _: "1")
         monkeypatch.setattr(client, "_request_with_backoff", request)
-        monkeypatch.setattr(client.session, "get", legacy)
+        monkeypatch.setattr(client.session, "get", website)
         sync = RequirementsSyncService(db, client)
         result = sync.fetch_and_store_mod_requirements(
             "test_game", parent.mod_uid, allow_v3_fallback=failure == "v3_http"
         )
         assert result.get("error")
         assert client.is_action_allowed(f"req_fetch:test_game:{parent.mod_uid}")
+        website.assert_not_called()
+        assert request.call_count == (2 if failure == "v3_http" else 1)
 
     requirements = db.get_mod_requirements("test_game", parent.mod_uid)
     assert [row["req_mod_uid"] for row in requirements] == [required.mod_uid]

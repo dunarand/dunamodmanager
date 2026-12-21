@@ -685,6 +685,21 @@ def init_schema(connection_mgr: ConnectionManager) -> None:
             "CREATE TABLE IF NOT EXISTS game_removal_journal "
             "(position INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
         )
+        # Optional provider provenance does not alter the supported baseline.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS mod_metadata_provenance (
+                game_id TEXT NOT NULL,
+                mod_uid TEXT NOT NULL,
+                placeholder INTEGER NOT NULL DEFAULT 0 CHECK(placeholder IN (0, 1)),
+                adult_override INTEGER NOT NULL DEFAULT 0 CHECK(adult_override IN (0, 1)),
+                PRIMARY KEY (game_id, mod_uid),
+                FOREIGN KEY (game_id, mod_uid)
+                    REFERENCES mod_identities(game_domain, mod_uid) ON DELETE CASCADE,
+                FOREIGN KEY (mod_uid) REFERENCES mod_metadata(mod_uid) ON DELETE CASCADE
+            )
+            """
+        )
         create_indexes(conn)
 
     logger.debug("Database schema initialized at %s", connection_mgr.db_path)

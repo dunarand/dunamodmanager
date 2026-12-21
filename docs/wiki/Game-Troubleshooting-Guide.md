@@ -80,18 +80,17 @@ If your game was copied from an external drive or formatted under NTFS:
 
 ## Application identity in resource monitors
 
-The GUI exposes `com.github.dunarand.dunamodmanager` as its process command line
-and `dunamodmanager` as its Linux process name. This lets monitors such as
-Resources associate terminal and app-menu launches with the installed desktop
-entry and its icon. On systemd sessions the GUI also creates its own application
-scope, so a terminal launch is not counted as part of the terminal application.
-Protocol arguments remain available to the application but are omitted from the
-process title.
+The GUI exposes `com.github.dunarand.dunamodmanager` as its process command line and
+`dunamodmanager` as its Linux process name. This lets monitors such as Resources associate terminal
+and app-menu launches with the installed desktop entry and its icon. On systemd sessions the GUI
+also creates its own application scope, so a terminal launch is not counted as part of the terminal
+application. Protocol arguments remain available to the application but are omitted from the process
+title.
 
-The desktop entry and icon must be installed; rerun `./install.sh` if they are
-missing. After updating, restart DMM and the monitor so both refresh their
-process and desktop-entry information. Source-only launches without installed
-desktop integration cannot supply a desktop entry or icon to a monitor.
+The desktop entry and icon must be installed; rerun `./install.sh` if they are missing. After
+updating, restart DMM and the monitor so both refresh their process and desktop-entry information.
+Source-only launches without installed desktop integration cannot supply a desktop entry or icon to
+a monitor.
 
 ---
 

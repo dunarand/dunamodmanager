@@ -14,20 +14,21 @@ setup with unique image tags, then opt in to `just qa-docker-images` for all rea
 Missing setup fails closed; pytest never builds images. See the
 [contributor command and provenance contract](https://github.com/dunarand/dunamodmanager/blob/main/CONTRIBUTING.md#docker-environment-qa).
 
-Docker environment checks run for relevant PRs and manual runs. Real-image tests
-run after every default-branch merge/push, including application-only changes,
-and on manual runs. Releases require both reusable application and complete
-Docker QA against the exact tagged revision before publishing. Stress and
-benchmarks remain opt-in. The standalone `just dev-integration` lifecycle is
-already included once in image pytest; do not run both within one gate.
+Application-only default-branch pushes run three image smoke checks: baked-support imports, offline
+mounted-source CLI provenance, and baked GUI startup/shutdown. Application-only PRs use application
+CI. Docker, dependency, and harness changes run the complete environment and real-image suites on
+PRs and default-branch pushes. Weekly scheduled runs (Mondays at 03:23 UTC) and manual runs also run
+both complete suites. Missing comparison history selects full Docker QA. Releases require both
+reusable application and complete Docker QA against the exact tagged revision before publishing.
+Stress and benchmarks remain opt-in. The standalone `just dev-integration` lifecycle is already
+included once in image pytest; do not run both within one gate.
 
-The image integration gate validates baked CLI, smoke, and GUI/scenario lifecycle
-behavior using harnesses bundled under `/opt/dmm-support`, without mounting the
-application checkout. The Broadway signal-cleanup tests also start the baked GUI.
-A separate offline mounted-source test verifies that read-only checkout edits
-are executed. Build and checkout provenance is retained with CI artifacts.
-Pass pytest selectors after `--` for a narrowed image run;
-the default image gate requires the complete test collection.
+The image integration gate validates baked CLI, smoke, and GUI/scenario lifecycle behavior using
+harnesses bundled under `/opt/dmm-support`, without mounting the application checkout. The Broadway
+signal-cleanup tests also start the baked GUI. A separate offline mounted-source test verifies that
+read-only checkout edits are executed. Build and checkout provenance is retained with CI artifacts.
+Pass pytest selectors after `--` for a narrowed image run; the default image gate requires the
+complete test collection.
 
 If a sandbox blocks the Docker socket or a host reports
 `runc: unable to signal init: permission denied`, see
@@ -65,8 +66,7 @@ just dev             # or: ./docker/run.sh broadway
 just d
 ```
 
-Open your web browser and navigate to:
-**`http://127.0.0.1:8085`**
+Open your web browser and navigate to: **`http://127.0.0.1:8085`**
 
 You will be greeted by the full GTK 4 / Libadwaita interface rendered interactively over HTML5
 canvas and WebSockets.
@@ -115,12 +115,11 @@ canvas and WebSockets.
   supporting non-1000 user environments without permission mismatches.
 - Renders directly as a native window on your desktop.
 
-Use the host compositor user's UID/GID for native display forwarding. An arbitrary
-different container UID does not gain access to the host Wayland socket or X11
-server: it needs separately configured host permissions or an X11 cookie. The
-runner does not change Wayland socket permissions. On Wayland desktops, prefer
-`./docker/run.sh wayland`; X11 windows may map successfully yet have compositor
-integration problems under Xwayland. PID isolation remains enabled.
+Use the host compositor user's UID/GID for native display forwarding. An arbitrary different
+container UID does not gain access to the host Wayland socket or X11 server: it needs separately
+configured host permissions or an X11 cookie. The runner does not change Wayland socket permissions.
+On Wayland desktops, prefer `./docker/run.sh wayland`; X11 windows may map successfully yet have
+compositor integration problems under Xwayland. PID isolation remains enabled.
 
 > [!NOTE]
 > **Display Verification Scope**: Automated test suites (Mode D smoke tests and Mode E image
@@ -198,9 +197,9 @@ just dev-integration
   - Probe 6: Complete ephemeral resource cleanup and log retention under
     `.pytest_cache/qa/docker_integration/`
 
-The scenario agent invokes application services; it does not operate GUI controls
-or establish visual acceptance. Separate image tests cover offline editable-source
-refresh and Broadway cleanup through both Docker-stop and in-container SIGTERM.
+The scenario agent invokes application services; it does not operate GUI controls or establish
+visual acceptance. Separate image tests cover offline editable-source refresh and Broadway cleanup
+through both Docker-stop and in-container SIGTERM.
 
 ### Development Flags & Opt-Outs Forwarding
 
@@ -216,12 +215,11 @@ environment flags and opt-outs directly from the host into the container:
 - In-process simulation flags (`DMM_DEV_FAKE_ARCHIVES`, `DMM_DEV_STRESS_MODS`,
   `DMM_DEV_FAKE_CONFLICTS`, `DMM_DEV_MOCK_PROTON`, `DMM_DEV_FAKE_TROUBLESHOOT`,
   `DMM_DEV_SLOW_IO_MS`) are forwarded whenever set in the host environment.
-- `DMM_DISABLE_WEBKIT_SANDBOX=1`: Explicit workaround when a WebKit view fails
-  with `bwrap: No permissions to create new namespace` under the host's container
-  restrictions. For example, `DMM_DISABLE_WEBKIT_SANDBOX=1 ./docker/run.sh broadway`.
-  This disables WebKit's process sandbox for that container session; use only
-  with trusted content. It is unset by default and does not require privileged
-  containers or shared host PID namespaces. Current mod descriptions use the
+- `DMM_DISABLE_WEBKIT_SANDBOX=1`: Explicit workaround when a WebKit view fails with
+  `bwrap: No permissions to create new namespace` under the host's container restrictions. For
+  example, `DMM_DISABLE_WEBKIT_SANDBOX=1 ./docker/run.sh broadway`. This disables WebKit's process
+  sandbox for that container session; use only with trusted content. It is unset by default and does
+  not require privileged containers or shared host PID namespaces. Current mod descriptions use the
   native GTK rich text reader; the dependency graph uses WebKit.
 
 ---
@@ -284,11 +282,11 @@ a clean synthetic environment automatically.
 
 ### Image-Owned Virtualenv (`/opt/venv`)
 
-The Ubuntu 24.04 image provisions a private Python 3.14 runtime under `/opt/python`
-and an isolated virtual environment at `/opt/venv`. PyGObject and Cairo are built
-for that interpreter against Ubuntu's native libraries; all runtime and
-development dependencies come from `uv.lock`. The system Python remains separate.
-The AppImage builder copies this relocatable runtime and its matching bindings.
+The Ubuntu 24.04 image provisions a private Python 3.14 runtime under `/opt/python` and an isolated
+virtual environment at `/opt/venv`. PyGObject and Cairo are built for that interpreter against
+Ubuntu's native libraries; all runtime and development dependencies come from `uv.lock`. The system
+Python remains separate. The AppImage builder copies this relocatable runtime and its matching
+bindings.
 
 ### Stale Image Detection
 
@@ -488,9 +486,9 @@ just dev-reset
 
 ### Automated Bisection Simulations
 
-Run headless bisection simulations directly from the command line with
-`just scenario-bisect <case>` (equivalent to `./docker/run.sh bisect --case <case>`).
-List every case and filter option with `just scenario-bisect culprit --help`.
+Run headless bisection simulations directly from the command line with `just scenario-bisect <case>`
+(equivalent to `./docker/run.sh bisect --case <case>`). List every case and filter option with
+`just scenario-bisect culprit --help`.
 
 ```bash
 # Simulate Case 1: False negative where no mod issues are found
@@ -625,9 +623,9 @@ The Docker dev environment is isolated from end-user release distributions:
 
 ## 10. Performance & Footprint Measurements
 
-These are historical measurements from the initial Docker audit on Linux x86_64,
-tied to the exact image below. Mutable tags may now point to newer builds; these
-figures do not establish acceptance of a later image.
+These are historical measurements from the initial Docker audit on Linux x86_64, tied to the exact
+image below. Mutable tags may now point to newer builds; these figures do not establish acceptance
+of a later image.
 
 ### Image Identity & Storage
 

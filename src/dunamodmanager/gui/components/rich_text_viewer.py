@@ -46,6 +46,7 @@ from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import open_path, open_url
 from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.text_overflow import TextKind, configure_label_overflow
 
 logger = logging.getLogger(__name__)
 
@@ -480,7 +481,14 @@ class CodeBlockWidget(Gtk.Frame):
 class SpoilerBlockWidget(Gtk.Expander):
     """Collapsible spoiler expander widget."""
 
-    def __init__(self, title: str, content: str, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        title: str,
+        content: str,
+        on_url_hover: Callable[[str | None], None] | None = None,
+        on_link_clicked: Callable[[str], bool | None] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self.set_expanded(False)
         self.set_hexpand(True)
@@ -504,7 +512,8 @@ class SpoilerBlockWidget(Gtk.Expander):
         box.set_margin_start(16)
         box.set_margin_end(8)
 
-        tv = RichTextView()
+        tv = RichTextView(on_link_clicked=on_link_clicked)
+        tv.on_url_hover = on_url_hover
         tv.set_hexpand(True)
         tv.set_editable(False)
         tv.set_cursor_visible(False)
@@ -560,7 +569,30 @@ class TableBlockWidget(Gtk.Frame):
         alignments = table_data.alignments
         parser = RichTextParser()
         self._signal_connections: list[tuple[Any, int]] = []
+        self._hover_controllers: list[Gtk.EventControllerMotion] = []
         self._cleaned_up = False
+
+        def _on_cell_motion(
+            _controller: Gtk.EventControllerMotion, _x: float, _y: float, label: Gtk.Label
+        ) -> None:
+            if on_url_hover:
+                on_url_hover(label.get_current_uri())
+
+        def _on_cell_leave(_controller: Gtk.EventControllerMotion) -> None:
+            if on_url_hover:
+                on_url_hover(None)
+
+        def _connect_cell_hover(cell: Gtk.Box, label: Gtk.Label) -> None:
+            if on_url_hover is None:
+                return
+            motion = Gtk.EventControllerMotion.new()
+            self._signal_connections.append(
+                (motion, motion.connect("motion", _on_cell_motion, label))
+            )
+            self._signal_connections.append((motion, motion.connect("leave", _on_cell_leave)))
+            # Bubble from the label so GTK has already updated its active link.
+            cell.add_controller(motion)
+            self._hover_controllers.append(motion)
 
         def _handle_table_link(_lbl: Gtk.Label, uri: str) -> bool:
             if on_link_clicked:
@@ -593,6 +625,7 @@ class TableBlockWidget(Gtk.Frame):
             h_spans = parser.parse_inline(h_text)
             lbl.set_markup(self._spans_to_markup(h_spans, bold=True))
             self._signal_connections.append((lbl, lbl.connect("activate-link", _handle_table_link)))
+            _connect_cell_hover(header_cell, lbl)
 
             header_cell.append(lbl)
             grid.attach(header_cell, col_idx, 0, 1, 1)
@@ -624,6 +657,7 @@ class TableBlockWidget(Gtk.Frame):
                 self._signal_connections.append(
                     (lbl, lbl.connect("activate-link", _handle_table_link))
                 )
+                _connect_cell_hover(data_cell, lbl)
 
                 data_cell.append(lbl)
                 grid.attach(data_cell, col_idx, row_idx, 1, 1)
@@ -640,6 +674,11 @@ class TableBlockWidget(Gtk.Frame):
             if handler_id and owner.handler_is_connected(handler_id):
                 owner.disconnect(handler_id)
         self._signal_connections.clear()
+        for controller in self._hover_controllers:
+            cell = controller.get_widget()
+            if cell is not None:
+                cell.remove_controller(controller)
+        self._hover_controllers.clear()
 
     @staticmethod
     def _spans_to_markup(spans: list[FormattedSpan], bold: bool = False) -> str:
@@ -818,10 +857,36 @@ class RichTextView(Gtk.TextView):
         self._style_handler_ids: list[tuple[Adw.StyleManager, int]] = []
         self._cleaned_up: bool = False
         self.on_url_hover: Callable[[str | None], None] | None = None
+        self._layout_width: int = 0
+        self._resize_idle_id: int = 0
 
         self._init_tags()
         self._init_controllers()
         _connect_theme_listener(self, self._style_handler_ids)
+
+    def do_size_allocate(self, width: int, height: int, baseline: int) -> None:
+        Gtk.TextView.do_size_allocate(self, width, height, baseline)
+        # TextView can measure wrapped text before its first usable width is
+        # allocated. Re-measure afterward so stacked document blocks do not
+        # retain that height or leave the scroller with an invalid allocation.
+        if not self._cleaned_up and width != self._layout_width:
+            self._layout_width = width
+            if not self._resize_idle_id:
+                view_ref = weakref.ref(self)
+                completed = [False]
+
+                def resize_after_allocation() -> bool:
+                    completed[0] = True
+                    view = view_ref()
+                    if view is not None:
+                        view._resize_idle_id = 0
+                        if not view._cleaned_up:
+                            view.queue_resize()
+                    return GLib.SOURCE_REMOVE
+
+                source_id = GLib.idle_add(resize_after_allocation)
+                if not completed[0]:
+                    self._resize_idle_id = source_id
 
     def _apply_theme_colors(self, *_args: Any) -> None:
         if self._cleaned_up:
@@ -1021,6 +1086,9 @@ class RichTextView(Gtk.TextView):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        if self._resize_idle_id:
+            GLib.source_remove(self._resize_idle_id)
+            self._resize_idle_id = 0
         self._load_generation += 1
         for sm, hid in self._style_handler_ids:
             if hid and sm.handler_is_connected(hid):
@@ -1208,8 +1276,11 @@ class RichTextView(Gtk.TextView):
         if self.on_url_hover:
             self.on_url_hover(None)
 
-    def _on_motion(self, _controller: Gtk.EventControllerMotion, x: float, y: float) -> None:
+    def _on_motion(self, controller: Gtk.EventControllerMotion, x: float, y: float) -> None:
         """Switches cursor to pointer on link hover and notifies hover listener."""
+        # Embedded blocks report their own links before motion bubbles to this view.
+        if controller is not None and not controller.is_pointer():
+            return
         url = self._get_url_at_coords(x, y)
         if url:
             self.set_cursor(self._pointer_cursor)
@@ -1351,6 +1422,8 @@ class RichTextView(Gtk.TextView):
                 spoiler_widget = SpoilerBlockWidget(
                     title=span.title or translate("ui.common.rich_text.spoiler_default"),
                     content=span.text,
+                    on_url_hover=self.on_url_hover,
+                    on_link_clicked=self.on_link_clicked,
                 )
                 anchor = buf.create_child_anchor(buf.get_end_iter())
                 self.add_child_at_anchor(spoiler_widget, anchor)
@@ -1539,6 +1612,8 @@ def _append_document_blocks(
                 SpoilerBlockWidget(
                     title=span.title or translate("ui.common.rich_text.spoiler_default"),
                     content=span.text,
+                    on_url_hover=on_url_hover,
+                    on_link_clicked=on_link_clicked,
                 )
             )
         elif "table_block" in span.tags:
@@ -1584,7 +1659,7 @@ def _clear_document_blocks(box: Gtk.Box) -> None:
 
 class RichTextContainer(Gtk.Overlay):
     """Container managing structured rich text blocks (paragraphs, tables, alerts, spoilers)
-    with a floating URL status pill pinned at the bottom-left corner of the viewport."""
+    with an opaque bottom-left preview for hovered and focused link destinations."""
 
     def __init__(
         self,
@@ -1624,18 +1699,18 @@ class RichTextContainer(Gtk.Overlay):
 
         self._on_url_hover = on_url_hover
 
-        # Floating URL preview overlay at bottom-left
-        self._url_pill = Gtk.Label()
-        self._url_pill.add_css_class("osd")
-        self._url_pill.add_css_class("caption")
-        self._url_pill.set_halign(Gtk.Align.START)
-        self._url_pill.set_valign(Gtk.Align.END)
-        self._url_pill.set_margin_start(16)
-        self._url_pill.set_margin_bottom(16)
-        self._url_pill.set_ellipsize(Pango.EllipsizeMode.END)
-        self._url_pill.set_max_width_chars(60)
-        self._url_pill.set_visible(False)
-        self.add_overlay(self._url_pill)
+        self._url_label = Gtk.Label(xalign=0.0)
+        self._url_label.add_css_class("rich-text-url-preview")
+        self._url_label.set_halign(Gtk.Align.START)
+        self._url_label.set_valign(Gtk.Align.END)
+        self._url_label.set_margin_start(8)
+        self._url_label.set_margin_end(8)
+        self._url_label.set_margin_bottom(8)
+        # The preview must not steal hover or clicks from links beneath it.
+        self._url_label.set_can_target(False)
+        self._url_label.set_visible(False)
+        self.add_overlay(self._url_label)
+        self.set_clip_overlay(self._url_label, True)
 
     @property
     def reader_view(self) -> RichTextView:
@@ -1647,11 +1722,12 @@ class RichTextContainer(Gtk.Overlay):
         return self._reader_view
 
     def _handle_url_hover(self, url: str | None) -> None:
-        if url:
-            self._url_pill.set_text(url)
-            self._url_pill.set_visible(True)
-        else:
-            self._url_pill.set_visible(False)
+        if self._cleaned_up:
+            return
+        configure_label_overflow(
+            self._url_label, url or "", kind=TextKind.IDENTIFIER, lines=2, max_width_chars=72
+        )
+        self._url_label.set_visible(bool(url))
 
     def load_markdown_file_async(
         self, path: Path | str, on_loaded: Callable[[], None] | None = None
@@ -1744,6 +1820,7 @@ class RichTextContainer(Gtk.Overlay):
         """Cancel pending scroll callbacks and clean up owned rich text views."""
         if self._cleaned_up:
             return
+        self._handle_url_hover(None)
         self._cleaned_up = True
         self._load_generation += 1
         if self._scroll_idle_id:
@@ -1795,6 +1872,7 @@ class RichTextContainer(Gtk.Overlay):
     ) -> None:
         self._raw_text = raw_text
         self._markdown = markdown
+        self._handle_url_hover(None)
         if self._reader_view is not None:
             buf = self._reader_view.get_buffer()
             self._reader_view._clear_dynamic_content()
@@ -1804,7 +1882,7 @@ class RichTextContainer(Gtk.Overlay):
         # Clear existing dynamic block children from content_box
         _clear_document_blocks(self.content_box)
 
-        # Ensure content_box is hosted in the overlay if caller did not attach a custom hierarchy
+        # Host the document unless the caller supplied its own scrolling layout.
         if self.get_child() is None and self.content_box.get_parent() is None:
             default_scroll = Gtk.ScrolledWindow()
             default_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
