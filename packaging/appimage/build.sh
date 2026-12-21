@@ -84,11 +84,6 @@ find "$app/usr" -type l -name '*.so*' -xtype l -delete
 mapfile -d '' native_files < <(find "$app/usr" -type f \( -name '*.so*' -o -executable \) -print0)
 for soname in libgtk-4.so.1 libadwaita-1.so.0 libwebkitgtk-6.0.so.4 libjavascriptcoregtk-6.0.so.1 librsvg-2.so.2; do
     binary="$system_lib/$soname"
-    if [[ "$soname" == libgtk-4.so.1 ]]; then
-        # The builder backports GTK's fix for motion requests on closed popups.
-        # A stale builder must fail rather than silently bundle the crashing GTK.
-        binary=/opt/dmm-gtk/libgtk-4.so.1
-    fi
     cp -L "$binary" "$lib/$soname"
     native_files+=("$binary")
 done
@@ -137,7 +132,6 @@ install -m644 "$recipe_dir/$app_id.desktop" "$app/$app_id.desktop"
 cp "$share/icons/hicolor/scalable/apps/$app_id.svg" "$app/"
 mkdir -p "$share/doc/dunamodmanager"
 cp LICENSE THIRD_PARTY_LICENSES.md "$share/doc/dunamodmanager/"
-cp /opt/dmm-gtk/{ubuntu-version,gtk-window-null-surface.patch} "$share/doc/dunamodmanager/"
 gcc -shared -fPIC -O2 -Wall -Wextra \
     -o "$lib/libdmm_webkit_reloc.so" \
     "$recipe_dir/webkit_reloc_shim.c" -ldl

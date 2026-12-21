@@ -415,8 +415,6 @@ if name == 'curl':
 elif args[0] == 'build' or args[:2] == ['buildx', 'build']:
     if os.environ['FAILURE'] == 'build':
         raise SystemExit(19)
-elif args[0] == 'run' and '--entrypoint' in args and 'dpkg-query' in args:
-    print('4.14.5+ds-0ubuntu0.1')
 elif args[0] == 'run':
     image = Path('dist/appimage/release/dunamodmanager-v1.2.3-x86_64.AppImage')
     image.write_text('#!/bin/sh\\nprintf "fixture version\\\\n"\\n')
@@ -462,13 +460,14 @@ elif args[0] == 'run':
         assert result.returncode == 0, result.stderr
         assert len(launches) == 1
         assert launches[0][launches[0].index("--network") + 1] == "none"
-        gtk_builds = [
+        assert not any("gtk-artifact" in call for call in calls)
+        appimage_builds = [
             call
             for call in calls
-            if call[:3] == ["docker", "buildx", "build"] and "gtk-artifact" in call
+            if call[:2] == ["docker", "build"] and "packaging/appimage/Dockerfile" in call
         ]
-        assert len(gtk_builds) == 1
-        assert "GTK4_VERSION=4.14.5+ds-0ubuntu0.1" in gtk_builds[0]
+        assert len(appimage_builds) == 1
+        assert "DMM_DEV_IMAGE=dmm-release-dev" in appimage_builds[0]
 
 
 def test_release_rejects_appstream_stage_mismatch(tmp_path, release_workflow):
@@ -838,13 +837,9 @@ def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows(
     )
     appimage_step = next(step for step in release_steps if "AppImage" in step.get("name", ""))
     assert "--cache-from type=gha,scope=dmm-dev-image" in appimage_step["run"]
-    assert "--target gtk-artifact" in appimage_step["run"]
-    assert "--cache-from type=gha,scope=dmm-appimage-gtk" in appimage_step["run"]
-    assert (
-        "--cache-to type=gha,mode=max,scope=dmm-appimage-gtk,compression=zstd"
-        in appimage_step["run"]
-    )
-    assert "--build-arg GTK_ARTIFACT_IMAGE=dmm-release-gtk" in appimage_step["run"]
+    assert "--target gtk-artifact" not in appimage_step["run"]
+    assert "dmm-appimage-gtk" not in appimage_step["run"]
+    assert "--build-arg DMM_DEV_IMAGE=dmm-release-dev" in appimage_step["run"]
     assert "--build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu" in appimage_step["run"]
 
 

@@ -4,14 +4,6 @@
 3.14+. Ubuntu 24.04 is the minimum Ubuntu release. The AppImage bundles its interpreter and matching
 Python bindings, so the host Python version does not affect it.
 
-> [!WARNING]
-> Tarball and Git installations use the system GTK library. Stable GTK versions older than 4.18 need
-> the upstream popup surface fix backported to avoid a known native crash path during unstaging. An
-> initial unstage crash was reported on Ubuntu 24.04 even though later attempts succeeded. The
-> AppImage includes the backport; the source installer does not patch system GTK. See
-> [GTK crash troubleshooting](DMM-Troubleshooting-Guide.md#intermittent-crash-when-unstaging-a-mod-on-older-gtk)
-> for the error message and backport guidance.
-
 ---
 
 ## System Requirements

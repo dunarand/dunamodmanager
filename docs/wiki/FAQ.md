@@ -6,15 +6,6 @@ No. A token is optional for GitHub mod release lookups and update checks. It rai
 API quota from 60 requests/hour per IP address to 5,000 requests/hour per user, shared across your
 PATs. See [Optional GitHub Token Setup](GitHub-Token-Setup.md) for creation and storage details.
 
-## Intermittent unstage crash on older system GTK
-
-Source installations can crash while unstaging a mod on GTK builds missing the upstream popup
-surface fix. An initial crash followed by successful retries was reported on Ubuntu 24.04; the
-native cause of that tarball failure remains unconfirmed. The current AppImage includes the GTK
-backport, while source installations use the system library. See the
-[GTK crash troubleshooting guide](DMM-Troubleshooting-Guide.md#intermittent-crash-when-unstaging-a-mod-on-older-gtk)
-for the error message, affected-version guidance, and recovery steps.
-
 ---
 
 ## 1. RAR Mod Archive Extraction (`.rar`)

@@ -69,11 +69,6 @@ game-specific deployment and launch notes.
 Ubuntu 24.04 is the minimum Ubuntu release. The AppImage bundles Python 3.14 and its Python
 dependencies, including matching PyGObject and Cairo bindings. It does not use the system Python.
 
-**Known GTK issue:** tarball and Git installations use system GTK. Stable GTK versions older than
-4.18 without the upstream popup surface backport may crash when unstaging a mod; successful retries
-do not establish that it is resolved. The current AppImage includes the backport. See
-[GTK crash troubleshooting](https://github.com/dunarand/dunamodmanager/wiki/DMM-Troubleshooting-Guide#intermittent-crash-when-unstaging-a-mod-on-older-gtk).
-
 ## Source installer prerequisites
 
 The source installer checks for these prerequisites (not needed for the AppImage):

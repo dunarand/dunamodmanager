@@ -13,22 +13,6 @@ unprivileged user namespaces via AppArmor, opening the Dependency Graph requires
 Bubblewrap AppArmor profile; see
 [Dependency Graph sandbox restrictions](https://github.com/dunarand/dunamodmanager/wiki/DMM-Troubleshooting-Guide#dependency-graph-blocked-by-apparmor-or-sandbox-restrictions).
 
-## Bundled GTK popup fix
-
-The builder applies GTK's upstream null-surface guard to Ubuntu's GTK source, retaining the
-distribution's existing patches and ABI. This prevents a pointer motion request from dereferencing a
-popup surface that has already disappeared during window layout, which can occur while unstaging a
-mod. The AppImage build requires this patched library and includes the patch and Ubuntu source
-version under `usr/share/doc/dunamodmanager/`.
-
-[Upstream GTK fix](https://gitlab.gnome.org/GNOME/gtk/-/commit/08713450e819dde8862715f04d4c09212a3faf46)
-
-The source tarball uses the installed system GTK library; this bundled-library backport applies to
-the AppImage only. An intermittent unstage crash remains reported for the Ubuntu 24.04 source
-installation, even when subsequent launches succeed. See
-[GTK crash troubleshooting](https://github.com/dunarand/dunamodmanager/wiki/DMM-Troubleshooting-Guide#intermittent-crash-when-unstaging-a-mod-on-older-gtk)
-for the known issue and limits of the diagnosis.
-
 ## Mount-monitor warning
 
 The AppImage can log `Error creating IO channel for /proc/self/mountinfo: Permission denied` when a

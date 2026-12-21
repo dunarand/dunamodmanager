@@ -163,15 +163,6 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) for privat
 provisioning and dependency syncing, and [just](https://just.systems/man/en/packages.html) for
 development and QA recipes.
 
-> [!WARNING]
-> Development checkouts use the environment's native GTK. On stable GTK versions older than 4.18,
-> check for the backport of GTK issue #6817, the popup surface fix first listed in GTK 4.17.6. The
-> AppImage builder applies this patch only to its bundled library; it does not patch the ordinary
-> development image or a contributor's system. A newer rolling-release host or passing headless
-> tests does not establish that older GTK builds are unaffected. Include interactive stage/unstage
-> testing on the supported baseline. See
-> [GTK crash troubleshooting](https://github.com/dunarand/dunamodmanager/wiki/DMM-Troubleshooting-Guide#intermittent-crash-when-unstaging-a-mod-on-older-gtk).
-
 The lockfile provides Linux source distributions for PyGObject and pycairo. `uv sync --extra dev`
 builds matching extensions into the private environment; distribution bindings compiled for another
 Python version are not reused. The builds need a C compiler, `pkg-config`, Cairo development files,
