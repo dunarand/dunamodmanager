@@ -81,9 +81,9 @@ Yes. Duna Mod Manager runs seamlessly in SteamOS Desktop Mode.
 ### Installing system libraries on SteamOS
 
 SteamOS ships with a read-only system partition and strips C headers (`/usr/include`) and
-`pkg-config` files (`/usr/lib/pkgconfig`) from pre-installed packages (such as `cairo` and
-`glib2`), so `pacman -S --needed` alone will skip them and the installer will still report missing
-development files. If the installer reports missing prerequisites, you can:
+`pkg-config` files (`/usr/lib/pkgconfig`) from pre-installed packages (such as `cairo` and `glib2`),
+so `pacman -S --needed` alone will skip them and the installer will still report missing development
+files. If the installer reports missing prerequisites, you can:
 
 1. Use the AppImage to avoid modifying the base system.
 2. Enable developer mode and restore stripped development files with

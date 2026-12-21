@@ -196,7 +196,10 @@ class ModColumnView(Gtk.Box):
     col_scroll: Gtk.ScrolledWindow
     _active_mod_popover: Gtk.PopoverMenu | None = None
     _mod_popover_map_hid: int = 0
+    _mod_popover_adj: Gtk.Adjustment | None = None
+    _mod_popover_adj_hid: int = 0
     _mod_popover_resize_idle_id: int = 0
+    _mod_popover_synced_upper: float = -1.0
     _status_popover: Gtk.PopoverMenu | None = None
     _status_popover_closed_hid: int = 0
     _status_popover_anchor_ref: weakref.ref[Gtk.MenuButton] | None = None
@@ -213,7 +216,10 @@ class ModColumnView(Gtk.Box):
 
         self._active_mod_popover = None
         self._mod_popover_map_hid = 0
+        self._mod_popover_adj = None
+        self._mod_popover_adj_hid = 0
         self._mod_popover_resize_idle_id = 0
+        self._mod_popover_synced_upper = -1.0
         self._status_popover = None
         self._status_popover_closed_hid = 0
         self._status_popover_anchor_ref = None
@@ -461,6 +467,13 @@ class ModColumnView(Gtk.Box):
         self._is_destroyed = True
         self._cancel_progressive_load()
         self._dismiss_context_menu()
+        if self._mod_popover_adj is not None:
+            if self._mod_popover_adj_hid and self._mod_popover_adj.handler_is_connected(
+                self._mod_popover_adj_hid
+            ):
+                self._mod_popover_adj.disconnect(self._mod_popover_adj_hid)
+            self._mod_popover_adj_hid = 0
+            self._mod_popover_adj = None
         if self._active_mod_popover is not None:
             if self._mod_popover_map_hid and self._active_mod_popover.handler_is_connected(
                 self._mod_popover_map_hid
@@ -921,8 +934,9 @@ class ModColumnView(Gtk.Box):
             GLib.source_remove(source_id)
             self._mod_popover_resize_idle_id = 0
 
-    def _on_mod_popover_mapped(self, popover: Gtk.PopoverMenu) -> None:
-        """Re-present a reused popover once its updated menu rows settle to natural height."""
+    def _schedule_mod_popover_resize(self, popover: Gtk.PopoverMenu, upper: float) -> None:
+        if upper <= 0 or upper == getattr(self, "_mod_popover_synced_upper", -1.0):
+            return
         self._cancel_mod_popover_resize_idle()
 
         def _sync_size() -> bool:
@@ -932,14 +946,38 @@ class ModColumnView(Gtk.Box):
                 and popover.get_visible()
                 and popover.get_mapped()
             ):
-                popover.queue_resize()
-                popover.present()
+                adj = getattr(self, "_mod_popover_adj", None)
+                if adj is not None and adj.get_upper() > adj.get_page_size():
+                    self._mod_popover_synced_upper = adj.get_upper()
+                    popover.queue_resize()
+                    popover.present()
             return GLib.SOURCE_REMOVE
 
         self._mod_popover_resize_idle_id = GLib.idle_add(_sync_size)
 
+    def _on_mod_popover_adj_changed(self, adjustment: Gtk.Adjustment) -> None:
+        popover = self._active_mod_popover
+        if (
+            popover is None
+            or getattr(self, "_is_destroyed", False)
+            or not popover.get_visible()
+            or not popover.get_mapped()
+        ):
+            return
+        if adjustment.get_upper() > adjustment.get_page_size():
+            self._schedule_mod_popover_resize(popover, adjustment.get_upper())
+
+    def _on_mod_popover_mapped(self, popover: Gtk.PopoverMenu) -> None:
+        """Re-present a reused popover only when its content exceeds the allocated height."""
+        self._mod_popover_synced_upper = -1.0
+        self._cancel_mod_popover_resize_idle()
+        adj = getattr(self, "_mod_popover_adj", None)
+        if adj is not None and adj.get_upper() > adj.get_page_size():
+            self._schedule_mod_popover_resize(popover, adj.get_upper())
+
     def _dismiss_context_menu(self) -> None:
         """Hide retained table popovers while preserving their native surfaces for reuse."""
+        self._mod_popover_synced_upper = -1.0
         self._cancel_mod_popover_resize_idle()
         for attr in ("_active_mod_popover", "_status_popover"):
             active_pop = getattr(self, attr, None)
@@ -1141,6 +1179,12 @@ class ModColumnView(Gtk.Box):
             self._mod_popover_map_hid = self._active_mod_popover.connect(
                 "map", self._on_mod_popover_mapped
             )
+            scroller = self._active_mod_popover.get_child()
+            if isinstance(scroller, Gtk.ScrolledWindow):
+                self._mod_popover_adj = scroller.get_vadjustment()
+                self._mod_popover_adj_hid = self._mod_popover_adj.connect(
+                    "changed", self._on_mod_popover_adj_changed
+                )
         popover = build_mod_context_menu(
             window=self.window,
             selected_mods=selected_mods,

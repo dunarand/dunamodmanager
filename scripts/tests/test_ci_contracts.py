@@ -628,7 +628,9 @@ def test_appimage_bundles_dconf_and_preserves_host_desktop_gsettings_schemas():
     assert "glib-compile-schemas" in build_script
     assert 'GSETTINGS_SCHEMA_DIR="$bundle/usr/share/glib-2.0/gtk-schemas' in app_run
     assert 'GSETTINGS_SCHEMA_DIR="$bundle/usr/share/glib-2.0/schemas"' not in app_run
-    assert 'XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$bundle/usr/share"' in app_run
+    assert (
+        'XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$bundle/usr/share"' in app_run
+    )
 
 
 def test_docker_workflow_routes_smoke_and_full_suites_and_keeps_tag_images_unfiltered():
