@@ -58,8 +58,9 @@ class PendingMetadataLabel(Gtk.Label):
         self._source_id = GLib.timeout_add_seconds(1, tick)
 
     def _on_unmap(self, *_args: Any) -> None:
-        if self._source_id:
-            GLib.source_remove(self._source_id)
+        source_id = getattr(self, "_source_id", 0)
+        if source_id:
+            GLib.source_remove(source_id)
             self._source_id = 0
 
     def _on_destroy(self, *_args: Any) -> None:
@@ -69,9 +70,10 @@ class PendingMetadataLabel(Gtk.Label):
         """Release the timer when its owning pane is cleaned up while still mapped."""
         self._closed = True
         self._on_unmap()
-        owner = self._owner_ref()
+        owner_ref = getattr(self, "_owner_ref", None)
+        owner = owner_ref() if owner_ref is not None else None
         if owner is not None:
-            for handler in self._owner_handlers:
+            for handler in getattr(self, "_owner_handlers", ()):
                 if owner.handler_is_connected(handler):
                     owner.disconnect(handler)
         self._owner_handlers = ()
