@@ -44,6 +44,7 @@ from dunamodmanager.gui.mod_details.configuration_section import (
     ModConfigurationSection,
 )
 from dunamodmanager.gui.mod_details.file_structure import FileStructureWidget
+from dunamodmanager.gui.mod_details.pending_metadata import PendingMetadataLabel
 from dunamodmanager.gui.mod_details.requirements_section import (
     ModRequirementsSection,
 )
@@ -265,6 +266,10 @@ class ModDetailsPane(Gtk.Box):
         if hasattr(self.subtitle_label, "set_natural_wrap_mode"):
             self.subtitle_label.set_natural_wrap_mode(Gtk.NaturalWrapMode.NONE)
         self._content_box.append(self.subtitle_label)
+        self.metadata_pending_label = PendingMetadataLabel(
+            lambda: self.manager.nexus_fetch_queue, self
+        )
+        self._content_box.append(self.metadata_pending_label)
 
         # 4. View Switcher and Stack (Info | Reqs (N) | Files (M))
         self.view_stack = Adw.ViewStack()
@@ -636,6 +641,7 @@ class ModDetailsPane(Gtk.Box):
         if not self.__dict__ or self._cleaned_up:
             return
         self._cleaned_up = True
+        self.metadata_pending_label.close()
         self._rebuild_generation += 1
         self._file_generation += 1
         self.current_item = None
@@ -1283,6 +1289,10 @@ class ModDetailsPane(Gtk.Box):
         self._btn_apply_files.set_sensitive(False)
         self.config_section.bind_item(None, config.get_active_game_id())
         self.current_item = item
+        self.metadata_pending_label.bind_item(
+            config.get_active_game_id(),
+            str(item.mod_uid) if item is not None and not is_multi else None,
+        )
         self.current_cover_path = None
 
         if is_multi:
@@ -1567,6 +1577,7 @@ class ModDetailsPane(Gtk.Box):
         """Update displayed metadata in-place when the item changes."""
         if not item:
             return
+        self.metadata_pending_label.bind_item(config.get_active_game_id(), str(item.mod_uid))
         configure_label_overflow(
             self._lbl_source, mod_source_label(item.source), max_width_chars=28
         )
@@ -1946,6 +1957,7 @@ class ModDetailsPane(Gtk.Box):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self.metadata_pending_label.close()
         self._tier_loading_delay.cancel()
         self._rebuild_generation += 1
         self._file_generation += 1

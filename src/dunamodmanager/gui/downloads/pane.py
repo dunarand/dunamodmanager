@@ -12,12 +12,14 @@ from gi.repository import Adw, GLib, Gtk
 
 from dunamodmanager.core.downloader import DownloadJob, downloader
 from dunamodmanager.core.events import GamePluginsChanged, event_bus
+from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.i18n import translate, translate_plural
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.models.enums import DownloadStatus
 from dunamodmanager.core.models.mod_identity import normalize_game_domain
 from dunamodmanager.core.utils.formatting import format_size
 from dunamodmanager.gui import symbolic_icons as icons
+from dunamodmanager.gui.downloads.fetch_banner import NexusFetchBanner
 from dunamodmanager.gui.downloads.row import DownloadRow
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_toast
@@ -49,6 +51,7 @@ class DownloadsPane(Gtk.Box):
         self._closed = False
         self._poll_source_id: int = 0
         self._stats_timer_id: int = 0
+        self._fetch_timer_id: int = 0
         self._user_adjusted_split: bool = False
         self._programmatic_split: bool = False
 
@@ -61,6 +64,8 @@ class DownloadsPane(Gtk.Box):
         )
         self.header_bar.set_title_widget(self.title_widget)
         self.append(self.header_bar)
+        self.fetch_banner = NexusFetchBanner(self._get_fetch_queue)
+        self.append(self.fetch_banner)
 
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
         self.paned.set_vexpand(True)
@@ -196,12 +201,15 @@ class DownloadsPane(Gtk.Box):
 
         self.append(self.paned)
 
-        self.connect("map", lambda _widget: self.reload_history())
+        self._map_handler_id = self.connect("map", self._on_map)
+        self._unmap_handler_id = self.connect("unmap", self._on_unmap)
         self.connect("destroy", self._on_destroy)
         self._plugins_unsub = event_bus.subscribe(
             GamePluginsChanged, self._on_game_plugins_changed, dispatch_to_ui=True
         )
         self.start_polling()
+        if self.get_mapped():
+            self._on_map()
 
     def _on_game_plugins_changed(self, event: GamePluginsChanged) -> None:
         if self._closed or not event.removed:
@@ -223,11 +231,18 @@ class DownloadsPane(Gtk.Box):
             if self._owns_manager:
                 self.manager = None
                 self._owns_manager = False
+        for handler_attr in ("_map_handler_id", "_unmap_handler_id"):
+            handler_id = getattr(self, handler_attr, 0)
+            if handler_id and self.handler_is_connected(handler_id):
+                self.disconnect(handler_id)
+            setattr(self, handler_attr, 0)
         unsub = getattr(self, "_plugins_unsub", None)
         if unsub is not None:
             self._plugins_unsub = None
             unsub()
         self.stop_polling()
+        if hasattr(self, "fetch_banner"):
+            self.fetch_banner.close()
         if manager is not None:
             for attr in ("nexus_client", "thunderstore_service", "db"):
                 resource = getattr(manager, attr, None)
@@ -236,6 +251,42 @@ class DownloadsPane(Gtk.Box):
                         resource.close()
                     except Exception:
                         logger.debug("Failed closing standalone downloads %s", attr, exc_info=True)
+
+    def _on_map(self, *_args: Any) -> None:
+        if self._closed:
+            return
+        self.reload_history()
+        self._refresh_fetch_queue()
+        if self._fetch_timer_id == 0:
+            self._fetch_timer_id = GLib.timeout_add_seconds(1, self._refresh_fetch_queue)
+
+    def _on_unmap(self, *_args: Any) -> None:
+        if self._fetch_timer_id != 0:
+            GLib.source_remove(self._fetch_timer_id)
+            self._fetch_timer_id = 0
+
+    def _get_fetch_queue(self) -> Any:
+        """Read the existing coordinator without constructing or restoring services."""
+        return self.manager.nexus_fetch_queue if self.manager is not None else None
+
+    def _sync_row_pending_information(self, row: DownloadRow, queue: Any = None) -> None:
+        fetch_queue = queue if queue is not None else self._get_fetch_queue()
+        portions = (
+            fetch_queue.portions(get_game_domain(row.job.game_domain), row.job.mod_uid)
+            if fetch_queue
+            else frozenset()
+        )
+        row.set_pending_information(portions)
+
+    def _refresh_fetch_queue(self) -> bool:
+        if self._closed:
+            self._fetch_timer_id = 0
+            return False
+        self.fetch_banner.refresh()
+        queue = self._get_fetch_queue()
+        for row in (*self.queue_rows.values(), *self.history_rows.values()):
+            self._sync_row_pending_information(row, queue)
+        return True
 
     def _get_manager(self) -> ModManager | None:
         """Resolve standalone ownership from a worker, after UI construction."""
@@ -261,6 +312,9 @@ class DownloadsPane(Gtk.Box):
         if self._stats_timer_id != 0:
             GLib.source_remove(self._stats_timer_id)
             self._stats_timer_id = 0
+        if self._fetch_timer_id != 0:
+            GLib.source_remove(self._fetch_timer_id)
+            self._fetch_timer_id = 0
 
     def _on_paned_position_changed(self, paned: Gtk.Paned, _param: object) -> None:
         if self._programmatic_split:
@@ -418,6 +472,7 @@ class DownloadsPane(Gtk.Box):
             )
             self.history_rows[key] = row_widget
 
+        self._sync_row_pending_information(row_widget)
         self.history_listbox.prepend(row_widget)
 
         # Bounded window: prune oldest row if exceeding 50 items
@@ -517,6 +572,7 @@ class DownloadsPane(Gtk.Box):
                 get_manager=self._get_manager,
                 on_retry_succeeded=self._on_retry_succeeded,
             )
+            self._sync_row_pending_information(row_widget)
             self.history_rows[key] = row_widget
             self.history_listbox.append(row_widget)
 
@@ -582,6 +638,7 @@ class DownloadsPane(Gtk.Box):
                         get_manager=self._get_manager,
                         on_retry_succeeded=self._on_retry_succeeded,
                     )
+                    self._sync_row_pending_information(row)
                     self.queue_listbox.append(row)
                     self.queue_rows[key] = row
                 else:

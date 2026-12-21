@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from gi.repository import Adw, GLib, Gtk, Pango
 
 from dunamodmanager.core.config import config
+from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.components.search_picker import SearchPickerDialog
@@ -121,6 +122,8 @@ class RequirementCardRow(Gtk.ListBoxRow):
         self.btn_link: Gtk.Button | None = None
         self.btn_more: Gtk.MenuButton | None = None
         self._destroy_handler_id: int = self.connect("destroy", self._on_destroy)
+        if self.get_mapped():
+            self._start_pending_updates()
 
     @property
     def is_cleaned_up(self) -> bool:
@@ -215,6 +218,11 @@ class ModRequirementsSection(Gtk.Box):
         self._bind_generation: int = 0
         self._loading_delay = DebounceTimer(LOADING_INDICATOR_DELAY_MS)
         self._displayed_for: tuple[str, str] | None = None
+        self._syncing_for: tuple[str, str] | None = None
+        self._pending_timer_id = 0
+        self._pending_base_subtitle = translate("ui.mod_details.status_not_fetched")
+        self._connect_child_signal(self, "map", "_start_pending_updates")
+        self._connect_child_signal(self, "unmap", "_stop_pending_updates")
 
         # Header Boxed List
         self._req_header_box = Gtk.ListBox()
@@ -316,15 +324,44 @@ class ModRequirementsSection(Gtk.Box):
         self.append(self._req_items_list)
 
         self._destroy_handler_id: int = self.connect("destroy", self._on_destroy)
+        if self.get_mapped():
+            self._start_pending_updates()
 
     @property
     def is_cleaned_up(self) -> bool:
         return self._cleaned_up
 
+    def _start_pending_updates(self, *_args: Any) -> None:
+        if not self._cleaned_up and not self._pending_timer_id:
+            self._pending_timer_id = GLib.timeout_add_seconds(1, self._refresh_pending_status)
+
+    def _stop_pending_updates(self, *_args: Any) -> None:
+        if self._pending_timer_id:
+            GLib.source_remove(self._pending_timer_id)
+            self._pending_timer_id = 0
+
+    def _refresh_pending_status(self) -> bool:
+        if self._cleaned_up:
+            self._pending_timer_id = 0
+            return False
+        if self._displayed_for is not None and self._displayed_for != self._syncing_for:
+            game, uid = self._displayed_for
+            queue = self.manager.nexus_fetch_queue
+            pending = queue is not None and "requirements" in queue.portions(
+                get_game_domain(game), uid
+            )
+            text = self._pending_base_subtitle
+            if pending:
+                pending_text = translate("ui.downloads.fetch_queue.requirements_pending")
+                text = f"{pending_text} · {text}" if self._reqs_total else pending_text
+            self._req_header.set_subtitle(text)
+        return True
+
     def _on_destroy(self, *_args: Any) -> None:
         if not self.__dict__ or self._cleaned_up:
             return
         self._cleaned_up = True
+        self._stop_pending_updates()
         self._bind_generation += 1
         self._loading_delay.cancel()
         connections = self._signal_connections
@@ -365,6 +402,7 @@ class ModRequirementsSection(Gtk.Box):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self._stop_pending_updates()
         self._bind_generation += 1
         if hasattr(self, "_loading_delay"):
             self._loading_delay.cancel()
@@ -416,8 +454,10 @@ class ModRequirementsSection(Gtk.Box):
         self._bind_generation += 1
         self._loading_delay.cancel()
         self._displayed_for = None
+        self._syncing_for = None
         self._reqs_total = 0
-        self._req_header.set_subtitle(translate("ui.mod_details.status_not_fetched"))
+        self._pending_base_subtitle = translate("ui.mod_details.status_not_fetched")
+        self._req_header.set_subtitle(self._pending_base_subtitle)
         self._btn_add_req.set_sensitive(False)
         self._btn_sync.set_visible(True)
         self._btn_sync.set_sensitive(True)
@@ -439,6 +479,7 @@ class ModRequirementsSection(Gtk.Box):
             return
         self._bind_generation += 1
         gen = self._bind_generation
+        self._syncing_for = None
         self._loading_delay.cancel()
         self._btn_add_req.set_sensitive(True)
         self._req_actions_row.set_sensitive(True)
@@ -967,7 +1008,8 @@ class ModRequirementsSection(Gtk.Box):
             )
         )
 
-        self._req_header.set_subtitle(sub_text)
+        self._pending_base_subtitle = sub_text
+        self._refresh_pending_status()
         self._btn_toggle_reqs.set_sensitive(tot > 0)
         self._req_items_list.set_visible(tot > 0 and self._reqs_expanded)
 
@@ -1263,6 +1305,8 @@ class ModRequirementsSection(Gtk.Box):
         m_id = str(item.mod_uid)
         m_title = str(item.title or "")
         g_name = config.get_active_game_id()
+        sync_key = (g_name, m_id)
+        self._syncing_for = sync_key
         self._btn_sync.set_sensitive(False)
         self._req_header.set_subtitle(translate("ui.mod_details.status_fetching"))
 
@@ -1276,6 +1320,8 @@ class ModRequirementsSection(Gtk.Box):
         def _on_sync_done(res):
             if self._cleaned_up:
                 return
+            if self._syncing_for == sync_key:
+                self._syncing_for = None
             r, d, has_s = res
             curr = self._get_current_item()
             if curr and str(curr.mod_uid) == m_id:
@@ -1291,10 +1337,14 @@ class ModRequirementsSection(Gtk.Box):
             logger.error("Failed to fetch requirements for mod %s: %s", m_id, err, exc_info=True)
             if self._cleaned_up:
                 return
+            if self._syncing_for == sync_key:
+                self._syncing_for = None
             curr = self._get_current_item()
             if curr and str(curr.mod_uid) == m_id:
                 self._btn_sync.set_sensitive(True)
-                self._req_header.set_subtitle(translate("ui.mod_details.status_not_fetched"))
+                self._pending_base_subtitle = translate("ui.mod_details.status_not_fetched")
+                self._req_header.set_subtitle(self._pending_base_subtitle)
+                self._refresh_pending_status()
             root_win = self._get_root_window()
             if (
                 root_win
