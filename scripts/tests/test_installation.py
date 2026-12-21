@@ -326,7 +326,14 @@ check_system_dependencies
 
 
 def dependency_report(
-    env, manager, missing, *, pipx_available=False, optional_rar=False, modern_tools=False
+    env,
+    manager,
+    missing,
+    *,
+    pipx_available=False,
+    optional_rar=False,
+    modern_tools=False,
+    corpus=None,
 ):
     source = section("install.sh", "detect_os_pkg_manager() {", "# 3. Choose and Prepare")
     icons = Path(env["XDG_DATA_HOME"]) / "icons/Adwaita"
@@ -389,7 +396,9 @@ check_system_dependencies
 """,
         {
             **env,
-            "TEST_OS_CORPUS": {
+            "TEST_OS_CORPUS": corpus
+            if corpus is not None
+            else {
                 "pacman": " arch ",
                 "dnf": " fedora ",
                 "apt": " ubuntu debian ",
@@ -485,7 +494,7 @@ def test_each_missing_prerequisite_gets_distro_steps_and_succeeds_after_repair(
             manager, {"pkg-config"}
         ),
         "gi": {
-            "pacman": {"glib2-devel", "gobject-introspection"},
+            "pacman": {"glib2", "glib2-devel", "gobject-introspection"},
             "dnf": {"glib2-devel", "gobject-introspection-devel"},
             "apt": {"libgirepository-2.0-dev", "gobject-introspection"},
             "zypper": {"glib2-devel", "gobject-introspection-devel"},
@@ -707,6 +716,14 @@ def test_os_identity_wins_over_foreign_package_managers(
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == expected
+
+
+def test_steamos_preflight_guidance_mentions_unminimize_and_appimage(isolated_environment):
+    result = dependency_report(isolated_environment, "pacman", "cairo", corpus=" steamos arch ")
+    assert result.returncode == 1
+    assert "steamos-devmode enable" in result.stdout
+    assert "steamos-unminimize --dev" in result.stdout
+    assert "AppImage" in result.stdout
 
 
 def test_installer_does_not_pipe_downloaded_scripts_to_a_shell():

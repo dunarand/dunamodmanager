@@ -283,7 +283,7 @@ dependency_packages() {
         pacman:pkgconfig|apk:pkgconfig) printf 'pkgconf\n' ;;
         dnf:pkgconfig) printf 'pkgconf-pkg-config\n' ;;
         apt:pkgconfig|zypper:pkgconfig|xbps:pkgconfig) printf 'pkg-config\n' ;;
-        pacman:gi) printf 'glib2-devel gobject-introspection\n' ;;
+        pacman:gi) printf 'glib2 glib2-devel gobject-introspection\n' ;;
         dnf:gi|zypper:gi) printf 'glib2-devel gobject-introspection-devel\n' ;;
         apt:gi) printf 'libgirepository-2.0-dev gobject-introspection\n' ;;
         apk:gi) printf 'glib-dev gobject-introspection-dev\n' ;;
@@ -361,7 +361,11 @@ print_dependency_installation_steps() {
         fi
     fi
     if [[ "$OS_ID_CORPUS" = *" steamos "* ]]; then
-        info "SteamOS has a read-only system partition; the AppImage avoids changing the base system."
+        info "SteamOS has a read-only system partition and strips C headers (/usr/include) and pkg-config files (/usr/lib/pkgconfig) from pre-installed packages."
+        info "The AppImage avoids changing the base system. To install natively on SteamOS, enable developer mode and restore stripped development files first:"
+        printf '    steamos-devmode enable\n'
+        printf '    steamos-unminimize --dev\n'
+        echo
     fi
 }
 

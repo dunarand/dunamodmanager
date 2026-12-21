@@ -80,13 +80,17 @@ Yes. Duna Mod Manager runs seamlessly in SteamOS Desktop Mode.
 
 ### Installing system libraries on SteamOS
 
-SteamOS ships with a read-only system partition. If the installer reports missing prerequisites, you
-can either:
+SteamOS ships with a read-only system partition and strips C headers (`/usr/include`) and
+`pkg-config` files (`/usr/lib/pkgconfig`) from pre-installed packages (such as `cairo` and
+`glib2`), so `pacman -S --needed` alone will skip them and the installer will still report missing
+development files. If the installer reports missing prerequisites, you can:
 
-1. Temporarily disable read-only mode with `sudo steamos-readonly disable`, install the missing
-   packages using the installer's suggested `pacman` command, and restore read-only mode with
+1. Use the AppImage to avoid modifying the base system.
+2. Enable developer mode and restore stripped development files with
+   `sudo steamos-devmode enable && sudo steamos-unminimize --dev`, install the missing packages
+   using the installer's suggested `pacman` command, and restore read-only mode with
    `sudo steamos-readonly enable`.
-2. Or run DMM inside a persistent user container such as
+3. Or run DMM inside a persistent user container such as
    [Distrobox](https://github.com/89luca89/distrobox).
 
 ---
