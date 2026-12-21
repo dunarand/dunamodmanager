@@ -11,6 +11,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models import ModStatus
 from dunamodmanager.gui.menus.wrapping import (
+    COMPACT_MENU_CLASS,
     append_wrapping_menu_item,
     install_wrapping_menu_rows,
 )
@@ -473,6 +474,8 @@ def build_mod_context_menu(
         else:
             if popover is not None:
                 popover.set_menu_model(Gio.Menu.new())
+                if parent_widget is not None and popover.get_parent() is None:
+                    popover.set_parent(parent_widget)
                 return popover
             return Gtk.PopoverMenu.new_from_model_full(Gio.Menu.new(), Gtk.PopoverMenuFlags.NESTED)
 
@@ -538,6 +541,7 @@ def build_mod_context_menu(
         popover = Gtk.PopoverMenu.new_from_model_full(menu, Gtk.PopoverMenuFlags.NESTED)
     else:
         popover.set_menu_model(menu)
+    popover.remove_css_class(COMPACT_MENU_CLASS)
     install_wrapping_menu_rows(popover)
     popover.set_has_arrow(False)
     selection_label = (

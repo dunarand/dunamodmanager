@@ -657,19 +657,11 @@ def test_game_card_plain_labels_and_keyboard_long_press_context_menu(tmp_path: P
         window.set_child(card)
         Gtk.Widget.set_visible(window, True)
         wait_until(card.get_mapped)
-        fake_popover = MagicMock()
-        with patch(
-            "dunamodmanager.gui.game_switcher.pane.build_game_context_menu",
-            return_value=fake_popover,
-        ) as mock_build_menu:
-            assert card._on_card_key_pressed(None, Gdk.KEY_Menu, 0, Gdk.ModifierType(0)) is True
-            assert (
-                card._on_card_key_pressed(None, Gdk.KEY_F10, 0, Gdk.ModifierType.SHIFT_MASK) is True
-            )
-            assert card._on_card_key_pressed(None, Gdk.KEY_F10, 0, Gdk.ModifierType(0)) is False
-            card._on_card_long_pressed(None, 24.0, 48.0)
-            assert mock_build_menu.call_count == 3
-            assert fake_popover.popup.call_count == 3
+        assert card._on_card_key_pressed(None, Gdk.KEY_Menu, 0, Gdk.ModifierType(0)) is True
+        assert card._on_card_key_pressed(None, Gdk.KEY_F10, 0, Gdk.ModifierType.SHIFT_MASK) is True
+        assert card._on_card_key_pressed(None, Gdk.KEY_F10, 0, Gdk.ModifierType(0)) is False
+        card._on_card_long_pressed(None, 24.0, 48.0)
+        assert mock_pane.open_game_context_menu.call_count == 3
     finally:
         window.destroy()
         mock_pane.manager.db.close()
@@ -677,14 +669,7 @@ def test_game_card_plain_labels_and_keyboard_long_press_context_menu(tmp_path: P
 
 def test_game_card_selects_on_tap_and_opens_menu_on_long_press() -> None:
     pane = MagicMock()
-    popover = MagicMock()
-    with (
-        patch("dunamodmanager.gui.game_switcher.pane.run_in_background"),
-        patch(
-            "dunamodmanager.gui.game_switcher.pane.build_game_context_menu",
-            return_value=popover,
-        ) as build_menu,
-    ):
+    with patch("dunamodmanager.gui.game_switcher.pane.run_in_background"):
         card = GameCard(pane=pane, game_id="test_game", display_name="Test Game")
         window = Gtk.Window(child=card)
         try:
@@ -708,10 +693,9 @@ def test_game_card_selects_on_tap_and_opens_menu_on_long_press() -> None:
                 long_press.emit("pressed", *coords)
                 claim.assert_called_once_with(Gtk.EventSequenceState.CLAIMED)
                 reset_click.assert_called_once_with()
-            build_menu.assert_called_once_with(
-                window=pane.window, game_id="test_game", relative_to=card, coords=coords
+            pane.open_game_context_menu.assert_called_once_with(
+                "test_game", card, coords=coords, has_arrow=False
             )
-            popover.popup.assert_called_once_with()
 
             pane.select_game.assert_not_called()
 
@@ -719,11 +703,11 @@ def test_game_card_selects_on_tap_and_opens_menu_on_long_press() -> None:
             pane.select_game.assert_not_called()
             click.emit("released", 1, *coords)
             pane.select_game.assert_called_once_with("test_game")
-            popover.popup.assert_called_once_with()
+            assert pane.open_game_context_menu.call_count == 1
 
             window.set_child(None)
             long_press.emit("pressed", *coords)
-            popover.popup.assert_called_once_with()
+            assert pane.open_game_context_menu.call_count == 1
         finally:
             window.destroy()
 
@@ -925,7 +909,9 @@ def test_managed_games_list_actions_filter_and_restore_layout(monkeypatch) -> No
             and child.get_icon_name() == icons.MORE_ACTIONS
         )
         more.emit("clicked")
-        popover, *_ = find_widgets(more, Gtk.PopoverMenu)
+        (popover,) = [
+            widget for widget in find_widgets(pane, Gtk.PopoverMenu) if widget.get_parent() is pane
+        ]
         assert popover.get_visible()
         assert popover.activate_action(
             "games_view.toggle_favorite", GLib.Variant.new_string("game_a")

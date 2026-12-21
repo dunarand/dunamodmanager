@@ -4,7 +4,7 @@ import logging
 import weakref
 from typing import Any
 
-from gi.repository import Gdk, Gtk, Pango  # type: ignore
+from gi.repository import Gdk, Gio, Graphene, Gtk, Pango  # type: ignore
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import (
@@ -67,6 +67,7 @@ class GamesSection:
         self._known_games_req_id: int = 0
         self._stats_req_id: int = 0
         self._stats_debounce = DebounceTimer(delay_ms=200)
+        self._game_context_popover: Gtk.PopoverMenu | None = None
 
         # Subscribe to GameSelected and GamePluginsChanged to refresh
         # when active game or plugins change
@@ -108,9 +109,32 @@ class GamesSection:
     def cleanup(self) -> None:
         """Release game rows, pending updates, and event subscriptions."""
         if self._is_destroyed:
+            self._release_game_context_menu()
             return
         self._stop_updates()
+        self._release_game_context_menu()
         self._clear_game_rows()
+
+    def _dismiss_game_context_menu(self) -> None:
+        """Hide the retained game context popover while preserving its native surface."""
+        popover = self._game_context_popover
+        if popover is not None:
+            try:
+                popover.popdown()
+            except Exception as e:
+                logger.debug("Failed dismissing sidebar game popover: %s", e)
+
+    def _release_game_context_menu(self) -> None:
+        """Unparent and discard the retained game context popover during teardown."""
+        popover = self._game_context_popover
+        self._game_context_popover = None
+        if popover is not None:
+            try:
+                popover.popdown()
+                if popover.get_parent() is not None:
+                    popover.unparent()
+            except Exception as e:
+                logger.debug("Failed releasing sidebar game popover: %s", e)
 
     def _stop_updates(self) -> None:
         """Cancel pending updates without accessing the GTK widget hierarchy."""
@@ -150,6 +174,7 @@ class GamesSection:
             self._unsub_profile = None
 
     def _clear_game_rows(self) -> None:
+        self._dismiss_game_context_menu()
         self._stats_lbl = None
         for button_name in ("launch_game_btn", "profile_btn"):
             button = getattr(self.window, button_name, None)
@@ -542,14 +567,37 @@ class GamesSection:
         row: Gtk.ListBoxRow,
         coords: tuple[float, float] | None = None,
     ) -> None:
-        """Build and pop up the game context menu anchored to the sidebar game row."""
+        """Build and pop up the retained game context menu anchored to the sidebar."""
+        host = self.nav_list.get_ancestor(Gtk.Box) or self.nav_list
+        source_widget = row.get_child() or row
+        translated_coords: tuple[float, float] | None = coords
+        if coords is not None:
+            ok, point = source_widget.compute_point(
+                host, Graphene.Point().init(coords[0], coords[1])
+            )
+            if ok:
+                translated_coords = (point.x, point.y)
+        elif source_widget.get_width() > 0 and source_widget.get_height() > 0:
+            ok, point = source_widget.compute_point(
+                host,
+                Graphene.Point().init(
+                    source_widget.get_width() / 2.0,
+                    source_widget.get_height() / 2.0,
+                ),
+            )
+            if ok:
+                translated_coords = (point.x, point.y)
+
+        if self._game_context_popover is None:
+            self._game_context_popover = Gtk.PopoverMenu.new_from_model(Gio.Menu.new())
+
         popover = build_game_context_menu(
             window=self.window,
             game_id=game_id,
-            coords=coords,
+            coords=translated_coords,
+            parent_widget=host,
+            popover=self._game_context_popover,
         )
-        child = row.get_child()
-        popover.set_parent(child if child is not None else row)
         popover.popup()
 
     def _on_game_row_long_pressed(

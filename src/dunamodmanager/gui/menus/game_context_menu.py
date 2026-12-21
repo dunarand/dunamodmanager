@@ -5,6 +5,7 @@ from typing import Any
 
 import gi
 
+gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
@@ -26,8 +27,12 @@ def build_game_context_menu(
     *,
     relative_to: Any | None = None,
     favorite_item: Gio.MenuItem | None = None,
+    popover: Gtk.PopoverMenu | None = None,
 ) -> Gtk.PopoverMenu:
-    """Build the actions popover shared by game rows and cards."""
+    """Build the actions popover shared by game rows and cards.
+
+    A supplied popover remains parented when closed; its owner releases it on teardown.
+    """
     menu = Gio.Menu.new()
     gid_variant = GLib.Variant.new_string(game_id)
 
@@ -119,7 +124,11 @@ def build_game_context_menu(
     removal_sec.append_item(i_delete)
     menu.append_section(None, removal_sec)
 
-    popover = Gtk.PopoverMenu.new_from_model(menu)
+    owner_managed = popover is not None
+    if popover is None:
+        popover = Gtk.PopoverMenu.new_from_model(menu)
+    else:
+        popover.set_menu_model(menu)
     popover.set_has_arrow(False)
     popover.add_css_class(COMPACT_MENU_CLASS)
 
@@ -130,63 +139,75 @@ def build_game_context_menu(
         rect.width = 1
         rect.height = 1
         popover.set_pointing_to(rect)
+    elif owner_managed:
+        popover.set_pointing_to(None)
 
-    unparent_source_id = [0]
-    parent_destroy_hid = [0]
     target_parent = parent_widget if parent_widget is not None else relative_to
 
-    def _disconnect_parent_destroy() -> None:
-        if target_parent is not None and parent_destroy_hid[0]:
-            hid = parent_destroy_hid[0]
-            parent_destroy_hid[0] = 0
-            if target_parent.handler_is_connected(hid):
-                target_parent.disconnect(hid)
+    if not owner_managed:
+        unparent_source_id = [0]
+        parent_destroy_hid = [0]
 
-    def _cancel_unparent() -> None:
-        if unparent_source_id[0]:
-            sid = unparent_source_id[0]
+        def _disconnect_parent_destroy() -> None:
+            if target_parent is not None and parent_destroy_hid[0]:
+                hid = parent_destroy_hid[0]
+                parent_destroy_hid[0] = 0
+                if target_parent.handler_is_connected(hid):
+                    target_parent.disconnect(hid)
+
+        def _cancel_unparent() -> None:
+            if unparent_source_id[0]:
+                sid = unparent_source_id[0]
+                unparent_source_id[0] = 0
+                try:
+                    GLib.source_remove(sid)
+                except Exception as e:
+                    logger.debug("Failed removing popover unparent idle source: %s", e)
+
+        def _do_unparent(p: Gtk.PopoverMenu) -> bool:
             unparent_source_id[0] = 0
+            _disconnect_parent_destroy()
             try:
-                GLib.source_remove(sid)
+                if p.get_parent():
+                    p.unparent()
             except Exception as e:
-                logger.debug("Failed removing popover unparent idle source: %s", e)
+                logger.debug("Failed unparenting popover: %s", e)
+            return False
 
-    def _do_unparent(p: Gtk.PopoverMenu) -> bool:
-        unparent_source_id[0] = 0
-        _disconnect_parent_destroy()
-        try:
+        def _on_closed(p: Gtk.PopoverMenu) -> None:
+            _cancel_unparent()
             if p.get_parent():
-                p.unparent()
-        except Exception as e:
-            logger.debug("Failed unparenting popover: %s", e)
-        return False
+                unparent_source_id[0] = GLib.idle_add(_do_unparent, p)
+            else:
+                _disconnect_parent_destroy()
 
-    def _on_closed(p: Gtk.PopoverMenu) -> None:
-        _cancel_unparent()
-        if p.get_parent():
-            unparent_source_id[0] = GLib.idle_add(_do_unparent, p)
-        else:
+        def _on_popover_destroy(_p: Gtk.PopoverMenu) -> None:
+            _cancel_unparent()
             _disconnect_parent_destroy()
 
-    def _on_popover_destroy(_p: Gtk.PopoverMenu) -> None:
-        _cancel_unparent()
-        _disconnect_parent_destroy()
+        popover.connect("closed", _on_closed)
+        popover.connect("destroy", _on_popover_destroy)
 
-    popover.connect("closed", _on_closed)
-    popover.connect("destroy", _on_popover_destroy)
-
-    if target_parent is not None:
+        if target_parent is not None:
+            popover.set_parent(target_parent)
+            parent_destroy_hid[0] = target_parent.connect(
+                "destroy",
+                lambda _w: (
+                    _cancel_unparent(),
+                    popover.unparent() if popover.get_parent() else None,
+                ),
+            )
+    elif target_parent is not None and popover.get_parent() is None:
         popover.set_parent(target_parent)
-        parent_destroy_hid[0] = target_parent.connect(
-            "destroy",
-            lambda _w: (_cancel_unparent(), popover.unparent() if popover.get_parent() else None),
-        )
+
+    content = popover.get_child()
+    if content is not None:
+        content.set_size_request(-1, -1)
 
     if launch_with_menu.get_n_items():
         install_wrapping_menu_rows(popover)
     else:
         # Include the translated submenu title in the width even for single-target games.
-        content = popover.get_child()
         width = content.measure(Gtk.Orientation.HORIZONTAL, -1)[1] if content else 0
         actions_sec.remove(launch_with_index)
         if content and width > content.measure(Gtk.Orientation.HORIZONTAL, -1)[1]:

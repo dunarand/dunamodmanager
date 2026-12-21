@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, Gio, Gtk
 
 from dunamodmanager.core.config import config
 from dunamodmanager.gui.menus import build_mod_context_menu
@@ -92,6 +92,12 @@ class MainWindowViewsMixin:
         game_name = config.get_active_game_id()
         parent_w = getattr(self, "mod_column_view", None)
         parent_widget = getattr(parent_w, "column_view", None) or list_item.get_child()
+        fallback_popover = getattr(self, "_fallback_mod_popover", None)
+        if fallback_popover is None:
+            fallback_popover = Gtk.PopoverMenu.new_from_model_full(
+                Gio.Menu.new(), Gtk.PopoverMenuFlags.NESTED
+            )
+            self._fallback_mod_popover = fallback_popover
         popover = build_mod_context_menu(
             window=self,
             selected_mods=selected_mods,
@@ -99,6 +105,7 @@ class MainWindowViewsMixin:
             game_name=game_name,
             coords=(x, y),
             parent_widget=parent_widget,
+            popover=fallback_popover,
         )
         popover.popup()
 

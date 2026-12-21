@@ -1804,6 +1804,15 @@ class MainWindow(
         mod_col_view = getattr(self, "mod_column_view", None)
         if mod_col_view is not None and hasattr(mod_col_view, "_on_view_destroy"):
             mod_col_view._on_view_destroy()
+        fallback_popover = getattr(self, "_fallback_mod_popover", None)
+        if fallback_popover is not None:
+            self._fallback_mod_popover = None
+            try:
+                fallback_popover.popdown()
+                if fallback_popover.get_parent() is not None:
+                    fallback_popover.unparent()
+            except Exception as e:
+                logger.debug("Failed releasing fallback mod popover on close: %s", e)
         self.game_launcher.close()
         troubleshoot = getattr(self, "troubleshoot_pane", None)
         if troubleshoot is not None:

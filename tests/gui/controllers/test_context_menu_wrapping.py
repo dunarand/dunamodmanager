@@ -301,3 +301,177 @@ def test_mod_view_retains_closed_popup_until_teardown(menu_host):
     finally:
         view._on_view_destroy()
         anchor.remove(view)
+
+
+def test_reused_game_menu_preserves_surface_and_refreshes_targets(menu_host, monkeypatch):
+    window, anchor, actions = menu_host
+    _, targets = record_action(actions, "launch_game_with_target", "(ss)")
+    menu = Gtk.PopoverMenu.new_from_model(Gio.Menu.new())
+    surface = None
+    expected_targets = []
+    try:
+        for index, target_names in enumerate(
+            (["Standard", "Alternative"], ["Standard"], ["Standard", "Direct"])
+        ):
+            game_id = f"test_game_{index}"
+            launch_targets = [
+                LaunchTarget(id=str(i), name=name, runner="steam")
+                for i, name in enumerate(target_names)
+            ]
+            plugin = SimpleNamespace(
+                domain_name=game_id, get_effective_launch_targets=lambda lt=launch_targets: lt
+            )
+            monkeypatch.setattr(plugin_registry, "find_plugin", lambda _gid, p=plugin: p)
+            build_game_context_menu(window, game_id, (150, 150), anchor, popover=menu)
+            menu.popup()
+            wait_until(menu.get_mapped)
+            if surface is None:
+                surface = menu.get_surface()
+                assert surface is not None
+            assert menu.get_surface() == surface
+            buttons = action_buttons(menu, "launch_game_with_target")
+            if len(target_names) > 1:
+                menu.set_property("visible-submenu", translate("ui.menus.game.launch_with"))
+                target_btn = buttons[-1]
+                wait_until(target_btn.get_mapped)
+                assert target_btn.activate()
+                expected_targets.append((game_id, "1"))
+                wait_until(lambda: targets == expected_targets and not menu.get_visible())
+            else:
+                assert not buttons
+                menu.popdown()
+                wait_until(lambda: not menu.get_visible())
+            dispatch_idle_barrier()
+            assert menu.get_parent() == anchor
+            assert menu.get_realized()
+            assert menu.get_surface() == surface
+    finally:
+        menu.popdown()
+        if menu.get_parent() is not None:
+            menu.unparent()
+
+
+def test_game_switcher_retains_popover_across_favorite_relayout_and_teardown(
+    menu_host, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from dunamodmanager.gui.game_switcher.pane import GameCard, GameSwitcherPane
+
+    window, anchor, _actions = menu_host
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.pane.run_in_background", lambda *a, **k: None
+    )
+    window.manager = MagicMock()
+    window.manager.db.get_game_loadout_metrics.return_value = None
+    window.manager.db.get_installed_mod_summaries.return_value = []
+    pane = GameSwitcherPane(window)
+    pane._cards = [
+        GameCard(pane=pane, game_id="test_game_a", display_name="Alpha Game", load_cover=False),
+        GameCard(pane=pane, game_id="test_game_b", display_name="Beta Game", load_cover=False),
+    ]
+    anchor.append(pane)
+    wait_until(lambda: pane.get_mapped() and pane.get_width() > 0)
+    assert pane.activate_action("games_view.view_mode", GLib.Variant.new_string("list"))
+
+    try:
+        list_row = pane._cards[1].get_list_row()
+        more_btn = next(w for w in find_widgets(list_row, Gtk.Button) if w.get_tooltip_text())
+        wait_until(more_btn.get_mapped)
+        more_btn.emit("clicked")
+        menu = pane._game_context_popover
+        assert menu is not None
+        assert menu.get_parent() is pane
+        wait_until(menu.get_mapped)
+        surface = menu.get_surface()
+        assert surface is not None
+
+        # Toggling favorite triggers a synchronous _relayout() removing list rows;
+        # the pane-owned popover must stay parented with its native surface intact.
+        assert pane.activate_action(
+            "games_view.toggle_favorite", GLib.Variant.new_string("test_game_b")
+        )
+        wait_until(lambda: not menu.get_visible())
+        dispatch_idle_barrier()
+        assert menu.get_parent() is pane
+        assert menu.get_surface() == surface
+        assert "test_game_b" in pane._favorites
+
+        # Switching view mode preserves section 0 (_mode_choices) in the view options menu.
+        mode_section_before = pane._layout_menu.get_item_link(0, "section")
+        pane.activate_action("games_view.view_mode", GLib.Variant.new_string("grid"))
+        assert pane._layout_menu.get_item_link(0, "section") == mode_section_before
+        assert pane._layout_menu.get_n_items() == 3
+
+        # Opening from a grid card reuses the same popover and surface.
+        wait_until(pane._cards[0].get_mapped)
+        pane._cards[0]._show_context_menu(coords=(10.0, 10.0))
+        wait_until(menu.get_mapped)
+        assert pane._game_context_popover is menu
+        assert menu.get_surface() == surface
+
+        pane._on_destroy()
+        assert menu.get_parent() is None
+        assert menu.get_surface() is None
+        pane._on_destroy()
+    finally:
+        pane._on_destroy()
+        if pane.get_parent() is anchor:
+            anchor.remove(pane)
+
+
+def test_games_section_retains_popover_across_sidebar_refreshes(menu_host, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from dunamodmanager.core.config import config
+    from dunamodmanager.gui.library_pane.games_section import GamesSection
+
+    window, anchor, _actions = menu_host
+    monkeypatch.setattr(
+        "dunamodmanager.gui.library_pane.games_section.run_in_background", lambda *a, **k: None
+    )
+    monkeypatch.setattr(config, "get_active_game_id", lambda: "test_game_sidebar")
+    window.manager = MagicMock()
+    window._is_initializing_games = False
+
+    container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    nav_list = Gtk.ListBox()
+    container.append(nav_list)
+    anchor.append(container)
+    section = GamesSection(window=window, nav_list=nav_list)
+    section.refresh_game_list(known_games=["test_game_sidebar"])
+    wait_until(lambda: container.get_mapped() and nav_list.get_width() > 0)
+
+    try:
+        game_row = None
+        child = nav_list.get_first_child()
+        while child is not None:
+            if getattr(child, "_is_game_row", False):
+                game_row = child
+                break
+            child = child.get_next_sibling()
+        assert game_row is not None
+
+        section._show_game_context_menu("test_game_sidebar", game_row, coords=(10.0, 10.0))
+        menu = section._game_context_popover
+        assert menu is not None
+        assert menu.get_parent() is container
+        wait_until(menu.get_mapped)
+        surface = menu.get_surface()
+        assert surface is not None
+
+        # Refreshing the sidebar game list must hide, not unparent, the retained popover.
+        section.refresh_game_list(known_games=["test_game_sidebar"])
+        wait_until(lambda: not menu.get_visible())
+        dispatch_idle_barrier()
+        assert menu.get_parent() is container
+        assert menu.get_surface() == surface
+
+        section.cleanup()
+        assert menu.get_parent() is None
+        assert menu.get_surface() is None
+        section.cleanup()
+    finally:
+        section.cleanup()
+        if container.get_parent() is anchor:
+            anchor.remove(container)

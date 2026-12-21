@@ -9,7 +9,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import (
@@ -326,12 +326,13 @@ class GameCard(Gtk.Box):
         favorite_item.set_action_and_target_value(
             "games_view.toggle_favorite", GLib.Variant.new_string(self.domain)
         )
-        popover = build_game_context_menu(
-            self.pane.window, self.game_id, parent_widget=button, favorite_item=favorite_item
+        self.pane.open_game_context_menu(
+            self.game_id,
+            button,
+            favorite_item=favorite_item,
+            has_arrow=True,
+            position=Gtk.PositionType.BOTTOM,
         )
-        popover.set_has_arrow(True)
-        popover.set_position(Gtk.PositionType.BOTTOM)
-        popover.popup()
 
     def _load_stats_async(self) -> None:
         self._stats_generation += 1
@@ -418,13 +419,12 @@ class GameCard(Gtk.Box):
         # A reload or relayout can detach the card before a gesture callback runs.
         if not self.get_mapped():
             return
-        popover = build_game_context_menu(
-            window=self.pane.window,
-            game_id=self.game_id,
-            relative_to=self,
+        self.pane.open_game_context_menu(
+            self.game_id,
+            self,
             coords=coords,
+            has_arrow=False,
         )
-        popover.popup()
 
     def _on_card_right_clicked(self, gesture: Any, n_press: int, x: float, y: float) -> None:
         self._show_context_menu(coords=(x, y))
@@ -469,6 +469,7 @@ class GameSwitcherPane(Gtk.Box):
         self._breakpoints: dict[Adw.Breakpoint, int] = {}
         self._sort_refresh_pending = False
         self._config_return_view: str | None = None
+        self._game_context_popover: Gtk.PopoverMenu | None = None
         preferences = config.get_ui_state(PANE_STATE_KEY)
         if not isinstance(preferences, dict):
             preferences = {}
@@ -671,6 +672,7 @@ class GameSwitcherPane(Gtk.Box):
                 ("list", translate("ui.game_switcher.view_list")),
             ],
         )
+        self._layout_menu.append_section(None, self._mode_choices)
         self._card_size_choices = choices(
             "card_size",
             self._card_size,
@@ -697,8 +699,8 @@ class GameSwitcherPane(Gtk.Box):
         )
 
     def _update_layout_menu(self) -> None:
-        self._layout_menu.remove_all()
-        self._layout_menu.append_section(None, self._mode_choices)
+        while self._layout_menu.get_n_items() > 1:
+            self._layout_menu.remove(1)
         if self._view_mode == "grid":
             self._layout_menu.append_section(
                 translate("ui.game_switcher.card_size"), self._card_size_choices
@@ -823,11 +825,79 @@ class GameSwitcherPane(Gtk.Box):
     def game_config_view(self, value: GameConfigView) -> None:
         self._game_config_view = value
 
+    def _dismiss_game_context_menu(self) -> None:
+        """Hide the retained game context popover without destroying its surface."""
+        popover = self._game_context_popover
+        if popover is not None:
+            try:
+                popover.popdown()
+            except Exception as e:
+                logger.debug("Failed dismissing game switcher popover: %s", e)
+
+    def _release_game_context_menu(self) -> None:
+        """Unparent the retained game context popover during pane teardown."""
+        popover = self._game_context_popover
+        self._game_context_popover = None
+        if popover is not None:
+            try:
+                popover.popdown()
+                if popover.get_parent() is not None:
+                    popover.unparent()
+            except Exception as e:
+                logger.debug("Failed releasing game switcher popover: %s", e)
+
+    def open_game_context_menu(
+        self,
+        game_id: str,
+        anchor: Gtk.Widget,
+        *,
+        coords: tuple[float, float] | None = None,
+        favorite_item: Gio.MenuItem | None = None,
+        has_arrow: bool = False,
+        position: Gtk.PositionType = Gtk.PositionType.BOTTOM,
+    ) -> Gtk.PopoverMenu:
+        """Present the pane-owned game context menu positioned relative to anchor."""
+        if self._game_context_popover is None:
+            self._game_context_popover = Gtk.PopoverMenu.new_from_model(Gio.Menu.new())
+
+        translated_coords: tuple[float, float] | None = coords
+        anchor_rect: Gdk.Rectangle | None = None
+        if coords is not None:
+            ok, point = anchor.compute_point(self, Graphene.Point().init(coords[0], coords[1]))
+            if ok:
+                translated_coords = (point.x, point.y)
+        else:
+            ok, point = anchor.compute_point(self, Graphene.Point().init(0.0, 0.0))
+            if ok:
+                rect = Gdk.Rectangle()
+                rect.x = int(point.x)
+                rect.y = int(point.y)
+                rect.width = max(1, anchor.get_width())
+                rect.height = max(1, anchor.get_height())
+                anchor_rect = rect
+
+        popover = build_game_context_menu(
+            window=self.window,
+            game_id=game_id,
+            coords=translated_coords,
+            parent_widget=self,
+            favorite_item=favorite_item,
+            popover=self._game_context_popover,
+        )
+        if anchor_rect is not None:
+            popover.set_pointing_to(anchor_rect)
+        popover.set_has_arrow(has_arrow)
+        popover.set_position(position)
+        popover.popup()
+        return popover
+
     def _on_destroy(self, *_args: Any) -> None:
         if self._destroyed:
+            self._release_game_context_menu()
             return
         self._destroyed = True
         self._reload_generation += 1
+        self._release_game_context_menu()
         if self._game_config_view is not None:
             self._game_config_view.dispose()
         if self._add_game_view is not None:
@@ -888,6 +958,7 @@ class GameSwitcherPane(Gtk.Box):
 
     def _relayout(self) -> None:
         """Apply the same filter and ordering to either presentation."""
+        self._dismiss_game_context_menu()
         root = self.get_root()
         focus = root.get_focus() if root is not None else None
         for card in self._cards:
