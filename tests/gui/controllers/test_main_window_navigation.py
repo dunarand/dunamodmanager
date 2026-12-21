@@ -22,7 +22,6 @@ from dunamodmanager.core.plugins.registry import plugin_registry  # noqa: E402
 from dunamodmanager.core.utils import fs  # noqa: E402
 from dunamodmanager.gui import main_window  # noqa: E402
 from dunamodmanager.gui import symbolic_icons as icons  # noqa: E402
-from dunamodmanager.gui.constants import MOD_DETAILS_MIN_WIDTH  # noqa: E402
 from dunamodmanager.gui.main_window import MainWindow, ModItem  # noqa: E402
 from dunamodmanager.gui.utils import secondary_staging  # noqa: E402
 from tests.async_helpers import run_in_background_sync, wait_until  # noqa: E402
@@ -814,6 +813,7 @@ def test_details_stay_open_when_the_window_and_splitter_are_narrow(
         paned = win.details_paned
         right_pane = win.right_pane_container
         wait_until(lambda: right_pane.get_mapped() and right_pane.get_width() > 0)
+        win._show_details_pane()
         assert win.get_width() < 900
         wait_until(
             lambda: (
@@ -822,16 +822,19 @@ def test_details_stay_open_when_the_window_and_splitter_are_narrow(
             )
         )
 
+        saved_width = win._saved_preview_width
+        assert not paned.get_start_child().get_visible()
         paned.set_position(paned.get_width())
-        wait_until(
-            lambda: (
-                paned.get_position() == paned.get_property("max-position")
-                and right_pane.get_width() >= MOD_DETAILS_MIN_WIDTH
-            )
-        )
         assert right_pane.get_mapped()
-        assert right_pane.get_width() >= MOD_DETAILS_MIN_WIDTH
+        ok, bounds = right_pane.compute_bounds(win)
+        assert ok and bounds.get_x() >= 0
+        assert bounds.get_x() + bounds.get_width() <= win.get_width()
         assert config.ui_state["preview_pane_visible"]
+        win._collapse_right_pane()
+        assert paned.get_start_child().get_visible()
+        win._show_details_pane()
+        assert not paned.get_start_child().get_visible()
+        assert win._saved_preview_width == saved_width
     finally:
         win.close()
 

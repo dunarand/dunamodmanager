@@ -19,6 +19,8 @@ from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.core.services.tool_detection_snapshot import canonical_tool_identity
 from dunamodmanager.core.services.tool_runner_service import ToolRunnerService
 from dunamodmanager.gui import symbolic_icons as icons
+from dunamodmanager.gui.components.adaptive_row import AdaptiveActionRow
+from dunamodmanager.gui.components.compact_wrap_box import CompactWrapBox
 from dunamodmanager.gui.components.tools import ToolConfigView
 from dunamodmanager.gui.constants import LOADING_INDICATOR_DELAY_MS, SPACING_COMPACT
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer, run_in_background
@@ -251,7 +253,7 @@ class ModdingToolsPane(Gtk.Box):
         self.empty_status.set_title(translate("ui.modding_tools.empty_title"))
         self.empty_status.set_description(translate("ui.modding_tools.empty_desc"))
 
-        empty_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        empty_actions = CompactWrapBox(spacing=12)
         empty_actions.set_halign(Gtk.Align.CENTER)
 
         empty_scan_btn = Gtk.Button()
@@ -454,8 +456,8 @@ class ModdingToolsPane(Gtk.Box):
         tool_cfg: PreconfiguredTool,
         facts: list[str] | None = None,
         candidate: Tool | None = None,
-    ) -> Adw.ActionRow:
-        row = Adw.ActionRow()
+    ) -> AdaptiveActionRow:
+        row = AdaptiveActionRow()
         row.set_title(safe_markup_escape(tool_cfg.name))
         details = [tool_cfg.description] if tool_cfg.description else []
         details.extend(translate(f"ui.modding_tools.availability.{fact}") for fact in (facts or []))
@@ -464,7 +466,7 @@ class ModdingToolsPane(Gtk.Box):
         icon = icons.create_symbolic_icon(icons.TERMINAL)
         row.add_prefix(icon)
 
-        actions_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SPACING_COMPACT)
+        actions_box = CompactWrapBox(spacing=SPACING_COMPACT)
         actions_box.set_valign(Gtk.Align.CENTER)
 
         game_domain = get_game_domain(self.current_game)
@@ -496,12 +498,12 @@ class ModdingToolsPane(Gtk.Box):
         row.config_btn = config_btn
 
         row.actions_box = actions_box
-        row.add_suffix(actions_box)
+        row.add_action(actions_box)
 
         return row
 
-    def _create_tool_row(self, tool: Tool) -> Adw.ActionRow:
-        row = Adw.ActionRow()
+    def _create_tool_row(self, tool: Tool) -> AdaptiveActionRow:
+        row = AdaptiveActionRow()
         row.set_title(safe_markup_escape(tool.name))
 
         sub_parts: list[str] = [tool.executable_path]
@@ -519,7 +521,7 @@ class ModdingToolsPane(Gtk.Box):
         icon = icons.create_symbolic_icon(icons.TERMINAL)
         row.add_prefix(icon)
 
-        actions_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SPACING_COMPACT)
+        actions_box = CompactWrapBox(spacing=SPACING_COMPACT)
         actions_box.set_valign(Gtk.Align.CENTER)
 
         # Launch button
@@ -570,7 +572,7 @@ class ModdingToolsPane(Gtk.Box):
         row.log_btn = log_btn
         row.edit_btn = edit_btn
         row.del_btn = del_btn
-        row.add_suffix(actions_box)
+        row.add_action(actions_box)
 
         return row
 
@@ -626,7 +628,7 @@ class ModdingToolsPane(Gtk.Box):
         self._clear_discovered()
         for item in json.loads(payload):
             candidate = Tool(**item)
-            row = Adw.ActionRow()
+            row = AdaptiveActionRow()
             row.set_use_markup(False)
             row.set_title(candidate.name)
             row.set_subtitle(candidate.executable_path)
@@ -634,7 +636,7 @@ class ModdingToolsPane(Gtk.Box):
             button = Gtk.Button(label=translate("ui.modding_tools.row.register_btn"))
             button.set_valign(Gtk.Align.CENTER)
             button.connect("clicked", lambda _, c=candidate: self._register_candidate(c))
-            row.add_suffix(button)
+            row.add_action(button)
             self.discovered_group.add(row)
             self._discovered_rows.append(row)
         self.discovered_group.set_visible(bool(self._discovered_rows))

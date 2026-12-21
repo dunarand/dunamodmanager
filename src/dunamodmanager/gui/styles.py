@@ -15,6 +15,16 @@ _HAS_COLOR_VARIABLES = Gtk.check_version(4, 16, 0) is None and Adw.get_minor_ver
 _NAMED_COLOR = re.compile(r"@([a-z][a-z0-9_]*_color)\b")
 
 _CSS = """
+/* The enclosing preference row owns the card background. */
+list.adaptive-row-text {
+    background: transparent;
+}
+
+/* The enclosing row already supplies the generic row padding. */
+list.adaptive-row-text > row {
+    padding: 0;
+}
+
 /* ── Status button color codes ─────────────────────────────────────────── */
 
 .status-cell-box,

@@ -17,6 +17,27 @@ logger = logging.getLogger(__name__)
 class MainWindowLayoutMixin:
     """Paned splitter sizing, debounce timers, and preview toggle."""
 
+    def _set_compact_details(self: Any, compact: bool) -> None:
+        """Use the content slot for one pane at a time on constrained windows."""
+        self._compact_details = compact
+        self._positioning_sidebar = True
+        try:
+            self.main_paned.set_position(260 if compact else self._saved_sidebar_width)
+        finally:
+            self._positioning_sidebar = False
+        self._sync_compact_details()
+        if not compact:
+            self._schedule_restore_details_position()
+
+    def _sync_compact_details(self: Any) -> None:
+        if not hasattr(self, "details_paned"):
+            return
+        child = self.details_paned.get_start_child()
+        if child is not None:
+            child.set_visible(
+                not (getattr(self, "_compact_details", False) and not self._pane_collapsed)
+            )
+
     def _cleanup_sources(self: Any) -> None:
         """Cancel all pending paned layout GLib timeout and idle sources."""
         if self._selection_idle_id != 0:
@@ -90,8 +111,11 @@ class MainWindowLayoutMixin:
         return not getattr(self, "_pane_collapsed", False)
 
     def _on_main_paned_position_changed(self: Any, paned: Gtk.Paned, _param: object) -> None:
+        if getattr(self, "_compact_details", False) or getattr(self, "_positioning_sidebar", False):
+            return
         pos = paned.get_position()
         if pos >= 260:
+            self._saved_sidebar_width = pos
             config.ui_state["sidebar_width"] = pos
 
     def _ensure_details_paned_map_handler(self: Any) -> None:
@@ -108,6 +132,8 @@ class MainWindowLayoutMixin:
         self._details_paned_map_handler_id = paned.connect("map", _on_details_paned_mapped)
 
     def _on_details_paned_position_changed(self: Any, paned: Gtk.Paned, _param: object) -> None:
+        if getattr(self, "_compact_details", False):
+            return
         if getattr(self, "_is_programmatic_pane_positioning", False):
             return
         if self._pane_collapsed or not self._is_right_pane_visible():
@@ -173,6 +199,10 @@ class MainWindowLayoutMixin:
             self._pending_details_restore = False
             self._is_programmatic_pane_positioning = False
             return False
+        if getattr(self, "_compact_details", False):
+            self._pending_details_restore = False
+            self._is_programmatic_pane_positioning = False
+            return False
         total_w = self.details_paned.get_width()
         saved_w = getattr(self, "_saved_preview_width", 350)
         target_w = max(MOD_DETAILS_MIN_WIDTH, saved_w)
@@ -197,6 +227,7 @@ class MainWindowLayoutMixin:
         return False
 
     def _sync_right_pane_buttons(self: Any) -> None:
+        self._sync_compact_details()
         visible = not self._pane_collapsed
         view = self.right_stack.get_visible_child_name() if visible else None
         self._syncing_buttons = True

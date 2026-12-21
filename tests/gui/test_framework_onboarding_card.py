@@ -479,3 +479,98 @@ def test_onboarding_card_recheck_button_refreshes_and_pending_wrapper_disables_c
     assert onboarding_service.evaluate_framework_onboarding.call_count == 2
     assert card.btn_copy_steam_option is not None
     assert card.btn_copy_steam_option.get_sensitive() is True
+
+
+@pytest.mark.parametrize("dpi", [96 * 1024, 144 * 1024])
+@pytest.mark.parametrize(
+    "state", ["ready", "busy", "uninitialized", "installed", "disabled", "linux", "linux_pending"]
+)
+def test_real_card_actions_survive_resize_and_failure(
+    onboarding_service,
+    monkeypatch,
+    dpi,
+    state,
+):
+    """Mapped actions remain reachable and keep their domain behavior across resize."""
+    from tests.async_helpers import wait_until
+
+    settings = Gtk.Settings.get_default()
+    original = settings.get_property("gtk-xft-dpi")
+    settings.set_property("gtk-xft-dpi", dpi)
+    ev = _make_evaluation(
+        prefix_state={
+            "busy": ProtonPrefixState.BUSY,
+            "uninitialized": ProtonPrefixState.UNINITIALIZED,
+        }.get(state, ProtonPrefixState.READY),
+        all_probes_present=state == "installed",
+    )
+    if state.startswith("linux"):
+        ev = replace(
+            ev,
+            is_linux_native=True,
+            linux_wrapper_name="start_test.sh" if state == "linux" else "",
+            linux_loader_executable=False,
+        )
+    onboarding_service.evaluate_framework_onboarding.return_value = ev
+    onboarding_service.apply_prefix_override.side_effect = PermissionError("synthetic denied")
+    toasts = []
+    enabled = []
+    card = FrameworkOnboardingCard(
+        proton_service=onboarding_service,
+        on_toast=toasts.append,
+        has_disabled_framework_mod=lambda *_: state == "disabled",
+        on_enable_mod=lambda *args: enabled.append(args) or True,
+    )
+    win = Gtk.Window()
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+    scroll.set_child(card)
+    win.set_child(scroll)
+    try:
+        card.refresh_for_game("test_game")
+        win.set_default_size(540, 700)
+        Gtk.Widget.set_visible(win, True)
+        button = card.btn_copy_steam_option
+        row = card.dll_override_row
+        assert button is not None and row is not None
+        wait_until(lambda: button.get_mapped() and button.get_width() > 0)
+
+        def below_text():
+            ok, bounds = button.compute_bounds(row)
+            return ok and bounds.get_y() >= row.get_height()
+
+        wait_until(below_text)
+        assert scroll.get_hadjustment().get_upper() <= scroll.get_hadjustment().get_page_size()
+        if button.get_sensitive():
+            button.grab_focus()
+        win.set_default_size(1200, 700)
+        wait_until(lambda: win.get_width() >= 1100)
+        wait_until(lambda: button.compute_bounds(row)[1].get_y() < row.get_height())
+        assert card.btn_copy_steam_option is button
+        win.set_default_size(540, 700)
+        wait_until(lambda: win.get_width() < 600 and below_text())
+        if button.get_sensitive():
+            assert win.get_focus() is button
+            button.emit("clicked")
+            assert toasts
+        assert card.btn_apply_prefix.get_sensitive() == (state not in ("busy", "uninitialized"))
+        if state == "ready":
+            card.btn_apply_prefix.emit("clicked")
+            onboarding_service.apply_prefix_override.assert_called_once()
+            assert len(toasts) == 2
+            assert card.btn_apply_prefix.get_sensitive()
+        if state == "disabled":
+            card.btn_core_action.emit("clicked")
+            assert enabled and enabled[0][0] == "test_game"
+        if state == "linux":
+            onboarding_service.ensure_loader_executable.return_value = False
+            card.btn_apply_prefix.emit("clicked")
+            onboarding_service.ensure_loader_executable.assert_called_once()
+            assert card.btn_apply_prefix.get_sensitive()
+            assert len(toasts) == 2
+        card.btn_dismiss.emit("clicked")
+        assert not card.get_visible()
+        onboarding_service.dismiss_framework_onboarding.assert_called_once()
+    finally:
+        win.destroy()
+        settings.set_property("gtk-xft-dpi", original)
