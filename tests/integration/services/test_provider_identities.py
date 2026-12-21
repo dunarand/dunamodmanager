@@ -31,6 +31,8 @@ from dunamodmanager.core.services.thunderstore_service import (
 )
 from dunamodmanager.core.utils.mod_url_parser import parse_mod_links
 from tests.integration.identity_helpers import local_mod_identity
+from tests.nexus_payloads import nexus_file as mod_file
+from tests.nexus_payloads import nexus_metadata as mod_metadata
 
 
 def _github() -> GitHubRepoSummary:
@@ -354,8 +356,13 @@ def test_thunderstore_download_resolves_requested_version(
     db = isolated_db
     queue = QueueRecorder()
     service = ThunderstoreModService(db, SimpleNamespace(downloader=queue, config=config))
-    latest = {"version_number": "2.0.0"}
-    selected = {"version_number": "1.0.0"}
+    latest = {
+        "version_number": "2.0.0",
+        "description": "Latest release",
+        "dependencies": [],
+        "date_created": "2026-12-01T00:00:00Z",
+    }
+    selected = {**latest, "version_number": "1.0.0"}
     requests_made = []
 
     def get(url, **kwargs):
@@ -363,7 +370,15 @@ def test_thunderstore_download_resolves_requested_version(
         response = requests.Response()
         if url.endswith("/TestTeam/TestRepo/"):
             response.status_code = 200
-            response._content = json.dumps({"latest": latest}).encode()
+            response._content = json.dumps(
+                {
+                    "namespace": "TestTeam",
+                    "name": "TestRepo",
+                    "is_deprecated": False,
+                    "community_listings": [],
+                    "latest": latest,
+                }
+            ).encode()
         elif url.endswith("/TestTeam/TestRepo/1.0.0/"):
             response.status_code = 200 if version_available else 404
             response._content = json.dumps(selected).encode()
@@ -412,11 +427,14 @@ def test_nxm_requests_use_raw_ids_and_completion_persists_uuid(
 
     def files(game, raw_id):
         calls.append(("files", game, raw_id))
-        return {"files": [{"file_id": "42", "uid": "999", "file_name": "mod.zip"}]}
+        return {
+            "files": [mod_file(file_id="42", uid="999", file_name="mod.zip")],
+            "file_updates": [],
+        }
 
     def metadata(game, raw_id):
         calls.append(("metadata", game, raw_id))
-        return {"name": "Test Mod", "category_id": 1, "version": "1"}
+        return mod_metadata(category_id=1)
 
     def links(game, raw_id, file_id, **kwargs):
         calls.append(("links", game, raw_id, file_id))
@@ -788,11 +806,11 @@ def test_nexus_refresh_roundtrip_uses_raw_ids_and_preserves_uuid_per_game(
 
         def get_mod(self, game, raw_id):
             self.calls.append(("metadata", game, raw_id))
-            return {"name": "Test Mod", "version": "1", "category_id": 1}
+            return mod_metadata(category_id=1)
 
         def get_mod_files(self, game, raw_id):
             self.calls.append(("files", game, raw_id))
-            return {"files": [{"file_id": "42", "name": "Main", "version": "1"}]}
+            return {"files": [mod_file(file_id="42", name="Main", version="1")], "file_updates": []}
 
         def close(self):
             self.closed = True

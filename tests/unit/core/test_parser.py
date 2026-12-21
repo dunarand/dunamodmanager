@@ -14,6 +14,7 @@ from dunamodmanager.core.services.mod_metadata_sync import (
     _calculate_smart_update_cutoff,
     parse_and_fetch_mods,
 )
+from tests.nexus_payloads import nexus_file, nexus_files_snapshot, nexus_metadata
 
 pytestmark = pytest.mark.usefixtures("test_plugin")
 
@@ -281,7 +282,7 @@ def test_parse_and_fetch_mods_progress_callback(tmp_path: Path):
 
     mock_client = MagicMock()
     mock_client.get_game_info.return_value = {"categories": []}
-    mock_client.get_mod.return_value = {"name": "Test Mod 500", "version": "1.0"}
+    mock_client.get_mod.return_value = nexus_metadata(name="Test Mod 500", version="1.0")
     mock_client.get_mod_files.return_value = {"files": [], "file_updates": []}
 
     progress_reports: list[tuple[int, int, str]] = []
@@ -296,8 +297,11 @@ def test_parse_and_fetch_mods_progress_callback(tmp_path: Path):
             return_value=mock_client,
         ),
     ):
-        parse_and_fetch_mods("Test Game", force_fetch=True, progress_callback=on_progress)
+        outcomes = parse_and_fetch_mods(
+            "Test Game", force_fetch=True, progress_callback=on_progress
+        )
 
+    assert set(outcomes.values()) == {"checked"}
     assert len(progress_reports) >= 2
     # First report indicates start
     assert progress_reports[0][0] == 0
@@ -335,15 +339,12 @@ def test_parse_and_fetch_mods_does_not_override_user_adult_tag(isolated_db, tmp_
 
     mock_client = MagicMock()
     mock_client.get_mods_batch.return_value = []
-    mock_client.get_mod.return_value = {
-        "name": "Adult Mod",
-        "version": "1.0",
-        "contains_adult_content": True,
-    }
-    mock_client.get_mod_files.return_value = {
-        "files": [{"file_id": 1, "name": "Adult Mod"}],
-        "file_updates": [],
-    }
+    mock_client.get_mod.return_value = nexus_metadata(
+        name="Adult Mod", version="1.0", contains_adult_content=True
+    )
+    mock_client.get_mod_files.return_value = nexus_files_snapshot(
+        [{"file_id": 1, "name": "Adult Mod"}]
+    )
 
     with (
         patch("dunamodmanager.core.services.mod_metadata_sync.config", mock_config),
@@ -352,10 +353,12 @@ def test_parse_and_fetch_mods_does_not_override_user_adult_tag(isolated_db, tmp_
             return_value=mock_client,
         ),
     ):
-        parse_and_fetch_mods("Test Game", force_fetch=True)
+        outcomes = parse_and_fetch_mods("Test Game", force_fetch=True)
 
+    assert outcomes[_parent(db, "600")] == "checked"
+    assert db.get_mod_metadata("test_game", _parent(db, "600"))["contains_adult_content"] == 0
     # Verify system_adult was NOT assigned to mod 600 during update check
-    tags = db.get_tags_for_mod("test_game", "600")
+    tags = db.get_tags_for_mod("test_game", _parent(db, "600"))
     assert not any(t["tag_id"] == "system_adult" for t in tags)
 
 
@@ -378,26 +381,28 @@ def test_parse_and_fetch_mods_refreshes_metadata_when_update_found(isolated_db, 
     db.save_mod_metadata(
         "test_game",
         _parent(db, "700"),
-        {"name": "Mod 700", "version": "1.0", "updated_timestamp": 1000},
+        nexus_metadata(name="Mod 700", version="1.0", updated_timestamp=1000),
     )
     # Cached file has file_id 1
-    db.save_mod_files("test_game", _parent(db, "700"), [{"file_id": 1, "name": "Mod 700 v1.0"}], [])
+    db.save_mod_files(
+        "test_game",
+        _parent(db, "700"),
+        [nexus_file(file_id=1, name="Mod 700 v1.0", uploaded_timestamp=1000)],
+        [],
+    )
 
     mock_client = MagicMock()
     mock_client.get_mods_batch.return_value = []
     # Upstream has a new file_id 2!
-    mock_client.get_mod_files.return_value = {
-        "files": [
-            {"file_id": 1, "name": "Mod 700 v1.0"},
-            {"file_id": 2, "name": "Mod 700 v2.0"},
-        ],
-        "file_updates": [],
-    }
-    mock_client.get_mod.return_value = {
-        "name": "Mod 700",
-        "version": "2.0",
-        "updated_timestamp": 2000,
-    }
+    mock_client.get_mod_files.return_value = nexus_files_snapshot(
+        [
+            {"file_id": 1, "name": "Mod 700 v1.0", "uploaded_timestamp": 1000},
+            {"file_id": 2, "name": "Mod 700 v2.0", "uploaded_timestamp": 2000},
+        ]
+    )
+    mock_client.get_mod.return_value = nexus_metadata(
+        name="Mod 700", version="2.0", updated_timestamp=2000
+    )
 
     with (
         patch("dunamodmanager.core.services.mod_metadata_sync.config", mock_config),

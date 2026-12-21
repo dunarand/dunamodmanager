@@ -6,7 +6,7 @@ import email.utils
 import gzip
 import json
 import logging
-import os
+import random
 import re
 import threading
 import time
@@ -20,6 +20,7 @@ from typing import Any
 
 import requests
 
+from dunamodmanager.core.api.transport import RateLimitError, retry_after_seconds
 from dunamodmanager.core.archive_publication import (
     import_archive_to_downloads,
     merge_ingested_metadata,
@@ -112,6 +113,7 @@ class ThunderstorePackageSummary:
     file_updates: list[dict[str, Any]] = field(default_factory=list)
     requirements: list[dict[str, Any]] = field(default_factory=list)
     listed_communities: tuple[str, ...] = ()
+    readme_complete: bool = True
 
     @property
     def provider_mod_id(self) -> str:
@@ -128,10 +130,14 @@ class ThunderstoreModService:
         self._session_lock = threading.Lock()
         self._idle_sessions: list[requests.Session] = []
         self._closed = False
+        self._rate_limit_lock = threading.Lock()
+        self._tokens: float = 10.0
+        self._last_token_time: float = time.monotonic()
+        self._cooldown_until: float = 0.0
         self._index_lock = threading.Lock()
-        self._parsed_indexes: OrderedDict[Path, tuple[int, int, dict[str, dict[str, Any]]]] = (
-            OrderedDict()
-        )
+        self._parsed_indexes: OrderedDict[
+            Path, tuple[int, int, dict[str, dict[str, Any]], str | None]
+        ] = OrderedDict()
 
     def close(self) -> None:
         """Release the provider's pooled HTTP connections and parsed community indexes."""
@@ -143,13 +149,100 @@ class ThunderstoreModService:
         with self._index_lock:
             self._parsed_indexes.clear()
 
+    @staticmethod
+    def _close_response(response: Any) -> None:
+        close_fn = getattr(response, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def _pace_request(self) -> None:
+        """Apply token-bucket pacing so burst lookups do not flood Thunderstore endpoints."""
+        fill_rate = 10.0
+        capacity = 10.0
+        sleep_needed = 0.0
+        with self._rate_limit_lock:
+            now = time.monotonic()
+            elapsed = max(0.0, now - self._last_token_time)
+            self._last_token_time = now
+            self._tokens = min(capacity, self._tokens + elapsed * fill_rate)
+            self._tokens -= 1.0
+            if self._tokens < 0.0:
+                sleep_needed = -self._tokens / fill_rate
+        if sleep_needed > 0.0:
+            time.sleep(sleep_needed)
+
     def _get(self, url: str, **kwargs: Any) -> requests.Response:
+        kwargs["allow_redirects"] = False
+        max_retries = 3
         with self._session_lock:
             if self._closed:
                 raise RuntimeError("Thunderstore service is closed")
             session = self._idle_sessions.pop() if self._idle_sessions else requests.Session()
         try:
-            return session.get(url, **kwargs)
+            attempt = 0
+            while True:
+                with self._session_lock:
+                    if self._closed:
+                        raise RuntimeError("Thunderstore service is closed")
+                with self._rate_limit_lock:
+                    if time.monotonic() < self._cooldown_until:
+                        raise RateLimitError("Thunderstore API cooldown is active")
+                self._pace_request()
+                with self._rate_limit_lock:
+                    if time.monotonic() < self._cooldown_until:
+                        raise RateLimitError("Thunderstore API cooldown is active")
+                can_retry = attempt < max_retries
+                try:
+                    response = session.get(url, **kwargs)
+                except (
+                    requests.ConnectionError,
+                    requests.Timeout,
+                    requests.exceptions.ChunkedEncodingError,
+                ) as error:
+                    if not can_retry:
+                        raise
+                    logger.warning("Transient Thunderstore network error: %s", error)
+                    delay = None
+                else:
+                    status = response.status_code
+                    if 300 <= status < 400 and status != 304:
+                        self._close_response(response)
+                        raise requests.HTTPError(
+                            f"Thunderstore API returned an unexpected redirect (HTTP {status})",
+                            response=response,
+                        )
+                    if status in (429, 502, 503, 504):
+                        headers = getattr(response, "headers", None)
+                        retry_after_hdr = (
+                            headers.get("Retry-After") if isinstance(headers, Mapping) else None
+                        )
+                        delay = retry_after_seconds(retry_after_hdr)
+                        if delay is not None:
+                            with self._rate_limit_lock:
+                                self._cooldown_until = max(
+                                    self._cooldown_until, time.monotonic() + delay
+                                )
+                        self._close_response(response)
+                        if not can_retry or (delay is not None and delay > 60):
+                            if status == 429 or (delay is not None and delay > 60):
+                                raise RateLimitError(
+                                    f"Thunderstore API request deferred (HTTP {status})"
+                                )
+                            raise requests.HTTPError(
+                                f"Thunderstore API request failed after retries (HTTP {status})",
+                                response=response,
+                            )
+                    else:
+                        return response
+
+                if delay is None:
+                    delay = (2**attempt) + random.uniform(0, 1)
+                with self._session_lock:
+                    if self._closed:
+                        raise RuntimeError("Thunderstore service is closed")
+                logger.warning("Retrying Thunderstore API request in %.2fs", delay)
+                time.sleep(delay)
+                attempt += 1
         finally:
             with self._session_lock:
                 closed = self._closed
@@ -355,6 +448,8 @@ class ThunderstoreModService:
                 "browser_download_url": dl_url,
                 "tag_name": ver_num,
             }
+            if "file_size" not in ver_dict:
+                file_entry.pop("size_kb")
             all_files.append(file_entry)
 
             parsed_versions.append(
@@ -429,6 +524,96 @@ class ThunderstoreModService:
             )
         return ""
 
+    @classmethod
+    def _validate_version_payload(cls, value: Any, namespace: str, name: str) -> None:
+        """Reject incomplete versions before their defaults become persisted state."""
+        if not isinstance(value, dict):
+            raise ValueError("Invalid Thunderstore version object")
+        version = value.get("version_number")
+        dependencies = value.get("dependencies")
+        if (
+            not isinstance(version, str)
+            or not re.fullmatch(r"\d+\.\d+\.\d+[0-9A-Za-z._+-]*", version)
+            or not isinstance(dependencies, list)
+            or any(
+                not isinstance(dep, str) or cls.parse_dependency_string(dep) is None
+                for dep in dependencies
+            )
+            or not isinstance(value.get("description"), str)
+            or not isinstance(value.get("date_created"), str)
+            or not parse_iso_timestamp(value["date_created"])
+        ):
+            raise ValueError("Incomplete Thunderstore version metadata")
+        if "full_name" in value and value["full_name"] != f"{namespace}-{name}-{version}":
+            raise ValueError("Thunderstore version identity mismatch")
+        for key in ("namespace", "name"):
+            if key in value and value[key] != (namespace if key == "namespace" else name):
+                raise ValueError("Thunderstore version identity mismatch")
+        for key in ("downloads", "file_size"):
+            if key in value and (type(value[key]) is not int or value[key] < 0):
+                raise ValueError("Invalid Thunderstore version metrics")
+        if "is_active" in value and type(value["is_active"]) is not bool:
+            raise ValueError("Invalid Thunderstore version activity flag")
+        for key in ("icon", "website_url", "download_url"):
+            if key in value and value[key] is not None and not isinstance(value[key], str):
+                raise ValueError("Invalid Thunderstore version URL")
+
+    @classmethod
+    def _validate_package_payload(cls, payload: Any, *, listing: bool) -> tuple[str, str]:
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Thunderstore package object")
+        namespace = payload.get("namespace") or payload.get("owner")
+        name = payload.get("name")
+        if (
+            not isinstance(namespace, str)
+            or not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_]+", namespace)
+            or not re.fullmatch(r"[A-Za-z0-9_]+", name)
+        ):
+            raise ValueError("Invalid Thunderstore package identity")
+        if type(payload.get("is_deprecated")) is not bool:
+            raise ValueError("Missing Thunderstore deprecation state")
+        if "is_pinned" in payload and type(payload["is_pinned"]) is not bool:
+            raise ValueError("Invalid Thunderstore pin state")
+        for key in ("date_updated", "date_created"):
+            if key in payload and (
+                not isinstance(payload[key], str) or not parse_iso_timestamp(payload[key])
+            ):
+                raise ValueError("Invalid Thunderstore package timestamp")
+        if listing:
+            categories = payload.get("categories")
+            if (
+                not isinstance(categories, list)
+                or any(not isinstance(cat, str) or not cat.strip() for cat in categories)
+                or type(payload.get("has_nsfw_content")) is not bool
+            ):
+                raise ValueError("Incomplete Thunderstore listing metadata")
+            versions = payload.get("versions")
+        else:
+            communities = payload.get("community_listings")
+            if not isinstance(communities, list):
+                raise ValueError("Missing Thunderstore community listings")
+            for community in communities:
+                if (
+                    not isinstance(community, dict)
+                    or not isinstance(community.get("community"), str)
+                    or not community["community"].strip()
+                    or type(community.get("has_nsfw_content")) is not bool
+                    or not isinstance(community.get("categories"), list)
+                    or any(
+                        not isinstance(cat, str) or not cat.strip()
+                        for cat in community["categories"]
+                    )
+                ):
+                    raise ValueError("Invalid Thunderstore community listing")
+            cls._validate_version_payload(payload.get("latest"), namespace, name)
+            versions = payload.get("versions", [payload["latest"]])
+        if not isinstance(versions, list) or not versions:
+            raise ValueError("Missing Thunderstore package versions")
+        for version in versions:
+            cls._validate_version_payload(version, namespace, name)
+        return namespace, name
+
     def fetch_package_summary(
         self,
         url_or_slug: str,
@@ -458,6 +643,9 @@ class ThunderstoreModService:
             resp.raise_for_status()
             pkg_data = resp.json()
 
+        canon_ns, canon_name = self._validate_package_payload(pkg_data, listing=False)
+        if (canon_ns.casefold(), canon_name.casefold()) != (namespace.casefold(), name.casefold()):
+            raise ValueError("Package summary does not match the requested identity")
         canon_ns = str(pkg_data.get("namespace") or namespace).strip()
         canon_name = str(pkg_data.get("name") or name).strip()
         full_name = str(pkg_data.get("full_name") or f"{canon_ns}-{canon_name}").strip()
@@ -481,7 +669,8 @@ class ThunderstoreModService:
         ):
             if fake:
                 p_data = fake.get_package_version(canon_ns, canon_name, pinned_version)
-                if isinstance(p_data, dict) and p_data.get("version_number"):
+                self._validate_version_payload(p_data, canon_ns, canon_name)
+                if format_version(p_data["version_number"]) == pinned_version:
                     versions_raw.append(p_data)
             else:
                 try:
@@ -492,7 +681,8 @@ class ThunderstoreModService:
                     p_resp = self._get(pinned_url, headers=headers, timeout=timeout)
                     if p_resp.status_code == 200:
                         p_data = p_resp.json()
-                        if isinstance(p_data, dict) and p_data.get("version_number"):
+                        self._validate_version_payload(p_data, canon_ns, canon_name)
+                        if format_version(p_data["version_number"]) == pinned_version:
                             versions_raw.append(p_data)
                 except Exception as e:
                     logger.debug(
@@ -526,7 +716,7 @@ class ThunderstoreModService:
 
         pkg_updated_ts = int(
             parse_iso_timestamp(pkg_data.get("date_updated") or pkg_data.get("date_created"))
-            or time.time()
+            or max_ver_ts
         )
         updated_timestamp = max(pkg_updated_ts, max_ver_ts)
 
@@ -605,11 +795,13 @@ class ThunderstoreModService:
 
         short_desc = str(latest_dict.get("description") or "").strip()
         readme_text = ""
+        readme_complete = False
         if include_readme:
             if fake:
                 rm_data = fake.get_package_readme(canon_ns, canon_name, latest_ver_raw)
-                if isinstance(rm_data, dict) and rm_data.get("markdown"):
-                    readme_text = str(rm_data["markdown"]).strip()
+                if isinstance(rm_data, dict) and isinstance(rm_data.get("markdown"), str):
+                    readme_text = rm_data["markdown"].strip()
+                    readme_complete = True
             else:
                 try:
                     readme_url = (
@@ -619,8 +811,9 @@ class ThunderstoreModService:
                     rm_resp = self._get(readme_url, headers=headers, timeout=timeout)
                     if rm_resp.status_code == 200:
                         rm_data = rm_resp.json()
-                        if isinstance(rm_data, dict) and rm_data.get("markdown"):
-                            readme_text = str(rm_data["markdown"]).strip()
+                        if isinstance(rm_data, dict) and isinstance(rm_data.get("markdown"), str):
+                            readme_text = rm_data["markdown"].strip()
+                            readme_complete = True
                 except Exception as e:
                     logger.debug(
                         "Optional readme fetch failed for %s/%s: %s", canon_ns, canon_name, e
@@ -667,6 +860,7 @@ class ThunderstoreModService:
             community=resolved_community,
             categories=categories,
             listed_communities=listed_communities,
+            readme_complete=readme_complete,
             has_nsfw_content=has_nsfw,
             is_deprecated=bool(pkg_data.get("is_deprecated", False)),
             is_pinned=bool(pkg_data.get("is_pinned", False)),
@@ -692,6 +886,33 @@ class ThunderstoreModService:
         with self._index_lock:
             return self._fetch_community_package_index(community)
 
+    @classmethod
+    def _index_lookup(cls, listings: Any) -> dict[str, dict[str, Any]]:
+        if not isinstance(listings, list):
+            raise ValueError("Invalid Thunderstore package index")
+        lookup: dict[str, dict[str, Any]] = {}
+        for item in listings:
+            namespace, name = cls._validate_package_payload(item, listing=True)
+            key = f"{namespace}/{name}".casefold()
+            if key in lookup:
+                raise ValueError("Duplicate Thunderstore package identity")
+            lookup[key] = item
+        return lookup
+
+    @staticmethod
+    def _origin_last_modified(value: Any) -> str | None:
+        """Accept only a usable origin date, never a local file timestamp."""
+        if not isinstance(value, str) or not value.strip() or "\r" in value or "\n" in value:
+            return None
+        try:
+            parsed = email.utils.parsedate_to_datetime(value)
+            if parsed.tzinfo is None:
+                return None
+            parsed.timestamp()
+        except ValueError, TypeError, OverflowError, OSError:
+            return None
+        return value.strip()
+
     def _fetch_community_package_index(self, community: str) -> dict[str, dict[str, Any]]:
         """Fetch or load cached gzipped package listing index for a Thunderstore community.
 
@@ -705,122 +926,99 @@ class ThunderstoreModService:
 
         fake = self._get_dev_delegate()
         if fake:
-            listings = fake.get_community_index(comm.lower())
-            lookup: dict[str, dict[str, Any]] = {}
-            for item in listings:
-                name = str(item.get("name") or "").strip()
-                owner = str(item.get("owner") or item.get("namespace") or "").strip()
-                if not owner and item.get("full_name"):
-                    full_parts = str(item["full_name"]).split("-")
-                    if len(full_parts) >= 2:
-                        owner = full_parts[0].strip()
-                if not owner or not name:
-                    continue
-                provider_mod_id = f"{owner}/{name}"
-                lookup[provider_mod_id.casefold()] = item
-            return lookup
+            return self._index_lookup(fake.get_community_index(comm.lower()))
 
         cache_path = self.get_community_index_cache_path(comm)
         headers = self._build_headers()
         headers["Accept-Encoding"] = "gzip"
-        if cache_path.is_file():
-            try:
-                mtime = cache_path.stat().st_mtime
-                headers["If-Modified-Since"] = email.utils.formatdate(mtime, usegmt=True)
-            except OSError as e:
-                logger.debug("Could not stat Thunderstore index cache %s: %s", cache_path, e)
-
-        timeout = (DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_READ_TIMEOUT_SEC)
-        index_url = f"{THUNDERSTORE_API_BASE_URL}/c/{comm}/api/v1/package-listing-index/"
-        resp = self._get(index_url, headers=headers, timeout=timeout)
-
-        listings: list[dict[str, Any]] = []
-        if resp.status_code == 304:
-            try:
-                stat_info = cache_path.stat()
-                cached = self._parsed_indexes.get(cache_path)
-                if cached is not None and cached[:2] == (stat_info.st_mtime_ns, stat_info.st_size):
-                    self._parsed_indexes.move_to_end(cache_path)
-                    return cached[2]
+        cached_lookup: dict[str, dict[str, Any]] | None = None
+        last_modified: str | None = None
+        try:
+            stat_info = cache_path.stat()
+            cached = self._parsed_indexes.get(cache_path)
+            if cached is not None and cached[:2] == (stat_info.st_mtime_ns, stat_info.st_size):
+                cached_lookup, last_modified = cached[2:]
+                self._parsed_indexes.move_to_end(cache_path)
+            else:
                 raw_bytes = cache_path.read_bytes()
                 if raw_bytes.startswith(b"\x1f\x8b"):
                     raw_bytes = gzip.decompress(raw_bytes)
                 cached_data = json.loads(raw_bytes.decode("utf-8-sig"))
-                if not isinstance(cached_data, list) or not all(
-                    isinstance(item, dict) for item in cached_data
-                ):
-                    raise ValueError("Invalid cached package listings")
-                listings = cached_data
-            except (OSError, ValueError, EOFError, zlib.error) as error:
-                logger.warning("Could not read Thunderstore index cache %s: %s", cache_path, error)
-                self._parsed_indexes.pop(cache_path, None)
-                try:
-                    cache_path.unlink(missing_ok=True)
-                except OSError as unlink_error:
-                    logger.debug("Could not remove Thunderstore index cache: %s", unlink_error)
-                unconditional_headers = headers.copy()
-                unconditional_headers.pop("If-Modified-Since", None)
-                resp = self._get(index_url, headers=unconditional_headers, timeout=timeout)
-                if resp.status_code == 304:
-                    raise requests.HTTPError(
-                        "Thunderstore returned 304 for an unconditional request", response=resp
-                    )
-        if resp.status_code != 304:
-            resp.raise_for_status()
-            decoded = self._decode_json_or_gzip(resp)
-            if isinstance(decoded, list):
-                if decoded and all(isinstance(u, str) for u in decoded):
-                    chunk_headers = self._build_headers()
-                    chunk_headers["Accept-Encoding"] = "gzip"
-                    for chunk_url in decoded:
-                        c_resp = self._get(chunk_url, headers=chunk_headers, timeout=timeout)
-                        c_resp.raise_for_status()
-                        c_data = self._decode_json_or_gzip(c_resp)
-                        if isinstance(c_data, list):
-                            listings.extend(item for item in c_data if isinstance(item, dict))
+                if isinstance(cached_data, dict):
+                    cached_lookup = self._index_lookup(cached_data.get("listings"))
+                    last_modified = self._origin_last_modified(cached_data.get("last_modified"))
                 else:
-                    listings = [item for item in decoded if isinstance(item, dict)]
+                    # Legacy lists remain readable, but have no proven origin validator.
+                    cached_lookup = self._index_lookup(cached_data)
+                self._parsed_indexes[cache_path] = (
+                    stat_info.st_mtime_ns,
+                    stat_info.st_size,
+                    cached_lookup,
+                    last_modified,
+                )
+                self._parsed_indexes.move_to_end(cache_path)
+                while len(self._parsed_indexes) > 2:
+                    self._parsed_indexes.popitem(last=False)
+        except FileNotFoundError:
+            self._parsed_indexes.pop(cache_path, None)
+        except (OSError, ValueError, EOFError, zlib.error) as error:
+            logger.warning("Could not read Thunderstore index cache %s: %s", cache_path, error)
+            self._parsed_indexes.pop(cache_path, None)
+            cached_lookup, last_modified = None, None
+        if last_modified is not None:
+            headers["If-Modified-Since"] = last_modified
 
-            if listings:
-                try:
-                    cache_path.parent.mkdir(parents=True, exist_ok=True)
-                    compressed = gzip.compress(json.dumps(listings).encode("utf-8"))
-                    atomic_write_bytes(cache_path, compressed)
-                    last_mod_hdr = (
-                        resp.headers.get("Last-Modified")
-                        if isinstance(resp.headers, Mapping)
-                        else None
-                    )
-                    if last_mod_hdr:
-                        dt = email.utils.parsedate_to_datetime(last_mod_hdr)
-                        ts = dt.timestamp()
-                        os.utime(cache_path, (ts, ts))
-                except Exception as e:
-                    logger.debug(
-                        "Failed writing Thunderstore community index cache %s: %s",
-                        cache_path,
-                        e,
-                    )
+        timeout = (DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_READ_TIMEOUT_SEC)
+        index_url = f"{THUNDERSTORE_API_BASE_URL}/c/{comm}/api/v1/package-listing-index/"
+        resp = self._get(index_url, headers=headers, timeout=timeout)
+        if resp.status_code == 304:
+            if last_modified is None or cached_lookup is None:
+                raise requests.HTTPError(
+                    "Thunderstore returned 304 for an unconditional request", response=resp
+                )
+            return cached_lookup
 
-        lookup: dict[str, dict[str, Any]] = {}
-        for item in listings:
-            name = str(item.get("name") or "").strip()
-            owner = str(item.get("owner") or item.get("namespace") or "").strip()
-            if not owner and item.get("full_name"):
-                full_parts = str(item["full_name"]).split("-")
-                if len(full_parts) >= 2:
-                    owner = full_parts[0].strip()
-            if not owner or not name:
-                continue
-            provider_mod_id = f"{owner}/{name}"
-            lookup[provider_mod_id.casefold()] = item
-
-        if cache_path.is_file():
+        resp.raise_for_status()
+        decoded = self._decode_json_or_gzip(resp)
+        if not isinstance(decoded, list):
+            raise ValueError("Invalid Thunderstore package index")
+        listings: list[dict[str, Any]] = []
+        if decoded and all(isinstance(u, str) for u in decoded):
+            chunk_headers = self._build_headers()
+            chunk_headers["Accept-Encoding"] = "gzip"
+            for chunk_url in decoded:
+                validate_download_destination(chunk_url, ModSourceType.THUNDERSTORE)
+                c_resp = self._get(chunk_url, headers=chunk_headers, timeout=timeout)
+                c_resp.raise_for_status()
+                c_data = self._decode_json_or_gzip(c_resp)
+                if not isinstance(c_data, list) or not all(
+                    isinstance(item, dict) for item in c_data
+                ):
+                    raise ValueError("Invalid Thunderstore package index chunk")
+                listings.extend(c_data)
+        else:
+            listings = decoded
+        lookup = self._index_lookup(listings)
+        last_modified = self._origin_last_modified(
+            resp.headers.get("Last-Modified") if isinstance(resp.headers, Mapping) else None
+        )
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            envelope = {"listings": listings, "last_modified": last_modified}
+            compressed = gzip.compress(json.dumps(envelope).encode("utf-8"))
+            atomic_write_bytes(cache_path, compressed)
             stat_info = cache_path.stat()
-            self._parsed_indexes[cache_path] = (stat_info.st_mtime_ns, stat_info.st_size, lookup)
+            self._parsed_indexes[cache_path] = (
+                stat_info.st_mtime_ns,
+                stat_info.st_size,
+                lookup,
+                last_modified,
+            )
             self._parsed_indexes.move_to_end(cache_path)
             while len(self._parsed_indexes) > 2:
                 self._parsed_indexes.popitem(last=False)
+        except OSError as error:
+            logger.debug("Failed writing Thunderstore index cache %s: %s", cache_path, error)
         return lookup
 
     def summary_from_package_listing(
@@ -829,6 +1027,7 @@ class ThunderstoreModService:
         community: str | None = None,
     ) -> ThunderstorePackageSummary:
         """Build a ThunderstorePackageSummary from a v1 PackageListing index entry."""
+        self._validate_package_payload(listing, listing=True)
         canon_name = str(listing.get("name") or "").strip()
         canon_ns = str(listing.get("owner") or listing.get("namespace") or "").strip()
         if not canon_ns and listing.get("full_name"):
@@ -854,7 +1053,7 @@ class ThunderstoreModService:
 
         pkg_updated_ts = int(
             parse_iso_timestamp(listing.get("date_updated") or listing.get("date_created"))
-            or time.time()
+            or max_ver_ts
         )
         updated_timestamp = max(pkg_updated_ts, max_ver_ts)
 
@@ -906,6 +1105,7 @@ class ThunderstoreModService:
             picture_url=sanitize_remote_cover_url(picture_url),
             community=community,
             categories=categories,
+            readme_complete=False,
             has_nsfw_content=has_nsfw,
             is_deprecated=is_deprecated,
             is_pinned=is_pinned,
@@ -968,7 +1168,7 @@ class ThunderstoreModService:
         for nf in new_files:
             fid = str(nf.get("file_id") or "")
             if fid:
-                by_fid[fid] = dict(nf)
+                by_fid[fid] = {**by_fid.get(fid, {}), **nf}
 
         # Sort merged files newest-first by semantic version then timestamp
         merged_files = sorted(
@@ -1050,7 +1250,11 @@ class ThunderstoreModService:
         resolved_desc = (
             custom_description.strip()
             if custom_description is not None and custom_description.strip()
-            else summary.description or existing_dict.get("description") or ""
+            else summary.description
+            if summary.readme_complete
+            or not existing_dict.get("description")
+            or is_unavailable_mod_description(existing_dict.get("description"))
+            else existing_dict["description"]
         )
 
         # Save community categories into game_categories with synthetic offset >= 10000
@@ -1083,7 +1287,9 @@ class ThunderstoreModService:
             "description": resolved_desc,
             "picture_url": resolved_pic,
             "category_id": resolved_cat,
-            "updated_timestamp": summary.updated_timestamp,
+            "updated_timestamp": max(
+                summary.updated_timestamp, int(existing_dict.get("updated_timestamp") or 0)
+            ),
             "contains_adult_content": contains_adult,
             "custom_url": summary.package_url,
         }
@@ -1459,7 +1665,46 @@ class ThunderstoreModService:
             include_readme=True,
             requested_version=version,
         )
+        return self._download_from_summary(
+            game_id,
+            url_or_slug,
+            summary,
+            version=version,
+            custom_name=custom_name,
+            custom_version=custom_version,
+            on_progress=on_progress,
+            on_complete=on_complete,
+            on_error=on_error,
+            on_queued=on_queued,
+        )
+
+    def _download_from_summary(
+        self,
+        game_id: str,
+        url_or_slug: str,
+        summary: ThunderstorePackageSummary,
+        *,
+        version: str | None = None,
+        custom_name: str | None = None,
+        custom_version: str | None = None,
+        on_progress: Any = None,
+        on_complete: Any = None,
+        on_error: Any = None,
+        on_queued: Any = None,
+    ) -> str:
+        """Queue a download using metadata freshly fetched by the current operation."""
+        from dunamodmanager.core import downloader as dl_mod
+
+        game_domain = get_game_domain(game_id)
+        dl = getattr(self.manager, "downloader", None) or getattr(dl_mod, "downloader", downloader)
+        if dl.is_game_blocked(game_domain) is True:
+            raise GameDownloadInProgressError(game_domain)
         parsed = parse_thunderstore_package_url(url_or_slug)
+        if not parsed or (parsed[1].casefold(), parsed[2].casefold()) != (
+            summary.namespace.casefold(),
+            summary.name.casefold(),
+        ):
+            raise ValueError("Package summary does not match the requested identity")
         requested_ver = version if version is not None else (parsed[3] if parsed else None)
 
         if requested_ver is not None:
@@ -1592,11 +1837,11 @@ class ThunderstoreModService:
             target_game = plugin.game_id if plugin else get_active_game_id()
 
         try:
-            return self.download_package(
+            return self._download_from_summary(
                 game_id=target_game,
                 url_or_slug=ror2mm_url,
+                summary=summary,
                 version=parsed[3],
-                community=summary.community,
                 on_progress=on_progress,
                 on_complete=on_complete,
                 on_error=on_error,
@@ -1681,7 +1926,9 @@ class ThunderstoreModService:
                 meta.get("picture_url") if meta and meta.get("picture_url") else summary.picture_url
             ),
             "category_id": resolved_cat,
-            "updated_timestamp": summary.updated_timestamp,
+            "updated_timestamp": max(
+                summary.updated_timestamp, int(meta.get("updated_timestamp") or 0) if meta else 0
+            ),
             "contains_adult_content": int(meta.get("contains_adult_content") or 0)
             if meta
             else (1 if summary.has_nsfw_content else 0),

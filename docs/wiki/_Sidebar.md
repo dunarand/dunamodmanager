@@ -5,6 +5,7 @@
 - [First Mod Quickstart](Quickstart-Tutorial.md)
 - [Steam Deck & Handhelds](Steam-Deck-Setup.md)
 - [Nexus Mods Setup](Nexus-Mods-Integration.md)
+- [Optional GitHub Token Setup](GitHub-Token-Setup.md)
 
 ### Use DMM
 

@@ -20,8 +20,8 @@
 
 <p align="center">
   <a href="https://github.com/dunarand/dunamodmanager/wiki">Wiki &amp; Docs</a> ·
-  <a href="docs/wiki/Supported-Games.md">Supported Games</a> ·
-  <a href="docs/wiki/Steam-Deck-Setup.md">Steam Deck</a> ·
+  <a href="https://github.com/dunarand/dunamodmanager/wiki/Supported-Games">Supported Games</a> ·
+  <a href="https://github.com/dunarand/dunamodmanager/wiki/Steam-Deck-Setup">Steam Deck</a> ·
   <a href="https://github.com/dunarand/dunamodmanager/releases">Releases</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="https://github.com/dunarand/dunamodmanager/issues">Issues</a>
@@ -43,22 +43,24 @@
 ![Features](docs/assets/brand/sections/features.png)
 
 - Import local mods and manage downloads from Nexus Mods, Thunderstore, and GitHub —
-  [Mod Library](docs/wiki/Managing-Mods.md) · [Downloads](docs/wiki/Downloads.md)
+  [Mod Library](https://github.com/dunarand/dunamodmanager/wiki/Managing-Mods) ·
+  [Downloads](https://github.com/dunarand/dunamodmanager/wiki/Downloads)
 - Save separate loadouts for the same game and switch between them cleanly —
-  [Mod Profiles](docs/wiki/Mod-Profiles.md)
+  [Mod Profiles](https://github.com/dunarand/dunamodmanager/wiki/Mod-Profiles)
 - Fix non-standard archive layouts once with reusable Mod Recipes, resolve shared file conflicts,
   and check for missing prerequisites —
-  [Deployment Health](docs/wiki/Deployment-Health.md) ·
-  [Dependency Analyzer](docs/wiki/Dependency-Analyzer.md) ·
-  [Dependency Graph](docs/wiki/Dependency-Graph.md)
+  [Deployment Health](https://github.com/dunarand/dunamodmanager/wiki/Deployment-Health) ·
+  [Dependency Analyzer](https://github.com/dunarand/dunamodmanager/wiki/Dependency-Analyzer) ·
+  [Dependency Graph](https://github.com/dunarand/dunamodmanager/wiki/Dependency-Graph)
 - Adjust game-specific load order and launch native Linux or Proton modding tools —
-  [Deploy Order](docs/wiki/Deploy-Order.md) ·
-  [Modding Tools](docs/wiki/Modding-Tools-Guide.md)
+  [Deploy Order](https://github.com/dunarand/dunamodmanager/wiki/Deploy-Order) ·
+  [Modding Tools](https://github.com/dunarand/dunamodmanager/wiki/Modding-Tools-Guide)
 - Read game logs and investigate crashes with guided bisection diagnostics —
-  [Game Log Parser](docs/wiki/Game-Log-Parser.md) ·
-  [Game Troubleshooting](docs/wiki/Game-Troubleshooting-Guide.md)
+  [Game Log Parser](https://github.com/dunarand/dunamodmanager/wiki/Game-Log-Parser) ·
+  [Game Troubleshooting](https://github.com/dunarand/dunamodmanager/wiki/Game-Troubleshooting-Guide)
 
-Check [Supported Games](docs/wiki/Supported-Games.md) for game-specific deployment and launch notes.
+Check [Supported Games](https://github.com/dunarand/dunamodmanager/wiki/Supported-Games) for
+game-specific deployment and launch notes.
 
 <a id="requirements"></a>
 
@@ -70,7 +72,7 @@ dependencies, including matching PyGObject and Cairo bindings. It does not use t
 **Known GTK issue:** tarball and Git installations use system GTK. Stable GTK versions older than
 4.18 without the upstream popup surface backport may crash when unstaging a mod; successful retries
 do not establish that it is resolved. The current AppImage includes the backport. See
-[GTK crash troubleshooting](docs/wiki/DMM-Troubleshooting-Guide.md#intermittent-crash-when-unstaging-a-mod-on-older-gtk).
+[GTK crash troubleshooting](https://github.com/dunarand/dunamodmanager/wiki/DMM-Troubleshooting-Guide#intermittent-crash-when-unstaging-a-mod-on-older-gtk).
 
 ## Source installer prerequisites
 
@@ -126,9 +128,10 @@ The source installer checks for these prerequisites (not needed for the AppImage
   zypper install uv curl util-linux coreutils xdg-utils gcc pkg-config cairo-devel glib2-devel gobject-introspection-devel libgtk-4-1 libadwaita-1-0 typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-WebKit-6_0 gsettings-desktop-schemas adwaita-icon-theme bsdtar
   ```
 
-See the [Installation Guide](docs/wiki/Installation-Guide.md) for Alpine, immutable Fedora, and
-Void limitations. The installer reports only missing dependencies for the detected system; unknown
-systems receive requirements without commands for unrelated distributions.
+See the [Installation Guide](https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide) for
+Alpine, immutable Fedora, and Void limitations. The installer reports only missing dependencies for
+the detected system; unknown systems receive requirements without commands for unrelated
+distributions.
 
 Run package-manager commands with the privileges your system requires. Run `./install.sh` as your
 normal desktop user. The installer explicitly downloads private Python 3.14 when needed, including
@@ -153,7 +156,8 @@ selected appearance.
   - **Fedora**: `dnf install p7zip p7zip-plugins`
   - **Ubuntu / Debian**: `apt install 7zip`
 - **`unrar` / `bsdtar`**: Required to extract `.rar` mod archives. If neither is installed, RAR
-  archive extraction will be unavailable (see [FAQ](docs/wiki/FAQ.md)).
+  archive extraction will be unavailable (see
+  [FAQ](https://github.com/dunarand/dunamodmanager/wiki/FAQ)).
   - **Arch / CachyOS**: `pacman -S libarchive`
   - **Fedora**: `dnf install bsdtar`
   - **Ubuntu / Debian**: `apt install libarchive-tools` (provides `bsdtar`, without requiring the
@@ -203,7 +207,8 @@ gh attestation verify dunamodmanager-vX.Y.Z.tar.gz \
 
 Use `--channel stable` for stable releases only. Stable is the default when you omit the channel.
 Replace `--channel preview` with `--tag vX.Y.Z` to install a specific published release. See the
-[Installation Guide](docs/wiki/Installation-Guide.md) for non-interactive options and details.
+[Installation Guide](https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide) for
+non-interactive options and details.
 
 ## Method 2: AppImage (early alpha)
 
@@ -252,13 +257,16 @@ the virtual environment command above.
 
 ![Getting started](docs/assets/brand/sections/getting-started.png)
 
-1. Follow the [Installation Guide](docs/wiki/Installation-Guide.md) for your distribution or the
-   [Steam Deck guide](docs/wiki/Steam-Deck-Setup.md) for SteamOS.
+1. Follow the
+   [Installation Guide](https://github.com/dunarand/dunamodmanager/wiki/Installation-Guide) for your
+   distribution or the
+   [Steam Deck guide](https://github.com/dunarand/dunamodmanager/wiki/Steam-Deck-Setup) for SteamOS.
 2. Launch **Duna Mod Manager** from your desktop application menu or run `dmm` in a terminal.
-3. Follow the [First Mod Quickstart](docs/wiki/Quickstart-Tutorial.md) to add a game and launch it
-   with your first mod enabled.
+3. Follow the
+   [First Mod Quickstart](https://github.com/dunarand/dunamodmanager/wiki/Quickstart-Tutorial) to
+   add a game and launch it with your first mod enabled.
 4. Connect your Nexus Mods account if you want 1-click browser downloads and update checks —
-   [Nexus Mods setup](docs/wiki/Nexus-Mods-Integration.md).
+   [Nexus Mods setup](https://github.com/dunarand/dunamodmanager/wiki/Nexus-Mods-Integration).
 
 <a id="help--support"></a>
 
@@ -266,11 +274,16 @@ the virtual environment command above.
 
 Open **Help** from the Settings menu inside DMM for the bundled offline guides, or browse online:
 
-- [Documentation Home](docs/wiki/Home.md) — full feature guides and reference pages
-- [Supported Games](docs/wiki/Supported-Games.md) — per-game deployment, loader, and Proton notes
-- [FAQ](docs/wiki/FAQ.md) — archive formats, SteamOS, and storage across drives
-- [CLI Reference](docs/wiki/CLI-Reference.md) — terminal launch, inspection, logs, and updates
-- [DMM Troubleshooting](docs/wiki/DMM-Troubleshooting-Guide.md) — GTK, rendering, and icon fixes
+- [Documentation Home](https://github.com/dunarand/dunamodmanager/wiki/Home) — full feature guides
+  and reference pages
+- [Supported Games](https://github.com/dunarand/dunamodmanager/wiki/Supported-Games) — per-game
+  deployment, loader, and Proton notes
+- [FAQ](https://github.com/dunarand/dunamodmanager/wiki/FAQ) — archive formats, SteamOS, and storage
+  across drives
+- [CLI Reference](https://github.com/dunarand/dunamodmanager/wiki/CLI-Reference) — terminal launch,
+  inspection, logs, and updates
+- [DMM Troubleshooting](https://github.com/dunarand/dunamodmanager/wiki/DMM-Troubleshooting-Guide) —
+  GTK, rendering, and icon fixes
 - [Issue Tracker](https://github.com/dunarand/dunamodmanager/issues) — bug reports and feature
   requests
 - [Contributing](CONTRIBUTING.md) — game plugins, bug reports, and development

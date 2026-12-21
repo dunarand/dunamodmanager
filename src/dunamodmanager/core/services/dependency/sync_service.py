@@ -1,10 +1,15 @@
 """Manages concurrent and throttled synchronization of upstream mod requirements."""
 
 import concurrent.futures
+import json
 import logging
 import threading
 from typing import Any
 
+import requests
+
+from dunamodmanager.core.api.endpoints.requirements import REQUIREMENTS_BATCH_SIZE
+from dunamodmanager.core.api.transport import RateLimitError
 from dunamodmanager.core.config import config
 from dunamodmanager.core.models import ModSourceType
 from dunamodmanager.core.parser import get_game_domain
@@ -85,6 +90,7 @@ class RequirementsSyncService:
         overwrite_overrides: bool = False,
         bypass_cooldown: bool = False,
         allow_v3_fallback: bool = True,
+        requirements_data: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Fetch requirements from upstream providers and cache them in DB with throttling."""
         game_domain = get_game_domain(game_name)
@@ -147,11 +153,13 @@ class RequirementsSyncService:
                     identities,
                 )
             else:
-                req_data = self.api.get_mod_requirements(
-                    game_domain,
-                    int(str(identity.provider_mod_id)),
-                    allow_v3_fallback=allow_v3_fallback,
-                )
+                req_data = requirements_data
+                if req_data is None:
+                    req_data = self.api.get_mod_requirements(
+                        game_domain,
+                        int(str(identity.provider_mod_id)),
+                        allow_v3_fallback=allow_v3_fallback,
+                    )
                 raw_nexus = req_data.get("nexus_requirements", []) or req_data.get(
                     "requirements", []
                 )
@@ -164,7 +172,24 @@ class RequirementsSyncService:
                         "url": str(r.get("url") or ""),
                     }
                     if raw_id and raw_id != "0" and not r.get("is_external"):
-                        item.update(source=ModSourceType.NEXUS, provider_mod_id=raw_id)
+                        target_game_id = str(r.get("game_id") or "")
+                        parent_game_id = str(req_data.get("game_id") or "")
+                        if target_game_id and not parent_game_id:
+                            parent_game_id = str(self.api.resolve_numeric_game_id(game_domain))
+                        if target_game_id and target_game_id != parent_game_id:
+                            if identities.reference_from_url(game_domain, item["url"]) is not None:
+                                raise ValueError("Foreign Nexus requirement has a current-game URL")
+                            # A foreign numeric ID cannot identify a mod in this library game.
+                            # Keep a stable unresolved reference even when its URL is absent.
+                            target = self.db.identities.get_or_create_offsite_reference(
+                                game_domain,
+                                json.dumps(
+                                    ["nexus", target_game_id, raw_id], separators=(",", ":")
+                                ),
+                            )
+                            item["req_mod_uid"] = target.mod_uid
+                        else:
+                            item.update(source=ModSourceType.NEXUS, provider_mod_id=raw_id)
                     raw_references.append(item)
                 upstream_reqs = identities.resolve_requirements(
                     game_domain, mod_uid, raw_references
@@ -300,13 +325,38 @@ class RequirementsSyncService:
         completed_count = 0
         lock = threading.Lock()
 
-        def _fetch_single(mod: dict[str, Any]) -> tuple[bool, str, str | None] | None:
+        def _report(result: tuple[bool, str, str | None] | None) -> None:
+            nonlocal successful, completed_count
+            if result is None:
+                return
+            ok, title, err_msg = result
+            with lock:
+                completed_count += 1
+                if ok:
+                    successful += 1
+                else:
+                    failed.append(title)
+                    logger.warning("Failed to fetch requirements for %s: %s", title, err_msg)
+                if progress_cb:
+                    try:
+                        progress_cb(completed_count, total, title)
+                    except Exception as error:
+                        logger.debug("Progress callback error: %s", error)
+
+        def _fetch_single(
+            mod: dict[str, Any], requirements_data: dict[str, Any] | None = None
+        ) -> tuple[bool, str, str | None] | None:
             if cancel_token and cancel_token.is_set():
                 return None
             m_id = str(mod["mod_uid"])
             m_title = mod.get("title") or f"Mod {m_id}"
             try:
-                res = self._fetch_single_mod_requirements(game_name, m_id)
+                if requirements_data is None:
+                    res = self._fetch_single_mod_requirements(game_name, m_id)
+                else:
+                    res = self.fetch_and_store_mod_requirements(
+                        game_name, m_id, requirements_data=requirements_data
+                    )
                 if isinstance(res, dict) and res.get("error"):
                     return False, m_title, str(res["error"])
                 return True, m_title, None
@@ -314,29 +364,65 @@ class RequirementsSyncService:
                 logger.debug("Failed to fetch requirements for mod %s: %s", m_id, e)
                 return False, m_title, str(e)
 
+        def _fetch_group(
+            group: list[dict[str, Any]],
+        ) -> None:
+            if cancel_token and cancel_token.is_set():
+                return
+            game_domain = get_game_domain(game_name)
+            candidates: dict[str, str] = {}
+            batch_fetch = getattr(self.api, "get_mod_requirements_batch", None)
+            if callable(batch_fetch):
+                cooldown = getattr(config, "api_request_cooldown_seconds", 30)
+                identities = ProviderIdentityService(self.db)
+                for mod in group:
+                    mod_uid = str(mod["mod_uid"])
+                    try:
+                        identity = identities.require(game_domain, mod_uid)
+                    except (KeyError, ValueError) as error:
+                        logger.debug(
+                            "Requirements identity for %s needs individual handling: %s",
+                            mod_uid,
+                            error,
+                        )
+                        continue
+                    if identity.source != ModSourceType.NEXUS:
+                        continue
+                    key = f"req_fetch:{game_domain}:{mod_uid}"
+                    if hasattr(self.api, "is_action_allowed") and not self.api.is_action_allowed(
+                        key, cooldown_seconds=cooldown
+                    ):
+                        continue
+                    candidates[mod_uid] = str(identity.provider_mod_id)
+            batch: dict[str, Any] = {}
+            if len(candidates) > 1 and callable(batch_fetch):
+                try:
+                    result = batch_fetch(
+                        game_domain, list(candidates.values()), cancel_token=cancel_token
+                    )
+                    if isinstance(result, dict):
+                        batch = result
+                except (requests.RequestException, RateLimitError, ValueError) as error:
+                    logger.debug(
+                        "Requirements batch unavailable; using individual lookups: %s", error
+                    )
+            for mod in group:
+                if cancel_token and cancel_token.is_set():
+                    break
+                data = batch.get(candidates.get(str(mod["mod_uid"]), ""))
+                _report(_fetch_single(mod, data))
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_to_mod = {executor.submit(_fetch_single, mod): mod for mod in mods_to_sync}
-            for future in concurrent.futures.as_completed(future_to_mod):
-                result = future.result()
-                if result is None:
-                    continue
-                ok, title, err_msg = result
-                with lock:
-                    completed_count += 1
-                    if ok:
-                        successful += 1
-                    else:
-                        failed.append(title)
-                        logger.warning("Failed to fetch requirements for %s: %s", title, err_msg)
-                    if progress_cb:
-                        try:
-                            progress_cb(completed_count, total, title)
-                        except Exception as pe:
-                            logger.debug("Progress callback error: %s", pe)
+            futures = [
+                executor.submit(_fetch_group, mods_to_sync[start : start + REQUIREMENTS_BATCH_SIZE])
+                for start in range(0, total, REQUIREMENTS_BATCH_SIZE)
+            ]
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
 
                 if cancel_token and cancel_token.is_set():
                     logger.info("Parallel requirements sync cancelled by user")
-                    for f in future_to_mod:
+                    for f in futures:
                         f.cancel()
                     break
 

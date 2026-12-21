@@ -162,6 +162,7 @@ line-length = 100
 code-blocks = false
 tables = false
 reflow = true
+reflow-mode = "normalize"
 
 [tool.rumdl.MD024]
 siblings-only = true

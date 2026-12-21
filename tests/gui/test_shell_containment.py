@@ -27,9 +27,13 @@ def text_scale(request):
 @pytest.mark.parametrize("page", ["empty", "list"])
 def test_short_window_keeps_logs_reachable(monkeypatch, page, setup_visible):
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = []
     manager.get_local_mods.return_value = []
-    monkeypatch.setattr("dunamodmanager.gui.main_window.ModManager", lambda: manager)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.main_window.ModManager",
+        lambda *, defer_nexus_download_info=False: manager,
+    )
     monkeypatch.setattr("dunamodmanager.gui.main_window.run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         "dunamodmanager.gui.controllers.mod_sync.run_in_background", run_in_background_sync
@@ -103,9 +107,13 @@ def test_short_window_keeps_logs_reachable(monkeypatch, page, setup_visible):
 
 def test_compact_preview_returns_to_library_and_preserves_width(monkeypatch):
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = []
     manager.get_local_mods.return_value = []
-    monkeypatch.setattr("dunamodmanager.gui.main_window.ModManager", lambda: manager)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.main_window.ModManager",
+        lambda *, defer_nexus_download_info=False: manager,
+    )
     monkeypatch.setattr("dunamodmanager.gui.main_window.run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         "dunamodmanager.gui.controllers.mod_sync.run_in_background", run_in_background_sync
@@ -144,9 +152,13 @@ def test_compact_preview_returns_to_library_and_preserves_width(monkeypatch):
 @pytest.mark.parametrize("page", ["empty", "list"])
 def test_resizing_keeps_window_controls_at_outer_edges(monkeypatch, layout, page):
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = []
     manager.get_local_mods.return_value = []
-    monkeypatch.setattr("dunamodmanager.gui.main_window.ModManager", lambda: manager)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.main_window.ModManager",
+        lambda *, defer_nexus_download_info=False: manager,
+    )
     monkeypatch.setattr("dunamodmanager.gui.main_window.run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         "dunamodmanager.gui.controllers.mod_sync.run_in_background", run_in_background_sync

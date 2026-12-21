@@ -237,9 +237,25 @@ class FakeNexusClient:
             sc_mod = catalog.get_mod(game_scoped_id)
             if sc_mod:
                 rev = sc_mod.get_revision(phase)
+                file_names = {
+                    file.file_id: file.file_name
+                    for revision in sc_mod.revisions.values()
+                    for file in revision.files
+                }
                 return {
-                    "files": [f.to_nexus_file_dict() for f in rev.files],
-                    "file_updates": [u.to_dict() for u in rev.file_updates],
+                    # Catalogs do not declare upload dates; represent that absence explicitly.
+                    "files": [
+                        dict(file.to_nexus_file_dict(), uploaded_timestamp=None)
+                        for file in rev.files
+                    ],
+                    "file_updates": [
+                        dict(
+                            update.to_dict(),
+                            old_file_name=file_names.get(update.old_file_id),
+                            new_file_name=file_names.get(update.new_file_id),
+                        )
+                        for update in rev.file_updates
+                    ],
                 }
 
         return {

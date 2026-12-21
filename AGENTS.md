@@ -105,9 +105,9 @@ just qa --compact
 > gate. Pass pytest selectors after `--`; the summary identifies narrowed scope. Full logs are
 > retained under `.pytest_cache/qa/`, with a per-command deadline configurable via `--timeout`.
 
-CI runs the same checks through `--profile ci`, adding ShellCheck, AppStream,
-and desktop-entry validation. These extra checks require their system tools.
-For fixes, run `just fmt <owned paths>` explicitly; verification never auto-fixes.
+CI runs the same checks through `--profile ci`, adding ShellCheck, AppStream, and desktop-entry
+validation. These extra checks require their system tools. For fixes, run `just fmt <owned paths>`
+explicitly; verification never auto-fixes.
 
 You can also run individual checks manually if needed:
 

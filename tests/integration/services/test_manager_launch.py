@@ -165,7 +165,18 @@ def test_handle_nxm_url_duplicate_notifies_on_error(tmp_path: Path, request) -> 
     mock_client.hourly_remaining = 100
     mock_client.daily_remaining = 1000
     mock_client.get_mod_files.return_value = {
-        "files": [{"file_id": 101, "file_name": fname}],
+        "files": [
+            {
+                "file_id": 101,
+                "file_name": fname,
+                "name": "Test file",
+                "version": "1",
+                "category_id": 1,
+                "category_name": "MAIN",
+                "size_kb": 1,
+                "uploaded_timestamp": 1,
+            }
+        ],
         "file_updates": [],
     }
 

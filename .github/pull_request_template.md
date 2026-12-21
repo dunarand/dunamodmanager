@@ -66,8 +66,8 @@ application. The current guard has no PR approval exception.
 <summary>Click to view game plugin checklist</summary>
 
 - [ ] YAML files adhere to the plugin schema specification in `docs/wiki/Game-Config-Schema.md`.
-- [ ] Validated with `python scripts/validate_plugin.py
-  src/dunamodmanager/configs/plugins/<domain_name>/`.
+- [ ] Validated with
+      `python scripts/validate_plugin.py src/dunamodmanager/configs/plugins/<domain_name>/`.
 - [ ] Directory paths and staging roots are validated on Linux / Steam Proton.
 - [ ] `game_id` identifies the game by name and `domain_name` matches the Nexus Mods domain and
   plugin directory name.

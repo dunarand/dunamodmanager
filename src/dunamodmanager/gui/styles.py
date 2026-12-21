@@ -212,6 +212,28 @@ button.compact-cancel-btn {
     text-decoration: underline;
 }
 
+/* ── Nexus Fetch Queue Banner ───────────────────────────────────────────── */
+.fetch-timer-pill {
+    border-radius: 6px;
+    padding: 0 10px;
+    min-height: 34px;
+    background-color: alpha(@window_fg_color, 0.08);
+    border: 1px solid alpha(@window_fg_color, 0.14);
+}
+.fetch-timer-pill .symbolic-icon {
+    -gtk-icon-size: 16px;
+}
+.fetch-timer-label {
+    font-size: 1.05em;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+}
+.fetch-timer-pill.paused {
+    background-color: alpha(#e5a50a, 0.16);
+    border-color: alpha(#e5a50a, 0.35);
+    color: #785300;
+}
+
 /* ── Status Pills & Badges ─────────────────────────────────────────────── */
 .status-pill {
     border-radius: 9999px;
@@ -921,6 +943,9 @@ label.status-pill.mod-status-warning {
 .accent-warning {
     color: #f8e45c;
 }
+.fetch-timer-pill.paused {
+    color: #f8e45c;
+}
 
 .badge-always-include {
     background-color: alpha(#26a269, 0.2);
@@ -995,6 +1020,7 @@ _HIGH_CONTRAST_CSS = """
 .status-pill,
 .scoping-badge,
 .tag-chip,
+.fetch-timer-pill,
 .metric-card,
 button.activity-filter,
 button.activity-download,

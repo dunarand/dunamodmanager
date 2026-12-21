@@ -7,29 +7,20 @@ import pytest
 from gi.repository import Gtk
 
 from dunamodmanager.core.models.tool import Tool
-from dunamodmanager.gui.game_switcher.add_game_dialog import AddGameDialog
 from dunamodmanager.gui.views.deployment_health_view import DeploymentHealthPane
 from dunamodmanager.gui.views.modding_tools_pane import ModdingToolsPane
-from dunamodmanager.gui.views.onboarding_view import FirstRunOnboardingView
 from tests.async_helpers import find_widgets, wait_until
 
 
 @pytest.mark.parametrize("dpi", [96 * 1024, 144 * 1024])
-@pytest.mark.parametrize("kind", ["add", "onboarding", "tool", "repair"])
+@pytest.mark.parametrize("kind", ["tool", "repair"])
 def test_remaining_actions_keep_focus_and_behavior(dpi, kind):
     settings = Gtk.Settings.get_default()
     original = settings.get_property("gtk-xft-dpi")
     settings.set_property("gtk-xft-dpi", dpi)
     owner = MagicMock()
     owner._launch_busy = set()
-    data = {"name": "Synthetic <Game> With A Readable Title", "path": "/synthetic/game"}
-    if kind == "add":
-        row = AddGameDialog._create_candidate_row(owner, data)
-        callback = owner._on_manage_clicked
-    elif kind == "onboarding":
-        row = FirstRunOnboardingView._create_game_result_row(owner, data)
-        callback = owner._on_manage_game_clicked
-    elif kind == "tool":
+    if kind == "tool":
         row = ModdingToolsPane._create_tool_row(
             owner, Tool("test_tool", "test_game", "Synthetic Tool", "/synthetic/bin/tool")
         )

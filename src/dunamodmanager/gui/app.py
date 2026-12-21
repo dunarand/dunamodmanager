@@ -445,9 +445,15 @@ class DunaModManagerApp(Adw.Application):
         )
         scheduler_drained = True
         if manager is not None:
+            scheduler_drained = _shutdown_step(
+                "Nexus download fetch queue", manager.stop_nexus_fetch_queue
+            )
             scheduler = manager.post_download_scheduler
             _shutdown_step("Post-download scheduler shutdown", scheduler.shutdown)
-            scheduler_drained = _shutdown_step("Post-download scheduler drain", scheduler.stop)
+            scheduler_drained = (
+                _shutdown_step("Post-download scheduler drain", scheduler.stop)
+                and scheduler_drained
+            )
             if scheduler._worker_thread.is_alive():
                 logger.error("Post-download scheduler worker is still running")
                 scheduler_drained = False

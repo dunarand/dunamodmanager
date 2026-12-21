@@ -121,6 +121,10 @@ class DownloadRow(Gtk.ListBoxRow):
         subtitle_box.append(self.file_lbl)
 
         title_box.append(subtitle_box)
+        self.information_pending_lbl = Gtk.Label(xalign=0, wrap=True, visible=False)
+        self.information_pending_lbl.add_css_class("dim-label")
+        self.information_pending_lbl.add_css_class("caption")
+        title_box.append(self.information_pending_lbl)
 
         # Slim Progress Bar (only visible when Downloading or Paused)
         self.progress = Gtk.ProgressBar()
@@ -238,7 +242,27 @@ class DownloadRow(Gtk.ListBoxRow):
         self._prev_fraction: float | None = None
         self._prev_is_error: bool | None = None
         self._prev_is_completed: bool | None = None
+        self._prev_pending_portions: frozenset[str] | None = None
         self.update(job)
+
+    def set_pending_information(self, portions: frozenset[str]) -> None:
+        """Distinguish missing remote information from an empty dependency result."""
+        if self._destroyed:
+            return
+        normalized = frozenset(portions)
+        if normalized == self._prev_pending_portions:
+            return
+        self._prev_pending_portions = normalized
+        self.information_pending_lbl.set_visible(bool(normalized))
+        if "metadata" in normalized and "requirements" in normalized:
+            text = translate("ui.downloads.fetch_queue.both_pending")
+        elif "metadata" in normalized:
+            text = translate("ui.downloads.fetch_queue.metadata_pending")
+        elif "requirements" in normalized:
+            text = translate("ui.downloads.fetch_queue.requirements_pending")
+        else:
+            text = ""
+        self.information_pending_lbl.set_text(text)
 
     def _on_row_destroy(self, *_args: Any) -> None:
         self._destroyed = True
@@ -376,19 +400,21 @@ class DownloadRow(Gtk.ListBoxRow):
                         file_id=completed_job.file_id,
                         file_name=fname,
                         file_path=completed_job.file_path,
+                        deferred_information=completed_job.deferred_information,
                     )
                 )
 
             job.on_complete = _on_retried_complete
 
-        game_domain = self.job.game_domain
-        mod_uid = self.job.mod_uid
-        file_id = self.job.file_id
-        existing_url = self.job.url
-        needs_db = self.job.database is None
-        needs_dl_dir = self.job.download_dir is None
+        job = self.job
+        game_domain = job.game_domain
+        mod_uid = job.mod_uid
+        file_id = job.file_id
+        existing_url = job.url
+        needs_db = job.database is None
+        needs_dl_dir = job.download_dir is None
 
-        def _task() -> tuple[bool, str, dict[str, Any]]:
+        def _prepare_retry() -> tuple[bool, str, dict[str, Any]]:
             if downloader.is_game_blocked(game_domain) is True:
                 return False, translate("ui.game_config.delete_downloads_busy"), {}
             manager = get_manager()
@@ -459,26 +485,30 @@ class DownloadRow(Gtk.ListBoxRow):
                     updates,
                 )
 
-        def _success(result: tuple[bool, str, dict[str, Any]]):
-            if self._destroyed:
-                return
-            btn.set_sensitive(True)
-            ok, msg, updates = result
-            if "database" in updates and self.job.database is None:
-                self.job.database = updates["database"]
-            if "download_dir" in updates and self.job.download_dir is None:
-                self.job.download_dir = updates["download_dir"]
+        def _task() -> tuple[bool, str]:
+            ok, msg, updates = _prepare_retry()
+            if "database" in updates and job.database is None:
+                job.database = updates["database"]
+            if "download_dir" in updates and job.download_dir is None:
+                job.download_dir = updates["download_dir"]
             if "reference" in updates:
-                self.job.reference = updates["reference"]
+                job.reference = updates["reference"]
             if ok:
                 if "url" in updates:
-                    self.job.url = updates["url"]
-                _ensure_completion_handler(self.job)
+                    job.url = updates["url"]
+                _ensure_completion_handler(job)
                 try:
-                    downloader.retry_job(self.job)
+                    downloader.retry_job(job)
                 except GameDownloadInProgressError:
                     ok = False
                     msg = translate("ui.game_config.delete_downloads_busy")
+            return ok, msg
+
+        def _success(result: tuple[bool, str]):
+            if self._destroyed:
+                return
+            btn.set_sensitive(True)
+            ok, msg = result
             if ok:
                 if self._on_retry_succeeded is not None:
                     self._on_retry_succeeded()

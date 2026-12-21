@@ -45,6 +45,7 @@ from dunamodmanager.core.events import (
     GamePluginsChanged,
     GameSelected,
     ModVersionSwitched,
+    NexusDownloadInfoUpdated,
     ProfileActivated,
     event_bus,
 )
@@ -186,7 +187,7 @@ class MainWindow(
         self.appearance = appearance
         self.set_title(translate("ui.navigation.window_title"))
         self.current_game = config.get_active_game_id() or ""
-        self.manager = ModManager()
+        self.manager = ModManager(defer_nexus_download_info=True)
         self._subscriptions_cleaned = False
         self._window_idle_sources: set[int] = set()
         self._busy_count = 0
@@ -372,6 +373,11 @@ class MainWindow(
             # Auto-refresh mod list when downloads complete
             event_bus.subscribe(
                 DownloadCompleted, self._on_download_completed, dispatch_to_ui=True
+            ),
+            event_bus.subscribe(
+                NexusDownloadInfoUpdated,
+                self._on_nexus_download_info_updated,
+                dispatch_to_ui=True,
             ),
             # Update headerbar profile badge when profile is activated
             event_bus.subscribe(
@@ -775,6 +781,11 @@ class MainWindow(
         self.load_mods_from_db(immediate=True)
         self.update_header_profile_label()
         self._setup_scheduled_updates()
+        run_in_background(
+            self.manager.configure_nexus_fetch_queue,
+            lambda _result: None,
+            lambda error: logger.error("Could not restore Nexus fetch queue: %s", error),
+        )
         self._schedule_window_idle(
             lambda: self.update_checker.check_for_dmm_updates_async(manual=False)
         )
@@ -3194,6 +3205,19 @@ class MainWindow(
             return GLib.SOURCE_REMOVE
 
         self._deps_updated_timeout_id = GLib.timeout_add(150, _do_refresh)
+
+    def _on_nexus_download_info_updated(self, event: NexusDownloadInfoUpdated) -> None:
+        """Refresh a published mod's presentation after deferred metadata arrives."""
+        if self._subscriptions_cleaned or not event.metadata:
+            return
+        active_game = config.get_active_game_id()
+        if not active_game or not self.current_game:
+            return
+        if event.game_id != get_game_domain(active_game) or event.game_id != get_game_domain(
+            self.current_game
+        ):
+            return
+        self.reload_mod_item(event.mod_uid)
 
     def _refresh_unsatisfied_ids(self) -> None:
         """Asynchronously recalculate core, utility, and unsatisfied IDs and update filter."""

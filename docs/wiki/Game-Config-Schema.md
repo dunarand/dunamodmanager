@@ -281,13 +281,12 @@ name.
 - **`symlink`** *(Recommended)*: Creates standard symbolic links from the game directory to the
   staged mod files in `~/.local/share/dunamodmanager/staging/<game_id>/<mod_id>/`.
   - **Advantages**: Instantaneous deployment, consumes 0 extra disk space, instant undeployment.
-- **`copy`**:
-  Copies the file physically into the game directory.
+- **`copy`**: Copies the file physically into the game directory.
   - **Use Case**: Necessary for certain mod frameworks (e.g. Cyber Engine Tweaks Lua scripts on
     Wine/Proton) where the runtime cannot traverse symlinks across filesystems or Wine drive
     mappings.
-- **`ignore`**:
-  Omits matching files from deployment entirely (e.g. readmes, images, metadata files).
+- **`ignore`**: Omits matching files from deployment entirely (e.g. readmes, images, metadata
+  files).
 
 The first matching rule sets the strategy and destination. Omit `target_root` or use `game_root` to
 deploy into the installation directory. To deploy into another directory, set `target_root` to an ID

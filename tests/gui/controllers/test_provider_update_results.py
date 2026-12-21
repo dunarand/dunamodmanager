@@ -50,6 +50,8 @@ def update_library(test_plugin, register_test_mod, monkeypatch):
         "dunamodmanager.core.services.github_service.get_github_token", lambda: None
     )
 
+    monkeypatch.setattr("dunamodmanager.core.services.github_service._credential_cooldowns", {})
+
     def unexpected_http(*args, **kwargs):
         pytest.fail(f"Unexpected provider request: {args}")
 
@@ -84,7 +86,12 @@ def update_library(test_plugin, register_test_mod, monkeypatch):
         with zipfile.ZipFile(dl_dir / filename, "w") as archive:
             archive.writestr("payload.txt", "Test payload")
         db.save_downloaded_archive(
-            game, uid, "1.0", filename, (dl_dir / filename).stat().st_size, None
+            game,
+            uid,
+            "101" if source == ModSourceType.GITHUB else "1.0",
+            filename,
+            (dl_dir / filename).stat().st_size,
+            None,
         )
         db.save_local_files_batch([(game, uid, filename, "Downloaded")])
         db.save_mod_metadata(
@@ -141,6 +148,8 @@ def test_github_rate_limit_preserves_metadata_and_retry_completes(
     before = dict(db.get_mod_metadata(game, uid))
     limited = True
     rate_limited_requests = []
+    clock = [1700000000.0]
+    monkeypatch.setattr("dunamodmanager.core.services.github_service.time.time", lambda: clock[0])
 
     def github_get(_session, url, **kwargs):
         releases = "/releases?" in url
@@ -153,7 +162,13 @@ def test_github_rate_limit_preserves_metadata_and_retry_completes(
             return _response(200, [])
         return _response(
             200,
-            {"owner": {"login": "sample-org"}, "name": "sample-mod", "description": "Upstream"},
+            {
+                "html_url": "https://github.com/sample-org/sample-mod",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "owner": {"avatar_url": None, "login": "sample-org"},
+                "name": "sample-mod",
+                "description": "Upstream",
+            },
         )
 
     monkeypatch.setattr(requests.Session, "get", github_get)
@@ -168,6 +183,7 @@ def test_github_rate_limit_preserves_metadata_and_retry_completes(
     assert result == {uid: "failed"}
 
     limited = False
+    clock[0] += 61
     result, toast = run(entry, uid)
     assert "No updates available" in toast
     assert result == {uid: "checked"}
@@ -208,6 +224,9 @@ def test_thunderstore_offline_reports_failed_check(update_library, monkeypatch, 
         raise requests.ConnectionError("Offline")
 
     monkeypatch.setattr(requests.Session, "request", offline)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep", lambda _sec: None
+    )
     result, toast = run("scheduled")
 
     expected_path = (
@@ -215,8 +234,8 @@ def test_thunderstore_offline_reports_failed_check(update_library, monkeypatch, 
         if bulk
         else "/package/SampleAuthor/SamplePackage/"
     )
-    assert len(requested_urls) == 1
-    assert expected_path in requested_urls[0]
+    assert len(requested_urls) >= 1
+    assert all(expected_path in url for url in requested_urls)
     assert "1 failed" in toast
     assert result == {uid: "failed"}
     assert dict(db.get_mod_metadata(game, uid)) == before
@@ -236,14 +255,18 @@ def test_targeted_nexus_check_populates_metadata_for_previously_linked_mod(
         uid,
         {"name": "Local Mod", "category_id": 0, "version": "1.0", "custom_url": url},
     )
-    fetched = {
-        "name": "Sample Mod",
-        "author": "Upstream Author",
-        "description": "Upstream description",
-        "picture_url": "https://example.com/upstream.png",
-        "category_id": 1,
-        "version": "2.0",
-    }
+    from tests.nexus_payloads import nexus_metadata
+
+    fetched = nexus_metadata(
+        **{
+            "name": "Sample Mod",
+            "author": "Upstream Author",
+            "description": "Upstream description",
+            "picture_url": "https://example.com/upstream.png",
+            "category_id": 1,
+            "version": "2.0",
+        }
+    )
     client_class = mod_metadata_sync.NexusAPIClient
     monkeypatch.setattr(client_class, "get_mods_batch", lambda *_: [])
     monkeypatch.setattr(client_class, "get_mod", lambda *_: fetched)
@@ -263,6 +286,8 @@ def test_targeted_nexus_check_populates_metadata_for_previously_linked_mod(
 
 
 def test_nexus_confirmed_removal_surfaces_and_recheck_recovers(update_library, monkeypatch):
+    from tests.nexus_payloads import nexus_metadata
+
     game, db, scanner, install, run = update_library
     uid = install(ModSourceType.NEXUS, "100")
     removed = True
@@ -277,12 +302,12 @@ def test_nexus_confirmed_removal_surfaces_and_recheck_recovers(update_library, m
         if not removed and url.endswith("/mods/100.json"):
             return _response(
                 200,
-                {
-                    "name": "Sample Mod",
-                    "version": "1.0",
-                    "category_id": 1,
-                    "description": "Restored provider description",
-                },
+                nexus_metadata(
+                    name="Sample Mod",
+                    version="1.0",
+                    category_id=1,
+                    description="Restored provider description",
+                ),
             )
         if not removed and url.endswith("/mods/100/files.json"):
             return _response(200, {"files": [], "file_updates": []})
@@ -326,17 +351,29 @@ def test_mixed_batch_keeps_available_update_and_reports_failed_and_skipped(
         if "/releases?" not in url:
             return _response(
                 200,
-                {"owner": {"login": "sample-org"}, "name": "sample-mod", "description": "Upstream"},
+                {
+                    "html_url": "https://github.com/sample-org/sample-mod",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "owner": {"avatar_url": None, "login": "sample-org"},
+                    "name": "sample-mod",
+                    "description": "Upstream",
+                },
             )
         return _response(
             200,
             [
                 {
+                    "draft": False,
+                    "prerelease": False,
+                    "name": None,
+                    "body": None,
                     "id": version,
                     "tag_name": f"v{version}.0",
                     "published_at": f"2025-0{version}-01T00:00:00Z",
                     "assets": [
                         {
+                            "size": 0,
+                            "updated_at": "2026-01-01T00:00:00Z",
                             "id": 100 + version,
                             "name": f"sample-mod-v{version}.0.zip",
                             "browser_download_url": (
@@ -379,7 +416,13 @@ def test_successful_github_check_repairs_legacy_unavailable_metadata(update_libr
             return _response(200, [])
         return _response(
             200,
-            {"owner": {"login": "sample-org"}, "name": "sample-mod", "description": "Upstream"},
+            {
+                "html_url": "https://github.com/sample-org/sample-mod",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "owner": {"avatar_url": None, "login": "sample-org"},
+                "name": "sample-mod",
+                "description": "Upstream",
+            },
         )
 
     monkeypatch.setattr(requests.Session, "get", github_get)
@@ -428,7 +471,13 @@ def test_github_repo_404_preserves_metadata_history_and_retry_recovers(
             return _response(200, [])
         return _response(
             200,
-            {"owner": {"login": "sample-org"}, "name": "sample-mod", "description": "Upstream"},
+            {
+                "html_url": "https://github.com/sample-org/sample-mod",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "owner": {"avatar_url": None, "login": "sample-org"},
+                "name": "sample-mod",
+                "description": "Upstream",
+            },
         )
 
     monkeypatch.setattr(requests.Session, "get", github_get)
@@ -465,7 +514,13 @@ def test_github_release_endpoint_error_vs_empty_list(update_library, monkeypatch
             return _response(releases_status, [] if releases_status == 200 else {"message": "Err"})
         return _response(
             200,
-            {"owner": {"login": "sample-org"}, "name": "sample-mod", "description": "Upstream"},
+            {
+                "html_url": "https://github.com/sample-org/sample-mod",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "owner": {"avatar_url": None, "login": "sample-org"},
+                "name": "sample-mod",
+                "description": "Upstream",
+            },
         )
 
     monkeypatch.setattr(requests.Session, "get", github_get)
@@ -526,12 +581,18 @@ def test_mixed_batch_github_404_keeps_other_mods_verified_update(update_library,
                 200,
                 [
                     {
+                        "draft": False,
+                        "prerelease": False,
+                        "name": None,
+                        "body": None,
                         "id": version,
                         "tag_name": f"v{version}.0",
                         "published_at": f"2025-0{version}-01T00:00:00Z",
                         "assets": [
                             {
-                                "id": "102" if version == 2 else "1.0",
+                                "size": 0,
+                                "updated_at": "2026-01-01T00:00:00Z",
+                                "id": 102 if version == 2 else 101,
                                 "name": f"sample-mod-v{version}.0.zip",
                                 "browser_download_url": (
                                     "https://github.com/sample-org/healthy-mod/releases/download/"
@@ -546,7 +607,13 @@ def test_mixed_batch_github_404_keeps_other_mods_verified_update(update_library,
         if "/repos/sample-org/healthy-mod" in url:
             return _response(
                 200,
-                {"owner": {"login": "sample-org"}, "name": "healthy-mod", "description": "Up"},
+                {
+                    "html_url": "https://github.com/sample-org/healthy-mod",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "owner": {"avatar_url": None, "login": "sample-org"},
+                    "name": "healthy-mod",
+                    "description": "Up",
+                },
             )
         pytest.fail(f"Unexpected GitHub request: {url}")
 
