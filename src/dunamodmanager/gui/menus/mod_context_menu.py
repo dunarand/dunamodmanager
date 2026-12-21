@@ -539,7 +539,13 @@ def build_mod_context_menu(
     owner_managed = popover is not None
     if popover is None:
         popover = Gtk.PopoverMenu.new_from_model_full(menu, Gtk.PopoverMenuFlags.NESTED)
+        # Side placement lets GTK use the full vertical space around the click.
+        popover.set_position(Gtk.PositionType.RIGHT)
     else:
+        # Set position before replacing the model so GTK 4.14 does not emit
+        # notify::position into a torn-down section box.
+        if popover.get_position() != Gtk.PositionType.RIGHT:
+            popover.set_position(Gtk.PositionType.RIGHT)
         popover.set_menu_model(menu)
     popover.remove_css_class(COMPACT_MENU_CLASS)
     install_wrapping_menu_rows(popover)
@@ -550,8 +556,6 @@ def build_mod_context_menu(
         else translate("ui.menus.mod.selected_count", count=len(selected_mods))
     )
     popover.update_property([Gtk.AccessibleProperty.LABEL], [selection_label])
-    # Side placement lets GTK use the full vertical space around the click.
-    popover.set_position(Gtk.PositionType.RIGHT)
 
     if coords:
         rect = Gdk.Rectangle()

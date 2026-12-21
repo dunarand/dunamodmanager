@@ -461,6 +461,11 @@ def teardown_status_cell(factory: Any, list_item: Gtk.ListItem) -> None:
         split_btn = child.get_first_child()
         if split_btn is not None:
             split_btn._window = None  # type: ignore[attr-defined]
+        root = child.get_root()
+        if isinstance(root, Gtk.Window):
+            focus = root.get_focus()
+            if focus is not None and (focus is child or focus.is_ancestor(child)):
+                root.set_focus(None)
         list_item.set_child(None)
         pool = getattr(factory, "_status_cell_pool", None)
         if pool is not None and len(pool) < _MAX_STATUS_CELL_POOL:

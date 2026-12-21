@@ -631,6 +631,14 @@ def test_games_section_preserves_sidebar_split_button_surfaces_across_refreshes(
         assert launch_pop.get_surface() == launch_surface
         assert profile_pop.get_surface() == profile_surface
         assert getattr(section._game_row, "game_id", None) == "test_game_two"
+
+        # Detaching a focused sidebar split button during teardown must clear focus first
+        # so GTK 4.14 / libadwaita 1.5 do not retain FOCUS_WITHIN until disposal.
+        launch_menu_btn = next(w for w in find_widgets(window.launch_game_btn, Gtk.MenuButton))
+        launch_menu_btn.grab_focus()
+        section.cleanup()
+        assert window.launch_game_btn.get_parent() is None
+        assert not (window.launch_game_btn.get_state_flags() & Gtk.StateFlags.FOCUS_WITHIN)
     finally:
         section.cleanup()
         if container.get_parent() is anchor:

@@ -41,6 +41,22 @@ def _load_banner(plugin: BaseGamePlugin, artwork: Artwork) -> None:
     texture_cache.load_game_cover_async(plugin, loaded, 480, 270)
 
 
+def _detach_widget(widget: Gtk.Widget) -> None:
+    """Detach a widget from its parent after clearing focus held inside it."""
+    parent = widget.get_parent()
+    if parent is None:
+        return
+    root = widget.get_root()
+    if isinstance(root, Gtk.Window):
+        focus = root.get_focus()
+        if focus is not None and (focus is widget or focus.is_ancestor(widget)):
+            root.set_focus(None)
+    if isinstance(parent, Gtk.Box):
+        parent.remove(widget)
+    else:
+        widget.unparent()
+
+
 class GamesSection:
     """
     Manages the streamlined 2-row sidebar games section:
@@ -193,8 +209,8 @@ class GamesSection:
         self._game_actions_box = None
         for button_name in ("launch_game_btn", "profile_btn"):
             button = getattr(self.window, button_name, None)
-            if isinstance(button, Gtk.Widget) and button.get_parent():
-                button.unparent()
+            if isinstance(button, Gtk.Widget):
+                _detach_widget(button)
 
         child = self.nav_list.get_first_child()
         while child is not None:
@@ -421,8 +437,7 @@ class GamesSection:
                             isinstance(btn, Gtk.Widget)
                             and btn.get_parent() is not self._game_actions_box
                         ):
-                            if btn.get_parent():
-                                btn.unparent()
+                            _detach_widget(btn)
                             self._game_actions_box.append(btn)
                 self.refresh_stats()
                 if hasattr(self.window, "update_header_profile_label"):
@@ -563,14 +578,12 @@ class GamesSection:
 
             launch_btn = getattr(self.window, "launch_game_btn", None)
             if isinstance(launch_btn, Gtk.Widget):
-                if launch_btn.get_parent():
-                    launch_btn.unparent()
+                _detach_widget(launch_btn)
                 actions_box.append(launch_btn)
 
             prof_btn = getattr(self.window, "profile_btn", None)
             if isinstance(prof_btn, Gtk.Widget):
-                if prof_btn.get_parent():
-                    prof_btn.unparent()
+                _detach_widget(prof_btn)
                 actions_box.append(prof_btn)
 
             gbox.append(actions_box)
