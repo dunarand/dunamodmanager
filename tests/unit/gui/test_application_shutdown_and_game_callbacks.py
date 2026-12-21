@@ -46,6 +46,7 @@ def running_app(monkeypatch):
     window = SimpleNamespace(
         manager=SimpleNamespace(
             post_download_scheduler=scheduler,
+            stop_nexus_fetch_queue=record("fetch queue stop", True),
             close=record("manager close"),
         ),
         _cleanup_subscriptions=record("window subscriptions"),
@@ -103,6 +104,7 @@ def test_window_close_tears_down_manager_after_gtk_removes_window(monkeypatch, r
         "window subscriptions",
         "window sources",
         "watcher stop",
+        "fetch queue stop",
         "scheduler shutdown",
         "scheduler stop",
         "drain gui",
@@ -118,7 +120,9 @@ def test_window_close_tears_down_manager_after_gtk_removes_window(monkeypatch, r
     ]
 
 
-@pytest.mark.parametrize("failure", [None, "worker timeout", "cover timeout", "persistence error"])
+@pytest.mark.parametrize(
+    "failure", [None, "fetch timeout", "worker timeout", "cover timeout", "persistence error"]
+)
 def test_update_restart_replaces_process_only_after_runtime_drains(
     monkeypatch, running_app, failure
 ):
@@ -138,7 +142,13 @@ def test_update_restart_replaces_process_only_after_runtime_drains(
     monkeypatch.setattr(application.os, "execv", execv)
     failed_flush = Mock(side_effect=OSError("write failed"))
     with monkeypatch.context() as patch:
-        if failure == "worker timeout":
+        if failure == "fetch timeout":
+            patch.setattr(
+                window.manager,
+                "stop_nexus_fetch_queue",
+                lambda: calls.append("fetch queue stop") or False,
+            )
+        elif failure == "worker timeout":
             patch.setattr(async_helpers, "shutdown_background_tasks", lambda: False)
         elif failure == "cover timeout":
             patch.setattr("dunamodmanager.core.image_cache.shutdown_cover_executor", lambda: False)
@@ -147,10 +157,12 @@ def test_update_restart_replaces_process_only_after_runtime_drains(
 
         assert app.run([]) == (0 if failure is None else 1)
     if failure is None:
+        assert calls.index("fetch queue stop") < calls.index("drain gui")
+        assert calls.index("fetch queue stop") < calls.index("manager close")
         assert calls.index("session save") < calls.index("flush queue")
         assert calls.index("save settings") < calls.index("manager close")
         assert calls[-4:] == ["window destroy", "manager close", "nexus close", "exec"]
-    elif failure in ("worker timeout", "cover timeout"):
+    elif failure in ("fetch timeout", "worker timeout", "cover timeout"):
         assert "downloader stop" in calls
         assert "flush queue" in calls
         assert "manager close" not in calls

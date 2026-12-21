@@ -55,6 +55,7 @@ def test_game_card_active_state_and_selection(tmp_path: Path) -> None:
 
 def test_game_switcher_pane_reload_and_filtering(tmp_path: Path) -> None:
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.db = DatabaseManager(tmp_path / "test.db")
     try:
         mock_manager.get_known_games.return_value = ["test_game", "other_game", "third_game"]
@@ -112,6 +113,7 @@ def test_reopening_managed_games_keeps_cover_and_refreshes_stats(test_plugin, mo
 
     game = test_plugin.game_id
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [game]
     manager.db.get_game_loadout_metrics.return_value = {"total_mods": 1, "enabled_mods": 1}
     texture = create_scaled_texture_from_bytes(TINY_PNG, 24, 14)
@@ -267,6 +269,7 @@ def test_management_section_activity_feed_badge_reactive_updates(monkeypatch) ->
         lambda task, done: done(task()),
     )
     mock_manager = MagicMock()
+    mock_manager.nexus_fetch_queue = None
     mock_manager.get_activity_unread_count.return_value = 3
 
     mock_window = MagicMock()
@@ -728,6 +731,7 @@ def test_game_card_selects_on_tap_and_opens_menu_on_long_press() -> None:
 def test_game_switcher_resizes_cards_and_search_from_layout_controls(monkeypatch) -> None:
     """Window width, size choice, column limit and filtering determine usable grid width."""
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = ["game_a", "game_b", "game_c"]
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.pane.run_in_background", run_in_background_sync
@@ -831,6 +835,7 @@ def test_game_switcher_pins_favorites_across_sorts_and_restart(monkeypatch) -> N
     from dunamodmanager.gui.game_switcher import pane as switcher
 
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = ["game_a", "game_b", "game_c"]
     counts = {"game_a": 10, "game_b": 3, "game_c": 0}
     manager.db.get_game_loadout_metrics.side_effect = lambda game: {
@@ -886,6 +891,7 @@ def test_managed_games_list_actions_filter_and_restore_layout(monkeypatch) -> No
     from dunamodmanager.gui.game_switcher import pane as switcher
 
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = ["game_a", "game_b"]
     plugins = {name: BaseGamePlugin(name, name, name) for name in manager.get_known_games()}
     counts = {"game_a": 2, "game_b": 8}
@@ -1167,6 +1173,7 @@ def test_game_switcher_manage_mods_and_switch_game_navigate_to_modlist(
             GLib.MainContext.default().iteration(False)
 
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [test_plugin.game_id, "other_game"]
     sample_mod = [{"mod_uid": "c1eadddb-e1c2-5adf-9f58-198d45560e11", "title": "Test Mod"}]
     active_ids = {test_plugin.game_id, test_plugin.domain_name, test_plugin.display_name}
@@ -1192,7 +1199,9 @@ def test_game_switcher_manage_mods_and_switch_game_navigate_to_modlist(
         if on_success:
             on_success(res)
 
-    monkeypatch.setattr(main_window, "ModManager", lambda: manager)
+    monkeypatch.setattr(
+        main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
+    )
     monkeypatch.setattr(main_window, "run_in_background", _sync_bg)
     monkeypatch.setattr("dunamodmanager.gui.controllers.mod_sync.run_in_background", _sync_bg)
     monkeypatch.setattr("dunamodmanager.gui.game_switcher.pane.run_in_background", _sync_bg)

@@ -200,6 +200,7 @@ def test_onboarding_enable_stages_and_checks_downloaded_framework(
     mod_uid = "03ffdce4-013c-5f50-8dec-2c5d99c109f8"
     archive = "framework.zip"
     manager = MagicMock()
+    manager.nexus_fetch_queue = None
     manager.get_known_games.return_value = [game_id]
     manager.get_local_mods.return_value = [
         {
@@ -216,7 +217,10 @@ def test_onboarding_enable_stages_and_checks_downloaded_framework(
     manager.discover_candidate_tools_for_mod.return_value = []
     manager.enable_mods_batch.return_value = BatchResult([], [])
     warning = MagicMock()
-    monkeypatch.setattr("dunamodmanager.gui.main_window.ModManager", lambda: manager)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.main_window.ModManager",
+        lambda *, defer_nexus_download_info=False: manager,
+    )
     monkeypatch.setattr(
         "dunamodmanager.gui.controllers.mod_actions.lifecycle.Adw.AlertDialog.new",
         lambda *_: warning,

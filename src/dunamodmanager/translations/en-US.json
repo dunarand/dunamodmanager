@@ -322,6 +322,16 @@
           "sync_complete": "Requirements sync complete: {success} updated ({failed} failed).",
           "reset_keywords_confirm_heading": "Reset Keyword Rules to Defaults?",
           "reset_keywords_confirm_body": "This will replace all custom optional-dependency keyword rules with the default list."
+        },
+        "nexus_fetch": {
+          "title": "Nexus download optimization",
+          "description": "Batch Nexus metadata and requirement lookups across multiple downloads into fewer API requests to conserve hourly and daily rate limits. Mod names, categories, adult-content tags, and requirements may arrive slightly after archives finish; pause or trigger fetching anytime from Downloads.",
+          "enabled": "Queue Nexus metadata and requirements",
+          "enabled_subtitle": "Fetch mod details and dependencies in full batches of 4 automatically, waiting for the collection window only for smaller remainders.",
+          "window": "Collection window (minutes)",
+          "window_subtitle": "How long to wait after the last queued download before sending a partial batch of fewer than 4 mods.",
+          "start_paused": "Start new sessions with the timer paused",
+          "start_paused_subtitle": "Hold automatic batch requests when the app starts until you resume the timer or click Fetch now in Downloads."
         }
       },
       "logging": {
@@ -1021,7 +1031,9 @@
       "assign_tag_tooltip": "Assign '{name}' to this mod",
       "tag_hidden_tooltip": "'{name}' is hidden by default. Mods with this tag are hidden from library unless selected in filters.",
       "tag_visible_tooltip": "'{name}' is visible by default. Click to hide mods with this tag from library by default.",
-      "system_tag": "System Tag"
+      "system_tag": "System Tag",
+      "system_adult_title": "Adult",
+      "system_adult_description": "Nexus Mods adult content"
     },
     "game_logs": {
       "window_title": "Log Locations",
@@ -1733,7 +1745,41 @@
       "status_paused": "Paused",
       "paused_tooltip": "Download is paused",
       "status_queued": "Queued",
-      "queued_tooltip": "Waiting in queue…"
+      "queued_tooltip": "Waiting in queue…",
+      "fetch_queue": {
+        "title": "Nexus Metadata Queue",
+        "pause_timer": "Pause timer",
+        "resume_timer": "Resume timer",
+        "timer_paused": "Paused · {remaining}",
+        "fetch_now": "Fetch now",
+        "retry": "Retry incomplete information",
+        "pause_tooltip": "Hold automatic fetching indefinitely. Downloads continue, and a fetch cycle already underway may finish. Fetch now does not resume a paused timer.",
+        "collecting": {
+          "one": "Information queued for 1 mod · Fetching in {remaining}",
+          "other": "Information queued for {count} mods · Fetching in {remaining}"
+        },
+        "paused": {
+          "zero": "Fetch timer paused · New requests will wait",
+          "one": "Fetch timer paused · 1 mod queued",
+          "other": "Fetch timer paused · {count} mods queued"
+        },
+        "fetching": {
+          "one": "Fetching information for 1 mod · {completed} complete",
+          "other": "Fetching information for {count} mods · {completed} complete"
+        },
+        "failed": {
+          "one": "Information incomplete for 1 mod",
+          "other": "Information incomplete for {count} mods"
+        },
+        "auth": "Fetching needs attention. Check your Nexus account in Preferences.",
+        "cooldown": "Nexus requests are waiting for the provider cooldown. Fetch now cannot bypass this limit.",
+        "action_failed": "Could not update the fetch queue. Please try again.",
+        "metadata_pending": "Metadata pending",
+        "requirements_pending": "Requirements pending",
+        "both_pending": "Metadata and requirements pending",
+        "account": "Nexus account settings",
+        "persistence_failed": "Could not save the fetch queue. Pending work may not survive a restart."
+      }
     },
     "logs": {
       "export_tooltip": "Copy sanitized diagnostic report to clipboard",
