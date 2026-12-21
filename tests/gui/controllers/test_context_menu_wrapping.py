@@ -475,3 +475,163 @@ def test_games_section_retains_popover_across_sidebar_refreshes(menu_host, monke
         section.cleanup()
         if container.get_parent() is anchor:
             anchor.remove(container)
+
+
+def test_button_menu_updates_preserve_popover_surface_and_wrapping_targets(menu_host):
+    from gi.repository import Adw
+
+    from dunamodmanager.gui.menus.wrapping import (
+        append_wrapping_menu_item,
+        set_wrapping_menu_model,
+        update_button_menu_model,
+    )
+
+    window, anchor, actions = menu_host
+    _, targets = record_action(actions, "select_launch_target", "(ss)")
+
+    split_btn = Adw.SplitButton(child=Gtk.Label(label="Launch"))
+    menu_btn = Gtk.MenuButton(label="More")
+    anchor.append(split_btn)
+    anchor.append(menu_btn)
+    wait_until(lambda: split_btn.get_mapped() and menu_btn.get_mapped())
+
+    try:
+        m1 = Gio.Menu.new()
+        append_wrapping_menu_item(
+            m1, "Target A", "win.select_launch_target", GLib.Variant("(ss)", ("g1", "a"))
+        )
+        set_wrapping_menu_model(split_btn, m1)
+        split_pop = split_btn.get_popover()
+        assert isinstance(split_pop, Gtk.PopoverMenu)
+        split_pop.popup()
+        wait_until(split_pop.get_mapped)
+        split_surface = split_pop.get_surface()
+        assert split_surface is not None
+        split_pop.popdown()
+        wait_until(lambda: not split_pop.get_visible())
+
+        m2 = Gio.Menu.new()
+        append_wrapping_menu_item(
+            m2, "Target B", "win.select_launch_target", GLib.Variant("(ss)", ("g1", "b"))
+        )
+        append_wrapping_menu_item(
+            m2, "Target C", "win.select_launch_target", GLib.Variant("(ss)", ("g1", "c"))
+        )
+        set_wrapping_menu_model(split_btn, m2)
+        assert split_btn.get_popover() is split_pop
+        assert split_pop.get_surface() == split_surface
+        split_pop.popup()
+        wait_until(split_pop.get_mapped)
+        buttons = action_buttons(split_pop, "select_launch_target")
+        assert {btn.get_action_target_value().unpack() for btn in buttons} == {
+            ("g1", "b"),
+            ("g1", "c"),
+        }
+        assert buttons[-1].activate()
+        wait_until(lambda: targets == [("g1", "c")] and not split_pop.get_visible())
+        assert split_pop.get_surface() == split_surface
+
+        ov1 = Gio.Menu.new()
+        ov1.append("Open", "win.open")
+        update_button_menu_model(menu_btn, ov1)
+        ov_pop = menu_btn.get_popover()
+        assert isinstance(ov_pop, Gtk.PopoverMenu)
+        ov_pop.popup()
+        wait_until(ov_pop.get_mapped)
+        ov_surface = ov_pop.get_surface()
+        assert ov_surface is not None
+        ov_pop.popdown()
+        wait_until(lambda: not ov_pop.get_visible())
+
+        ov2 = Gio.Menu.new()
+        ov2.append("Open", "win.open")
+        ov2.append("Reset", "win.reset")
+        update_button_menu_model(menu_btn, ov2)
+        assert menu_btn.get_popover() is ov_pop
+        assert ov_pop.get_surface() == ov_surface
+        assert menu_btn.get_menu_model().get_n_items() == 2
+    finally:
+        anchor.remove(split_btn)
+        anchor.remove(menu_btn)
+
+
+def test_games_section_preserves_sidebar_split_button_surfaces_across_refreshes(
+    menu_host, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from gi.repository import Adw
+
+    from dunamodmanager.core.config import config
+    from dunamodmanager.gui.library_pane.games_section import GamesSection
+
+    window, anchor, _actions = menu_host
+    monkeypatch.setattr(
+        "dunamodmanager.gui.library_pane.games_section.run_in_background", lambda *a, **k: None
+    )
+    active_game = ["test_game_one"]
+    monkeypatch.setattr(config, "get_active_game_id", lambda: active_game[0])
+    window.manager = MagicMock()
+    window._is_initializing_games = False
+
+    launch_menu = Gio.Menu.new()
+    launch_menu.append("Default Target", "win.select_launch_target")
+    window.launch_game_btn = Adw.SplitButton(
+        child=Gtk.Label(label="Play"),
+        menu_model=launch_menu,
+    )
+    profile_pop = Gtk.Popover(child=Gtk.Label(label="Default"))
+    window.profile_btn = Adw.SplitButton(
+        child=Gtk.Label(label="Profile"),
+        popover=profile_pop,
+    )
+
+    container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    nav_list = Gtk.ListBox()
+    container.append(nav_list)
+    anchor.append(container)
+    section = GamesSection(window=window, nav_list=nav_list)
+    section.refresh_game_list(known_games=["test_game_one", "test_game_two"])
+    wait_until(lambda: window.launch_game_btn.get_mapped() and window.profile_btn.get_mapped())
+
+    try:
+        launch_pop = window.launch_game_btn.get_popover()
+        assert isinstance(launch_pop, Gtk.PopoverMenu)
+        launch_pop.popup()
+        wait_until(launch_pop.get_mapped)
+        launch_surface = launch_pop.get_surface()
+        assert launch_surface is not None
+        launch_pop.popdown()
+        wait_until(lambda: not launch_pop.get_visible())
+
+        profile_pop.popup()
+        wait_until(profile_pop.get_mapped)
+        profile_surface = profile_pop.get_surface()
+        assert profile_surface is not None
+        profile_pop.popdown()
+        wait_until(lambda: not profile_pop.get_visible())
+
+        actions_box = window.launch_game_btn.get_parent()
+        assert actions_box is not None
+
+        # Same-game refresh (e.g. plugin save) must keep both buttons mounted and realized.
+        section.refresh_game_list(known_games=["test_game_one", "test_game_two"])
+        dispatch_idle_barrier()
+        assert window.launch_game_btn.get_parent() is actions_box
+        assert window.profile_btn.get_parent() is actions_box
+        assert launch_pop.get_surface() == launch_surface
+        assert profile_pop.get_surface() == profile_surface
+
+        # Switching active game also updates the row in place without unrealizing popovers.
+        active_game[0] = "test_game_two"
+        section.refresh_game_list(known_games=["test_game_one", "test_game_two"])
+        dispatch_idle_barrier()
+        assert window.launch_game_btn.get_parent() is actions_box
+        assert window.profile_btn.get_parent() is actions_box
+        assert launch_pop.get_surface() == launch_surface
+        assert profile_pop.get_surface() == profile_surface
+        assert getattr(section._game_row, "game_id", None) == "test_game_two"
+    finally:
+        section.cleanup()
+        if container.get_parent() is anchor:
+            anchor.remove(container)

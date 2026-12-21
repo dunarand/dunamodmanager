@@ -68,6 +68,12 @@ class GamesSection:
         self._stats_req_id: int = 0
         self._stats_debounce = DebounceTimer(delay_ms=200)
         self._game_context_popover: Gtk.PopoverMenu | None = None
+        self._switcher_row: Gtk.ListBoxRow | None = None
+        self._switcher_label: Gtk.Label | None = None
+        self._game_row: Gtk.ListBoxRow | None = None
+        self._game_title_lbl: Gtk.Label | None = None
+        self._game_banner_artwork: Artwork | None = None
+        self._game_actions_box: Gtk.Box | None = None
 
         # Subscribe to GameSelected and GamePluginsChanged to refresh
         # when active game or plugins change
@@ -176,6 +182,12 @@ class GamesSection:
     def _clear_game_rows(self) -> None:
         self._dismiss_game_context_menu()
         self._stats_lbl = None
+        self._switcher_row = None
+        self._switcher_label = None
+        self._game_row = None
+        self._game_title_lbl = None
+        self._game_banner_artwork = None
+        self._game_actions_box = None
         for button_name in ("launch_game_btn", "profile_btn"):
             button = getattr(self.window, button_name, None)
             if isinstance(button, Gtk.Widget) and button.get_parent():
@@ -340,7 +352,6 @@ class GamesSection:
         self._is_refreshing = True
 
         try:
-            self._clear_game_rows()
             active_game_id = config.get_active_game_id() or config.active_game_id
             if known_games is not None:
                 self._cached_known_games = list(known_games)
@@ -356,6 +367,7 @@ class GamesSection:
                 self._refresh_known_games_async()
 
             has_active_game = bool(active_game_id and effective_known_games)
+            previous_game_id = self._active_game_id
             self._active_game_id = active_game_id if has_active_game else None
 
             # Update game-specific tools visibility
@@ -364,6 +376,66 @@ class GamesSection:
             )
             if tools_sec and hasattr(tools_sec, "set_visible"):
                 tools_sec.set_visible(has_active_game)
+
+            managed_title = translate("ui.navigation.sidebar.managed_games")
+            if (
+                has_active_game
+                and self._game_row is not None
+                and self._game_row.get_parent() is self.nav_list
+                and self._switcher_row is not None
+                and self._switcher_row.get_parent() is self.nav_list
+            ):
+                self._dismiss_game_context_menu()
+                self._switcher_row.target_id = "game_switcher"  # type: ignore[attr-defined]
+                self._switcher_row.set_tooltip_text(
+                    translate("ui.navigation.sidebar.switch_games_tooltip")
+                )
+                if self._switcher_label is not None:
+                    self._switcher_label.set_label(managed_title)
+
+                self._game_row.game_id = active_game_id  # type: ignore[attr-defined]
+                from dunamodmanager.core.plugins.registry import plugin_registry
+
+                plugin = plugin_registry.get_plugin(active_game_id) if active_game_id else None
+                display_name = (
+                    plugin.display_name
+                    if plugin and plugin.display_name
+                    else (active_game_id or translate("ui.navigation.sidebar.no_game_selected"))
+                )
+                if self._game_title_lbl is not None:
+                    self._game_title_lbl.set_markup(f"<b>{safe_markup_escape(display_name)}</b>")
+                if self._game_banner_artwork is not None and (
+                    previous_game_id != active_game_id or plugin is None
+                ):
+                    if plugin:
+                        _load_banner(plugin, self._game_banner_artwork)
+                    else:
+                        self._game_banner_artwork.reset()
+                if self._game_actions_box is not None:
+                    for button_name in ("launch_game_btn", "profile_btn"):
+                        btn = getattr(self.window, button_name, None)
+                        if (
+                            isinstance(btn, Gtk.Widget)
+                            and btn.get_parent() is not self._game_actions_box
+                        ):
+                            if btn.get_parent():
+                                btn.unparent()
+                            self._game_actions_box.append(btn)
+                self.refresh_stats()
+                if hasattr(self.window, "update_header_profile_label"):
+                    self.window.update_header_profile_label()
+                current_view = getattr(self.window, "stack", None)
+                visible_name = current_view.get_visible_child_name() if current_view else None
+                library_pane = getattr(self.window, "library_pane", None)
+                if visible_name not in (None, "list", "empty") and library_pane is not None:
+                    library_pane.sync_selection_to_view(visible_name)
+                else:
+                    self.nav_list.select_row(self._game_row)
+                self.window._is_initializing_games = False
+                return
+
+            self._clear_game_rows()
+            self._active_game_id = active_game_id if has_active_game else None
 
             # ── Row 0: "Manage Different Game" / "No Games Managed" ───────────
             switcher_row = Gtk.ListBoxRow()
@@ -386,7 +458,6 @@ class GamesSection:
             icon = icons.create_symbolic_icon(icons.GAME, ["accent"])
             sbox.append(icon)
 
-            managed_title = translate("ui.navigation.sidebar.managed_games")
             lbl_switcher = Gtk.Label(
                 label=f"{managed_title} ({len(effective_known_games)})"
                 if not has_active_game
@@ -395,6 +466,8 @@ class GamesSection:
             lbl_switcher.set_halign(Gtk.Align.START)
             lbl_switcher.set_hexpand(True)
             sbox.append(lbl_switcher)
+            self._switcher_row = switcher_row
+            self._switcher_label = lbl_switcher
 
             chevron = icons.create_symbolic_icon(icons.CHEVRON_RIGHT, ["dim-label"])
             sbox.append(chevron)
@@ -449,6 +522,7 @@ class GamesSection:
             artwork = Artwork(picture, fallback)
             banner_frame.set_child(artwork.stack)
             game_row._banner_artwork = artwork  # type: ignore[attr-defined]
+            self._game_banner_artwork = artwork
 
             if plugin:
                 _load_banner(plugin, artwork)
@@ -461,6 +535,7 @@ class GamesSection:
                 ellipsize=Pango.EllipsizeMode.END,
             )
             gbox.append(lbl_title)
+            self._game_title_lbl = lbl_title
 
             # Subtitle stats label
             stats_lbl = Gtk.Label(
@@ -493,6 +568,8 @@ class GamesSection:
                 actions_box.append(prof_btn)
 
             gbox.append(actions_box)
+            self._game_actions_box = actions_box
+            self._game_row = game_row
 
             self.refresh_stats()
             if hasattr(self.window, "update_header_profile_label"):
@@ -609,7 +686,8 @@ class GamesSection:
         row: Gtk.ListBoxRow,
     ) -> None:
         """Show game context menu on touch long-press."""
-        self._show_game_context_menu(game_id, row, coords=(x, y))
+        resolved_game_id = getattr(row, "game_id", None) or game_id
+        self._show_game_context_menu(resolved_game_id, row, coords=(x, y))
 
     def _on_game_row_key_pressed(
         self,
@@ -623,7 +701,8 @@ class GamesSection:
         """Open game context menu via Menu key or Shift+F10."""
         shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
         if keyval == Gdk.KEY_Menu or (keyval == Gdk.KEY_F10 and shift):
-            self._show_game_context_menu(game_id, row)
+            resolved_game_id = getattr(row, "game_id", None) or game_id
+            self._show_game_context_menu(resolved_game_id, row)
             return True
         return False
 
@@ -643,4 +722,5 @@ class GamesSection:
                 return
             row = widget
 
-        self._show_game_context_menu(game_id, row, coords=(x, y))
+        resolved_game_id = getattr(row, "game_id", None) or game_id
+        self._show_game_context_menu(resolved_game_id, row, coords=(x, y))
