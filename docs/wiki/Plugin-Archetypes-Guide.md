@@ -126,8 +126,7 @@ Whenever `framework_onboarding.enabled: true` references `rule_id`, verify:
     BepInEx rules.
   - Guard bare-DLL routing against `<GameName>_Data/**` and existing loader files (`winhttp.dll`,
     `doorstop_config.ini`, `.doorstop_version`).
-  - Only set `domains.thunderstore` if a real `https://thunderstore.io/c/<slug>/` community
-    exists.
+  - Only set `domains.thunderstore` if a real `https://thunderstore.io/c/<slug>/` community exists.
 
 ### 4. Unity Dual-Loader: MelonLoader & Unity Mod Manager (`unity_melonloader_umm_game.example.yaml`)
 
