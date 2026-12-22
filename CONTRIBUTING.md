@@ -47,10 +47,11 @@ If you encounter a bug or unexpected crash:
 
 1. Search existing issues to ensure it hasn't already been reported.
 2. Open a new issue using the **[Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml)** template.
-3. Include your Linux distribution, desktop environment / window manager, display server (Wayland or
-   X11), installation method, and relevant excerpts from
-   `~/.local/share/dunamodmanager/logs/dmm_*.log`. To export diagnostics, use
-   `dmm log export --out dmm-diagnostics.json` and review the output before sharing it.
+3. Briefly describe the problem and what happened or how to reproduce it. Intermittent bugs and
+   reports from older releases are welcome. Add your DMM version, installation method (AppImage or
+   source), Linux distribution, and logs if available. Desktop and display-server details help with
+   GUI problems. To export diagnostics, use `dmm log export --out dmm-diagnostics.json` and review
+   the output for personal information before sharing it.
 
 ### Requesting Features
 
@@ -87,16 +88,24 @@ concrete request.
 
 ### Issue and Pull Request Template Checks
 
-Issue checks run when an issue is opened, edited, or reopened. Keep the issue form's field headings,
-fill in required answers, select listed dropdown options, and complete required pre-flight checks.
-If anything is missing, the workflow creates or updates one feedback comment. Edit the issue to
-resolve the feedback; issues are not automatically closed.
+Issues require only **Summary** and **Details**: what the problem or request is, and what happened
+or what outcome you want. Everything else is optional. Game requests do not require researching
+installation paths or deployment rules. Prior issue-form headings are also accepted for existing
+reports.
 
-Pull request checks run on opening, editing, reopening, new commits, and marking a draft ready.
-Complete the description, link related issues or write `None`, select at least one change type, and
-check the two unconditional Universal checklist items. The AI verification item and specialist
-checklists apply when relevant and remain part of human review. These checks apply to all authors,
-including automation; they verify template completion, not the truth of attestations.
+Pull requests require only **Summary** and **Validation**: what changed and why, and how you
+verified it. Include check results and limitations; if checks were not run, explain why. Related
+issue links are optional. Contribution rules below still apply, including human verification of
+AI-assisted code before opening a PR; removing checkboxes does not waive these responsibilities.
+
+Checks run when an issue or PR is opened, edited, or reopened, and when a PR receives commits or is
+marked ready for review. Missing or placeholder answers add a `needs-info` label and create or
+update one feedback comment. Edit the body to supply short answers; the label is removed and the
+comment updated automatically when complete. The runner manages this label on both issues and PRs;
+reserve it for template feedback. Other labels are preserved. Issues remain open, and PR draft state
+remains under contributor control. No automatic closing or promotion to ready for review occurs.
+Heading capitalization and level do not matter. These checks establish minimum information, not
+usefulness or correctness; maintainers still triage reports and review contributions.
 
 The workflows become active after they reach the default branch. Maintainers can require the
 `PR template` commit status in branch protection or a ruleset to block merges with incomplete
@@ -150,6 +159,22 @@ Locale catalogs can be partial because missing entries fall back to English.
 
 Please discuss substantial architectural changes or large features via an Issue or Discussion first
 before spending time writing code.
+
+Before submitting a change:
+
+- Add or update tests for changed behavior, including relevant failure cases. Tests should verify
+  observable outcomes, use synthetic game data, and avoid arbitrary sleeps.
+- Run the read-only completion gate, `just qa --compact`, for application code. For maintenance
+  scripts and CI tooling, also run `just test-scripts`. Report narrowed checks and any checks you
+  could not run in the PR's Validation section. Limit formatting fixes to intended paths.
+- For game plugins, validate the schema, confirm paths on Linux / Proton, and test installing and
+  uninstalling a sample mod. Ensure `game_id` identifies the game and `domain_name` matches the
+  Nexus domain and plugin directory.
+- For English copy or localization infrastructure, preserve placeholders and plural forms and run
+  `python scripts/i18n.py audit --strict`. Community translations remain paused during alpha.
+- Follow the architectural rules below. Security fixes must preserve traversal protections and keep
+  API keys and other sensitive data out of logs. Coordinate protected-path changes with a maintainer
+  as described under [Protected Files Notice](#protected-files-notice).
 
 ---
 

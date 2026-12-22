@@ -1,4 +1,4 @@
-"""Validate issue/PR bodies using trusted templates, with optional GitHub feedback."""
+"""Check minimal issue/PR answers, with optional GitHub labels and feedback."""
 
 from __future__ import annotations
 
@@ -7,12 +7,11 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-import yaml
-
-ROOT = Path(__file__).resolve().parents[1]
 MARKER = "<!-- dmm-issue-template-check -->"
+NEEDS_INFO = "needs-info"
 
 
 def clean(body: str) -> str:
@@ -34,11 +33,11 @@ def sections(body: str) -> dict[str, str]:
                 fence = token
             elif token[0] == fence[0] and len(token) >= len(fence):
                 fence = None
-        match = re.match(r"^#{2,3} (.+?)\s*#*\s*$", line) if fence is None else None
+        match = re.match(r"^#{1,6} (.+?)\s*#*\s*$", line) if fence is None else None
         if match:
             if heading is not None:
                 result[heading] = "\n".join(lines).strip()
-            heading, lines = match[1], []
+            heading, lines = match[1].strip().casefold(), []
         else:
             lines.append(line)
     if heading is not None:
@@ -48,74 +47,54 @@ def sections(body: str) -> dict[str, str]:
 
 def meaningful(answer: str) -> bool:
     text = re.sub(r"[\s_*`>#-]", "", clean(answer)).casefold()
-    return bool(text) and text not in {"noresponse", "n/a", "na", "todo", "tbd"}
+    return any(char.isalnum() for char in text) and text not in {
+        "noresponse",
+        "n/a",
+        "na",
+        "none",
+        "todo",
+        "tbd",
+    }
 
 
-def checkboxes(body: str) -> dict[str, bool]:
-    """Join wrapped checklist labels before matching their trusted template text."""
-    result: dict[str, bool] = {}
-    body = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1[ \t]*$", "", clean(body))
-    pattern = r"(?m)^\s*- \[([ xX])\] (.*(?:\n(?!\s*- \[|\s*$|#)[ \t]+[^\n]+)*)"
-    for match in re.finditer(pattern, body):
-        label = " ".join(match[2].split())
-        result[label] = match[1].casefold() == "x"
-    return result
-
-
-def issue_errors(body: str, root: Path = ROOT) -> list[str]:
+def required_answers(body: str, fields: dict[str, tuple[str, ...]]) -> list[str]:
+    """Require short answers without policing categories or optional metadata."""
     answers = sections(body)
-    forms = []
-    for path in sorted((root / ".github/ISSUE_TEMPLATE").glob("*.yml")):
-        form = yaml.safe_load(path.read_text())
-        if "body" in form:
-            labels = {field["attributes"]["label"] for field in form["body"] if "id" in field}
-            forms.append((len(labels & answers.keys()), form))
-    score = max((score for score, _ in forms), default=0)
-    candidates = [form for count, form in forms if count == score]
-    if not score or len(candidates) != 1:
-        return ["Use one of the issue forms at /issues/new/choose; keep its field headings."]
-    errors = []
-    for field in candidates[0]["body"]:
-        if field["type"] == "markdown":
-            continue
-        attributes = field["attributes"]
-        label = attributes["label"]
-        answer = answers.get(label, "")
-        if field["type"] == "checkboxes":
-            checked = checkboxes(answer)
-            for option in attributes["options"]:
-                if option.get("required") and not checked.get(option["label"]):
-                    errors.append(f"Complete the required check in {label}: {option['label']}")
-        elif field.get("validations", {}).get("required"):
-            if not meaningful(answer):
-                errors.append(f"Fill in the required field: {label}.")
-            elif field["type"] == "dropdown" and answer not in attributes["options"]:
-                errors.append(f"Choose a listed option for: {label}.")
-    return errors
+    return [
+        f"Fill in {label}: add a short answer under the {label} heading."
+        for label, aliases in fields.items()
+        if not any(meaningful(answers.get(alias.casefold(), "")) for alias in aliases)
+    ]
 
 
-def pr_errors(body: str, root: Path = ROOT) -> list[str]:
-    answers = sections(body)
-    template = sections((root / ".github/pull_request_template.md").read_text())
-    errors = []
-    for label in ("Description", "Related Issues"):
-        answer = answers.get(label, "")
-        if not meaningful(answer) or re.fullmatch(r"[-\s]*(?:Fixes|Closes)\s*#\s*", answer):
-            errors.append(
-                f"Fill in {label}"
-                + (" (links or an explicit None)." if label == "Related Issues" else ".")
-            )
-    allowed = checkboxes(template["Type of Change"])
-    selected = checkboxes(answers.get("Type of Change", ""))
-    if not any(selected.get(label) for label in allowed):
-        errors.append("Select at least one listed Type of Change.")
-    required = checkboxes(template["Universal (All Pull Requests)"])
-    checked = checkboxes(answers.get("Universal (All Pull Requests)", ""))
-    for label in required:
-        # The AI attestation applies only if AI assistance was used.
-        if not label.startswith("If AI coding assistance") and not checked.get(label):
-            errors.append(f"Complete the universal check: {label}")
-    return errors
+def issue_errors(body: str) -> list[str]:
+    # Accept earlier issue forms too, so existing reports need no migration.
+    summary = (
+        "Summary",
+        "Bug Description",
+        "Problem Statement / Motivation",
+        "Issue Description / Needed Rule Change",
+        "Game Name",
+    )
+    details = (
+        "Details",
+        "Steps to Reproduce",
+        "Expected vs Actual Behavior",
+        "Proposed Solution & Desired Behavior",
+        "Nexus Mods URL / Domain Slug",
+        "Mod Directory Structure & Deployment Rules",
+    )
+    return required_answers(body, {"Summary": summary, "Details": details})
+
+
+def pr_errors(body: str) -> list[str]:
+    return required_answers(
+        body,
+        {
+            "Summary": ("Summary", "Description"),
+            "Validation": ("Validation", "Testing", "Test plan"),
+        },
+    )
 
 
 def github_request(route: str, data: dict | None = None, method: str | None = None):
@@ -131,25 +110,61 @@ def github_request(route: str, data: dict | None = None, method: str | None = No
         method=method,
     )
     with urlopen(request, timeout=30) as response:
-        return json.load(response)
+        payload = response.read()
+        return json.loads(payload) if payload else None
+
+
+def update_label(repo: str, submission: dict, incomplete: bool) -> None:
+    """Own only the template label; preserve all maintainer-assigned labels."""
+    labels = {label["name"] for label in submission.get("labels", [])}
+    route = f"repos/{repo}/issues/{submission['number']}/labels"
+    if incomplete and NEEDS_INFO not in labels:
+        label_route = f"repos/{repo}/labels/{NEEDS_INFO}"
+        try:
+            github_request(label_route)
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+            try:
+                github_request(
+                    f"repos/{repo}/labels",
+                    {
+                        "name": NEEDS_INFO,
+                        "color": "fbca04",
+                        "description": "Submission is missing its summary or supporting details.",
+                    },
+                )
+            except HTTPError as error:
+                if error.code != 422:
+                    raise
+                # Another runner may have created the repository label first.
+                github_request(label_route)
+        github_request(route, {"labels": [NEEDS_INFO]})
+    elif not incomplete and NEEDS_INFO in labels:
+        try:
+            github_request(f"{route}/{NEEDS_INFO}", method="DELETE")
+        except HTTPError as error:
+            if error.code != 404:
+                raise
 
 
 def report(event: dict, kind: str, errors: list[str]) -> None:
     repo = event["repository"]["full_name"]
+    submission = event["issue" if kind == "issue" else "pull_request"]
+    update_label(repo, submission, bool(errors))
     if kind == "pr":
         github_request(
-            f"repos/{repo}/statuses/{event['pull_request']['head']['sha']}",
+            f"repos/{repo}/statuses/{submission['head']['sha']}",
             {
                 "state": "failure" if errors else "success",
                 "context": "PR template",
-                "description": "Complete the PR template; see workflow log."
+                "description": "Add summary and validation notes; see the PR feedback comment."
                 if errors
                 else "PR template complete.",
                 "target_url": f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
             },
         )
-        return
-    route = f"repos/{repo}/issues/{event['issue']['number']}/comments"
+    route = f"repos/{repo}/issues/{submission['number']}/comments"
     previous = None
     page = 1
     while True:
@@ -167,12 +182,15 @@ def report(event: dict, kind: str, errors: list[str]) -> None:
         page += 1
     if not errors and previous is None:
         return
+    headings = "Summary and Details" if kind == "issue" else "Summary and Validation"
     message = (
-        "Please edit this issue to complete its template:\n\n"
+        "A little more information is needed before review:\n\n"
         + "\n".join(f"- {error}" for error in errors)
-        + f"\n\n[Choose an issue form](https://github.com/{repo}/issues/new/choose) and copy its fields into this issue. The check runs again when you edit the issue."
+        + f"\n\nEdit the body to add {headings} headings with short answers. "
+        "Technical details you do not know can be left out. "
+        "The needs-info label will be removed automatically when these answers are present."
         if errors
-        else "The issue template is complete. Thank you for updating it."
+        else "The required answers are present; the needs-info label has been cleared. Thank you."
     )
     data = {"body": f"{MARKER}\n{message}"}
     if previous:
