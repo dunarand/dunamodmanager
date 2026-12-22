@@ -622,8 +622,8 @@ setup_python_environment() {
     UV_PROJECT_ENVIRONMENT="$VENV_DIR" uv sync \
         --frozen --no-dev --python 3.14 --project "$SRC_DIR"
 
-    if ! "${VENV_PYTHON}" -c "import sys, gi; assert sys.version_info[:2] == (3, 14); assert gi.version_info >= (3, 56, 3)" &>/dev/null; then
-        error "The private environment requires Python 3.14 and PyGObject >= 3.56.3."
+    if ! "${VENV_PYTHON}" -c "import sys, gi; assert sys.version_info[:2] == (3, 14); assert gi.version_info >= (3, 58, 2)" &>/dev/null; then
+        error "The private environment requires Python 3.14 and PyGObject >= 3.58.2."
         exit 1
     fi
     if ! "${VENV_PYTHON}" -c "import cairo; import gi; gi.require_foreign('cairo')" &>/dev/null; then
