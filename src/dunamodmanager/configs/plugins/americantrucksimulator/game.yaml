@@ -14,6 +14,9 @@ custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "270880"
 steam_native_depot: "270883"
+domains:
+  nexus: "americantrucksimulator"
+  thunderstore: null
 target_roots:
   user_mods:
     label: "ATS Mod Directory"

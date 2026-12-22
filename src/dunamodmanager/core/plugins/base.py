@@ -1,7 +1,8 @@
 import logging
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any
+from typing import Any, ClassVar
 
 from dunamodmanager.core.constants.archive import ARCHIVE_EXTENSIONS
 from dunamodmanager.core.plugins.models import (
@@ -25,10 +26,34 @@ from dunamodmanager.core.plugins.strategies import (
 
 logger = logging.getLogger(__name__)
 
+KNOWN_STOREFRONT_DOMAINS: tuple[str, ...] = ("nexus", "thunderstore")
+_SAFE_STOREFRONT_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _normalize_domains(raw_domains: Any) -> dict[str, str | None]:
+    """Normalize storefront domain mapping to lowercase keys and stripped values."""
+    if not isinstance(raw_domains, dict):
+        return {}
+    normalized: dict[str, str | None] = {}
+    for raw_key, raw_val in raw_domains.items():
+        if raw_key is None:
+            continue
+        clean_key = str(raw_key).strip().lower()
+        if not clean_key:
+            continue
+        if raw_val is None:
+            normalized[clean_key] = None
+        else:
+            stripped = str(raw_val).strip()
+            normalized[clean_key] = stripped if stripped else None
+    return normalized
+
 
 @dataclass
 class BaseGamePlugin:
     """Base plugin defining behavior, structure validation, and deployment."""
+
+    KNOWN_STOREFRONT_DOMAINS: ClassVar[tuple[str, ...]] = KNOWN_STOREFRONT_DOMAINS
 
     game_id: str
     domain_name: str
@@ -39,7 +64,7 @@ class BaseGamePlugin:
     cover_url: str | None = None
     custom_cover_path: str | None = None
     steam_app_id: str | None = None
-    thunderstore_community: str | None = None
+    domains: dict[str, str | None] = field(default_factory=dict)
     preferred_exe: str | None = None
     launch_method: str = "steam"
     deployment_rules: list[DeploymentRule] = field(default_factory=list)
@@ -62,6 +87,69 @@ class BaseGamePlugin:
     internal_version: int = 1
     schema_version: int = 1
     custom_icon_path: str | None = None
+
+    def __post_init__(self) -> None:
+        normalized: dict[str, str | None] = {key: None for key in KNOWN_STOREFRONT_DOMAINS}
+        normalized.update(_normalize_domains(self.domains))
+        self.domains = normalized
+
+    @property
+    def nexus_domain(self) -> str | None:
+        """Return the configured Nexus Mods domain slug, if any."""
+        return self.get_storefront_domain("nexus")
+
+    @property
+    def thunderstore_community(self) -> str | None:
+        """Return the configured Thunderstore community slug, if any."""
+        return self.get_storefront_domain("thunderstore")
+
+    @thunderstore_community.setter
+    def thunderstore_community(self, value: str | None) -> None:
+        """Set or clear the Thunderstore community slug in ``domains``."""
+        if value is None:
+            self.domains["thunderstore"] = None
+        else:
+            cleaned = str(value).strip()
+            self.domains["thunderstore"] = cleaned if cleaned else None
+
+    def get_storefront_domain(self, storefront: str) -> str | None:
+        """Return the stripped non-empty domain slug for a storefront, or None."""
+        key = str(storefront).strip().lower()
+        if not key:
+            return None
+        raw = self.domains.get(key)
+        if raw is None:
+            return None
+        cleaned = str(raw).strip()
+        return cleaned if cleaned else None
+
+    def get_storefront_url(self, storefront: str) -> str | None:
+        """Return the canonical storefront web URL for this game, or None."""
+        slug = self.get_storefront_domain(storefront)
+        if not slug or not _SAFE_STOREFRONT_SLUG_RE.fullmatch(slug):
+            return None
+        key = str(storefront).strip().lower()
+        if key == "nexus":
+            return f"https://www.nexusmods.com/{slug}"
+        if key == "thunderstore":
+            return f"https://thunderstore.io/c/{slug}/"
+        return None
+
+    def configured_storefronts(self) -> list[str]:
+        """Return storefronts with non-empty slugs in canonical order."""
+        configured: list[str] = []
+        for sf in KNOWN_STOREFRONT_DOMAINS:
+            if self.get_storefront_domain(sf):
+                configured.append(sf)
+        for sf in self.domains:
+            clean_sf = str(sf).strip().lower()
+            if (
+                clean_sf
+                and clean_sf not in KNOWN_STOREFRONT_DOMAINS
+                and self.get_storefront_domain(clean_sf)
+            ):
+                configured.append(clean_sf)
+        return configured
 
     @property
     def is_configured(self) -> bool:
@@ -443,7 +531,15 @@ class BaseGamePlugin:
             "custom_icon_path": self.custom_icon_path,
             "steam_app_id": self.steam_app_id,
             "steam_native_depot": self.steam_native_depot,
-            "thunderstore_community": self.thunderstore_community,
+            "domains": {
+                **{sf: self.get_storefront_domain(sf) for sf in KNOWN_STOREFRONT_DOMAINS},
+                **{
+                    clean_sf: self.get_storefront_domain(clean_sf)
+                    for sf in self.domains
+                    if (clean_sf := str(sf).strip().lower())
+                    and clean_sf not in KNOWN_STOREFRONT_DOMAINS
+                },
+            },
             "target_roots": {
                 root_id: root.to_dict() for root_id, root in self.target_roots.items()
             },
@@ -527,7 +623,24 @@ class BaseGamePlugin:
             if str(d).strip()
         ]
         raw_ts_comm = data.get("thunderstore_community")
-        ts_community = str(raw_ts_comm).strip() if raw_ts_comm else None
+        ts_community = str(raw_ts_comm).strip() or None if raw_ts_comm is not None else None
+        domain_name_str = str(data.get("domain_name", "") or "").strip()
+        raw_domains = data.get("domains")
+        if isinstance(raw_domains, dict):
+            domains = _normalize_domains(raw_domains)
+            if "thunderstore_community" in data and "thunderstore" not in domains:
+                domains["thunderstore"] = ts_community
+            for sf in KNOWN_STOREFRONT_DOMAINS:
+                domains.setdefault(sf, None)
+        else:
+            domains = {
+                "nexus": (
+                    domain_name_str
+                    if domain_name_str and domain_name_str.lower() != "generic"
+                    else None
+                ),
+                "thunderstore": ts_community,
+            }
         launch_targets = [
             LaunchTarget.from_dict(t)
             for t in data.get("launch_targets", [])
@@ -550,7 +663,7 @@ class BaseGamePlugin:
             custom_icon_path=custom_icon_path if isinstance(custom_icon_path, str) else None,
             steam_app_id=steam_app_id,
             steam_native_depot=normalize_steam_app_id(data.get("steam_native_depot")),
-            thunderstore_community=ts_community,
+            domains=domains,
             deployment_rules=rules,
             allowed_custom_folders=list(data.get("allowed_custom_folders", [])),
             game_log_dirs=list(data.get("game_log_dirs", [])),
@@ -584,7 +697,7 @@ class BaseGamePlugin:
             cover_url=None,
             custom_cover_path=None,
             steam_app_id=None,
-            thunderstore_community=None,
+            domains={"nexus": None, "thunderstore": None},
             deployment_rules=[
                 DeploymentRule(pattern="fomod/**", strategy="ignore"),
                 DeploymentRule(pattern="*.txt", strategy="ignore"),

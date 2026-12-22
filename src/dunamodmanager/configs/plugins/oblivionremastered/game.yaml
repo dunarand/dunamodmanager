@@ -14,6 +14,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "2623190"
+domains:
+  nexus: "oblivionremastered"
+  thunderstore: null
 launch_targets:
   - id: "obse64"
     name: "Oblivion Remastered (OBSE64)"

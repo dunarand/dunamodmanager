@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1222670"
+domains:
+  nexus: "thesims4"
+  thunderstore: null
 target_roots:
   documents_mods:
     label: "The Sims 4 Mods (Documents)"

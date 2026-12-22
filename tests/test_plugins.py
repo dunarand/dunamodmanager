@@ -2771,3 +2771,35 @@ def test_hades2_dual_format_thunderstore_package_is_not_a_legacy_only_mod(tmp_pa
         )
         is None
     )
+
+
+def test_bundled_plugins_use_domains_schema_and_not_deprecated_thunderstore_community() -> None:
+    import yaml
+
+    plugins_dir = Path(__file__).parents[1] / "src/dunamodmanager/configs/plugins"
+    game_yamls = sorted(plugins_dir.glob("*/game.yaml"))
+    assert len(game_yamls) == 100
+
+    for game_yaml in game_yamls:
+        raw = yaml.safe_load(game_yaml.read_text(encoding="utf-8"))
+        assert "thunderstore_community" not in raw, game_yaml
+        assert isinstance(raw.get("domains"), dict), game_yaml
+        assert set(raw["domains"].keys()) == {"nexus", "thunderstore"}, game_yaml
+
+
+def test_bundled_storefront_domain_mappings() -> None:
+    riskofrain2 = plugin_registry.get_plugin("riskofrain2")
+    assert riskofrain2.nexus_domain is None
+    assert riskofrain2.thunderstore_community == "riskofrain2"
+
+    webfishing = plugin_registry.get_plugin("webfishing")
+    assert webfishing.nexus_domain is None
+    assert webfishing.thunderstore_community == "webfishing"
+
+    palworld = plugin_registry.get_plugin("palworld")
+    assert palworld.nexus_domain == "palworld"
+    assert palworld.thunderstore_community == "palworld"
+
+    generic = plugin_registry.get_plugin("generic")
+    assert generic.nexus_domain is None
+    assert generic.thunderstore_community is None

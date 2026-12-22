@@ -25,7 +25,7 @@ def browser_window(monkeypatch, test_plugin, tmp_path):
         game_id="first_game",
         domain_name="first_domain",
         display_name="First Game",
-        thunderstore_community="first-community",
+        domains={"nexus": "first_domain", "thunderstore": "first-community"},
     )
     other_root = tmp_path / "second_game"
     other_root.mkdir()
@@ -34,7 +34,7 @@ def browser_window(monkeypatch, test_plugin, tmp_path):
         game_id="second_game",
         domain_name="second_domain",
         display_name="Second Game",
-        thunderstore_community="second-community",
+        domains={"nexus": "second_domain", "thunderstore": "second-community"},
         deployment_root=other_root,
     )
     for game in (active, other):

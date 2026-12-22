@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,7 @@ VALID_GAME_YAML_KEYS = {
     "custom_icon_path",
     "steam_app_id",
     "steam_native_depot",
+    "domains",
     "thunderstore_community",
     "preferred_exe",
     "launch_method",
@@ -401,6 +403,23 @@ def validate_game_yaml(path: Path) -> list[str]:
         val = content.get(field)
         if not val or not isinstance(val, str):
             errors.append(f"Missing or invalid required string field '{field}' in {path.name}")
+
+    if "domains" in content:
+        domains = content.get("domains")
+        if not isinstance(domains, dict):
+            errors.append(f"'domains' in {path.name} must be a dict")
+        else:
+            for k, v in domains.items():
+                if not isinstance(k, str) or not re.fullmatch(r"[a-z0-9_-]+", k):
+                    errors.append(
+                        f"'domains' key {k!r} in {path.name} must be a non-empty lowercase string matching ^[a-z0-9_-]+$"
+                    )
+                if v is not None and (
+                    not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", v)
+                ):
+                    errors.append(
+                        f"domains[{k!r}] in {path.name} must be null or a valid slug matching ^[A-Za-z0-9_-]+$"
+                    )
 
     ts_comm = content.get("thunderstore_community")
     if ts_comm is not None and (not isinstance(ts_comm, str) or not ts_comm.strip()):

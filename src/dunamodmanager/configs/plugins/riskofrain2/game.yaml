@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "632360"
-thunderstore_community: "riskofrain2"
+domains:
+  nexus: null
+  thunderstore: "riskofrain2"
 deployment_rules:
   # 1. BepInEx framework files and plugins
   - pattern: "BepInEx/config/**"

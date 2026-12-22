@@ -90,6 +90,9 @@ launch_targets:                     # Optional execution targets (e.g. script ex
     name: "Vanilla Game"
     runner: "steam"
 steam_app_id: "1091500"             # Steam Application ID (used for Steam launching & Proton prefix discovery)
+domains:                            # Storefront domain slugs (set null if not hosted on that storefront)
+  nexus: "cyberpunk2077"
+  thunderstore: null
 
 # =====================================================================
 # Media Artwork
@@ -252,7 +255,8 @@ internal_version: 3
 | `cover_url` | `string \| null` | No | Optional remote CDN URL for banner artwork. By default `null`, which uses the Steam library artwork. |
 | `custom_cover_path` | `string \| null` | No | Local image path that overrides the cover artwork. |
 | `custom_icon_path` | `string \| null` | No | Local PNG, JPEG, or WebP icon for the Managed Games list. Missing or unreadable icons fall back to the local Steam App Icon when available, then to a generic game icon. Relative paths resolve from the game directory. |
-| `thunderstore_community` | `string \| null` | No | Thunderstore community slug for the game. |
+| `domains` | `object` | No | Mapping of storefront keys (`nexus`, `thunderstore`) to their domain/community slug or `null` when the game is not hosted on that storefront. |
+| `thunderstore_community` | `string \| null` | No | *(Deprecated)* Legacy Thunderstore community slug; use `domains.thunderstore` instead (kept only for legacy user overlay migration). |
 | `deployment_rules` | `list[object]` | No | Ordered rules with a glob `pattern`, a `strategy`, and optional `fallback` and `target_root` fields. |
 | `allowed_custom_folders` | `list[string]` | No | Top-level folder names exempted from unrecognized folder checks. |
 | `game_log_dirs` | `list[string]` | No | Paths to engine crash dumps and error logs. Supports portable tokens. |
@@ -376,6 +380,9 @@ exe_names:
 preferred_exe: null
 launch_method: "steam"
 steam_app_id: "123456"
+domains:
+  nexus: "mygame"
+  thunderstore: null
 cover_url: null
 
 deployment_rules:

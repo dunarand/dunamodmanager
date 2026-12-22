@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "2881650"
-thunderstore_community: "content-warning"
+domains:
+  nexus: "contentwarning"
+  thunderstore: "content-warning"
 deployment_rules:
   # 1. BepInEx framework files and plugins
   - pattern: "BepInEx/config/**"

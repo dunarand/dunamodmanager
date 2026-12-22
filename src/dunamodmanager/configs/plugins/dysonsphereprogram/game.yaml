@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1366540"
-thunderstore_community: "dyson-sphere-program"
+domains:
+  nexus: "dysonsphereprogram"
+  thunderstore: "dyson-sphere-program"
 deployment_rules:
   # 1. BepInEx framework files and plugins
   - pattern: "BepInEx/config/**"

@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1623730"
+domains:
+  nexus: "palworld"
+  thunderstore: "palworld"
 deployment_rules:
   # 1. Unreal Engine 5 pak, IoStore & LogicMods
   - pattern: "Pal/Content/Paks/~mods/**"

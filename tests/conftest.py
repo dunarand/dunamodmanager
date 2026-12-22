@@ -791,6 +791,7 @@ def test_plugin(tmp_path: Path) -> Any:
         domain_name="test_game",
         display_name="Test Game",
         deployment_root=deployment,
+        domains={"nexus": "test_game", "thunderstore": None},
         deployment_rules=[DeploymentRule("**", "symlink")],
     )
     for key in (plugin.game_id, plugin.display_name.lower(), plugin.domain_name):

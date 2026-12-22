@@ -453,11 +453,12 @@ def test_base_game_plugin_thunderstore_community() -> None:
         domain_name="testgame",
         display_name="Test Game B",
         steam_app_id="892970",
-        thunderstore_community="testgame",
+        domains={"nexus": "testgame", "thunderstore": "testgame"},
     )
     assert plugin.thunderstore_community == "testgame"
     d = plugin.to_dict()
-    assert d["thunderstore_community"] == "testgame"
+    assert d["domains"]["thunderstore"] == "testgame"
+    assert "thunderstore_community" not in d
     restored = BaseGamePlugin.from_dict(d)
     assert restored.thunderstore_community == "testgame"
     generic = BaseGamePlugin.generic("generic_domain", "Generic Name")
@@ -800,7 +801,7 @@ def test_parse_and_fetch_mods_thunderstore_targeted_and_bulk(
         game_id="testgame",
         domain_name="testgame",
         display_name="Test Game B",
-        thunderstore_community="testgame",
+        domains={"nexus": "testgame", "thunderstore": "testgame"},
     )
     db = isolated_db
     db_path = db.db_path

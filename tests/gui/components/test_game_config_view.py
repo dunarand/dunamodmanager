@@ -51,7 +51,7 @@ def _make_rich_plugin(tmp_path: Path) -> BaseGamePlugin:
         preferred_exe="bin/game_dx11.exe",
         launch_method="proton",
         steam_app_id="123456",
-        thunderstore_community="test-community",
+        domains={"nexus": "test_game", "thunderstore": "test-community"},
         launch_targets=[
             LaunchTarget(id="vanilla", name="Test Game (Steam)", runner="steam", default=True),
             LaunchTarget(
@@ -851,3 +851,66 @@ def test_delete_other_plugin_keeps_loaded_game_form_intact(
         assert view.is_dirty() is True
     finally:
         view.dispose()
+
+
+def test_game_config_view_edits_and_clears_storefront_domains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GameConfigView loads, edits, and clears both Nexus and Thunderstore domain slugs."""
+    Adw.init()
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache,
+        "load_game_cover_async",
+        lambda _p, cb, *_a, **_k: cb(None),
+    )
+    monkeypatch.setattr(game_config_view, "refresh_game_cover", lambda _p: None)
+
+    plugin = _make_rich_plugin(tmp_path)
+    saved: list[BaseGamePlugin] = []
+
+    with (
+        patch.object(
+            game_config_view.plugin_registry,
+            "find_plugin",
+            side_effect=lambda _d: saved[-1] if saved else plugin,
+        ),
+        patch.object(
+            game_config_view.plugin_registry,
+            "save_plugin",
+            side_effect=lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+        ),
+    ):
+        view = GameConfigView(window=MagicMock(), manager=MagicMock())
+        try:
+            view.setup_game(plugin)
+            assert view.nexus_domain_row.get_text() == "test_game"
+            assert view.thunderstore_row.get_text() == "test-community"
+            assert view.is_dirty() is False
+
+            # Update both storefronts
+            view.nexus_domain_row.set_text("updated_nexus_slug")
+            view.thunderstore_row.set_text("updated-ts-slug")
+            assert view.is_dirty() is True
+
+            view.save_btn.emit("clicked")
+            assert len(saved) == 1
+            assert saved[-1].nexus_domain == "updated_nexus_slug"
+            assert saved[-1].thunderstore_community == "updated-ts-slug"
+            assert saved[-1].domains["nexus"] == "updated_nexus_slug"
+            assert saved[-1].domains["thunderstore"] == "updated-ts-slug"
+            assert view.is_dirty() is False
+
+            # Clear Nexus domain to None while keeping Thunderstore
+            view.nexus_domain_row.set_text("   ")
+            assert view.is_dirty() is True
+
+            view.save_btn.emit("clicked")
+            assert len(saved) == 2
+            assert saved[-1].nexus_domain is None
+            assert saved[-1].domains["nexus"] is None
+            assert saved[-1].thunderstore_community == "updated-ts-slug"
+            assert view.is_dirty() is False
+        finally:
+            view.dispose()

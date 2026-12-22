@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1091500"
+domains:
+  nexus: "cyberpunk2077"
+  thunderstore: null
 launch_targets:
   - id: "vanilla"
     name: "Cyberpunk 2077 (Steam)"

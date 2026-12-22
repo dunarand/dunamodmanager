@@ -21,8 +21,10 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "999003"
-# Set to a valid Thunderstore community slug if hosted on thunderstore.io, else null
-thunderstore_community: "starward-drift"
+# Set domains.thunderstore to a valid Thunderstore community slug if hosted on thunderstore.io, else null
+domains:
+  nexus: "starwarddrift"
+  thunderstore: "starward-drift"
 
 deployment_rules:
   # 1. BepInEx configuration files (copy fallback for in-game/runtime edits)

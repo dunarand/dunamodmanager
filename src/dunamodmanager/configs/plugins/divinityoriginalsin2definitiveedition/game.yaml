@@ -15,6 +15,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "435150"
+domains:
+  nexus: "divinityoriginalsin2definitiveedition"
+  thunderstore: null
 launch_targets:
   - id: "vanilla"
     name: "Divinity: Original Sin 2 (Steam / Launcher)"

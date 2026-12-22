@@ -14,6 +14,9 @@ custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "255710"
 steam_native_depot: "255713"
+domains:
+  nexus: "citiesskylines"
+  thunderstore: null
 target_roots:
   addons_mods:
     label: "Cities: Skylines Local Mods"

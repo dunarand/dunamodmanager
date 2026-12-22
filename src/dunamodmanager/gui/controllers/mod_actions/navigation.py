@@ -131,10 +131,14 @@ class NavigationActionsMixin(ControllerAccessMixin):
                     url = f"https://thunderstore.io/package/{author}/"
                 open_url(url)
             return
+        plugin = plugin_registry.find_plugin(game_name)
+        nexus_domain = plugin.nexus_domain if plugin is not None else (game_domain or None)
+        if not nexus_domain:
+            return
         if author:
-            url = f"https://next.nexusmods.com/profile/{author}/mods?gameId={game_domain}"
+            url = f"https://next.nexusmods.com/profile/{author}/mods?gameId={nexus_domain}"
         else:
-            url = f"https://www.nexusmods.com/{game_domain}/users"
+            url = f"https://www.nexusmods.com/{nexus_domain}/users"
 
         open_url(url)
 
@@ -145,11 +149,15 @@ class NavigationActionsMixin(ControllerAccessMixin):
             return
         game_name = get_active_game_id()
         game_domain = get_game_domain(game_name)
+        plugin = plugin_registry.find_plugin(game_name)
+        nexus_domain = plugin.nexus_domain if plugin is not None else (game_domain or None)
+        if not nexus_domain:
+            return
         cat_id = getattr(item, "category_id", 0)
         if cat_id and cat_id > 0:
-            url = f"https://www.nexusmods.com/{game_domain}/mods/categories/{cat_id}/"
+            url = f"https://www.nexusmods.com/{nexus_domain}/mods/categories/{cat_id}/"
         else:
-            url = f"https://www.nexusmods.com/{game_domain}/mods/categories/"
+            url = f"https://www.nexusmods.com/{nexus_domain}/mods/categories/"
 
         open_url(url)
 

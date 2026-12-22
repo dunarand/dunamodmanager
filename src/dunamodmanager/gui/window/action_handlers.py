@@ -110,6 +110,9 @@ class MainWindowActionsMixin:
     def on_open_game_nexus(self, action, param) -> None:
         self.game_launcher.on_open_game_nexus(action, param)
 
+    def on_open_game_thunderstore(self, action, param) -> None:
+        self.game_launcher.on_open_game_thunderstore(action, param)
+
     def on_check_update_mod(self, action, param) -> None:
         self.update_checker.on_check_update_mod(action, param)
 

@@ -12,6 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "2186680"
+domains:
+  nexus: "warhammer40kroguetrader"
+  thunderstore: null
 target_roots:
   locallow_mods:
     label: "Rogue Trader LocalLow (UnityModManager & Modifications)"

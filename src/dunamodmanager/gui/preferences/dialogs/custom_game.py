@@ -292,11 +292,14 @@ class AddCustomGameDialog(Adw.Window):
             steam_id = steam_id_entry.get_text().strip()
             cover_url = cover_entry.get_text().strip() or _steam_cover_url(steam_id)
             exes = [x.strip() for x in exe_entry.get_text().split(",") if x.strip()]
+            domains = dict(detected.domains)
+            domains["nexus"] = domain
             plugin_to_save = replace(
                 detected,
                 display_name=name,
                 game_id=name,
                 domain_name=domain,
+                domains=domains,
                 steam_app_id=steam_id or None,
                 cover_url=cover_url or None,
                 exe_names=exes,

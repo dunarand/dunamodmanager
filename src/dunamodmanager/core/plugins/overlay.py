@@ -26,6 +26,7 @@ from dunamodmanager.core.plugins.archive_transforms import (
     compute_archive_transform_overrides,
     validate_archive_transform_overrides,
 )
+from dunamodmanager.core.plugins.base import KNOWN_STOREFRONT_DOMAINS
 from dunamodmanager.core.utils.atomic_io import atomic_write_yaml
 from dunamodmanager.core.utils.dict_overlay import (
     clean_empty_structures,
@@ -468,6 +469,64 @@ class PluginOverlayLoader:
             self._record_validation_warnings(yaml_path, slug, data)
             return data
 
+    @staticmethod
+    def _migrate_legacy_overlay_domains(data: dict[str, Any]) -> dict[str, Any]:
+        """Migrate legacy ``thunderstore_community`` into ``domains.thunderstore``."""
+        migrated = copy.deepcopy(data)
+        if "domains" in migrated and not isinstance(migrated.get("domains"), dict):
+            logger.warning("Ignoring malformed non-dict 'domains' in user plugin overlay")
+            migrated.pop("domains", None)
+        if "thunderstore_community" not in migrated:
+            return migrated
+        legacy_ts = migrated.pop("thunderstore_community")
+        cleaned_ts = str(legacy_ts).strip() or None if legacy_ts is not None else None
+        raw_domains = migrated.get("domains")
+        if not isinstance(raw_domains, dict):
+            migrated["domains"] = {"thunderstore": cleaned_ts}
+        elif not any(
+            isinstance(key, str) and key.strip().lower() == "thunderstore" for key in raw_domains
+        ):
+            raw_domains["thunderstore"] = cleaned_ts
+        return migrated
+
+    @staticmethod
+    def _with_synthesized_bundled_domains(bundled: dict[str, Any]) -> dict[str, Any]:
+        """Return a bundled dict copy with normalized, backfilled ``domains``."""
+        bundled_copy = copy.deepcopy(bundled)
+        raw_ts = bundled_copy.pop("thunderstore_community", None)
+        cleaned_ts = str(raw_ts).strip() or None if raw_ts is not None else None
+        raw_domains = bundled_copy.get("domains")
+        if isinstance(raw_domains, dict):
+            normalized: dict[str, str | None] = {sf: None for sf in KNOWN_STOREFRONT_DOMAINS}
+            has_ts = False
+            for key, val in raw_domains.items():
+                if key is None:
+                    continue
+                clean_key = str(key).strip().lower()
+                if not clean_key:
+                    continue
+                if clean_key == "thunderstore":
+                    has_ts = True
+                if val is None:
+                    normalized[clean_key] = None
+                else:
+                    stripped = str(val).strip()
+                    normalized[clean_key] = stripped if stripped else None
+            if not has_ts and cleaned_ts is not None:
+                normalized["thunderstore"] = cleaned_ts
+            bundled_copy["domains"] = normalized
+            return bundled_copy
+        domain_name_str = str(bundled_copy.get("domain_name", "") or "").strip()
+        bundled_copy["domains"] = {
+            "nexus": (
+                domain_name_str
+                if domain_name_str and domain_name_str.lower() != "generic"
+                else None
+            ),
+            "thunderstore": cleaned_ts,
+        }
+        return bundled_copy
+
     def load_resolved_plugin_data(self, identifier: str) -> dict[str, Any] | None:
         """Load resolved game plugin configuration with user overlay merged.
 
@@ -479,7 +538,9 @@ class PluginOverlayLoader:
             user_overlay = self.load_user_overlay_raw(identifier)
 
             if bundled is not None and user_overlay is not None:
-                merged = deep_merge(bundled, user_overlay)
+                overlay_copy = self._migrate_legacy_overlay_domains(user_overlay)
+                bundled_base = self._with_synthesized_bundled_domains(bundled)
+                merged = deep_merge(bundled_base, overlay_copy)
                 slug = _slugify(identifier)
                 for domains, _warns in self._user_validation_warnings.values():
                     if slug in domains:
@@ -533,7 +594,9 @@ class PluginOverlayLoader:
             bundled = self.load_bundled_raw(domain_name)
 
             if bundled is not None:
-                delta = sparse_delta_diff(bundled, current_data)
+                bundled_base = self._with_synthesized_bundled_domains(bundled)
+                delta = sparse_delta_diff(bundled_base, current_data)
+                delta.pop("thunderstore_community", None)
                 delta.pop("archive_transforms", None)
                 delta.pop("archive_transform_overrides", None)
                 transform_overrides = compute_archive_transform_overrides(
@@ -545,7 +608,7 @@ class PluginOverlayLoader:
                 delta = clean_empty_structures(delta)
             else:
                 # Custom game with no bundled defaults: write full configuration
-                delta = current_data
+                delta = {k: v for k, v in current_data.items() if k != "thunderstore_community"}
 
             target_file = self.user_dir / f"{domain_slug}.yaml"
             atomic_write_yaml(target_file, delta, lock=self._lock)

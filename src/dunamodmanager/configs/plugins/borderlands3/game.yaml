@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "397540"
+domains:
+  nexus: "borderlands3"
+  thunderstore: null
 deployment_rules:
   # 1. Unreal Engine 4 pak mods
   - pattern: "OakGame/Content/Paks/~mods/**"

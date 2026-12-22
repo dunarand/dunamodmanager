@@ -16,6 +16,9 @@ custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1086940"
 steam_native_depot: "2330359"
+domains:
+  nexus: "baldursgate3"
+  thunderstore: null
 launch_targets:
   - id: "vanilla"
     name: "Baldur's Gate 3 (Steam)"

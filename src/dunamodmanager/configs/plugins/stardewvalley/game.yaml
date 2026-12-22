@@ -15,6 +15,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "413150"
+domains:
+  nexus: "stardewvalley"
+  thunderstore: null
 deployment_rules:
   # 1. SMAPI mods directory (writable config.json and .NET mod DLLs copy on fallback)
   - pattern: "Mods/**/config.json"

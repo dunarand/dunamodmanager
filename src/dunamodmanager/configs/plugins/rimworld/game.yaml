@@ -14,6 +14,9 @@ custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "294100"
 steam_native_depot: "294103"
+domains:
+  nexus: "rimworld"
+  thunderstore: null
 deployment_rules:
   # 1. RimWorld Mods directory (C# mod assemblies use copy fallback for Proton)
   - pattern: "Mods/**/Assemblies/*.dll"

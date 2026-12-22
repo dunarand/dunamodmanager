@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "2909400"
+domains:
+  nexus: "finalfantasy7rebirth"
+  thunderstore: null
 deployment_rules:
   # 1. Unreal Engine pak & IoStore mods
   - pattern: "End/Content/Paks/~mods/**"

@@ -15,6 +15,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "526870"
+domains:
+  nexus: "satisfactory"
+  thunderstore: null
 deployment_rules:
   # 1. Satisfactory Mod Loader (SML) mods directory (.uplugin + Content/ + Binaries/)
   - pattern: "FactoryGame/Mods/**"

@@ -111,6 +111,7 @@ def register_window_actions(window: Any) -> None:
         "game_preferences_target",
         "delete_game_profile_target",
         "open_game_nexus",
+        "open_game_thunderstore",
         "check_integrity_mod",
         "repair_mod",
         "ignore_repair_mod",

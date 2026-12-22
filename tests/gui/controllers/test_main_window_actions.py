@@ -72,6 +72,9 @@ def test_main_window_game_context_menu_actions(tmp_path: Path) -> None:
     mock_plugin = MagicMock()
     mock_plugin.deployment_root = game_dir
     mock_plugin.domain_name = "test_game"
+    mock_plugin.get_storefront_url.side_effect = lambda sf: (
+        "https://www.nexusmods.com/test_game" if sf == "nexus" else None
+    )
 
     mock_config = MagicMock()
     mock_config.ui_state = {}
@@ -85,6 +88,10 @@ def test_main_window_game_context_menu_actions(tmp_path: Path) -> None:
         ),
         patch(
             "dunamodmanager.gui.main_window.plugin_registry.get_plugin",
+            return_value=mock_plugin,
+        ),
+        patch(
+            "dunamodmanager.gui.controllers.game_launcher.plugin_registry.find_plugin",
             return_value=mock_plugin,
         ),
         patch("dunamodmanager.core.config.config", mock_config),
@@ -465,6 +472,9 @@ def test_main_window_empty_state_add_mod_button() -> None:
     mock_plugin = MagicMock()
     mock_plugin.is_configured = True
     mock_plugin.display_name = "test_game"
+    mock_plugin.get_storefront_url.side_effect = lambda sf: (
+        "https://www.nexusmods.com/test_game" if sf == "nexus" else None
+    )
 
     with (
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
@@ -1738,6 +1748,10 @@ def test_header_bar_declutter_and_sidebar_actions() -> None:
             return_value=mock_plugin,
         ),
         patch(
+            "dunamodmanager.gui.controllers.game_launcher.plugin_registry.find_plugin",
+            return_value=mock_plugin,
+        ),
+        patch(
             "dunamodmanager.core.plugins.registry.plugin_registry.find_plugin",
             return_value=mock_plugin,
         ),
@@ -1813,3 +1827,185 @@ def provider_dialog_workers(monkeypatch):
         "check_for_dmm_updates_async",
         lambda *args, **kwargs: None,
     )
+
+
+def test_open_game_storefront_actions(tmp_path: Path) -> None:
+    """open_game_nexus and open_game_thunderstore dispatch plugin storefront URLs."""
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    game_dir = tmp_path / "game"
+    game_dir.mkdir()
+    both_plugin = BaseGamePlugin(
+        game_id="both_sf_game",
+        domain_name="both_sf_game",
+        display_name="Both Storefronts",
+        deployment_root=game_dir,
+        domains={"nexus": "nexus_slug", "thunderstore": "ts-slug"},
+    )
+    ts_only_plugin = BaseGamePlugin(
+        game_id="ts_only_game",
+        domain_name="ts_only_game",
+        display_name="TS Only",
+        deployment_root=game_dir,
+        domains={"thunderstore": "ts-only-slug"},
+    )
+    plugin_registry.register(both_plugin)
+    plugin_registry.register(ts_only_plugin)
+
+    mock_manager = MagicMock()
+    mock_manager.get_known_games.return_value = ["both_sf_game", "ts_only_game"]
+    with (
+        patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
+        patch("dunamodmanager.gui.controllers.game_launcher.open_url") as mock_open_url,
+    ):
+        win = MainWindow()
+        try:
+            win.on_open_game_nexus(None, GLib.Variant.new_string("both_sf_game"))
+            mock_open_url.assert_called_once_with("https://www.nexusmods.com/nexus_slug")
+
+            mock_open_url.reset_mock()
+            win.on_open_game_thunderstore(None, GLib.Variant.new_string("both_sf_game"))
+            mock_open_url.assert_called_once_with("https://thunderstore.io/c/ts-slug/")
+
+            # Thunderstore-only plugin must not open Nexus
+            mock_open_url.reset_mock()
+            win.on_open_game_nexus(None, GLib.Variant.new_string("ts_only_game"))
+            mock_open_url.assert_not_called()
+
+            # Unregistered game falls back to get_game_domain for Nexus
+            win.on_open_game_nexus(None, GLib.Variant.new_string("unregistered_game"))
+            mock_open_url.assert_called_once_with("https://www.nexusmods.com/unregistered_game")
+        finally:
+            win.destroy()
+
+
+@pytest.mark.parametrize(
+    ("domains", "expect_nexus", "expect_ts", "expected_nexus_url", "expected_ts_url"),
+    [
+        (
+            {"nexus": "nexus_slug"},
+            True,
+            False,
+            "https://www.nexusmods.com/nexus_slug",
+            None,
+        ),
+        (
+            {"thunderstore": "ts-slug"},
+            False,
+            True,
+            None,
+            "https://thunderstore.io/c/ts-slug/",
+        ),
+        (
+            {"nexus": "nexus_slug", "thunderstore": "ts-slug"},
+            True,
+            True,
+            "https://www.nexusmods.com/nexus_slug",
+            "https://thunderstore.io/c/ts-slug/",
+        ),
+        (
+            {},
+            True,
+            True,
+            "https://www.nexusmods.com/games?keyword=Test+Storefront+Game",
+            "https://thunderstore.io/communities/?q=Test+Storefront+Game",
+        ),
+    ],
+)
+def test_empty_state_storefront_buttons(
+    tmp_path: Path,
+    domains: dict[str, str | None],
+    expect_nexus: bool,
+    expect_ts: bool,
+    expected_nexus_url: str | None,
+    expected_ts_url: str | None,
+) -> None:
+    """Empty library state renders storefront browse or lookup buttons matching domains."""
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    game_dir = tmp_path / "empty_game"
+    game_dir.mkdir()
+    plugin = BaseGamePlugin(
+        game_id="empty_sf_game",
+        domain_name="empty_sf_game",
+        display_name="Test Storefront Game",
+        deployment_root=game_dir,
+        domains=domains,
+    )
+    plugin_registry.register(plugin)
+
+    mock_manager = MagicMock()
+    mock_manager.get_known_games.return_value = ["empty_sf_game"]
+    with (
+        patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
+        patch("dunamodmanager.gui.main_window.open_url") as mock_open_url,
+    ):
+        win = MainWindow()
+        try:
+            win._update_empty_status_page("empty_sf_game")
+            assert (win.empty_nexus_btn is not None) is expect_nexus
+            assert (win.empty_thunderstore_btn is not None) is expect_ts
+
+            if expect_nexus:
+                assert win.empty_nexus_btn is not None
+                mock_open_url.reset_mock()
+                win.empty_nexus_btn.emit("clicked")
+                mock_open_url.assert_called_once_with(expected_nexus_url)
+
+            if expect_ts:
+                assert win.empty_thunderstore_btn is not None
+                mock_open_url.reset_mock()
+                win.empty_thunderstore_btn.emit("clicked")
+                mock_open_url.assert_called_once_with(expected_ts_url)
+        finally:
+            win.destroy()
+
+
+def test_empty_state_refreshes_on_game_plugins_changed(tmp_path: Path) -> None:
+    """Updating storefront domains for the active game refreshes empty-state buttons."""
+    from dunamodmanager.core.events import GamePluginsChanged
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    game_dir = tmp_path / "refresh_empty_game"
+    game_dir.mkdir()
+    initial = BaseGamePlugin(
+        game_id="refresh_sf_game",
+        domain_name="refresh_sf_game",
+        display_name="Refresh Storefront Game",
+        deployment_root=game_dir,
+        domains={"nexus": "initial_slug", "thunderstore": None},
+    )
+    plugin_registry.register(initial)
+
+    mock_manager = MagicMock()
+    mock_manager.get_known_games.return_value = ["refresh_sf_game"]
+    with (
+        patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
+        patch("dunamodmanager.gui.main_window.open_url") as mock_open_url,
+    ):
+        win = MainWindow()
+        try:
+            win.current_game = "refresh_sf_game"
+            win._update_empty_status_page("refresh_sf_game")
+            assert win.empty_nexus_btn is not None
+            assert win.empty_thunderstore_btn is None
+
+            updated = BaseGamePlugin(
+                game_id="refresh_sf_game",
+                domain_name="refresh_sf_game",
+                display_name="Refresh Storefront Game",
+                deployment_root=game_dir,
+                domains={"nexus": None, "thunderstore": "updated-ts-slug"},
+            )
+            plugin_registry.register(updated)
+            win._on_game_plugins_changed(GamePluginsChanged(domain_name="refresh_sf_game"))
+
+            assert win.empty_nexus_btn is None
+            assert win.empty_thunderstore_btn is not None
+            win.empty_thunderstore_btn.emit("clicked")
+            mock_open_url.assert_called_once_with("https://thunderstore.io/c/updated-ts-slug/")
+        finally:
+            win.destroy()

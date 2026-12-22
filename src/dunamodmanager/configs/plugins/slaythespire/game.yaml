@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "646570"
+domains:
+  nexus: "slaythespire"
+  thunderstore: null
 deployment_rules:
   - pattern: "mods/*.jar"
     strategy: "hardlink"

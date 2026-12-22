@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1062090"
-thunderstore_community: "timberborn"
+domains:
+  nexus: "timberborn"
+  thunderstore: "timberborn"
 target_roots:
   documents_mods:
     label: "Timberborn Native Mods (Documents)"

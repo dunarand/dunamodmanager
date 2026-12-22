@@ -698,6 +698,12 @@ class GameConfigView(Gtk.Box):
         self.steam_id_row.connect("notify::text", lambda *_: self._on_field_changed())
         identity_group.add(self.steam_id_row)
 
+        self.nexus_domain_row = Adw.EntryRow(
+            title=translate("ui.game_config.advanced.nexus_domain_title"),
+        )
+        self.nexus_domain_row.connect("notify::text", lambda *_: self._on_field_changed())
+        identity_group.add(self.nexus_domain_row)
+
         self.thunderstore_row = Adw.EntryRow(
             title=translate("ui.game_config.advanced.thunderstore_title"),
         )
@@ -815,6 +821,7 @@ class GameConfigView(Gtk.Box):
 
         # Identity
         self.steam_id_row.set_text(str(plugin.steam_app_id) if plugin.steam_app_id else "")
+        self.nexus_domain_row.set_text(plugin.nexus_domain or "")
         self.thunderstore_row.set_text(plugin.thunderstore_community or "")
 
         # Artwork
@@ -1208,6 +1215,7 @@ class GameConfigView(Gtk.Box):
             self._custom_cover_cleared,
             self._draft_icon_path,
             self.steam_id_row.get_text().strip() or None,
+            self.nexus_domain_row.get_text().strip() or None,
             self.thunderstore_row.get_text().strip() or None,
             tuple(exes),
             tuple(
@@ -1472,6 +1480,9 @@ class GameConfigView(Gtk.Box):
 
         deployment_changed = previous.deployment_root != self._draft_deployment_root
         dismissed_secondary = False if deployment_changed else previous.dismissed_secondary_staging
+        domains = dict(previous.domains)
+        domains["nexus"] = self.nexus_domain_row.get_text().strip() or None
+        domains["thunderstore"] = self.thunderstore_row.get_text().strip() or None
 
         return replace(
             previous,
@@ -1483,7 +1494,7 @@ class GameConfigView(Gtk.Box):
             active_launch_target=active_launch_target,
             preferred_exe=preferred_exe,
             steam_app_id=self.steam_id_row.get_text().strip() or None,
-            thunderstore_community=self.thunderstore_row.get_text().strip() or None,
+            domains=domains,
             cover_url=cover_url,
             custom_cover_path=custom_cover_path,
             custom_icon_path=self._draft_icon_path,

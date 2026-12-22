@@ -18,6 +18,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "262060"
+domains:
+  nexus: "darkestdungeon"
+  thunderstore: null
 deployment_rules:
   # 1. Darkest Dungeon mods directory
   - pattern: "mods/**"

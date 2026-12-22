@@ -567,8 +567,11 @@
         "not_configured_desc": "Configure the game directory for {game} in Settings to start managing mods.",
         "configure_btn": "Configure in Settings",
         "no_mods_title": "No mods to manage",
-        "no_mods_desc": "No mods found for {game}. Browse and download mods from Nexus Mods or add local mods to get started.",
+        "no_mods_desc": "No mods found for {game}. Browse and download mods online or add local mods to get started.",
         "browse_nexus_btn": "Browse Nexus Mods",
+        "browse_thunderstore_btn": "Browse Thunderstore",
+        "lookup_nexus_btn": "Look up on Nexus Mods",
+        "lookup_thunderstore_btn": "Look up on Thunderstore",
         "game_settings_btn": "Game Settings",
         "add_local_mod_btn": "Add Mod"
       }
@@ -696,6 +699,7 @@
         "downloads_dir": "Downloads Directory",
         "open_game_logs": "Open Game Logs",
         "open_on_nexus": "Open on Nexus Mods",
+        "open_on_thunderstore": "Open on Thunderstore",
         "launch_with": "Launch With…"
       },
       "mod": {
@@ -2002,6 +2006,7 @@
         "identity_title": "Plugin Identity & Executables",
         "identity_desc": "Identifiers and executable binaries used for store detection, Proton prefixes, and direct launch.",
         "steam_appid_title": "Steam App ID (optional)",
+        "nexus_domain_title": "Nexus Mods Domain (optional)",
         "thunderstore_title": "Thunderstore Community (optional)",
         "executables_title": "Executable Name(s) (comma-separated)",
         "capabilities_title": "YAML Plugin Capabilities",

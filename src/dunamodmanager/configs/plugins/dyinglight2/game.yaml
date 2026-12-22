@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "534380"
+domains:
+  nexus: "dyinglight2"
+  thunderstore: null
 deployment_rules:
   # 1. Chrome Engine data packs and source overrides
   - pattern: "ph/source/*.pak"

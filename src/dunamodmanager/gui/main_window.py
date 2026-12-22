@@ -175,6 +175,7 @@ class MainWindow(
     empty_add_mod_btn: Adw.SplitButton | None
     empty_header_add_mod_btn: Adw.SplitButton
     empty_nexus_btn: Gtk.Button | None
+    empty_thunderstore_btn: Gtk.Button | None
     empty_settings_btn: Gtk.Button | None
     modlist_options_btn: Gtk.MenuButton
     profile_btn: Adw.SplitButton
@@ -204,6 +205,7 @@ class MainWindow(
         self.viewed_profile_id: str | None = None
         self.empty_add_mod_btn = None
         self.empty_nexus_btn = None
+        self.empty_thunderstore_btn = None
         self.empty_settings_btn = None
 
         saved_w = config.ui_state.get("window_width", MAIN_WINDOW_DEFAULT_WIDTH)
@@ -989,6 +991,8 @@ class MainWindow(
 
     def _update_empty_status_page(self, game_id: str | None = None) -> None:
         """Dynamically update empty state based on game configuration and mod count."""
+        from urllib.parse import quote_plus
+
         target_game = game_id or config.get_active_game_id()
         plugin = plugin_registry.get_plugin(target_game)
         game_domain = get_game_domain(target_game)
@@ -1006,6 +1010,7 @@ class MainWindow(
         if not is_configured:
             self.empty_add_mod_btn = None
             self.empty_nexus_btn = None
+            self.empty_thunderstore_btn = None
             self.empty_settings_btn = None
             self.status_page.set_title(
                 translate(
@@ -1042,14 +1047,48 @@ class MainWindow(
             btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             btn_box.set_halign(Gtk.Align.CENTER)
 
-            nexus_btn = Gtk.Button(label=translate("ui.navigation.empty_state.browse_nexus_btn"))
-            nexus_btn.add_css_class("suggested-action")
-            nexus_btn.connect(
-                "clicked",
-                lambda *args: open_url(f"https://www.nexusmods.com/{game_domain}"),
+            nexus_url = (
+                plugin.get_storefront_url("nexus")
+                if plugin is not None
+                else (f"https://www.nexusmods.com/{game_domain}" if game_domain else None)
             )
-            self.empty_nexus_btn = nexus_btn
-            btn_box.append(nexus_btn)
+            ts_url = plugin.get_storefront_url("thunderstore") if plugin is not None else None
+            is_lookup = not nexus_url and not ts_url
+            if is_lookup:
+                query = quote_plus(display_name)
+                nexus_url = f"https://www.nexusmods.com/games?keyword={query}"
+                ts_url = f"https://thunderstore.io/communities/?q={query}"
+
+            primary_assigned = False
+            if nexus_url:
+                nexus_label = translate(
+                    "ui.navigation.empty_state.lookup_nexus_btn"
+                    if is_lookup
+                    else "ui.navigation.empty_state.browse_nexus_btn"
+                )
+                nexus_btn = Gtk.Button(label=nexus_label)
+                nexus_btn.add_css_class("suggested-action")
+                primary_assigned = True
+                nexus_btn.connect("clicked", lambda *_args, u=nexus_url: open_url(u))
+                self.empty_nexus_btn = nexus_btn
+                btn_box.append(nexus_btn)
+            else:
+                self.empty_nexus_btn = None
+
+            if ts_url:
+                ts_label = translate(
+                    "ui.navigation.empty_state.lookup_thunderstore_btn"
+                    if is_lookup
+                    else "ui.navigation.empty_state.browse_thunderstore_btn"
+                )
+                ts_btn = Gtk.Button(label=ts_label)
+                if not primary_assigned:
+                    ts_btn.add_css_class("suggested-action")
+                ts_btn.connect("clicked", lambda *_args, u=ts_url: open_url(u))
+                self.empty_thunderstore_btn = ts_btn
+                btn_box.append(ts_btn)
+            else:
+                self.empty_thunderstore_btn = None
 
             add_local_menu = Gio.Menu.new()
             add_local_menu.append(
@@ -1143,6 +1182,11 @@ class MainWindow(
                 self.on_game_selected(active_game, force_reload=True)
             elif not active_game:
                 self._clear_active_game()
+        elif self.current_game and (
+            event.domain_name is None
+            or event.domain_name.casefold() == get_game_domain(self.current_game).casefold()
+        ):
+            self._update_empty_status_page(self.current_game)
         self._refresh_game_list()
 
     def _refresh_game_list(self) -> None:

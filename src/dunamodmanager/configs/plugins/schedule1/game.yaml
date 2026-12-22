@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "3164500"
-thunderstore_community: "schedule-i"
+domains:
+  nexus: "schedule1"
+  thunderstore: "schedule-i"
 deployment_rules:
   # 1. MelonLoader framework files and mods (primary IL2CPP loader on default branch)
   - pattern: "Mods/**"

@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "312520"
-thunderstore_community: null
+domains:
+  nexus: "rainworld"
+  thunderstore: null
 deployment_rules:
   # 1. BepInEx framework files and plugins + Rain World Remix mods
   - pattern: "BepInEx/config/**"

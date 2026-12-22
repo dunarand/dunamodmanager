@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1326470"
-thunderstore_community: "sons-of-the-forest"
+domains:
+  nexus: "sonsoftheforest"
+  thunderstore: "sons-of-the-forest"
 deployment_rules:
   # 1. RedLoader framework and mods
   - pattern: "Mods/**"

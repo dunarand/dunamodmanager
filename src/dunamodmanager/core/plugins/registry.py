@@ -117,8 +117,10 @@ class GamePluginRegistry:
                 p.display_name.lower() == key
                 or p.game_id.lower() == key
                 or p.domain_name.lower() == key
-                or (p.thunderstore_community and p.thunderstore_community.lower() == key)
             ):
+                return p
+        for p in plugins:
+            if any(slug and slug.lower() == key for slug in p.domains.values()):
                 return p
         return None
 
@@ -184,6 +186,7 @@ class GamePluginRegistry:
         data["steam_app_id"] = None
         data["cover_url"] = None
         data["custom_icon_path"] = None
+        data["domains"] = {"nexus": None, "thunderstore": None}
         return BaseGamePlugin.from_dict(data)
 
     def _unique_plugins(self) -> list[BaseGamePlugin]:

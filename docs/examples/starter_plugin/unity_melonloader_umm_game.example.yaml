@@ -22,7 +22,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "999004"
-thunderstore_community: null
+domains:
+  nexus: "frontieroutpost"
+  thunderstore: null
 
 deployment_rules:
   # 1. MelonLoader runtime & mod directories (copy fallback prevents Wine/IL2CPP symlink issues)

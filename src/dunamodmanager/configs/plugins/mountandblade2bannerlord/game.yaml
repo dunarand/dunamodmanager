@@ -17,6 +17,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "261550"
+domains:
+  nexus: "mountandblade2bannerlord"
+  thunderstore: null
 launch_targets:
   - id: "vanilla"
     name: "Mount & Blade II: Bannerlord (Steam)"

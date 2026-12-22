@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1657630"
-thunderstore_community: null
+domains:
+  nexus: "slimerancher2"
+  thunderstore: null
 deployment_rules:
   # 1. MelonLoader framework files and mods (primary IL2CPP loader)
   - pattern: "Mods/**"

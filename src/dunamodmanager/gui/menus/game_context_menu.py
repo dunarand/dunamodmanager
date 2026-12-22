@@ -113,9 +113,26 @@ def build_game_context_menu(
     i_logs.set_action_and_target_value("win.open_game_logs", gid_variant)
     diag_sec.append_item(i_logs)
 
-    i_nexus = Gio.MenuItem.new(translate("ui.menus.game.open_on_nexus"), "win.open_game_nexus")
-    i_nexus.set_action_and_target_value("win.open_game_nexus", gid_variant)
-    diag_sec.append_item(i_nexus)
+    if plugin is not None:
+        nexus_domain = plugin.nexus_domain
+        thunderstore_community = plugin.thunderstore_community
+    else:
+        from dunamodmanager.core.game_domain import get_game_domain
+
+        nexus_domain = get_game_domain(game_id) or None
+        thunderstore_community = None
+
+    if nexus_domain:
+        i_nexus = Gio.MenuItem.new(translate("ui.menus.game.open_on_nexus"), "win.open_game_nexus")
+        i_nexus.set_action_and_target_value("win.open_game_nexus", gid_variant)
+        diag_sec.append_item(i_nexus)
+
+    if thunderstore_community:
+        i_ts = Gio.MenuItem.new(
+            translate("ui.menus.game.open_on_thunderstore"), "win.open_game_thunderstore"
+        )
+        i_ts.set_action_and_target_value("win.open_game_thunderstore", gid_variant)
+        diag_sec.append_item(i_ts)
     menu.append_section(None, diag_sec)
 
     removal_sec = Gio.Menu.new()

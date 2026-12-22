@@ -11,6 +11,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: null
+domains:
+  nexus: null
+  thunderstore: null
 deployment_rules:
   - pattern: "fomod/**"
     strategy: "ignore"

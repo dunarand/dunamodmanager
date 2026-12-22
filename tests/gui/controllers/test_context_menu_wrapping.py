@@ -79,7 +79,10 @@ def test_game_menu_width_is_independent_of_launch_target_names(
             for target_index, name in enumerate(names)
         ]
         plugin = SimpleNamespace(
-            domain_name=game_id, get_effective_launch_targets=lambda: launch_targets
+            domain_name=game_id,
+            nexus_domain=game_id,
+            thunderstore_community=None,
+            get_effective_launch_targets=lambda: launch_targets,
         )
         monkeypatch.setattr(plugin_registry, "find_plugin", lambda _game_id: plugin)
         menu = build_game_context_menu(window, game_id, (200, 200), anchor)
@@ -319,7 +322,10 @@ def test_reused_game_menu_preserves_surface_and_refreshes_targets(menu_host, mon
                 for i, name in enumerate(target_names)
             ]
             plugin = SimpleNamespace(
-                domain_name=game_id, get_effective_launch_targets=lambda lt=launch_targets: lt
+                domain_name=game_id,
+                nexus_domain=game_id,
+                thunderstore_community=None,
+                get_effective_launch_targets=lambda lt=launch_targets: lt,
             )
             monkeypatch.setattr(plugin_registry, "find_plugin", lambda _gid, p=plugin: p)
             build_game_context_menu(window, game_id, (150, 150), anchor, popover=menu)

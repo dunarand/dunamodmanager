@@ -17,7 +17,9 @@ custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "251570"
 steam_native_depot: "251578"
-thunderstore_community: null
+domains:
+  nexus: "7daystodie"
+  thunderstore: null
 target_roots:
   user_modlets:
     label: "7 Days to Die User Data"

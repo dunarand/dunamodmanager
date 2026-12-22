@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "495420"
+domains:
+  nexus: "stateofdecay2"
+  thunderstore: null
 target_roots:
   appdata_saved:
     label: "State of Decay 2 Saved (AppData)"

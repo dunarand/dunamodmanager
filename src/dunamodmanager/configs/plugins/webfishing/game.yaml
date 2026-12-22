@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "3146520"
-thunderstore_community: "webfishing"
+domains:
+  nexus: null
+  thunderstore: "webfishing"
 deployment_rules:
   - pattern: "winmm.dll"
     strategy: "hardlink"

@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "367520"
+domains:
+  nexus: "hollowknight"
+  thunderstore: null
 deployment_rules:
   # 1. Hollow Knight Modding API and managed mods
   - pattern: "hollow_knight_Data/Managed/Mods/**"

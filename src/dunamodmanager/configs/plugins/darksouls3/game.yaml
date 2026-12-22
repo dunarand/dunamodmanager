@@ -14,6 +14,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "374320"
+domains:
+  nexus: "darksouls3"
+  thunderstore: null
 launch_targets:
   - id: "modengine2"
     name: "Dark Souls III (ModEngine2)"

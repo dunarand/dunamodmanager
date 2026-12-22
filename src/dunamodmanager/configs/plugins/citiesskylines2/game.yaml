@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "949230"
-thunderstore_community: "cities-skylines-ii"
+domains:
+  nexus: "citiesskylines2"
+  thunderstore: "cities-skylines-ii"
 deployment_rules:
   # 1. BepInEx framework files and plugins
   - pattern: "BepInEx/config/**"

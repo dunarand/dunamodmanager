@@ -592,4 +592,55 @@ def test_mod_column_view_resolve_list_item_and_right_click():
     col_view_box._dismiss_context_menu()
 
 
+@pytest.mark.parametrize(
+    ("domains", "expected_actions"),
+    [
+        ({"nexus": "test_nexus"}, ["win.open_game_nexus"]),
+        ({"thunderstore": "test-ts"}, ["win.open_game_thunderstore"]),
+        (
+            {"nexus": "test_nexus", "thunderstore": "test-ts"},
+            ["win.open_game_nexus", "win.open_game_thunderstore"],
+        ),
+        ({}, []),
+    ],
+)
+def test_build_game_context_menu_storefront_items(
+    domains: dict[str, str | None], expected_actions: list[str]
+) -> None:
+    """Game context menu dynamically shows storefront items matching plugin.domains."""
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import plugin_registry
+    from dunamodmanager.gui.menus import build_game_context_menu
+
+    Adw.init()
+    plugin = BaseGamePlugin(
+        game_id="storefront_ctx_game",
+        domain_name="storefront_ctx_game",
+        display_name="Storefront Context Game",
+        domains=domains,
+    )
+    plugin_registry.register(plugin)
+
+    def _collect_actions(menu_model: Any) -> list[str]:
+        found: list[str] = []
+        for idx in range(menu_model.get_n_items()):
+            action = menu_model.get_item_attribute_value(idx, "action", None)
+            if action is not None:
+                found.append(action.get_string())
+            section = menu_model.get_item_link(idx, "section")
+            if section is not None:
+                found.extend(_collect_actions(section))
+        return found
+
+    win = MagicMock()
+    popover = build_game_context_menu(win, plugin.game_id, (10.0, 20.0))
+    menu_model = popover.get_menu_model()
+    assert menu_model is not None
+    actions = _collect_actions(menu_model)
+    storefront_actions = [
+        a for a in actions if a in ("win.open_game_nexus", "win.open_game_thunderstore")
+    ]
+    assert storefront_actions == expected_actions
+
+
 pytestmark = pytest.mark.usefixtures("test_plugin")

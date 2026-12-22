@@ -474,8 +474,27 @@ class GameLauncher(BaseController):
         game_name = param.get_string() if param else get_active_game_id()
         if not game_name:
             return
+        plugin = plugin_registry.find_plugin(game_name)
+        if plugin is not None:
+            url = plugin.get_storefront_url("nexus")
+            if url:
+                open_url(url)
+            return
         game_domain = get_game_domain(game_name)
-        open_url(f"https://www.nexusmods.com/{game_domain}")
+        if game_domain:
+            open_url(f"https://www.nexusmods.com/{game_domain}")
+
+    def on_open_game_thunderstore(self, action: Any, param: Any) -> None:
+        """Open game community page on Thunderstore."""
+        game_name = param.get_string() if param else get_active_game_id()
+        if not game_name:
+            return
+        plugin = plugin_registry.find_plugin(game_name)
+        if plugin is None:
+            return
+        url = plugin.get_storefront_url("thunderstore")
+        if url:
+            open_url(url)
 
     def on_game_preferences_target(self, action: Any, param: Any) -> None:
         """Open the dedicated full-page Game Configuration view for the target game."""

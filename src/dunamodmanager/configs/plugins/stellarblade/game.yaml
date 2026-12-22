@@ -13,6 +13,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "3489700"
+domains:
+  nexus: "stellarblade"
+  thunderstore: null
 deployment_rules:
   # 1. Unreal Engine 4.26 IoStore pak/utoc/ucas & LogicMods
   - pattern: "SB/Content/Paks/~mods/**"

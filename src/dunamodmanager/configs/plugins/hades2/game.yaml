@@ -12,7 +12,9 @@ cover_url: null
 custom_icon_path: null
 custom_cover_path: null
 steam_app_id: "1145350"
-thunderstore_community: "hades-ii"
+domains:
+  nexus: "hades2"
+  thunderstore: "hades-ii"
 deployment_rules:
   - pattern: "Ship/d3d12.dll"
     strategy: "hardlink"
