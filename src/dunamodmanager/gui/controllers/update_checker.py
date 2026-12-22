@@ -574,21 +574,24 @@ class UpdateCheckController(BaseController):
         mod_uids: list[str] | None = None,
     ) -> tuple[dict[str, ModCheckStatus], list[dict], list[dict], int]:
         """Run provider checks and collect the resulting library and activity on the worker."""
-        from dunamodmanager.core.api import nexus_client
+        from dunamodmanager.core.api import NexusAPIClient, nexus_client
 
         if cancel_token.is_set():
             return {}, [], [], 0
         known_activity_keys = self.manager.get_known_activity_keys(game_name)
+        manager_client = getattr(self.manager, "nexus_client", None)
+        shared_client = manager_client if isinstance(manager_client, NexusAPIClient) else None
         outcomes = parse_and_fetch_mods(
             game_name,
             force_fetch=True,
             mod_uids=mod_uids,
             progress_callback=progress_callback,
             cancel_token=cancel_token,
+            nexus_client=shared_client,
         )
         if cancel_token.is_set():
             return outcomes, [], [], 0
-        nexus_client.log_api_limits()
+        (shared_client or nexus_client).log_api_limits()
         mods = (
             self.manager.get_local_mods(game_name, mod_uids=mod_uids)
             if mod_uids is not None

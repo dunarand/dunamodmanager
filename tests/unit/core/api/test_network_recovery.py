@@ -520,3 +520,67 @@ def test_oauth_401_refresh_retries_mutating_post_once(monkeypatch):
     assert resp.status_code == 200
     assert session.request.call_count == 2
     assert session.request.call_args_list[1].kwargs["headers"]["Authorization"] == "Bearer fresh"
+
+
+def test_short_server_cooldown_waits_for_reads_and_fails_writes_or_long_cooldowns(
+    monkeypatch, keyring_store
+):
+    from dunamodmanager.core.api.transport import _credential_scope
+
+    auth.set_api_key("test-api-key")
+    clock = [100.0]
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.monotonic", lambda: clock[0])
+    sleeps: list[float] = []
+
+    def advance_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.sleep", advance_sleep)
+    with NexusAPIClient() as client:
+        scope = _credential_scope()
+        client.transport._short_retry_cooldowns[scope] = 105.0
+        ok = response(200)
+        monkeypatch.setattr(client.session, "request", Mock(return_value=ok))
+
+        # Mutating POST fails fast even during a short cooldown.
+        with pytest.raises(RateLimitError, match="cooldown is still active"):
+            client._request_with_backoff("POST", "/endorse")
+        assert sleeps == []
+
+        # Read-only GET waits out the short 5s cooldown and succeeds.
+        assert client._request_with_backoff("GET", "/example") is ok
+        assert sleeps == [5.0]
+
+        # Hard server cooldown fails fast even for read-only GET.
+        client.transport._server_cooldowns[scope] = clock[0] + 120.0
+        with pytest.raises(RateLimitError, match="cooldown is still active"):
+            client._request_with_backoff("GET", "/example")
+
+
+def test_429_without_retry_after_records_shared_server_cooldown(monkeypatch, keyring_store):
+    from dunamodmanager.core.api.transport import _credential_scope
+
+    auth.set_api_key("test-api-key")
+    clock = [100.0]
+    monkeypatch.setattr("dunamodmanager.core.api.transport.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("dunamodmanager.core.api.transport.random.uniform", lambda _a, _b: 0.5)
+    recorded_cooldowns: list[float] = []
+
+    with NexusAPIClient() as client:
+        scope = _credential_scope()
+
+        def capture_sleep(seconds: float) -> None:
+            recorded_cooldowns.append(
+                client.transport._short_retry_cooldowns.get(scope, 0.0) - clock[0]
+            )
+            clock[0] += seconds
+
+        monkeypatch.setattr("dunamodmanager.core.api.transport.time.sleep", capture_sleep)
+        ok = response(200)
+        send = Mock(side_effect=[response(429), ok])
+        monkeypatch.setattr(client.session, "request", send)
+
+        assert client._request_with_backoff("GET", "/example") is ok
+        assert send.call_count == 2
+        assert recorded_cooldowns == [1.5]

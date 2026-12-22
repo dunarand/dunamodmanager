@@ -418,6 +418,7 @@ def _fetch_single_mod_metadata(
     identity: ModIdentity,
     cancel_token: threading.Event | None = None,
     metadata_requests: set[str] | None = None,
+    existing_update_pairs: set[tuple[str, str]] | None = None,
 ) -> tuple[
     str,
     dict[str, Any] | None,
@@ -470,13 +471,28 @@ def _fetch_single_mod_metadata(
                     (f.get("uploaded_timestamp") or 0) > existing_max_ts for f in files
                 )
                 new_files_found = any(str(f.get("file_id")) not in existing_cat_map for f in files)
-                if new_files_found or file_updates or has_newer_files:
+                if existing_update_pairs is None:
+                    has_new_file_updates = bool(file_updates)
+                else:
+                    has_new_file_updates = any(
+                        (str(u.get("old_file_id")), str(u.get("new_file_id")))
+                        not in existing_update_pairs
+                        for u in (file_updates or [])
+                        if u.get("old_file_id") is not None
+                        and u.get("new_file_id") is not None
+                        and str(u.get("old_file_id")) != str(u.get("new_file_id"))
+                    )
+                if new_files_found or has_new_file_updates or has_newer_files:
                     if metadata_requests is not None:
                         metadata_requests.add(f_mod_uid)
                     else:
                         try:
                             data = _fetch_metadata_refresh(
                                 client, game_domain, str(identity.provider_mod_id)
+                            )
+                        except RateLimitError as me:
+                            logger.warning(
+                                "Metadata refresh rate limited for mod %s: %s", f_mod_uid, me
                             )
                         except Exception as me:
                             logger.debug(
@@ -495,12 +511,16 @@ def _iter_mod_metadata_results(
     candidates: list[_MetadataCandidate],
     identities: dict[str, ModIdentity],
     cancel_token: threading.Event | None = None,
+    existing_file_updates: dict[str, set[tuple[str, str]]] | None = None,
 ) -> Generator[_MetadataResult]:
     """Pack eligible refreshes across the check while publishing ready file results."""
     fetch_batch = getattr(client, "get_mod_metadata_batch", None)
 
     def _fetch_candidate(candidate: _MetadataCandidate) -> tuple[_MetadataResult, bool]:
         requested: set[str] = set()
+        existing_pairs = (
+            existing_file_updates.get(candidate[0]) if existing_file_updates is not None else None
+        )
         result = _fetch_single_mod_metadata(
             game_domain,
             client,
@@ -508,6 +528,7 @@ def _iter_mod_metadata_results(
             identities[candidate[0]],
             cancel_token,
             requested if callable(fetch_batch) else None,
+            existing_update_pairs=existing_pairs,
         )
         return result, result[-1] is None and result[0] in requested
 
@@ -553,9 +574,15 @@ def _refresh_mod_metadata_results(
             )
             if isinstance(result, dict):
                 batch = result
-        except (requests.RequestException, RateLimitError, ValueError) as error:
+        except RateLimitError as error:
+            logger.warning(
+                "Metadata batch rate limited; skipping individual REST fallbacks: %s", error
+            )
+            return list(fetched)
+        except (requests.RequestException, ValueError) as error:
             logger.debug("Metadata batch unavailable; using individual REST lookups: %s", error)
     results = []
+    rate_limited = False
     for uid, data, files, updates, existing, error in fetched:
         if cancel_token and cancel_token.is_set():
             results.append((uid, None, None, None, existing, InterruptedError("Cancelled")))
@@ -563,9 +590,16 @@ def _refresh_mod_metadata_results(
         if uid in eligible:
             provider_id = str(identities[uid].provider_mod_id)
             data = batch.get(provider_id)
-            if data is None:
+            if data is None and not rate_limited:
                 try:
                     data = _fetch_metadata_refresh(client, game_domain, provider_id)
+                except RateLimitError as metadata_error:
+                    logger.warning(
+                        "Metadata refresh rate limited for mod %s; stopping fallback lookups: %s",
+                        uid,
+                        metadata_error,
+                    )
+                    rate_limited = True
                 except Exception as metadata_error:
                     logger.debug(
                         "Could not refresh metadata for updated mod %s: %s", uid, metadata_error
@@ -752,6 +786,7 @@ def parse_and_fetch_mods(
     mod_uids: list[str] | None = None,
     progress_callback: Callable[[int, int, str], None] | None = None,
     cancel_token: threading.Event | None = None,
+    nexus_client: NexusAPIClient | None = None,
 ) -> dict[str, ModCheckStatus]:
     """Sync local archives and return the provider check outcome for each targeted mod."""
     game_domain = get_game_domain(game_name)
@@ -764,8 +799,11 @@ def parse_and_fetch_mods(
     with ExitStack() as stack:
         db = DatabaseManager(config.db_path)
         stack.callback(db.close)
-        client = NexusAPIClient()
-        stack.callback(client.close)
+        if nexus_client is not None:
+            client = nexus_client
+        else:
+            client = NexusAPIClient()
+            stack.callback(client.close)
         stack.enter_context(ActivityService(db).batch_notifications())
         if progress_callback:
             try:
@@ -836,9 +874,22 @@ def parse_and_fetch_mods(
         completed_fetch = 0
 
         if active_nexus_to_fetch:
+            existing_file_updates = {
+                item[0]: {
+                    (str(row["old_file_id"]), str(row["new_file_id"]))
+                    for row in db.get_mod_file_updates(game_domain, item[0])
+                }
+                for item in active_nexus_to_fetch
+                if item[3] is not None
+            }
             with closing(
                 _iter_mod_metadata_results(
-                    game_domain, client, active_nexus_to_fetch, identities, cancel_token
+                    game_domain,
+                    client,
+                    active_nexus_to_fetch,
+                    identities,
+                    cancel_token,
+                    existing_file_updates=existing_file_updates,
                 )
             ) as results:
                 for mod_uid, data, files, file_updates, was_existing, err in results:

@@ -3106,8 +3106,12 @@ class MainWindow(
                 self._finish_refresh()
                 self.on_fetch_error(err, game_name)
 
+        from dunamodmanager.core.api import NexusAPIClient
+
+        manager_client = getattr(getattr(self, "manager", None), "nexus_client", None)
+        shared_client = manager_client if isinstance(manager_client, NexusAPIClient) else None
         run_in_background(
-            task=lambda: parse_and_fetch_mods(game_name),
+            task=lambda: parse_and_fetch_mods(game_name, nexus_client=shared_client),
             on_success=_on_success,
             on_error=_on_error,
         )
@@ -3126,9 +3130,13 @@ class MainWindow(
             return
         self.show_toast(translate("ui.main_window.toasts.mod_list_updated"))
         self.load_mods_from_db()
-        from dunamodmanager.core.api import nexus_client
+        from dunamodmanager.core.api import NexusAPIClient, nexus_client
 
-        run_in_background(nexus_client.log_api_limits)
+        manager_client = getattr(getattr(self, "manager", None), "nexus_client", None)
+        limits_client = (
+            manager_client if isinstance(manager_client, NexusAPIClient) else nexus_client
+        )
+        run_in_background(limits_client.log_api_limits)
 
     def on_fetch_error(self, err: Exception, game_name: str | None = None) -> None:
         active_game = config.get_active_game_id()
@@ -3143,9 +3151,13 @@ class MainWindow(
                 error=str(err),
             )
         )
-        from dunamodmanager.core.api import nexus_client
+        from dunamodmanager.core.api import NexusAPIClient, nexus_client
 
-        run_in_background(nexus_client.log_api_limits)
+        manager_client = getattr(getattr(self, "manager", None), "nexus_client", None)
+        limits_client = (
+            manager_client if isinstance(manager_client, NexusAPIClient) else nexus_client
+        )
+        run_in_background(limits_client.log_api_limits)
 
     def _setup_scheduled_updates(self) -> None:
         self.update_checker._setup_scheduled_updates()

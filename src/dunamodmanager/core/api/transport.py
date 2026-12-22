@@ -151,11 +151,12 @@ class TransportHandler:
         self.cooldown_tracker = AntiAbuseCooldownTracker()
         self._rate_limit_lock = threading.Lock()
         self._last_request_time: float = 0.0
-        self._tokens: float = 30.0
+        self._tokens: float = 10.0
         self._last_token_time: float = time.monotonic()
         self._in_flight: dict[str, _InFlightRequest] = {}
         self._in_flight_lock = threading.Lock()
         self._server_cooldowns: dict[str, float] = {}
+        self._short_retry_cooldowns: dict[str, float] = {}
         self._account_name: tuple[str, float, str] | None = None
 
     def _remaining(self, window: str) -> int:
@@ -257,9 +258,9 @@ class TransportHandler:
                 self._last_request_time = time.monotonic()
                 return
 
-            # 2. System-level Anti-Hammer Bucket (30 req/s sustained, 30 burst capacity)
-            fill_rate = 30.0
-            capacity = 30.0
+            # 2. System-level Anti-Hammer Bucket (10 req/s sustained, 10 burst capacity)
+            fill_rate = 10.0
+            capacity = 10.0
 
             if not hasattr(self, "_tokens"):
                 self._tokens = capacity
@@ -278,6 +279,25 @@ class TransportHandler:
                 self._tokens -= 1.0
 
             self._last_request_time = time.monotonic()
+
+    def _wait_or_raise_server_cooldown(
+        self, scope: str, *, allow_wait: bool, skip_until: float = 0.0
+    ) -> None:
+        """Fail fast on hard server cooldowns; pause reads for short retry backoffs."""
+        with self._quota_lock:
+            hard_deadline = self._server_cooldowns.get(scope, 0.0)
+            short_deadline = self._short_retry_cooldowns.get(scope, 0.0)
+        now = time.monotonic()
+        if hard_deadline > now:
+            raise RateLimitError("Nexus API server cooldown is still active.")
+        if short_deadline <= skip_until:
+            return
+        remaining = short_deadline - now
+        if remaining <= 0:
+            return
+        if not allow_wait or remaining > 60.0:
+            raise RateLimitError("Nexus API server cooldown is still active.")
+        time.sleep(remaining)
 
     def _request_with_backoff(
         self,
@@ -308,9 +328,11 @@ class TransportHandler:
             raise ValueError("API key or OAuth access token not set in keyring.")
 
         scope = _scope_for_credentials(tokens, api_key)
-        with self._quota_lock:
-            if self._server_cooldowns.get(scope, 0.0) > time.monotonic():
-                raise RateLimitError("Nexus API server cooldown is still active.")
+        method = method.upper()
+        is_read_only = method in ("GET", "HEAD") or (
+            method == "POST" and base_url.rstrip("/") == V2_GRAPHQL_URL and read_only_graphql
+        )
+        self._wait_or_raise_server_cooldown(scope, allow_wait=is_read_only)
 
         headers = dict(kwargs.pop("headers", {}))
         if access_token:
@@ -322,11 +344,6 @@ class TransportHandler:
         max_retries = 3
         kwargs.setdefault("timeout", (DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_READ_TIMEOUT_SEC))
         kwargs["allow_redirects"] = False
-
-        method = method.upper()
-        is_read_only = method in ("GET", "HEAD") or (
-            method == "POST" and base_url.rstrip("/") == V2_GRAPHQL_URL and read_only_graphql
-        )
         dedup_key: str | None = None
         leader = False
         inflight: _InFlightRequest | None = None
@@ -361,14 +378,19 @@ class TransportHandler:
         try:
             attempt = 0
             refreshed_on_unauthorized = False
+            cooldown_slept_until = 0.0
             while True:
+                cooldown_deadline = 0.0
+                self._wait_or_raise_server_cooldown(
+                    scope, allow_wait=is_read_only, skip_until=cooldown_slept_until
+                )
                 if rate_limiter is not None:
                     rate_limiter()
                 else:
                     self._apply_client_rate_limiting()
-                with self._quota_lock:
-                    if self._server_cooldowns.get(scope, 0.0) > time.monotonic():
-                        raise RateLimitError("Nexus API server cooldown is still active.")
+                self._wait_or_raise_server_cooldown(
+                    scope, allow_wait=is_read_only, skip_until=cooldown_slept_until
+                )
                 can_retry = is_read_only and attempt < max_retries
                 try:
                     logger.debug("API Request: %s %s", method, url)
@@ -403,14 +425,21 @@ class TransportHandler:
                             continue
                     if status in (429, 502, 503, 504):
                         delay = retry_after_seconds(response.headers.get("Retry-After"))
-                        if delay is None and status == 429 and not can_retry:
-                            delay = 60.0
+                        if delay is None and status == 429:
+                            delay = 60.0 if not can_retry else (2**attempt + random.uniform(0, 1))
                         response.close()
                         if delay is not None:
+                            cooldown_deadline = time.monotonic() + delay
+                            is_hard_cooldown = (not can_retry) or delay > 60.0
                             with self._quota_lock:
-                                self._server_cooldowns[scope] = max(
-                                    self._server_cooldowns.get(scope, 0.0),
-                                    time.monotonic() + delay,
+                                target_map = (
+                                    self._server_cooldowns
+                                    if is_hard_cooldown
+                                    else self._short_retry_cooldowns
+                                )
+                                target_map[scope] = max(
+                                    target_map.get(scope, 0.0),
+                                    cooldown_deadline,
                                 )
                         if not can_retry:
                             if status == 429:
@@ -429,6 +458,7 @@ class TransportHandler:
                     delay = 2**attempt + random.uniform(0, 1)
                 logger.warning("Retrying API request in %.2fs", delay)
                 time.sleep(delay)
+                cooldown_slept_until = max(cooldown_slept_until, cooldown_deadline)
                 attempt += 1
         except Exception as e:
             if leader and inflight is not None:

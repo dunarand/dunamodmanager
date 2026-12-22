@@ -1,6 +1,7 @@
 """Metadata batching retains complete values, fresh reads, and REST failure handling."""
 
 import errno
+import logging
 from contextlib import closing
 from copy import deepcopy
 from threading import Barrier, Event
@@ -255,9 +256,7 @@ def test_only_one_refresh_uses_rest_without_an_extra_batch(api, monkeypatch, iso
     assert [result[1] is not None for result in results] == [False, False, False, True]
 
 
-@pytest.mark.parametrize(
-    "failure", [requests.ConnectionError("drop"), RateLimitError("quota"), ValueError("bad JSON")]
-)
+@pytest.mark.parametrize("failure", [requests.ConnectionError("drop"), ValueError("bad JSON")])
 def test_failed_metadata_batch_uses_individual_rest_fallback(
     api, monkeypatch, isolated_db, failure
 ):
@@ -771,3 +770,167 @@ def test_pending_refresh_cancellation_keeps_ready_results_and_old_snapshot(
         isolated_db.get_mod_metadata("test_game", item[0])["version"] == "1.0" for item in items
     )
     assert all(method == "GET" for method, _ in calls)
+
+
+def test_unchanged_file_updates_history_does_not_trigger_metadata_refresh(
+    api, monkeypatch, isolated_db, tmp_path
+):
+    items, _ = candidates(isolated_db, count=2)
+    existing_file = [
+        {
+            "file_id": 2,
+            "name": "Main",
+            "version": "2.0",
+            "category_id": 1,
+            "category_name": "MAIN",
+            "uploaded_timestamp": 1700000010,
+        }
+    ]
+    existing_updates = [nexus_file_update(old_file_id=1, new_file_id=2)]
+    for index, item in enumerate(items, start=101):
+        (tmp_path / f"Mod-{index}-2-0-1700000010.zip").write_text("archive")
+        updated_meta = dict(item[3], version="2.0", updated_timestamp=1700000020)
+        isolated_db.save_mod_metadata("test_game", item[0], updated_meta)
+        isolated_db.save_mod_files("test_game", item[0], existing_file, existing_updates)
+    settings = SimpleNamespace(
+        db_path=isolated_db.db_path,
+        get_game_download_dir=lambda _: tmp_path,
+        smart_update_enabled=False,
+        smart_update_skip_unstaged=False,
+        smart_update_skip_older_versions=False,
+        auto_tag_adult_content=True,
+    )
+    monkeypatch.setattr(mod_metadata_sync, "config", settings)
+
+    endpoints_called: list[tuple[str, str]] = []
+
+    def fetch(method, endpoint, **kwargs):
+        endpoints_called.append((method, endpoint))
+        if endpoint == "/games/test_game.json":
+            return response({"id": 42, "categories": [{"category_id": 7, "name": "Gameplay"}]})
+        if endpoint == "/mods/batch":
+            return response(
+                {
+                    "data": {
+                        "mods": [
+                            {"id": cid, "status": "published"} for cid in kwargs["json"]["mod_ids"]
+                        ]
+                    }
+                }
+            )
+        if endpoint.endswith("/files.json"):
+            return response(nexus_files_snapshot(existing_file, existing_updates))
+        pytest.fail(f"Unexpected metadata refresh request: {method} {endpoint}")
+
+    monkeypatch.setattr(api, "_request_with_backoff", Mock(side_effect=fetch))
+    outcomes = mod_metadata_sync.parse_and_fetch_mods(
+        "test_game", force_fetch=True, nexus_client=api
+    )
+    assert outcomes == {item[0]: mod_metadata_sync.ModCheckStatus.CHECKED for item in items}
+    assert len(endpoints_called) == 4
+
+
+def test_rate_limited_metadata_batch_skips_rest_fallbacks_and_preserves_files(
+    api, monkeypatch, isolated_db, caplog
+):
+    items, identities = candidates(isolated_db, count=4)
+    rest_calls: list[str] = []
+
+    def fetch(method, endpoint, **kwargs):
+        if method == "POST":
+            raise RateLimitError("Nexus API requires a later retry.")
+        if endpoint.endswith("/files.json"):
+            return response(
+                nexus_files_snapshot(
+                    [{"file_id": 2, "name": "Main", "version": "2.0"}],
+                    [{"old_file_id": 1, "new_file_id": 2}],
+                )
+            )
+        rest_calls.append(endpoint)
+        return response(rest_metadata(endpoint.split("/")[-1].removesuffix(".json")))
+
+    monkeypatch.setattr(api, "_request_with_backoff", Mock(side_effect=fetch))
+    with caplog.at_level(logging.WARNING, logger="dunamodmanager.core.services.mod_metadata_sync"):
+        results = list(
+            mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+        )
+    assert rest_calls == []
+    assert any("rate limited" in record.getMessage().lower() for record in caplog.records)
+    assert len(results) == 4
+    for result in results:
+        assert result[1] is None
+        assert result[2] and result[2][0]["file_id"] == 2
+        assert result[-1] is None
+
+
+def test_rate_limited_rest_fallback_stops_remaining_pack_lookups(
+    api, monkeypatch, isolated_db, caplog
+):
+    items, identities = candidates(isolated_db, count=4)
+    rest_calls: list[str] = []
+
+    def fetch(method, endpoint, **kwargs):
+        if method == "POST":
+            return response({"data": {}})
+        if endpoint.endswith("/files.json"):
+            return response(
+                nexus_files_snapshot(
+                    [{"file_id": 2, "name": "Main", "version": "2.0"}],
+                    [{"old_file_id": 1, "new_file_id": 2}],
+                )
+            )
+        rest_calls.append(endpoint)
+        raise RateLimitError("Nexus API requires a later retry.")
+
+    monkeypatch.setattr(api, "_request_with_backoff", Mock(side_effect=fetch))
+    with caplog.at_level(logging.WARNING, logger="dunamodmanager.core.services.mod_metadata_sync"):
+        results = list(
+            mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
+        )
+    assert len(rest_calls) == 1
+    assert any("rate limited" in record.getMessage().lower() for record in caplog.records)
+    assert len(results) == 4
+    assert all(result[1] is None and result[-1] is None for result in results)
+
+
+def test_parse_and_fetch_mods_reuses_passed_nexus_client_without_closing(
+    api, monkeypatch, isolated_db, tmp_path
+):
+    items, _ = candidates(isolated_db, count=1)
+    (tmp_path / "Mod-101-1-0-1700000000.zip").write_text("archive")
+    isolated_db.save_mod_metadata("test_game", items[0][0], items[0][3])
+    isolated_db.save_mod_files("test_game", items[0][0], items[0][4], [])
+    settings = SimpleNamespace(
+        db_path=isolated_db.db_path,
+        get_game_download_dir=lambda _: tmp_path,
+        smart_update_enabled=False,
+        smart_update_skip_unstaged=False,
+        smart_update_skip_older_versions=False,
+        auto_tag_adult_content=True,
+    )
+    monkeypatch.setattr(mod_metadata_sync, "config", settings)
+    monkeypatch.setattr(
+        mod_metadata_sync,
+        "NexusAPIClient",
+        Mock(side_effect=AssertionError("Should reuse provided client")),
+    )
+    close_spy = Mock()
+    monkeypatch.setattr(api, "close", close_spy)
+
+    def fetch(method, endpoint, **kwargs):
+        if endpoint == "/games/test_game.json":
+            return response({"id": 42, "categories": [{"category_id": 7, "name": "Gameplay"}]})
+        if endpoint == "/mods/batch":
+            return response(
+                {"data": {"mods": [{"id": str((42 << 32) | 101), "status": "published"}]}}
+            )
+        if endpoint.endswith("/files.json"):
+            return response(nexus_files_snapshot(items[0][4], []))
+        pytest.fail(f"Unexpected request: {method} {endpoint}")
+
+    monkeypatch.setattr(api, "_request_with_backoff", Mock(side_effect=fetch))
+    outcomes = mod_metadata_sync.parse_and_fetch_mods(
+        "test_game", force_fetch=True, nexus_client=api
+    )
+    assert outcomes == {items[0][0]: mod_metadata_sync.ModCheckStatus.CHECKED}
+    close_spy.assert_not_called()
