@@ -212,22 +212,29 @@
       color: #f8fafc;
       font-size: 11px;
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
-      max-width: 290px;
-      transform: translate(14px, 14px);
+      max-width: min(320px, calc(100vw - 16px));
       transition: opacity 0.08s ease;
     }
     #graph-tooltip .tt-title {
       font-weight: 700;
       color: #ffffff;
-      margin-bottom: 3px;
-      word-break: break-word;
+      margin-bottom: 4px;
+      overflow-wrap: anywhere;
     }
     #graph-tooltip .tt-meta {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
+      gap: 4px 6px;
       font-size: 10px;
       color: #94a3b8;
+      min-width: 0;
+    }
+    #graph-tooltip .tt-deps {
+      margin-top: 3px;
+      font-size: 10px;
+      color: #94a3b8;
+      overflow-wrap: anywhere;
     }
     #graph-tooltip .tt-badge {
       display: inline-block;
@@ -236,6 +243,9 @@
       font-weight: 600;
       font-size: 9px;
       text-transform: uppercase;
+      white-space: nowrap;
+      flex-shrink: 0;
+      line-height: 1.3;
     }
     .tt-badge.engine { background: rgba(168, 85, 247, 0.25); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.4); }
     .tt-badge.utility { background: rgba(6, 182, 212, 0.25); color: #67e8f9; border: 1px solid rgba(6, 182, 212, 0.4); }
@@ -318,10 +328,8 @@
     <div class="tt-title" id="ttTitle">Mod Title</div>
     <div class="tt-meta">
       <span class="tt-badge" id="ttBadge">Active</span>
-      <span id="ttId">#1234</span>
-      <span>•</span>
-      <span id="ttDeps">0 reqs / 0 deps</span>
     </div>
+    <div class="tt-deps" id="ttDeps">0 reqs / 0 deps</div>
   </div>
 
   <!-- Right-Click Context Menu -->
@@ -575,7 +583,6 @@
     const tooltipEl = document.getElementById('graph-tooltip');
     const ttTitle = document.getElementById('ttTitle');
     const ttBadge = document.getElementById('ttBadge');
-    const ttId = document.getElementById('ttId');
     const ttDeps = document.getElementById('ttDeps');
 
     const ctxMenuEl = document.getElementById('graph-context-menu');
@@ -765,8 +772,6 @@
 
     function showTooltip(node, mx, my) {
       ttTitle.textContent = node.name;
-      const displayId = node.provider_mod_id || node.id;
-      ttId.textContent = `#${displayId}`;
       const outCount = adjOutgoing.get(node.id)?.size || 0;
       const inCount = adjIncoming.get(node.id)?.size || 0;
       ttDeps.textContent = t('tooltip_deps', { required: outCount, dependents: inCount });
@@ -800,16 +805,29 @@
         ttBadge.textContent = t('status_downloaded');
       }
 
-      positionTooltip(mx, my);
       tooltipEl.style.display = 'block';
+      positionTooltip(mx, my);
     }
 
     function positionTooltip(mx, my) {
-      const pad = 16;
-      let x = mx + pad;
-      let y = my + pad;
-      if (x + 270 > width) x = mx - 280;
-      if (y + 80 > height) y = my - 90;
+      const offset = 14;
+      const edge = 8;
+      const rect = tooltipEl.getBoundingClientRect();
+      const tipWidth = rect.width || tooltipEl.offsetWidth || 0;
+      const tipHeight = rect.height || tooltipEl.offsetHeight || 0;
+
+      let x = mx + offset;
+      let y = my + offset;
+      if (x + tipWidth + edge > width) {
+        x = mx - tipWidth - offset;
+      }
+      if (y + tipHeight + edge > height) {
+        y = my - tipHeight - offset;
+      }
+      const maxX = Math.max(edge, width - tipWidth - edge);
+      const maxY = Math.max(edge, height - tipHeight - edge);
+      x = Math.min(Math.max(edge, x), maxX);
+      y = Math.min(Math.max(edge, y), maxY);
       tooltipEl.style.left = `${x}px`;
       tooltipEl.style.top = `${y}px`;
     }
