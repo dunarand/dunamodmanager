@@ -6,6 +6,7 @@ import logging
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterator
@@ -13,13 +14,36 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from dunamodmanager.core.utils.atomic_io import atomic_write_text
+from dunamodmanager.core.utils.xdg import xdg_config_home
 
 logger = logging.getLogger(__name__)
 _APP_ID = "com.github.dunarand.dunamodmanager"
 _LAUNCHER_MARKER = "# DMM_MANAGED_LAUNCHER v1"
+_SNAPSHOT_PREFIX = ".dmm-integration-"
+_ALLOWED_SNAPSHOT_ENTRIES = frozenset({"original", "link"})
+
+
+def _validate_no_control_chars(value: str, label: str) -> None:
+    """Reject ASCII control characters (including newlines, CR, and NUL) in desktop values."""
+    if any(ord(char) < 0x20 or char == "\x7f" for char in value):
+        raise ValueError(f"{label} contains forbidden control characters")
+
+
+def _read_share_file(source_root: Path, candidate: Path) -> str:
+    """Read a regular non-symlink file contained strictly inside ``source_root``."""
+    if candidate.is_symlink():
+        raise ValueError(f"Refusing symlinked desktop integration source: {candidate}")
+    st = os.lstat(candidate)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Expected regular file for desktop integration source: {candidate}")
+    resolved = candidate.resolve(strict=True)
+    if not resolved.is_relative_to(source_root):
+        raise ValueError(f"Desktop integration source escapes installation root: {candidate}")
+    return resolved.read_text(encoding="utf-8")
 
 
 def _quoted_argument(value: str) -> str:
+    _validate_no_control_chars(value, "Desktop command argument")
     # xdg-open's generic launcher treats unnecessary quotes as literal characters.
     if value and all(char.isascii() and (char.isalnum() or char in "/._-") for char in value):
         return value
@@ -128,14 +152,70 @@ def _refresh_caches(applications: Path, theme: Path) -> None:
     _reload_dbus_session_config()
 
 
+def cleanup_stale_desktop_snapshots(data_home: Path) -> int:
+    """Remove orphaned desktop integration snapshot directories left by abrupt exits.
+
+    Callers should hold the shared installation lock so active refresh snapshots
+    are never touched. Returns the number of snapshot directories removed.
+    """
+    config_home = xdg_config_home()
+    directories = (
+        data_home / "applications",
+        data_home / "dbus-1/services",
+        data_home / "icons/hicolor/scalable/apps",
+        data_home / "dunamodmanager",
+        Path.home() / ".local/bin",
+        config_home,
+    )
+    removed = 0
+    seen: set[Path] = set()
+    for parent in directories:
+        try:
+            if not parent.exists() or parent.is_symlink() or not parent.is_dir():
+                continue
+            resolved_parent = parent.resolve()
+            if resolved_parent in seen:
+                continue
+            seen.add(resolved_parent)
+            parent_stat = resolved_parent.stat()
+            for entry in list(resolved_parent.iterdir()):
+                if not entry.name.startswith(_SNAPSHOT_PREFIX):
+                    continue
+                if entry.is_symlink() or not entry.is_dir():
+                    continue
+                try:
+                    children = list(entry.iterdir())
+                    if any(
+                        child.name not in _ALLOWED_SNAPSHOT_ENTRIES
+                        or (child.is_dir() and not child.is_symlink())
+                        for child in children
+                    ):
+                        logger.warning(
+                            "Preserving unexpected desktop integration snapshot %s", entry
+                        )
+                        continue
+                    if not os.path.samestat(parent_stat, resolved_parent.stat()):
+                        break
+                    shutil.rmtree(entry)
+                    removed += 1
+                except OSError as err:
+                    logger.warning("Could not remove stale desktop snapshot %s: %s", entry, err)
+        except OSError as err:
+            logger.debug("Skipping desktop snapshot scan for %s: %s", parent, err)
+    return removed
+
+
 @contextmanager
 def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]:
     """Render the active release and retain rollback copies through the caller's commit."""
+    _validate_no_control_chars(str(source), "Installation source path")
+    source_root = source.resolve()
     share = source / "share"
     interpreter = str(source / ".venv/bin/python")
+    _validate_no_control_chars(interpreter, "Virtual environment interpreter path")
     applications = data_home / "applications"
     desktop_name = f"{_APP_ID}.desktop"
-    desktop = (share / f"{desktop_name}.in").read_text(encoding="utf-8")
+    desktop = _read_share_file(source_root, share / f"{desktop_name}.in")
     desktop = desktop.replace(
         "@VENV_PYTHON@", _keyfile_string(_quoted_argument(interpreter.replace("%", "%%")))
     )
@@ -145,21 +225,24 @@ def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]
     icon = Path("icons/hicolor/scalable/apps") / f"{_APP_ID}.svg"
     icon_source = share / icon
     files = {applications / desktop_name: desktop}
-    if service_template.is_file():
-        dbus = service_template.read_text(encoding="utf-8")
+    if os.path.lexists(service_template):
+        dbus = _read_share_file(source_root, service_template)
         files[data_home / service] = dbus.replace("@VENV_PYTHON@", _quoted_argument(interpreter))
-    if icon_source.is_file():
-        files[data_home / icon] = icon_source.read_text(encoding="utf-8")
+    has_icon = os.path.lexists(icon_source)
+    if has_icon:
+        files[data_home / icon] = _read_share_file(source_root, icon_source)
     launcher = Path.home() / ".local/bin/dmm"
-    config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
-    if not config.is_absolute():
-        config = Path.home() / ".config"
+    config = xdg_config_home()
+    cleanup_stale_desktop_snapshots(data_home)
 
     with ExitStack() as snapshots:
         for target, content in files.items():
+            if target.is_symlink():
+                logger.warning("Preserving symlinked desktop integration file %s", target)
+                continue
             snapshots.enter_context(_snapshot(target))
-            atomic_write_text(target, content)
-        if icon_source.is_file():
+            atomic_write_text(target, content, mode=0o644)
+        if has_icon:
             for name in ("dunamodmanager.svg", "dmm.svg"):
                 alias = (data_home / icon).with_name(name)
                 temporary = snapshots.enter_context(_snapshot(alias)) / "link"
@@ -179,6 +262,11 @@ def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]
                 )
 
         if shutil.which("xdg-mime"):
+            mime_env = {
+                **os.environ,
+                "XDG_DATA_HOME": str(data_home),
+                "XDG_CONFIG_HOME": str(config),
+            }
             # xdg-mime can write through existing mimeapps.list symlinks.
             mime_paths = [config / "mimeapps.list", applications / "mimeapps.list"]
             writable_targets: list[Path] = []
@@ -200,6 +288,7 @@ def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]
                     capture_output=True,
                     text=True,
                     timeout=15,
+                    env=mime_env,
                 )
                 previous = query.stdout.strip() if query.returncode == 0 else ""
                 backup = data_home / "dunamodmanager" / f".prev_{scheme}_handler"
@@ -211,6 +300,7 @@ def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]
                     check=True,
                     capture_output=True,
                     timeout=15,
+                    env=mime_env,
                 )
 
         yield

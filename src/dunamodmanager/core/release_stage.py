@@ -4,6 +4,10 @@ from collections.abc import Iterable
 from enum import StrEnum
 
 RELEASE_VERSION_PATTERN = r"[0-9]+\.[0-9]+\.[0-9]+"
+PRERELEASE_VERSION_PATTERN = (
+    r"[0-9]+\.[0-9]+\.[0-9]+"
+    r"(?:(?:-?(?:alpha|beta|rc|pre|preview|a|b|c)(?:[._-]?[0-9]+)?)|(?:\.?dev[._-]?[0-9]+))?"
+)
 
 
 class ReleaseStage(StrEnum):

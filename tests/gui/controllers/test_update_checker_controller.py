@@ -121,6 +121,70 @@ def test_application_update_network_failure(manual):
     win.toast_overlay.add_toast.assert_not_called()
 
 
+def test_manual_application_update_distinguishes_check_failure_from_up_to_date():
+    from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
+
+    win = _create_mock_window()
+    controller = UpdateCheckController(win)
+    cfg = SimpleNamespace(auto_check_app_updates=False)
+
+    def dispatch(task, on_success, on_error):
+        on_success(task())
+
+    with (
+        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
+        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
+    ):
+        win.manager.check_for_dmm_updates.return_value = None
+        _check_application_updates(controller, manual=True)
+        win.show_toast.assert_called_once()
+        assert "failed" in win.show_toast.call_args.args[0].lower()
+        win.toast_overlay.add_toast.assert_not_called()
+
+        win.reset_mock()
+        win.manager.check_for_dmm_updates.return_value = DmmReleaseInfo(
+            "1.0.0", "v1.0.0", "", "", is_newer=False
+        )
+        _check_application_updates(controller, manual=True)
+        win.show_toast.assert_not_called()
+        win.toast_overlay.add_toast.assert_called_once()
+
+
+def test_application_update_check_deduplicates_overlapping_requests_and_dialogs():
+    from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
+
+    win = _create_mock_window()
+    controller = UpdateCheckController(win)
+    cfg = SimpleNamespace(auto_check_app_updates=True)
+    release = DmmReleaseInfo("99.0.0", "v99.0.0", "", "", is_newer=True)
+    win.manager.check_for_dmm_updates.return_value = release
+    pending = []
+
+    def dispatch(task, on_success, on_error):
+        pending.append((task, on_success))
+
+    with (
+        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
+        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
+        patch("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog") as dialog_cls,
+    ):
+        dialog_instance = dialog_cls.return_value
+        dialog_instance._closed = False
+
+        _check_application_updates(controller, manual=True)
+        _check_application_updates(controller, manual=True)
+        assert len(pending) == 1
+
+        task, on_success = pending.pop()
+        on_success(task())
+        dialog_cls.assert_called_once()
+        dialog_instance.present.assert_called_once()
+
+        _check_application_updates(controller, manual=True)
+        assert len(pending) == 0
+        assert dialog_instance.present.call_count == 2
+
+
 def test_cleanup_removes_source():
     win = _create_mock_window()
     controller = UpdateCheckController(window=win)

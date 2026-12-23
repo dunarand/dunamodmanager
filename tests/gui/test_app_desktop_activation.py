@@ -206,3 +206,69 @@ def test_post_launch_cleanup_can_be_cancelled_before_disk_work():
         worker.join()
     assert not worker.is_alive()
     cleanup.assert_not_called()
+
+
+def test_refresh_restart_cwd_escapes_backup_root_and_nested_subdirectories(tmp_path, monkeypatch):
+    from dunamodmanager.gui.app import _refresh_restart_cwd
+
+    app_root = tmp_path / "install" / "app"
+    exe = app_root / ".venv" / "bin" / "python"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+
+    backup_app = tmp_path / "install" / "app.backup.abc123" / "app"
+    nested = backup_app / "share"
+    nested.mkdir(parents=True)
+
+    for start in (backup_app, nested):
+        monkeypatch.chdir(start)
+        _refresh_restart_cwd(str(exe))
+        assert start.cwd() == app_root
+
+
+def test_restart_proceeds_on_nonfatal_exit_code_but_blocks_on_fatal_flag(monkeypatch):
+    from dunamodmanager.gui import app as app_module
+
+    app = DunaModManagerApp()
+    app._restart_requested = True
+    app._runtime_started = False
+    app.exit_code = 1
+    app._restart_blocked = False
+    exec_calls = []
+    monkeypatch.setattr(app_module.Adw.Application, "run", lambda _self, _argv: 0)
+    monkeypatch.setattr(app_module, "_refresh_restart_cwd", lambda _exe: None)
+    monkeypatch.setattr(app_module.os, "execv", lambda exe, argv: exec_calls.append((exe, argv)))
+    app.run([])
+    assert len(exec_calls) == 1
+
+    exec_calls.clear()
+    app._restart_blocked = True
+    assert app.run([]) == 1
+    assert exec_calls == []
+
+
+def test_shared_launch_invokes_startup_swap_recovery(monkeypatch):
+    from dunamodmanager.gui import app as app_module
+
+    application = Mock()
+    application.get_is_remote.return_value = False
+    application.run.return_value = 0
+    recovery = Mock(return_value=False)
+    monkeypatch.setattr(app_module, "DunaModManagerApp", Mock(return_value=application))
+    monkeypatch.setattr("sys.argv", ["dmm"])
+    monkeypatch.setattr("dunamodmanager.core.logger.setup_logging", Mock())
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.dmm_update_service.recover_interrupted_swap_on_startup",
+        recovery,
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.game_removal.recover_game_removal_on_startup", Mock()
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.utils.process_identity.set_gui_process_identity", Mock()
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.utils.process_identity.register_application_scope", Mock()
+    )
+    assert app_module.main() == 0
+    recovery.assert_called_once_with()

@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -32,7 +33,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
-from itertools import count
 from pathlib import Path, PureWindowsPath
 from typing import Callable
 from urllib.parse import urlsplit
@@ -43,13 +43,17 @@ from dunamodmanager.core.constants.app import APP_NAME, APP_RELEASE_STAGE, APP_V
 from dunamodmanager.core.constants.archive import MAX_ARCHIVE_FILES, MAX_UNCOMPRESSED_SIZE_BYTES
 from dunamodmanager.core.constants.network import GITHUB_API_BASE_URL
 from dunamodmanager.core.i18n import translate
-from dunamodmanager.core.release_stage import RELEASE_VERSION_PATTERN
+from dunamodmanager.core.release_stage import PRERELEASE_VERSION_PATTERN, RELEASE_VERSION_PATTERN
 from dunamodmanager.core.utils.atomic_io import (
     atomic_write_json,
     atomic_write_text,
     fsync_directory,
 )
-from dunamodmanager.core.utils.desktop_integration import refresh_desktop_integration
+from dunamodmanager.core.utils.desktop_integration import (
+    cleanup_stale_desktop_snapshots,
+    refresh_desktop_integration,
+)
+from dunamodmanager.core.utils.xdg import xdg_cache_home, xdg_data_home
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +62,20 @@ INSTALL_MARKER_NAME = ".dmm_install_marker"
 INSTALL_MARKER_VALUE = "dunamodmanager-install-v1"
 INSTALL_LOCK_NAME = ".dunamodmanager-install.lock"
 SWAP_RECOVERY_NAME = ".dmm_update_recovery.json"
+SWAP_PHASE_PRE_SWAP = "pre_swap"
+SWAP_PHASE_EXCHANGED_PENDING_BACKUP = "exchanged_pending_backup"
+SWAP_PHASE_SWAPPED_PENDING_VERIFY = "swapped_pending_verify"
+_UNCOMMITTED_SWAP_PHASES = frozenset(
+    {
+        None,
+        SWAP_PHASE_PRE_SWAP,
+        SWAP_PHASE_EXCHANGED_PENDING_BACKUP,
+        SWAP_PHASE_SWAPPED_PENDING_VERIFY,
+    }
+)
+_RELEASE_BRANCHES = frozenset({"main", "master"})
+_MAX_RETAINED_BACKUPS = 2
+_MAX_CACHE_FUTURE_SKEW_SECONDS = 5
 _AT_FDCWD = -100
 _RENAME_EXCHANGE = 2
 _EXCHANGE_UNSUPPORTED_ERRNOS = frozenset(
@@ -167,8 +185,27 @@ class DmmUpdateResult:
 _DOWNLOAD_LIMIT = 128 * 1024 * 1024
 _RELEASE_METADATA_LIMIT = 1024 * 1024
 _RELEASES_PER_PAGE = 10
+_MAX_RELEASE_PAGES = 10
+_GITHUB_API_HOST = urlsplit(GITHUB_API_BASE_URL).netloc
 _RELEASE_TAG = re.compile(rf"v({RELEASE_VERSION_PATTERN})")
+_PRERELEASE_TAG = re.compile(rf"v({PRERELEASE_VERSION_PATTERN})")
 _DIGEST = re.compile(r"[a-fA-F0-9]{64}")
+
+
+class _MetadataRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Only follow release metadata redirects within GitHub's HTTPS API host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urlsplit(newurl)
+        if target.scheme != "https" or target.netloc != _GITHUB_API_HOST:
+            if fp is not None:
+                fp.close()
+            raise ValueError("Untrusted release metadata redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_release_metadata(request: urllib.request.Request):
+    return urllib.request.build_opener(_MetadataRedirectHandler()).open(request, timeout=10)
 
 
 class _ReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -251,11 +288,7 @@ class DmmUpdateService:
             if self._include_prereleases
             else "dmm_update_cache.json"
         )
-        self._cache_file = cache_file or (
-            Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-            / "dunamodmanager"
-            / cache_name
-        )
+        self._cache_file = cache_file or (xdg_cache_home() / "dunamodmanager" / cache_name)
 
     @property
     def cache_file(self) -> Path:
@@ -284,10 +317,7 @@ class DmmUpdateService:
 
     @staticmethod
     def _resolve_data_home() -> Path:
-        data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
-        if not data_home.is_absolute():
-            data_home = Path.home() / ".local" / "share"
-        return data_home
+        return xdg_data_home()
 
     @staticmethod
     def is_appimage() -> bool:
@@ -309,6 +339,10 @@ class DmmUpdateService:
 
         changes = self._run_git("status", "--porcelain", "--untracked-files=normal", timeout=5)
         if changes and not self._has_only_install_marker(changes):
+            return DmmInstallType.DEVELOPMENT
+
+        branch = self._run_git("branch", "--show-current", timeout=5).strip()
+        if branch and branch not in _RELEASE_BRANCHES:
             return DmmInstallType.DEVELOPMENT
 
         standard_path = self._resolve_data_home() / "dunamodmanager" / "app"
@@ -339,6 +373,24 @@ class DmmUpdateService:
         if changes != f"?? {INSTALL_MARKER_NAME}":
             return False
         return self._has_valid_install_marker()
+
+    def _tag_pattern(self) -> re.Pattern[str]:
+        return _PRERELEASE_TAG if self._include_prereleases else _RELEASE_TAG
+
+    @staticmethod
+    def _validate_release_tag(tag_name: str, version_str: str | None = None) -> None:
+        """Ensure ``tag_name`` is a valid release tag matching ``version_str``."""
+        match = _PRERELEASE_TAG.fullmatch(tag_name) if isinstance(tag_name, str) else None
+        if match is None:
+            raise _UpdateVerificationError(f"Invalid release tag: {tag_name!r}")
+        try:
+            parsed_tag = Version(match[1])
+            if version_str is not None and Version(version_str) != parsed_tag:
+                raise _UpdateVerificationError(
+                    f"Release tag {tag_name!r} does not match version {version_str!r}"
+                )
+        except InvalidVersion as err:
+            raise _UpdateVerificationError(f"Invalid release tag version: {tag_name!r}") from err
 
     def check_for_updates(
         self, force: bool = False, simulate: bool = False
@@ -375,7 +427,9 @@ class DmmUpdateService:
             if not isinstance(data, dict):
                 raise ValueError("Expected a release metadata object")
             tag_name = data.get("tag_name")
-            tag_match = _RELEASE_TAG.fullmatch(tag_name) if isinstance(tag_name, str) else None
+            tag_match = (
+                self._tag_pattern().fullmatch(tag_name) if isinstance(tag_name, str) else None
+            )
             body = data.get("body")
             published_at = data.get("published_at", "")
             release_assets = data.get("assets", [])
@@ -388,6 +442,10 @@ class DmmUpdateService:
                 or not isinstance(release_assets, list)
             ):
                 raise ValueError("Invalid release metadata fields")
+            try:
+                Version(tag_match[1])
+            except InvalidVersion as err:
+                raise ValueError("Invalid release tag version") from err
         except (
             urllib.error.URLError,
             TimeoutError,
@@ -443,7 +501,8 @@ class DmmUpdateService:
         # GitHub's listing order need not match version order.
         newest = None
         newest_version = None
-        for page in count(1):
+        tag_pattern = self._tag_pattern()
+        for page in range(1, _MAX_RELEASE_PAGES + 1):
             data = self._fetch_release_metadata(
                 f"{releases_url}?per_page={_RELEASES_PER_PAGE}&page={page}"
             )
@@ -456,15 +515,19 @@ class DmmUpdateService:
                 tag = entry.get("tag_name")
                 if not isinstance(published, str) or not published or not isinstance(tag, str):
                     continue
-                match = _RELEASE_TAG.fullmatch(tag)
+                match = tag_pattern.fullmatch(tag)
                 if match is None:
                     continue
-                candidate_version = Version(match[1])
+                try:
+                    candidate_version = Version(match[1])
+                except InvalidVersion:
+                    continue
                 if newest_version is None or candidate_version > newest_version:
                     newest = entry
                     newest_version = candidate_version
             if len(data) < _RELEASES_PER_PAGE:
                 return newest
+        return newest
 
     def _fetch_release_metadata(self, url: str) -> object:
         request = urllib.request.Request(
@@ -474,7 +537,7 @@ class DmmUpdateService:
                 "Accept": "application/vnd.github.v3+json",
             },
         )
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with _open_release_metadata(request) as response:
             content = response.read(_RELEASE_METADATA_LIMIT + 1)
         if len(content) > _RELEASE_METADATA_LIMIT:
             raise ValueError("Release metadata exceeds the response size limit")
@@ -493,32 +556,43 @@ class DmmUpdateService:
             raise _ReleasePackageError(translate("app_update.invalid_asset"))
 
     def _release_digest(self, assets: dict, tag: str, name: str) -> str | None:
+        last_error: Exception | None = None
         for metadata in (f"{name}.sha256", "release-manifest.json"):
             if metadata not in assets:
                 continue
-            self._validate_asset_url(tag, metadata, assets[metadata])
-            with _open_release_asset(assets[metadata]) as response:
-                content = response.read(65537)
-            if len(content) > 65536:
-                raise ValueError("Release metadata exceeds size limit")
-            if metadata.endswith(".sha256"):
-                digest, separator, filename = content.decode("ascii").rstrip("\n").partition("  ")
-                if not separator or filename != name:
-                    raise ValueError("Unexpected checksum filename")
-            else:
-                manifest = json.loads(content)
-                if not isinstance(manifest, dict) or manifest.get("tarball_name") != name:
-                    raise ValueError("Unexpected release manifest filename")
-                digest = manifest.get("sha256")
-            if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
-                raise ValueError("Invalid release checksum")
-            return digest.lower()
+            try:
+                self._validate_asset_url(tag, metadata, assets[metadata])
+                with _open_release_asset(assets[metadata]) as response:
+                    content = response.read(65537)
+                if len(content) > 65536:
+                    raise ValueError("Release metadata exceeds size limit")
+                if metadata.endswith(".sha256"):
+                    digest, separator, filename = (
+                        content.decode("ascii").rstrip("\r\n").partition("  ")
+                    )
+                    if not separator or filename != name:
+                        raise ValueError("Unexpected checksum filename")
+                else:
+                    manifest = json.loads(content)
+                    if not isinstance(manifest, dict) or manifest.get("tarball_name") != name:
+                        raise ValueError("Unexpected release manifest filename")
+                    digest = manifest.get("sha256")
+                if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+                    raise ValueError("Invalid release checksum")
+                return digest.lower()
+            except (OSError, ValueError, http.client.HTTPException) as err:
+                logger.warning("Release digest source %s failed: %s", metadata, err)
+                last_error = err
+        if last_error is not None:
+            raise last_error
         return None
 
     def apply_update(
         self,
         release: DmmReleaseInfo,
         on_progress: Callable[[str, float], None] | None = None,
+        *,
+        allow_downgrade: bool = False,
     ) -> DmmUpdateResult:
         """Applies an approved release update to the running installation."""
         previous_version = self.current_version
@@ -544,27 +618,57 @@ class DmmUpdateService:
                 new_version=release.version,
             )
 
+        if not allow_downgrade and not self._compare_versions(release.version, previous_version):
+            return DmmUpdateResult(
+                success=False,
+                message=translate(
+                    "app_update.downgrade_blocked",
+                    default=(
+                        "Cannot install v{target} over v{current}; only newer releases are allowed."
+                    ),
+                    target=release.version,
+                    current=previous_version,
+                ),
+                previous_version=previous_version,
+            )
+
         try:
-            install_type = self.detect_install_type()
-        except (subprocess.SubprocessError, OSError) as e:
-            logger.exception("Could not check working tree: %s", getattr(e, "stderr", None) or e)
-            return DmmUpdateResult(
-                success=False,
-                message=translate("app_update.status_failed"),
-                previous_version=previous_version,
-            )
+            with self._install_lock():
+                self.recover_interrupted_swap(cleanup_orphaned_clones=True)
+                try:
+                    install_type = self.detect_install_type()
+                except (subprocess.SubprocessError, OSError) as e:
+                    logger.exception(
+                        "Could not check working tree: %s", getattr(e, "stderr", None) or e
+                    )
+                    return DmmUpdateResult(
+                        success=False,
+                        message=translate("app_update.status_failed"),
+                        previous_version=previous_version,
+                    )
 
-        if install_type == DmmInstallType.DEVELOPMENT:
-            return DmmUpdateResult(
-                success=False,
-                message=translate("app_update.dirty_checkout"),
-                previous_version=previous_version,
-            )
+                if install_type == DmmInstallType.DEVELOPMENT:
+                    return DmmUpdateResult(
+                        success=False,
+                        message=translate("app_update.dirty_checkout"),
+                        previous_version=previous_version,
+                    )
 
-        if install_type == DmmInstallType.MANUAL_CLONE:
-            return self._apply_git_update(release, on_progress)
+                if install_type == DmmInstallType.MANUAL_CLONE:
+                    return self._apply_git_update_locked(release, on_progress)
 
-        return self._apply_staged_update(release, install_type, on_progress)
+                layout = self._validate_install_for_update(install_type)
+                return self._apply_staged_update_locked(release, install_type, layout, on_progress)
+        except _InstallLockBusyError:
+            message = translate("app_update.lock_busy")
+        except _DirtyCheckoutError:
+            message = translate("app_update.dirty_checkout")
+        except _ReleasePackageError as err:
+            message = str(err)
+        except (OSError, subprocess.SubprocessError) as err:
+            logger.exception("Update preflight failed: %s", err)
+            message = translate("app_update.git_failed", tag=release.tag_name)
+        return DmmUpdateResult(False, message, previous_version=previous_version)
 
     def _run_git(self, *args: str, timeout: int = 20) -> str:
         return self._run_git_in(self.app_root, *args, timeout=timeout)
@@ -630,6 +734,9 @@ class DmmUpdateService:
             changes = self._run_git("status", "--porcelain", "--untracked-files=normal", timeout=5)
             if changes and not self._has_only_install_marker(changes):
                 raise _DirtyCheckoutError("Uncommitted local changes detected in working tree")
+            branch = self._run_git("branch", "--show-current", timeout=5).strip()
+            if branch and branch not in _RELEASE_BRANCHES:
+                raise _DirtyCheckoutError("Refusing to overwrite non-release development branch")
         elif os.path.lexists(self.app_root / ".git") or not self._is_source_tree(self.app_root):
             raise _ReleasePackageError(translate("app_update.package_manager_required"))
 
@@ -791,12 +898,205 @@ class DmmUpdateService:
         )
         return None
 
-    def recover_interrupted_swap(self) -> bool:
-        """Restore an installation left absent by an interrupted two-step staged swap."""
+    def _rollback_exchanged_update(
+        self,
+        *,
+        layout: _ManagedInstallLayout,
+        candidate_dir: Path,
+        candidate_id: _DirIdentity,
+        backup_container: Path | None,
+        backup_container_id: _DirIdentity | None,
+        tag_name: str,
+    ) -> str | None:
+        """Reverse an ``RENAME_EXCHANGE`` swap whose backup rename never completed."""
+        try:
+            live_parent = self.app_root.parent.resolve()
+            if (
+                live_parent != layout.parent_dir
+                or _DirIdentity.from_lstat(live_parent) != layout.parent_id
+            ):
+                raise OSError(errno.EXDEV, "Installation parent directory changed during update")
+            if (
+                candidate_dir.parent.resolve() != layout.parent_dir
+                or _DirIdentity.from_lstat(candidate_dir) != layout.app_id
+                or _DirIdentity.from_lstat(self.app_root) != candidate_id
+            ):
+                raise OSError(errno.ENOENT, "Exchanged installation directories changed")
+        except OSError as err:
+            logger.error(
+                "Exchanged update rollback refused due to unexpected directory state: %s", err
+            )
+            return translate(
+                "app_update.rollback_failed_unmanaged_change",
+                tag=tag_name,
+                app_root=str(self.app_root),
+                backup=str(candidate_dir),
+            )
+
+        try:
+            restored = _exchange_directories(candidate_dir, self.app_root)
+        except OSError as err:
+            logger.error(
+                "Could not reverse exchanged directories %s and %s: %s",
+                candidate_dir,
+                self.app_root,
+                err,
+            )
+            restored = False
+
+        if not restored:
+            logger.error(
+                "Exchanged update rollback failed; original installation remains at %s",
+                candidate_dir,
+            )
+            return translate(
+                "app_update.rollback_failed_active_incomplete",
+                tag=tag_name,
+                app_root=str(self.app_root),
+                backup=str(candidate_dir),
+            )
+
+        try:
+            if _DirIdentity.from_lstat(self.app_root) != layout.app_id:
+                raise OSError(errno.EIO, "Restored installation identity mismatch")
+            fsync_directory(layout.parent_dir)
+        except OSError as err:
+            logger.error("Could not verify reversed exchange at %s: %s", self.app_root, err)
+            return translate(
+                "app_update.rollback_failed_unmanaged_change",
+                tag=tag_name,
+                app_root=str(self.app_root),
+                backup=str(candidate_dir),
+            )
+
+        if backup_container is not None and backup_container_id is not None:
+            try:
+                if _DirIdentity.from_lstat(backup_container) == backup_container_id:
+                    (backup_container / SWAP_RECOVERY_NAME).unlink(missing_ok=True)
+                    backup_container.rmdir()
+            except OSError as err:
+                logger.warning("Preserving backup directory %s: %s", backup_container, err)
+
+        self._cleanup_owned_directory(
+            candidate_dir, layout.parent_dir, layout.parent_id, candidate_id
+        )
+        return None
+
+    @staticmethod
+    def _matches_identity(path: Path, raw_id: object) -> bool:
+        if not isinstance(raw_id, dict):
+            return False
+        try:
+            actual = _DirIdentity.from_lstat(path)
+        except OSError:
+            return False
+        return actual.dev == raw_id.get("device") and actual.ino == raw_id.get("inode")
+
+    def _is_owned_backup_container(self, backup_container: Path) -> bool:
+        """Return True if ``backup_container`` holds a marked, completed backup."""
+        if backup_container.is_symlink() or not backup_container.is_dir():
+            return False
+        if os.path.lexists(backup_container / SWAP_RECOVERY_NAME):
+            return False
+        try:
+            children = list(backup_container.iterdir())
+        except OSError:
+            return False
+        if not children:
+            return False
+        # Updater wraps the old tree inside <container>/<app_root.name>.
+        inner = backup_container / self.app_root.name
+        if any(child.name != self.app_root.name for child in children):
+            return False
+        if inner.is_symlink() or not inner.is_dir():
+            return False
+        marker = inner / INSTALL_MARKER_NAME
+        try:
+            st = os.lstat(marker)
+            return stat.S_ISREG(st.st_mode) and marker.read_bytes().rstrip(
+                b"\n"
+            ) == INSTALL_MARKER_VALUE.encode("ascii")
+        except OSError:
+            return False
+
+    def _prune_old_backups(self, layout: _ManagedInstallLayout, *, keep: Path) -> None:
+        """Retain at most ``_MAX_RETAINED_BACKUPS`` verified completed backup containers."""
+        try:
+            keep_resolved = keep.resolve()
+            candidates: list[tuple[float, str, Path, _DirIdentity]] = []
+            for entry in layout.parent_dir.glob(f"{self.app_root.name}.backup.*"):
+                if entry.resolve() == keep_resolved:
+                    continue
+                if not self._is_owned_backup_container(entry):
+                    continue
+                try:
+                    st = os.lstat(entry)
+                except OSError:
+                    continue
+                candidates.append(
+                    (st.st_mtime, entry.name, entry, _DirIdentity(dev=st.st_dev, ino=st.st_ino))
+                )
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for _mtime, _name, old_backup, old_id in candidates[_MAX_RETAINED_BACKUPS - 1 :]:
+                self._cleanup_owned_directory(
+                    old_backup, layout.parent_dir, layout.parent_id, old_id
+                )
+        except OSError as err:
+            logger.warning("Could not prune older application backups: %s", err)
+
+    def _is_owned_orphan_clone(self, clone_dir: Path) -> bool:
+        if clone_dir.is_symlink() or not clone_dir.is_dir():
+            return False
+        marker = clone_dir / INSTALL_MARKER_NAME
+        try:
+            if marker.is_file() and not marker.is_symlink():
+                if marker.read_bytes().rstrip(b"\n") == INSTALL_MARKER_VALUE.encode("ascii"):
+                    return True
+            if self._is_source_tree(clone_dir):
+                pyproject = clone_dir / "pyproject.toml"
+                if not pyproject.is_symlink():
+                    with pyproject.open("rb") as stream:
+                        project = tomllib.load(stream).get("project")
+                    return isinstance(project, dict) and project.get("name") == APP_NAME
+        except OSError, ValueError:
+            return False
+        return False
+
+    def _cleanup_orphaned_clones(self, parent_dir: Path, active_prev_inodes: set[int]) -> None:
+        parent_id = _DirIdentity.from_lstat(parent_dir)
+        prefix = f"{self.app_root.name}.clone."
+        for clone_dir in sorted(parent_dir.glob(f"{prefix}*")):
+            if clone_dir.is_symlink() or not clone_dir.is_dir():
+                continue
+            try:
+                clone_id = _DirIdentity.from_lstat(clone_dir)
+            except OSError:
+                continue
+            if clone_id.ino in active_prev_inodes:
+                continue
+            if self._is_owned_orphan_clone(clone_dir):
+                self._cleanup_owned_directory(clone_dir, parent_dir, parent_id, clone_id)
+
+    def _finalize_recovery_container(self, backup_container: Path, marker: Path) -> None:
+        marker.unlink(missing_ok=True)
+        fsync_directory(backup_container)
+        try:
+            backup_container.rmdir()
+        except OSError as err:
+            logger.debug("Backup container '%s' not removed: %s", backup_container, err)
+
+    def recover_interrupted_swap(self, *, cleanup_orphaned_clones: bool = False) -> bool:
+        """Recover uncommitted staged swaps across pre-swap, exchanged, and swapped states."""
         parent_dir = self.app_root.parent.resolve()
-        if not parent_dir.is_dir() or os.path.lexists(self.app_root):
+        if not parent_dir.is_dir():
             return False
         expected_root = str(parent_dir / self.app_root.name)
+        parent_id = _DirIdentity.from_lstat(parent_dir)
+        recovered = False
+        rolled_back_managed = False
+        active_prev_inodes: set[int] = set()
+        clone_prefix = f"{self.app_root.name}.clone."
+
         for backup_container in sorted(parent_dir.glob(f"{self.app_root.name}.backup.*")):
             if backup_container.is_symlink() or not backup_container.is_dir():
                 continue
@@ -807,27 +1107,173 @@ class DmmUpdateService:
                 data = json.loads(marker.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or data.get("app_root") != expected_root:
                     continue
-                backup_tree = Path(str(data.get("backup_tree", "")))
+                if data.get("phase") not in _UNCOMMITTED_SWAP_PHASES:
+                    continue
                 prev = data.get("previous_install")
+                cand = data.get("candidate_install")
                 if not isinstance(prev, dict):
                     continue
-                if backup_tree.parent.resolve() != backup_container.resolve():
+                raw_backup = data.get("backup_tree")
+                backup_tree = (
+                    Path(raw_backup) if isinstance(raw_backup, str) and raw_backup else None
+                )
+                if (
+                    backup_tree is not None
+                    and backup_tree.parent.resolve() != backup_container.resolve()
+                ):
                     continue
-                actual_id = _DirIdentity.from_lstat(backup_tree)
-                if actual_id.dev != prev.get("device") or actual_id.ino != prev.get("inode"):
+                raw_candidate = data.get("candidate_tree")
+                candidate_tree = (
+                    Path(raw_candidate)
+                    if isinstance(raw_candidate, str) and raw_candidate
+                    else None
+                )
+                if candidate_tree is not None and (
+                    candidate_tree.parent.resolve() != parent_dir
+                    or not candidate_tree.name.startswith(clone_prefix)
+                ):
+                    candidate_tree = None
+
+                backup_has_prev = backup_tree is not None and self._matches_identity(
+                    backup_tree, prev
+                )
+                candidate_has_prev = candidate_tree is not None and self._matches_identity(
+                    candidate_tree, prev
+                )
+                app_exists = os.path.lexists(self.app_root)
+                app_has_prev = app_exists and self._matches_identity(self.app_root, prev)
+                app_has_cand = (
+                    app_exists
+                    and isinstance(cand, dict)
+                    and self._matches_identity(self.app_root, cand)
+                )
+
+                did_restore = False
+                if not app_exists:
+                    if backup_has_prev and backup_tree is not None:
+                        os.rename(backup_tree, self.app_root)
+                        fsync_directory(parent_dir)
+                        fsync_directory(backup_container)
+                        did_restore = True
+                    elif candidate_has_prev and candidate_tree is not None:
+                        os.rename(candidate_tree, self.app_root)
+                        fsync_directory(parent_dir)
+                        did_restore = True
+                    else:
+                        if isinstance(prev.get("inode"), int):
+                            active_prev_inodes.add(prev["inode"])
+                        continue
+                elif app_has_cand:
+                    failed_tree = backup_container / "failed"
+                    if backup_has_prev and backup_tree is not None:
+                        if os.path.lexists(failed_tree):
+                            failed_id = _DirIdentity.from_lstat(failed_tree)
+                            self._cleanup_owned_directory(
+                                failed_tree,
+                                backup_container.resolve(),
+                                _DirIdentity.from_lstat(backup_container),
+                                failed_id,
+                            )
+                        os.rename(self.app_root, failed_tree)
+                        try:
+                            os.rename(backup_tree, self.app_root)
+                        except OSError:
+                            os.rename(failed_tree, self.app_root)
+                            raise
+                        fsync_directory(parent_dir)
+                        fsync_directory(backup_container)
+                        try:
+                            failed_id = _DirIdentity.from_lstat(failed_tree)
+                            self._cleanup_owned_directory(
+                                failed_tree,
+                                backup_container.resolve(),
+                                _DirIdentity.from_lstat(backup_container),
+                                failed_id,
+                            )
+                        except OSError as err:
+                            logger.debug(
+                                "Deferred cleanup of failed update tree '%s': %s", failed_tree, err
+                            )
+                        did_restore = True
+                    elif candidate_has_prev and candidate_tree is not None:
+                        if _exchange_directories(candidate_tree, self.app_root):
+                            fsync_directory(parent_dir)
+                            did_restore = True
+                        else:
+                            if os.path.lexists(failed_tree):
+                                failed_id = _DirIdentity.from_lstat(failed_tree)
+                                self._cleanup_owned_directory(
+                                    failed_tree,
+                                    backup_container.resolve(),
+                                    _DirIdentity.from_lstat(backup_container),
+                                    failed_id,
+                                )
+                            os.rename(self.app_root, failed_tree)
+                            try:
+                                os.rename(candidate_tree, self.app_root)
+                            except OSError:
+                                os.rename(failed_tree, self.app_root)
+                                raise
+                            fsync_directory(parent_dir)
+                            try:
+                                failed_id = _DirIdentity.from_lstat(failed_tree)
+                                self._cleanup_owned_directory(
+                                    failed_tree,
+                                    backup_container.resolve(),
+                                    _DirIdentity.from_lstat(backup_container),
+                                    failed_id,
+                                )
+                            except OSError as err:
+                                logger.debug(
+                                    "Deferred cleanup of failed update tree '%s': %s",
+                                    failed_tree,
+                                    err,
+                                )
+                            did_restore = True
+                    else:
+                        if isinstance(prev.get("inode"), int):
+                            active_prev_inodes.add(prev["inode"])
+                        continue
+                elif not app_has_prev:
+                    if isinstance(prev.get("inode"), int):
+                        active_prev_inodes.add(prev["inode"])
                     continue
-                os.rename(backup_tree, self.app_root)
-                fsync_directory(parent_dir)
-                fsync_directory(backup_container)
-                marker.unlink(missing_ok=True)
-                fsync_directory(backup_container)
+
+                if candidate_tree is not None and isinstance(cand, dict):
+                    if self._matches_identity(candidate_tree, cand):
+                        cand_dir_id = _DirIdentity(dev=cand["device"], ino=cand["inode"])
+                        self._cleanup_owned_directory(
+                            candidate_tree, parent_dir, parent_id, cand_dir_id
+                        )
+                self._finalize_recovery_container(backup_container, marker)
+                recovered = True
+                if did_restore and self._has_valid_install_marker():
+                    rolled_back_managed = True
                 logger.warning(
                     "Recovered interrupted application update swap from %s", backup_container
                 )
-                return True
             except (OSError, ValueError) as err:
                 logger.warning("Failed replaying update recovery marker %s: %s", marker, err)
-        return False
+
+        if cleanup_orphaned_clones:
+            self._cleanup_orphaned_clones(parent_dir, active_prev_inodes)
+
+        if rolled_back_managed or cleanup_orphaned_clones:
+            data_home = self._resolve_data_home()
+            stale_removed = cleanup_stale_desktop_snapshots(data_home)
+            if rolled_back_managed and stale_removed > 0:
+                desktop_template = (
+                    self.app_root / "share" / "com.github.dunarand.dunamodmanager.desktop.in"
+                )
+                if desktop_template.is_file() and not desktop_template.is_symlink():
+                    try:
+                        with refresh_desktop_integration(self.app_root, data_home):
+                            pass
+                    except (OSError, ValueError, subprocess.SubprocessError) as err:
+                        logger.warning(
+                            "Could not re-apply desktop integration after swap recovery: %s", err
+                        )
+        return recovered
 
     def _apply_staged_update(
         self,
@@ -862,6 +1308,7 @@ class DmmUpdateService:
         candidate_dir: Path | None = None
         candidate_id: _DirIdentity | None = None
         candidate_active = False
+        exchanged_to_app_root = False
         backup_container: Path | None = None
         backup_container_id: _DirIdentity | None = None
         backup_tree: Path | None = None
@@ -889,6 +1336,15 @@ class DmmUpdateService:
                     backup_tree=backup_tree,
                     backup_tree_id=backup_tree_id,
                     candidate_id=candidate_id,
+                    tag_name=release.tag_name,
+                )
+            elif exchanged_to_app_root and candidate_dir is not None and candidate_id is not None:
+                unwind_error = self._rollback_exchanged_update(
+                    layout=layout,
+                    candidate_dir=candidate_dir,
+                    candidate_id=candidate_id,
+                    backup_container=backup_container,
+                    backup_container_id=backup_container_id,
                     tag_name=release.tag_name,
                 )
             elif backup_container is not None and backup_container_id is not None:
@@ -942,30 +1398,36 @@ class DmmUpdateService:
 
             backup_tree_id = layout.app_id
             recovery_marker = backup_container / SWAP_RECOVERY_NAME
-            atomic_write_json(
-                recovery_marker,
-                {
-                    "app_root": str(layout.parent_dir / self.app_root.name),
-                    "backup_tree": str(backup_tree),
-                    "candidate_tree": str(candidate_dir),
-                    "previous_install": {"device": layout.app_id.dev, "inode": layout.app_id.ino},
-                    "candidate_install": {"device": candidate_id.dev, "inode": candidate_id.ino},
-                    "release": release.tag_name,
-                },
-            )
+            recovery_payload = {
+                "app_root": str(layout.parent_dir / self.app_root.name),
+                "backup_tree": str(backup_tree),
+                "candidate_tree": str(candidate_dir),
+                "previous_install": {"device": layout.app_id.dev, "inode": layout.app_id.ino},
+                "candidate_install": {"device": candidate_id.dev, "inode": candidate_id.ino},
+                "release": release.tag_name,
+                "phase": SWAP_PHASE_PRE_SWAP,
+            }
+            atomic_write_json(recovery_marker, recovery_payload)
             fsync_directory(layout.parent_dir)
 
             if _exchange_directories(candidate_dir, self.app_root):
                 candidate_active = False
+                exchanged_to_app_root = True
                 fsync_directory(layout.parent_dir)
                 try:
+                    recovery_payload["phase"] = SWAP_PHASE_EXCHANGED_PENDING_BACKUP
+                    atomic_write_json(recovery_marker, recovery_payload)
+                    fsync_directory(backup_container)
                     os.rename(candidate_dir, backup_tree)
                 except OSError:
                     if _exchange_directories(candidate_dir, self.app_root):
                         candidate_active = True
+                        exchanged_to_app_root = False
                         fsync_directory(layout.parent_dir)
                     raise
                 backup_created = True
+                recovery_payload["phase"] = SWAP_PHASE_SWAPPED_PENDING_VERIFY
+                atomic_write_json(recovery_marker, recovery_payload)
                 fsync_directory(backup_container)
                 fsync_directory(layout.parent_dir)
             else:
@@ -976,6 +1438,10 @@ class DmmUpdateService:
 
                 os.rename(candidate_dir, self.app_root)
                 candidate_active = False
+                exchanged_to_app_root = True
+                recovery_payload["phase"] = SWAP_PHASE_SWAPPED_PENDING_VERIFY
+                atomic_write_json(recovery_marker, recovery_payload)
+                fsync_directory(backup_container)
                 fsync_directory(layout.parent_dir)
 
             if on_progress:
@@ -990,8 +1456,7 @@ class DmmUpdateService:
                     raise _UpdateVerificationError(
                         f"Expected release commit {selected} but found {installed}"
                     )
-            else:
-                self._verify_tarball_tree(self.app_root, release)
+            self._verify_tarball_tree(self.app_root, release)
             venv_dir = self.app_root / ".venv"
             _DirIdentity.from_lstat(venv_dir)
             if layout.managed and not self._has_valid_install_marker():
@@ -1022,7 +1487,7 @@ class DmmUpdateService:
                     message=rollback_error,
                     previous_version=self.current_version,
                 )
-            if backup_created:
+            if backup_created or exchanged_to_app_root:
                 return DmmUpdateResult(
                     success=False,
                     message=translate("app_update.git_failed_restored", tag=release.tag_name),
@@ -1058,6 +1523,7 @@ class DmmUpdateService:
             fsync_directory(recovery_marker.parent)
         except OSError as err:
             logger.warning("Could not clear update recovery marker %s: %s", recovery_marker, err)
+        self._prune_old_backups(layout, keep=backup_container)
         message = translate(
             "app_update.updated_backup", version=release.version, backup=str(backup_tree)
         )
@@ -1081,14 +1547,30 @@ class DmmUpdateService:
         """Apply the release while retaining the prior Git checkout for rollback."""
         try:
             with self._install_lock():
-                changes = self._run_git(
-                    "status", "--porcelain", "--untracked-files=normal", timeout=5
-                )
-                if changes and not self._has_only_install_marker(changes):
-                    raise _DirtyCheckoutError("Uncommitted local changes detected in working tree")
-                self._checkout_git_release(release, on_progress)
+                return self._apply_git_update_locked(release, on_progress)
         except _InstallLockBusyError:
             message = translate("app_update.lock_busy")
+        except _DirtyCheckoutError:
+            message = translate("app_update.dirty_checkout")
+        except (subprocess.SubprocessError, OSError, _UpdateVerificationError) as err:
+            logger.exception("Git update failed: %s", getattr(err, "stderr", None) or err)
+            message = translate("app_update.git_failed", tag=release.tag_name)
+        return DmmUpdateResult(False, message, previous_version=self.current_version)
+
+    def _apply_git_update_locked(
+        self,
+        release: DmmReleaseInfo,
+        on_progress: Callable[[str, float], None] | None = None,
+    ) -> DmmUpdateResult:
+        """Apply a manual-clone Git release update while holding ``_install_lock``."""
+        try:
+            changes = self._run_git("status", "--porcelain", "--untracked-files=normal", timeout=5)
+            if changes and not self._has_only_install_marker(changes):
+                raise _DirtyCheckoutError("Uncommitted local changes detected in working tree")
+            branch = self._run_git("branch", "--show-current", timeout=5).strip()
+            if branch and branch not in _RELEASE_BRANCHES:
+                raise _DirtyCheckoutError("Refusing to detach non-release development branch")
+            self._checkout_git_release(release, on_progress)
         except _DirtyCheckoutError:
             message = translate("app_update.dirty_checkout")
         except (subprocess.SubprocessError, OSError, _UpdateVerificationError) as err:
@@ -1111,6 +1593,7 @@ class DmmUpdateService:
         release: DmmReleaseInfo,
         on_progress: Callable[[str, float], None] | None,
     ) -> None:
+        self._validate_release_tag(release.tag_name, release.version)
         previous_commit = self._run_git("rev-parse", "--verify", "HEAD")
         previous_branch = self._run_git("branch", "--show-current")
         tag_ref = f"refs/tags/{release.tag_name}"
@@ -1122,16 +1605,20 @@ class DmmUpdateService:
             on_progress(translate("app_update.checking_out", tag=release.tag_name), 0.5)
 
         verified = False
+        refresh_attempted = False
         try:
             self._run_git("checkout", "--detach", selected)
+            self._verify_tarball_tree(self.app_root, release)
             if on_progress:
                 on_progress(translate("app_update.refreshing_environment"), 0.8)
+            refresh_attempted = True
             self._refresh_virtualenv(allow_system_python=True)
             installed = self._run_git("rev-parse", "--verify", "HEAD")
             if installed != selected:
                 raise _UpdateVerificationError(
                     f"Expected release commit {selected} but found {installed}"
                 )
+            self._verify_tarball_tree(self.app_root, release)
             verified = True
         finally:
             if not verified:
@@ -1142,6 +1629,14 @@ class DmmUpdateService:
                         self._run_git("checkout", "--detach", previous_commit)
                     if self._run_git("rev-parse", "--verify", "HEAD") != previous_commit:
                         raise _UpdateVerificationError("Previous Git commit could not be restored")
+                    if refresh_attempted:
+                        try:
+                            self._refresh_virtualenv(allow_system_python=True)
+                        except OSError, subprocess.SubprocessError:
+                            logger.exception(
+                                "Could not re-synchronize virtual environment after restoring %s",
+                                previous_branch or previous_commit,
+                            )
                 except OSError, subprocess.SubprocessError, _UpdateVerificationError:
                     logger.exception(
                         "Could not restore prior Git checkout %s (%s) at %s",
@@ -1156,6 +1651,7 @@ class DmmUpdateService:
         release: DmmReleaseInfo,
         on_progress: Callable[[str, float], None] | None,
     ) -> str:
+        self._validate_release_tag(release.tag_name, release.version)
         tag_ref = f"refs/tags/{release.tag_name}"
         origin = self._run_git("remote", "get-url", "origin", timeout=10)
         if on_progress:
@@ -1190,6 +1686,7 @@ class DmmUpdateService:
             raise _UpdateVerificationError(
                 f"Expected candidate commit {selected} but found {candidate_head}"
             )
+        self._verify_tarball_tree(candidate_dir, release)
 
         return selected
 
@@ -1199,11 +1696,22 @@ class DmmUpdateService:
             raise _UpdateVerificationError("Release is missing its source tree")
         with (root / "pyproject.toml").open("rb") as stream:
             project = tomllib.load(stream).get("project")
-        if (
-            not isinstance(project, dict)
-            or project.get("name") != APP_NAME
-            or project.get("version") != release.version
-        ):
+        if not isinstance(project, dict) or project.get("name") != APP_NAME:
+            raise _UpdateVerificationError(
+                "Release project metadata does not match selected version"
+            )
+        project_version = project.get("version")
+        if not isinstance(project_version, str):
+            raise _UpdateVerificationError(
+                "Release project metadata does not match selected version"
+            )
+        try:
+            matches = Version(project_version) == Version(release.version)
+        except InvalidVersion as err:
+            raise _UpdateVerificationError(
+                "Release project metadata does not match selected version"
+            ) from err
+        if not matches:
             raise _UpdateVerificationError(
                 "Release project metadata does not match selected version"
             )
@@ -1302,17 +1810,17 @@ class DmmUpdateService:
 
     @staticmethod
     def _compare_versions(upstream: str, local: str) -> bool:
-        """Compares semantic versions; returns True if upstream is strictly newer."""
+        """Compare semantic/PEP 440 versions; fail closed on invalid version strings."""
         try:
             return Version(upstream) > Version(local)
         except InvalidVersion as e:
             logger.debug(
-                "Invalid version string (%s, %s), fallback to string comparison: %s",
+                "Invalid version string (%s, %s); refusing update comparison: %s",
                 upstream,
                 local,
                 e,
             )
-            return upstream != local
+            return False
 
     def _read_cache(self) -> DmmReleaseInfo | None:
         """Reads cached release information if present and valid."""
@@ -1325,7 +1833,23 @@ class DmmUpdateService:
                 for field in ("version", "tag_name", "release_date", "changelog_markdown")
             ):
                 return None
+            if data.get("is_simulated") is not False:
+                return None
+            if data.get("repo") != self.repo:
+                return None
             if data.get("include_prereleases", False) is not self._include_prereleases:
+                return None
+            tag_match = self._tag_pattern().fullmatch(data["tag_name"])
+            if tag_match is None or tag_match[1] != data["version"]:
+                return None
+            Version(data["version"])
+            cached_at = data.get("cached_at")
+            if (
+                isinstance(cached_at, bool)
+                or not isinstance(cached_at, (int, float))
+                or not math.isfinite(cached_at)
+                or cached_at > time.time() + _MAX_CACHE_FUTURE_SKEW_SECONDS
+            ):
                 return None
             name = data.get("tarball_name")
             url = data.get("tarball_url")
@@ -1347,7 +1871,7 @@ class DmmUpdateService:
                 is_newer=self._compare_versions(data["version"], self.current_version),
                 is_simulated=False,
             )
-        except (ValueError, KeyError, OSError) as e:
+        except (ValueError, KeyError, OSError, InvalidVersion) as e:
             logger.debug("Failed loading update cache: %s", e)
             return None
 
@@ -1356,6 +1880,7 @@ class DmmUpdateService:
         try:
             self._cache_file.parent.mkdir(parents=True, exist_ok=True)
             payload = {
+                "repo": self.repo,
                 "version": release.version,
                 "tag_name": release.tag_name,
                 "release_date": release.release_date,
@@ -1372,11 +1897,46 @@ class DmmUpdateService:
             logger.debug("Failed to write DMM update cache: %s", e)
 
     def _is_cache_stale(self, _cached: DmmReleaseInfo, max_age_seconds: int = 86400) -> bool:
-        """Evaluates whether the cached update check has expired (default: 24h)."""
+        """Evaluate cache freshness using the stored ``cached_at`` timestamp."""
         try:
-            mtime = self._cache_file.stat().st_mtime
+            data = json.loads(self._cache_file.read_text(encoding="utf-8"))
+            cached_at = data.get("cached_at") if isinstance(data, dict) else None
+            if (
+                isinstance(cached_at, bool)
+                or not isinstance(cached_at, (int, float))
+                or not math.isfinite(cached_at)
+            ):
+                return True
             current_time = time.time()
-            return (current_time - mtime) > max_age_seconds
+            if cached_at > current_time + _MAX_CACHE_FUTURE_SKEW_SECONDS:
+                return True
+            return (current_time - cached_at) > max_age_seconds
         except (OSError, ValueError) as e:
-            logger.debug("Failed stating cache file: %s", e)
+            logger.debug("Failed reading cache timestamp: %s", e)
             return True
+
+
+def recover_interrupted_swap_on_startup() -> bool:
+    """Recover an interrupted managed update swap on application startup if markers exist."""
+    try:
+        data_home = xdg_data_home()
+        managed_parent = data_home / "dunamodmanager"
+        if not managed_parent.is_dir():
+            return False
+        has_marker = any(
+            (entry / SWAP_RECOVERY_NAME).is_file()
+            for entry in managed_parent.glob("app.backup.*")
+            if not entry.is_symlink() and entry.is_dir()
+        )
+        has_clone = any(managed_parent.glob("app.clone.*"))
+        if not has_marker and not has_clone:
+            return False
+        service = DmmUpdateService(app_root=managed_parent / "app")
+        with service._install_lock():
+            return service.recover_interrupted_swap(cleanup_orphaned_clones=True)
+    except _InstallLockBusyError:
+        logger.debug("Skipping startup update swap recovery because install lock is busy")
+        return False
+    except OSError as err:
+        logger.warning("Startup update swap recovery failed: %s", err)
+        return False

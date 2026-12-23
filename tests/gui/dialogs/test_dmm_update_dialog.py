@@ -381,3 +381,27 @@ def test_dmm_update_dialog_blocks_close_during_active_update_and_guards_late_cal
         callback.assert_called_once()
     finally:
         dialog.destroy()
+
+
+def test_dmm_update_dialog_reuses_manager_service_and_guards_duplicate_clicks(
+    monkeypatch,
+) -> None:
+    from dunamodmanager.core.services.dmm_update_service import DmmUpdateService
+
+    service = DmmUpdateService(current_version="1.0.0", repo="example/custom-repo")
+    manager = MagicMock(dmm_update_service=service)
+    release = DmmReleaseInfo("2.0.0", "v2.0.0", "", "", is_newer=True)
+    dispatched = []
+    monkeypatch.setattr(
+        dmm_update_dialog,
+        "run_in_background",
+        lambda worker, *, on_success, on_error: dispatched.append(worker),
+    )
+    dialog = DmmUpdateDialog(parent=None, release=release, manager=manager)
+    try:
+        assert dialog._update_service is service
+        dialog.btn_update.emit("clicked")
+        dialog.btn_update.emit("clicked")
+        assert len(dispatched) == 1
+    finally:
+        dialog.destroy()
