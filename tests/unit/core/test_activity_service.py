@@ -1507,3 +1507,94 @@ def test_metadata_batch_notifies_final_persisted_count(tmp_path, monkeypatch, fa
     finally:
         unsubscribe()
         db.close()
+
+
+def test_activity_supersede_crash_preserves_prior_active_card(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    db_path = tmp_path / "activity_crash.db"
+    mod_uid = "320dc82c-5fdb-553c-ab76-0691521ee216"
+
+    crash_script = """
+import os
+import sys
+from pathlib import Path
+from dunamodmanager.core.db.manager import DatabaseManager
+from dunamodmanager.core.models import ModSourceType, ProviderModReference
+from dunamodmanager.core.services.activity_service import ActivityService
+
+db_path, mod_uid = Path(sys.argv[1]), sys.argv[2]
+db = DatabaseManager(db_path)
+db.identities.get_or_create(ProviderModReference("test_game", ModSourceType.NEXUS, "100"))
+with db.get_connection() as conn:
+    conn.execute(
+        "INSERT INTO mod_identities (mod_uid, game_domain, source, provider_mod_id) "
+        "VALUES (?, 'test_game', 'nexus', '101')",
+        (mod_uid,),
+    )
+db.record_activities([
+    {
+        "file_id": "10",
+        "mod_uid": mod_uid,
+        "game_id": "test_game",
+        "mod_title": "Sample Mod",
+        "file_name": "Sample Mod v1.0.zip",
+        "version": "1.0",
+        "category_name": "MAIN",
+        "uploaded_timestamp": 1000,
+    }
+])
+
+service = ActivityService(db)
+
+def crash_on_insert(_activities):
+    os._exit(43)
+
+db.record_activities = crash_on_insert
+service._deduplicate_and_persist_activities(
+    "test_game",
+    "test_game",
+    mod_uid,
+    [
+        {
+            "file_id": "11",
+            "mod_uid": mod_uid,
+            "game_id": "test_game",
+            "mod_title": "Sample Mod",
+            "file_name": "Sample Mod v1.1.zip",
+            "version": "1.1",
+            "category_name": "MAIN",
+            "uploaded_timestamp": 2000,
+        }
+    ],
+    {},
+    [],
+)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", crash_script, str(db_path), mod_uid],
+        check=False,
+    )
+    assert proc.returncode == 43
+
+    reopen_script = """
+import json
+import sys
+from pathlib import Path
+from dunamodmanager.core.db.manager import DatabaseManager
+
+db = DatabaseManager(Path(sys.argv[1]))
+try:
+    rows = db.activity_feed.get_active_feed("test_game")
+    print(json.dumps([r["file_id"] for r in rows]))
+finally:
+    db.close()
+"""
+    reopened = subprocess.run(
+        [sys.executable, "-c", reopen_script, str(db_path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert reopened.stdout.strip() == '["10"]'

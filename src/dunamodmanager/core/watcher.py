@@ -353,8 +353,33 @@ class DirectoryWatcher:
         file_name = path.name
         if event_type == Gio.FileMonitorEvent.DELETED:
             logger.debug("Watcher detected deletion: %s", file_name)
-            self.db.delete_local_file(game_domain, file_name)
-            self.db.delete_downloaded_archive_by_name(game_domain, file_name)
+            with self.db.get_connection() as conn:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                owners = registered_archive_owners(conn, game_domain, file_name)
+                if not owners:
+                    owners = {
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT DISTINCT mod_uid FROM downloaded_archives "
+                            "WHERE game_id = ? AND file_name = ?",
+                            (game_domain, file_name),
+                        )
+                    }
+                self.db.delete_local_file(game_domain, file_name)
+                if len(owners) == 1:
+                    only_owner = next(iter(owners))
+                    self.db.mods.download_history.delete_downloaded_archive_by_name(
+                        game_domain, file_name, mod_uid=only_owner
+                    )
+                elif len(owners) > 1:
+                    logger.warning(
+                        "Skipping ambiguous download history deletion for shared filename %s "
+                        "in %s (%d owners)",
+                        file_name,
+                        game_domain,
+                        len(owners),
+                    )
             return True
         elif event_type in (
             Gio.FileMonitorEvent.CREATED,

@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
-def _estimate_size(value: Any) -> int:
+def _estimate_size(value: Any, _seen: set[int] | None = None) -> int:
     """Recursively estimate memory footprint in bytes of common cached data."""
     if value is None:
         return 16
@@ -25,10 +25,18 @@ def _estimate_size(value: Any) -> int:
         return len(value) * 2 + 48
     if isinstance(value, (int, float, bool)):
         return 32
-    if isinstance(value, (list, tuple, set)):
-        return 64 + sum(_estimate_size(v) for v in value)
-    if isinstance(value, dict):
-        return 64 + sum(_estimate_size(k) + _estimate_size(v) for k, v in value.items())
+    if isinstance(value, (list, tuple, set, dict)):
+        if _seen is None:
+            _seen = set()
+        obj_id = id(value)
+        if obj_id in _seen:
+            return 0
+        _seen.add(obj_id)
+        if isinstance(value, dict):
+            return 64 + sum(
+                _estimate_size(k, _seen) + _estimate_size(v, _seen) for k, v in value.items()
+            )
+        return 64 + sum(_estimate_size(v, _seen) for v in value)
     return sys.getsizeof(value, 64)
 
 
@@ -115,8 +123,23 @@ class MemoryCache:
             if is_aggressive and effective_ttl is not None:
                 effective_ttl = min(effective_ttl, 60.0)
 
-            expire_at = (now + effective_ttl) if effective_ttl is not None else None
+            effective_max_items = (
+                min(self.max_items, max(100, self.max_items // 4))
+                if is_aggressive
+                else self.max_items
+            )
+            limit_bytes = self.max_memory_bytes
+            effective_max_bytes = (
+                min(limit_bytes, max(16 * 1024 * 1024, limit_bytes // 4))
+                if is_aggressive
+                else limit_bytes
+            )
+
             size_bytes = _estimate_size(value)
+            if effective_max_items <= 0 or size_bytes > effective_max_bytes:
+                return
+
+            expire_at = (now + effective_ttl) if effective_ttl is not None else None
 
             if key in self._store:
                 old_entry = self._store.pop(key)
@@ -130,18 +153,6 @@ class MemoryCache:
             )
             self._current_bytes += size_bytes
             self._store.move_to_end(key)
-
-            effective_max_items = (
-                min(self.max_items, max(100, self.max_items // 4))
-                if is_aggressive
-                else self.max_items
-            )
-            limit_bytes = self.max_memory_bytes
-            effective_max_bytes = (
-                min(limit_bytes, max(16 * 1024 * 1024, limit_bytes // 4))
-                if is_aggressive
-                else limit_bytes
-            )
 
             # Enforce count and byte limits via LRU eviction
             while len(self._store) > effective_max_items or (

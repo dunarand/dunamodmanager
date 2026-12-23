@@ -181,3 +181,105 @@ def test_activity_feed_empty_batches_and_dismissal_are_game_scoped(isolated_db):
     assert repo.get_unread_count("test_game") == 0
     assert repo.get_unread_count("other_game") == 1
     assert repo.get_known_activity_keys("other_game") == {(activities[1]["mod_uid"], "1")}
+
+
+def test_activity_feed_reads_do_not_delete_duplicates_or_allow_reinsert(tmp_path: Path) -> None:
+    conn_mgr = ConnectionManager(tmp_path / "readonly_dedup.db")
+    init_schema(conn_mgr)
+    repo = ActivityFeedRepository(conn_mgr)
+    mod_uid = str(uuid4())
+    seed_identity(conn_mgr, mod_uid, "test_game")
+
+    older = {
+        "file_id": "f1",
+        "mod_uid": mod_uid,
+        "game_id": "test_game",
+        "mod_title": "Sample Mod",
+        "file_name": "Sample Mod v1.0.zip",
+        "uploaded_timestamp": 1700000000,
+    }
+    newer = {
+        "file_id": "f2",
+        "mod_uid": mod_uid,
+        "game_id": "test_game",
+        "mod_title": "Sample Mod",
+        "file_name": "Sample Mod v1.1.zip",
+        "uploaded_timestamp": 1700001000,
+    }
+    assert repo.record_activities([older, newer]) == 2
+    assert repo.get_known_activity_keys("test_game") == {(mod_uid, "f1"), (mod_uid, "f2")}
+
+    assert repo.get_unread_count("test_game") == 1
+    feed = repo.get_active_feed("test_game")
+    assert [row["file_id"] for row in feed] == ["f2"]
+    assert repo.get_known_activity_keys("test_game") == {(mod_uid, "f1"), (mod_uid, "f2")}
+    assert repo.record_activities([older]) == 0
+
+
+def test_activity_feed_sql_limit_and_dismissed_retention_pruning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dunamodmanager.core.config import config
+
+    monkeypatch.setattr(config, "activity_feed_history_limit", 10)
+    conn_mgr = ConnectionManager(tmp_path / "retention.db")
+    init_schema(conn_mgr)
+    repo = ActivityFeedRepository(conn_mgr)
+
+    activities = []
+    for idx in range(25):
+        mod_uid = str(uuid4())
+        seed_identity(conn_mgr, mod_uid, "test_game")
+        activities.append(
+            {
+                "file_id": f"item_{idx}",
+                "mod_uid": mod_uid,
+                "game_id": "test_game",
+                "mod_title": f"Mod {idx}",
+                "file_name": f"mod_{idx}.zip",
+                "uploaded_timestamp": 1700000000 + idx,
+            }
+        )
+    assert repo.record_activities(activities) == 25
+    assert len(repo.get_active_feed("test_game")) == 10
+    assert repo.dismiss_all_activities("test_game") == 25
+
+    with conn_mgr.get_connection() as conn:
+        retained = [
+            row[0]
+            for row in conn.execute(
+                "SELECT file_id FROM mod_activity_feed "
+                "WHERE game_id = 'test_game' AND is_dismissed = 1 "
+                "ORDER BY uploaded_timestamp DESC"
+            ).fetchall()
+        ]
+    assert retained == [f"item_{idx}" for idx in range(24, 14, -1)]
+
+    # Keep active rows intact when explicitly pruning dismissed history further.
+    active_uid = str(uuid4())
+    seed_identity(conn_mgr, active_uid, "test_game")
+    repo.record_activities(
+        [
+            {
+                "file_id": "still_active",
+                "mod_uid": active_uid,
+                "game_id": "test_game",
+                "mod_title": "Active Mod",
+                "file_name": "active.zip",
+                "uploaded_timestamp": 1700005000,
+            }
+        ]
+    )
+    assert repo.prune_dismissed_activities("test_game", max_retained=3) == 7
+    with conn_mgr.get_connection() as conn:
+        dismissed_count = conn.execute(
+            "SELECT COUNT(*) FROM mod_activity_feed WHERE is_dismissed = 1"
+        ).fetchone()[0]
+        active_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT file_id FROM mod_activity_feed WHERE is_dismissed = 0"
+            ).fetchall()
+        ]
+    assert dismissed_count == 3
+    assert active_ids == ["still_active"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -74,25 +75,27 @@ class ActivityFeedRepository:
             effective_limit = limit
 
         domain = normalize_game_domain(game_id)
+        query = """
+            SELECT activity_uid, file_id, mod_uid, game_id, mod_title, file_name,
+                   version, category_name, category_id, file_size,
+                   description, uploaded_timestamp, created_at, is_dismissed
+            FROM mod_activity_feed
+            WHERE game_id = ? AND is_dismissed = 0
+            ORDER BY uploaded_timestamp DESC, created_at DESC
+        """
+        params: list[Any] = [domain]
+        if effective_limit > 0:
+            query += " LIMIT ?"
+            params.append(effective_limit)
+
         with self.conn_mgr.get_connection() as conn:
-            cur = conn.execute(
-                """
-                SELECT activity_uid, file_id, mod_uid, game_id, mod_title, file_name,
-                       version, category_name, category_id, file_size,
-                       description, uploaded_timestamp, created_at, is_dismissed
-                FROM mod_activity_feed
-                WHERE game_id = ? AND is_dismissed = 0
-                ORDER BY uploaded_timestamp DESC, created_at DESC
-                """,
-                (domain,),
-            )
+            cur = conn.execute(query, params)
             rows = [dict(row) for row in cur.fetchall()]
 
         if len(rows) <= 1:
             return rows
 
-        seen_keys: dict[tuple[str, str], dict[str, Any]] = {}
-        to_dismiss: list[str] = []
+        seen_keys: set[tuple[str, str]] = set()
         deduped: list[dict[str, Any]] = []
 
         for item in rows:
@@ -103,13 +106,8 @@ class ActivityFeedRepository:
             group_key = (m_id, clean) if clean else (m_id, raw_fid)
 
             if group_key not in seen_keys:
-                seen_keys[group_key] = item
+                seen_keys.add(group_key)
                 deduped.append(item)
-            else:
-                to_dismiss.append(str(item["activity_uid"]))
-
-        if to_dismiss:
-            self.delete_activities(to_dismiss)
 
         if effective_limit > 0:
             return deduped[:effective_limit]
@@ -133,6 +131,37 @@ class ActivityFeedRepository:
             rows = cur.fetchall()
             return {(str(r[0]), str(r[1])) for r in rows}
 
+    def _prune_dismissed_with_conn(
+        self, conn: sqlite3.Connection, domain: str, max_retained: int | None = None
+    ) -> int:
+        if max_retained is None:
+            from dunamodmanager.core.config import config
+
+            effective_max = max(0, int(getattr(config, "activity_feed_history_limit", 500)))
+        else:
+            effective_max = max(0, max_retained)
+        cur = conn.execute(
+            """
+            DELETE FROM mod_activity_feed
+            WHERE game_id = ?
+              AND is_dismissed = 1
+              AND activity_uid NOT IN (
+                  SELECT activity_uid FROM mod_activity_feed
+                  WHERE game_id = ? AND is_dismissed = 1
+                  ORDER BY uploaded_timestamp DESC, created_at DESC, rowid DESC
+                  LIMIT ?
+              )
+            """,
+            (domain, domain, effective_max),
+        )
+        return max(0, cur.rowcount)
+
+    def prune_dismissed_activities(self, game_id: str, max_retained: int | None = None) -> int:
+        """Delete oldest dismissed activity rows for a game beyond the retention limit."""
+        domain = normalize_game_domain(game_id)
+        with self.conn_mgr.get_connection() as conn:
+            return self._prune_dismissed_with_conn(conn, domain, max_retained=max_retained)
+
     def dismiss_activity(self, activity_uid: str) -> bool:
         """Mark an activity item as dismissed so it does not reappear."""
         with self.conn_mgr.get_connection() as conn:
@@ -140,7 +169,15 @@ class ActivityFeedRepository:
                 "UPDATE mod_activity_feed SET is_dismissed = 1 WHERE activity_uid = ?",
                 (activity_uid,),
             )
-            return cur.rowcount > 0
+            if cur.rowcount > 0:
+                row = conn.execute(
+                    "SELECT game_id FROM mod_activity_feed WHERE activity_uid = ?",
+                    (activity_uid,),
+                ).fetchone()
+                if row and row[0]:
+                    self._prune_dismissed_with_conn(conn, str(row[0]))
+                return True
+            return False
 
     def dismiss_activities(self, activity_uids: list[str] | set[str]) -> int:
         """Mark multiple activity items as dismissed in batch."""
@@ -154,7 +191,17 @@ class ActivityFeedRepository:
                 f"WHERE activity_uid IN ({placeholders})",
                 fids,
             )
-            return cur.rowcount
+            dismissed = cur.rowcount
+            if dismissed > 0:
+                game_rows = conn.execute(
+                    "SELECT DISTINCT game_id FROM mod_activity_feed "
+                    f"WHERE activity_uid IN ({placeholders})",
+                    fids,
+                ).fetchall()
+                for row in game_rows:
+                    if row[0]:
+                        self._prune_dismissed_with_conn(conn, str(row[0]))
+            return dismissed
 
     def dismiss_all_activities(self, game_id: str) -> int:
         """Mark all active activity items for a game as dismissed."""
@@ -168,7 +215,10 @@ class ActivityFeedRepository:
                 """,
                 (domain,),
             )
-            return cur.rowcount
+            dismissed = cur.rowcount
+            if dismissed > 0:
+                self._prune_dismissed_with_conn(conn, domain)
+            return dismissed
 
     def delete_activities(self, activity_uids: list[str] | set[str]) -> int:
         """Permanently delete specified activity items from the database."""

@@ -8,9 +8,15 @@ canvas padded with transparent pixels.
 from __future__ import annotations
 
 import logging
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from dunamodmanager.core.image_cache import (
+    MAX_COVER_BYTES,
+    MAX_COVER_DIMENSION,
+    MAX_COVER_PIXELS,
+)
 from dunamodmanager.core.utils.atomic_io import atomic_write_bytes
 
 if TYPE_CHECKING:
@@ -130,6 +136,16 @@ def cover_and_crop_pixbuf(
     return canvas
 
 
+def _dimensions_within_limits(width: int, height: int) -> bool:
+    return (
+        width > 0
+        and height > 0
+        and width <= MAX_COVER_DIMENSION
+        and height <= MAX_COVER_DIMENSION
+        and width * height <= MAX_COVER_PIXELS
+    )
+
+
 def normalize_image_from_file(
     image_path: Path | str,
     target_w: int = DEFAULT_BANNER_WIDTH,
@@ -137,12 +153,19 @@ def normalize_image_from_file(
 ) -> GdkPixbuf.Pixbuf | None:
     """Load an image file and normalize it with a contain transform and transparent padding."""
     p = Path(image_path)
-    if not p.is_file() or p.stat().st_size == 0:
-        return None
     try:
+        if not p.is_file():
+            return None
+        file_size = p.stat().st_size
+        if file_size == 0 or file_size > MAX_COVER_BYTES:
+            return None
         gdk_pixbuf = load_gdk_pixbuf()
+        image_format, width, height = gdk_pixbuf.Pixbuf.get_file_info(str(p))
+        if image_format is None or not _dimensions_within_limits(width, height):
+            logger.debug("Rejected image %s outside decode limits (%dx%d)", p, width, height)
+            return None
         src = gdk_pixbuf.Pixbuf.new_from_file(str(p))
-        if not src:
+        if not src or not _dimensions_within_limits(src.get_width(), src.get_height()):
             return None
         return contain_and_pad_pixbuf(src, target_w, target_h)
     except Exception as e:
@@ -158,15 +181,19 @@ def normalize_image_from_bytes(
     fit: Literal["contain", "cover"] = "contain",
 ) -> GdkPixbuf.Pixbuf | None:
     """Decode raw image bytes and normalize with a contain or cover transform."""
-    if not data:
+    if not data or len(data) > MAX_COVER_BYTES:
         return None
     try:
         gdk_pixbuf = load_gdk_pixbuf()
-        loader = gdk_pixbuf.PixbufLoader()
-        loader.write(data)
-        loader.close()
-        src = loader.get_pixbuf()
-        if not src:
+        with tempfile.NamedTemporaryFile() as tmp:
+            tmp.write(data)
+            tmp.flush()
+            image_format, width, height = gdk_pixbuf.Pixbuf.get_file_info(tmp.name)
+            if image_format is None or not _dimensions_within_limits(width, height):
+                logger.debug("Rejected image bytes outside decode limits (%dx%d)", width, height)
+                return None
+            src = gdk_pixbuf.Pixbuf.new_from_file(tmp.name)
+        if not src or not _dimensions_within_limits(src.get_width(), src.get_height()):
             return None
         if fit == "cover":
             return cover_and_crop_pixbuf(src, target_w, target_h)

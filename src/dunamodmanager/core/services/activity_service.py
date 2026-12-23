@@ -1085,8 +1085,12 @@ class ActivityService:
                     deduped_new.append(act)
             new_activities = deduped_new
 
-        # 2. Auto-discard older active cards in the database for the same mod file
+        # 2. Atomically supersede older active cards and persist replacements in one transaction
+        inserted = 0
+        to_discard_activity_uids: set[str] = set()
         with self.db.get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute(
                 "SELECT activity_uid, file_id, mod_uid, game_id, mod_title, file_name, "
                 "version, category_name, category_id, file_size, "
@@ -1097,37 +1101,36 @@ class ActivityService:
             )
             existing_active_rows = [dict(r) for r in cur.fetchall()]
 
-        to_discard_activity_uids: set[str] = set()
-        for new_act in new_activities:
-            new_fid = str(new_act.get("file_id") or "")
-            for old_act in existing_active_rows:
-                old_fid = str(old_act.get("file_id") or "")
-                if old_fid == new_fid:
-                    continue
-                # If exact same mod file: incoming always supersedes previous active card
-                if _is_same_mod_file(old_act, new_act, updates_graph):
-                    to_discard_activity_uids.add(str(old_act["activity_uid"]))
-                elif _shares_file_update_lineage(
-                    old_act, new_act, updates_graph, installed_records
-                ):
-                    if _is_newer_activity(new_act, old_act, updates_graph):
+            for new_act in new_activities:
+                new_fid = str(new_act.get("file_id") or "")
+                for old_act in existing_active_rows:
+                    old_fid = str(old_act.get("file_id") or "")
+                    if old_fid == new_fid:
+                        continue
+                    # If exact same mod file: incoming always supersedes previous active card
+                    if _is_same_mod_file(old_act, new_act, updates_graph):
                         to_discard_activity_uids.add(str(old_act["activity_uid"]))
+                    elif _shares_file_update_lineage(
+                        old_act, new_act, updates_graph, installed_records
+                    ):
+                        if _is_newer_activity(new_act, old_act, updates_graph):
+                            to_discard_activity_uids.add(str(old_act["activity_uid"]))
 
-        if to_discard_activity_uids:
-            self.db.delete_activities(to_discard_activity_uids)
-            logger.debug(
-                "Auto-discarded and dropped %d older activity card(s) for mod %s: %s",
-                len(to_discard_activity_uids),
-                mod_uid,
-                to_discard_activity_uids,
-            )
+            if to_discard_activity_uids:
+                self.db.delete_activities(to_discard_activity_uids)
+                logger.debug(
+                    "Auto-discarded and dropped %d older activity card(s) for mod %s: %s",
+                    len(to_discard_activity_uids),
+                    mod_uid,
+                    to_discard_activity_uids,
+                )
 
-        if new_activities:
-            inserted = self.db.record_activities(new_activities)
-            if inserted > 0 or to_discard_activity_uids:
-                logger.debug("Recorded %d upstream activities for mod %s", inserted, mod_uid)
-                self._notify_feed_updated(domain)
-        elif to_discard_activity_uids:
+            if new_activities:
+                inserted = self.db.record_activities(new_activities)
+                if inserted > 0 or to_discard_activity_uids:
+                    logger.debug("Recorded %d upstream activities for mod %s", inserted, mod_uid)
+
+        if inserted > 0 or to_discard_activity_uids:
             self._notify_feed_updated(domain)
 
         return new_activities

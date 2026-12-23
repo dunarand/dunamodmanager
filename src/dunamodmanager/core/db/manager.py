@@ -174,8 +174,16 @@ class DatabaseManager:
     def get_game_loadout_metrics(self, game_id: str) -> dict[str, int]:
         return self.mods.get_game_loadout_metrics(game_id)
 
-    def delete_downloaded_archive_by_name(self, game_id: str, file_name: str) -> None:
-        self.mods.delete_downloaded_archive_by_name(game_id, file_name)
+    def delete_downloaded_archive_by_name(
+        self,
+        game_id: str,
+        file_name: str,
+        mod_uid: str | None = None,
+        file_id: str | None = None,
+    ) -> None:
+        self.mods.delete_downloaded_archive_by_name(
+            game_id, file_name, mod_uid=mod_uid, file_id=file_id
+        )
 
     def save_downloaded_archive(
         self,

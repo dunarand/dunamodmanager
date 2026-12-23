@@ -13,12 +13,27 @@ class DownloadHistoryRepo:
     def __init__(self, connection_mgr: ConnectionManager) -> None:
         self.conn_mgr = connection_mgr
 
-    def delete_downloaded_archive_by_name(self, game_id: str, file_name: str) -> None:
-        """Delete a downloaded archive record by its filename."""
+    def delete_downloaded_archive_by_name(
+        self,
+        game_id: str,
+        file_name: str,
+        mod_uid: str | None = None,
+        file_id: str | None = None,
+    ) -> None:
+        """Delete a downloaded archive record by filename, optionally scoped by mod/file ID."""
+        clauses = ["game_id = ?", "file_name = ?"]
+        params: list[str] = [game_id, file_name]
+        if mod_uid is not None:
+            clauses.append("mod_uid = ?")
+            params.append(mod_uid)
+        if file_id is not None:
+            clauses.append("file_id = ?")
+            params.append(file_id)
+        where_sql = " AND ".join(clauses)
         with self.conn_mgr.get_connection() as conn:
             conn.execute(
-                "DELETE FROM downloaded_archives WHERE game_id = ? AND file_name = ?",
-                (game_id, file_name),
+                f"DELETE FROM downloaded_archives WHERE {where_sql}",
+                params,
             )
 
     def save_downloaded_archive(

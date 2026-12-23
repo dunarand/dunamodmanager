@@ -164,3 +164,92 @@ def test_cover_shutdown_waits_for_running_work_and_allows_later_requests():
         assert delivered == [None, None]
     finally:
         assert image_cache.shutdown_cover_executor() is True
+
+
+def test_disk_cache_replaces_sibling_extensions_and_cleans_zero_byte_files(
+    tmp_path: Path,
+) -> None:
+    cache = DiskCache(base_dir=tmp_path / "cache", max_size_bytes=1024)
+    old_path = cache.put("ns", "item", b"OLD_JPG_BYTES", ".jpg")
+    new_path = cache.put("ns", "item", b"NEW_PNG_BYTES", ".png")
+
+    assert not old_path.exists()
+    assert new_path.exists()
+    assert cache.get("ns", "item") == b"NEW_PNG_BYTES"
+    assert cache.get_total_size() == len(b"NEW_PNG_BYTES")
+    assert cache.delete("ns", "item") is True
+    assert cache.get("ns", "item") is None
+    assert cache.get_total_size() == 0
+
+    with pytest.raises(ValueError, match="empty"):
+        cache.put("ns", "empty_key", b"")
+
+    empty_file = tmp_path / "cache" / "ns" / "empty_key.png"
+    empty_file.parent.mkdir(parents=True, exist_ok=True)
+    empty_file.write_bytes(b"")
+    assert cache.get("ns", "empty_key") is None
+    assert cache.delete("ns", "empty_key") is True
+    assert not empty_file.exists()
+
+
+def test_disk_cache_rejects_oversized_entry_and_protects_new_entry_above_watermark(
+    tmp_path: Path,
+) -> None:
+    cache = DiskCache(base_dir=tmp_path / "cache", max_size_bytes=100)
+    existing = cache.put("ns", "existing", b"x" * 20)
+
+    with pytest.raises(ValueError, match="maximum"):
+        cache.put("ns", "oversized", b"A" * 150)
+
+    assert existing.read_bytes() == b"x" * 20
+    assert not (tmp_path / "cache" / "ns" / "oversized").exists()
+    assert cache.get_total_size() == 20
+
+    # Entry within max_size_bytes but above 85% watermark must not self-evict.
+    large = cache.put("ns", "near_cap", b"B" * 90)
+    assert large.exists()
+    assert large.read_bytes() == b"B" * 90
+    assert not existing.exists()
+    assert cache.get_total_size() == 90
+
+
+def test_disk_cache_rescans_when_external_process_changes_directory(tmp_path: Path) -> None:
+    cache = DiskCache(base_dir=tmp_path / "cache", max_size_bytes=200)
+    first = cache.put("ns", "first", b"A" * 50)
+    ns_dir = first.parent
+    original_mtime_ns = ns_dir.stat().st_mtime_ns
+    assert cache.get_total_size() == 50
+
+    external = ns_dir / "external"
+    external.write_bytes(b"E" * 180)
+    # Advance directory mtime deterministically for filesystems with coarse timestamp ticks.
+    bumped_ns = original_mtime_ns + 1_000_000_000
+    os.utime(ns_dir, ns=(bumped_ns, bumped_ns))
+    os.utime(first, (1, 1))
+    os.utime(external, (2, 2))
+
+    assert cache.get_total_size() == 230
+    second = cache.put("ns", "second", b"B" * 10)
+    assert second.exists()
+    assert cache.get_total_size() <= 200
+    assert not first.exists()
+
+
+def test_memory_cache_handles_cyclic_containers_and_oversized_puts() -> None:
+    from dunamodmanager.core.cache.memory_cache import MemoryCache
+
+    cyclic_cache = MemoryCache(max_items=10, max_memory_bytes=200)
+    cyclic: dict[str, object] = {}
+    cyclic["self"] = cyclic
+    cyclic_cache.set("cyc", cyclic)
+    assert cyclic_cache.get("cyc") is cyclic
+
+    cache = MemoryCache(max_items=10, max_memory_bytes=100)
+    cache.set("small", b"ok")
+    cache.set("huge", b"X" * 200)
+    assert cache.get("small") == b"ok"
+    assert cache.get("huge") is None
+
+    disabled = MemoryCache(max_items=0, max_memory_bytes=1024)
+    disabled.set("k", b"value")
+    assert disabled.get("k") is None

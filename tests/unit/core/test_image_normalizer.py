@@ -156,3 +156,34 @@ def test_pixbuf_to_texture():
     assert isinstance(tex, Gdk.Texture)
     assert tex.get_width() == 80
     assert tex.get_height() == 45
+
+
+def test_normalize_image_enforces_byte_dimension_and_pixel_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dunamodmanager.core import image_normalizer
+
+    src = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 64, 64)
+    src.fill(0x112233FF)
+    saved, data = src.save_to_bufferv("png", [], [])
+    assert saved is True
+    img_path = tmp_path / "sample.png"
+    img_path.write_bytes(data)
+
+    monkeypatch.setattr(image_normalizer, "MAX_COVER_BYTES", len(data) - 1)
+    assert normalize_image_from_bytes(bytes(data), 32, 32) is None
+    assert normalize_image_from_file(img_path, 32, 32) is None
+
+    monkeypatch.setattr(image_normalizer, "MAX_COVER_BYTES", len(data) + 1024)
+    monkeypatch.setattr(image_normalizer, "MAX_COVER_DIMENSION", 32)
+    assert normalize_image_from_bytes(bytes(data), 32, 32) is None
+    assert normalize_image_from_file(img_path, 32, 32) is None
+
+    monkeypatch.setattr(image_normalizer, "MAX_COVER_DIMENSION", 1024)
+    monkeypatch.setattr(image_normalizer, "MAX_COVER_PIXELS", 64 * 64 - 1)
+    assert normalize_image_from_bytes(bytes(data), 32, 32) is None
+    assert normalize_image_from_file(img_path, 32, 32) is None
+
+    monkeypatch.setattr(image_normalizer, "MAX_COVER_PIXELS", 64 * 64)
+    assert normalize_image_from_bytes(bytes(data), 32, 32) is not None
+    assert normalize_image_from_file(img_path, 32, 32) is not None

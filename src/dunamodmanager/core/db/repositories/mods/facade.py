@@ -123,9 +123,17 @@ class ModsRepository:
         self.local_files.delete_mod_user_option(game_id, mod_uid, title)
 
     # Download History Operations
-    def delete_downloaded_archive_by_name(self, game_id: str, file_name: str) -> None:
-        """Delete a downloaded archive record by its filename."""
-        self.download_history.delete_downloaded_archive_by_name(game_id, file_name)
+    def delete_downloaded_archive_by_name(
+        self,
+        game_id: str,
+        file_name: str,
+        mod_uid: str | None = None,
+        file_id: str | None = None,
+    ) -> None:
+        """Delete a downloaded archive record by its filename, optionally scoped by identity."""
+        self.download_history.delete_downloaded_archive_by_name(
+            game_id, file_name, mod_uid=mod_uid, file_id=file_id
+        )
 
     def save_downloaded_archive(
         self,
