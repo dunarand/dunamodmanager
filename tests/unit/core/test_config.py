@@ -948,3 +948,141 @@ def test_save_settings_with_closed_queue_falls_back_synchronously(tmp_path: Path
         state_manager=StateManager(state.state_dir),
     )
     assert reloaded.auto_tag_adult_content is False
+
+
+def test_save_appearance_with_closed_queue_falls_back_synchronously(tmp_path: Path) -> None:
+    """Saving appearance against a closed persistence queue falls back to atomic write."""
+    state = StateManager(tmp_path / "runtime")
+    cfg = AppConfig(config_dir=tmp_path / "preferences", state_manager=state)
+    cfg.enable_background_persistence()
+    queue = state.persistence_queue
+    assert queue is not None
+    queue.close()
+
+    cfg.save_appearance("custom_dark", {"custom_dark": {"name": "Custom Dark"}})
+    assert cfg.appearance_theme == "custom_dark"
+    assert cfg.settings_dirty is False
+    reloaded = AppConfig(
+        config_dir=tmp_path / "preferences",
+        state_manager=StateManager(state.state_dir),
+    )
+    assert reloaded.appearance_theme == "custom_dark"
+    assert reloaded.custom_themes == {"custom_dark": {"name": "Custom Dark"}}
+
+
+def test_library_and_game_path_validation_rejects_overlaps_and_relative_paths(
+    tmp_path: Path,
+) -> None:
+    """Overlapping, shared, and relative storage/game paths are rejected before persistence."""
+    from dunamodmanager.core.config import validate_game_paths, validate_library_roots
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+
+    cfg = AppConfig(
+        config_dir=tmp_path / "config",
+        state_manager=StateManager(tmp_path / "state"),
+    )
+    dl_dir = tmp_path / "downloads"
+    st_dir = tmp_path / "staging"
+    game_a_dir = tmp_path / "games" / "alpha"
+    game_b_dir = tmp_path / "games" / "beta"
+    game_a_stg = tmp_path / "alt_staging" / "alpha"
+
+    # Equal and nested library roots
+    with pytest.raises(ValueError, match="overlap"):
+        validate_library_roots(dl_dir, dl_dir, config_dir=cfg.config_dir, data_dir=cfg.data_dir)
+    with pytest.raises(ValueError, match="overlap"):
+        validate_library_roots(
+            dl_dir, dl_dir / "nested", config_dir=cfg.config_dir, data_dir=cfg.data_dir
+        )
+    with pytest.raises(ValueError, match="configuration"):
+        validate_library_roots(
+            cfg.config_dir, st_dir, config_dir=cfg.config_dir, data_dir=cfg.data_dir
+        )
+    with pytest.raises(ValueError, match="data directory"):
+        validate_library_roots(
+            cfg.data_dir, st_dir, config_dir=cfg.config_dir, data_dir=cfg.data_dir
+        )
+    with pytest.raises(ValueError, match="absolute"):
+        validate_library_roots(Path("rel_downloads"), st_dir)
+
+    # Disjoint library roots pass
+    validate_library_roots(dl_dir, st_dir, config_dir=cfg.config_dir, data_dir=cfg.data_dir)
+
+    cfg.downloaded_mods_root = dl_dir
+    cfg.staging_root = st_dir
+    game_a = BaseGamePlugin(
+        game_id="alpha",
+        domain_name="alpha",
+        display_name="Alpha Game",
+        deployment_root=game_a_dir,
+        staging_root=game_a_stg,
+    )
+    game_b = BaseGamePlugin(
+        game_id="beta",
+        domain_name="beta",
+        display_name="Beta Game",
+        deployment_root=game_b_dir,
+    )
+
+    # Disjoint game paths pass
+    validate_game_paths(game_a, app_config=cfg, other_plugins=[game_b])
+
+    # Game staging overlapping own deployment root fails
+    with pytest.raises(ValueError, match="must not overlap"):
+        validate_game_paths(
+            BaseGamePlugin(
+                "alpha", "alpha", "Alpha", deployment_root=game_a_dir, staging_root=game_a_dir
+            ),
+            app_config=cfg,
+        )
+
+    # Shared deployment root across distinct games fails
+    with pytest.raises(ValueError, match="overlaps game"):
+        validate_game_paths(
+            BaseGamePlugin("gamma", "gamma", "Gamma", deployment_root=game_a_dir),
+            app_config=cfg,
+            other_plugins=[game_a],
+        )
+
+    # Relative path in settings.json marks load failed and preserves bytes
+    bad_settings = '{"staging_root": "relative_staging", "downloaded_mods_root": "relative_dl"}'
+    cfg.settings_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.settings_path.write_text(bad_settings, encoding="utf-8")
+    reloaded = AppConfig(
+        config_dir=cfg.config_dir,
+        state_manager=StateManager(tmp_path / "state_reload"),
+    )
+    assert reloaded.settings_load_failed is True
+    assert reloaded.save_settings() is False
+    assert cfg.settings_path.read_text(encoding="utf-8") == bad_settings
+
+
+def test_game_staging_dir_namespaces_when_plugin_staging_equals_global_root(
+    tmp_path: Path,
+) -> None:
+    """When plugin.staging_root equals global staging_root, per-game staging remains namespaced."""
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.overlay import PluginOverlayLoader
+    from dunamodmanager.core.plugins.registry import GamePluginRegistry
+
+    global_staging = tmp_path / "staging"
+    global_staging.mkdir()
+    loader = PluginOverlayLoader(bundled_dir=tmp_path / "bundled", user_dir=tmp_path / "user")
+    registry = GamePluginRegistry(overlay_loader=loader)
+    plugin = BaseGamePlugin(
+        game_id="sample_game",
+        domain_name="sample_game",
+        display_name="Sample Game",
+        staging_root=global_staging,
+    )
+    registry.register(plugin)
+    cfg = AppConfig(
+        config_dir=tmp_path / "config",
+        state_manager=StateManager(tmp_path / "state"),
+        registry=registry,
+    )
+    cfg.staging_root = global_staging
+
+    resolved = cfg.get_game_staging_dir("sample_game", create=False)
+    assert resolved != global_staging
+    assert resolved.resolve().is_relative_to(global_staging.resolve())

@@ -327,16 +327,18 @@ def test_add_custom_game_dialog_preserves_edited_domain(pick_game_folder, tmp_pa
     monkeypatch.setattr(
         "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
     )
-    (tmp_path / "detected.exe").touch()
+    game_dir = tmp_path / "game"
+    game_dir.mkdir()
+    (game_dir / "detected.exe").touch()
     dialog = AddCustomGameDialog()
-    pick_game_folder(dialog, tmp_path)
+    pick_game_folder(dialog, game_dir)
     add_button = _find_button_by_label(dialog, "Add Game")
     entries = _find_entry_rows(dialog)
     name = entries["Game Display Name"]
     domain = entries[translate("ui.preferences.dialogs.custom_game.nexus_domain_title")]
     wait_until(lambda: bool(name.get_text()))
 
-    native = tmp_path / "chosen.bin"
+    native = game_dir / "chosen.bin"
     native.touch()
     entries["Executable Name(s) (comma-separated)"].set_text(native.name)
     name.set_text("Synthetic Title")

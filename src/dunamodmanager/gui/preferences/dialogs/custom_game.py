@@ -7,6 +7,7 @@ from typing import Any
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.detection import (
@@ -318,7 +319,11 @@ class AddCustomGameDialog(Adw.Window):
             def _save() -> bool:
                 if not dep_path.is_dir():
                     return False
-                plugin_registry.save_plugin(plugin_to_save)
+                plugin_registry.save_plugin(
+                    plugin_to_save,
+                    app_config=config,
+                    create_only=True,
+                )
                 return True
 
             def _finish_save() -> None:

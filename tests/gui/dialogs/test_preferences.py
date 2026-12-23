@@ -1068,16 +1068,20 @@ def test_preferences_markup_and_plain_text_safety(tmp_path: Path) -> None:
     mock_manager.get_github_token.return_value = None
     win = PreferencesWindow(manager=mock_manager)
     try:
-        amp_dir = tmp_path / "Games & Mods"
-        amp_dir.mkdir()
-        dlg = MagicMock()
-        dlg.select_folder_finish.return_value = Gio.File.new_for_path(str(amp_dir))
+        dl_amp_dir = tmp_path / "Downloads & Mods"
+        st_amp_dir = tmp_path / "Staging & Mods"
+        dl_amp_dir.mkdir()
+        st_amp_dir.mkdir()
+        dl_dlg = MagicMock()
+        dl_dlg.select_folder_finish.return_value = Gio.File.new_for_path(str(dl_amp_dir))
+        st_dlg = MagicMock()
+        st_dlg.select_folder_finish.return_value = Gio.File.new_for_path(str(st_amp_dir))
         with patch.object(config, "save_settings"):
-            general_page.on_dl_dir_selected(win, dlg, MagicMock())
-            general_page.on_st_dir_selected(win, dlg, MagicMock())
-        assert win.dl_row.get_subtitle() == str(amp_dir)
+            general_page.on_dl_dir_selected(win, dl_dlg, MagicMock())
+            general_page.on_st_dir_selected(win, st_dlg, MagicMock())
+        assert win.dl_row.get_subtitle() == str(dl_amp_dir)
         assert "&amp;" not in win.dl_row.get_subtitle()
-        assert win.st_row.get_subtitle() == str(amp_dir)
+        assert win.st_row.get_subtitle() == str(st_amp_dir)
         assert "&amp;" not in win.st_row.get_subtitle()
     finally:
         win.close()

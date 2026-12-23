@@ -306,8 +306,9 @@ class BaseGamePlugin:
         """Resolves all declared target roots to absolute paths on disk."""
         resolved: dict[str, Path] = {}
         root = deployment_root or self.deployment_root
-        default_root = root.resolve() if root else Path.cwd()
-        resolved["game_root"] = default_root
+        default_root = root.resolve() if root else None
+        if default_root is not None:
+            resolved["game_root"] = default_root
 
         if not self.target_roots:
             return resolved
@@ -333,7 +334,8 @@ class BaseGamePlugin:
             if not path and root_id in runtime_roots:
                 continue
             if not path or root_id == "game_root":
-                resolved[root_id] = default_root
+                if default_root is not None:
+                    resolved[root_id] = default_root
             else:
                 target_path = resolve_portable_path(
                     path,
@@ -570,8 +572,14 @@ class BaseGamePlugin:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "BaseGamePlugin":
-        dep_root = Path(data["deployment_root"]) if data.get("deployment_root") else None
-        st_root = Path(data["staging_root"]) if data.get("staging_root") else None
+        raw_dep_root = data.get("deployment_root")
+        dep_root = Path(raw_dep_root) if raw_dep_root else None
+        if dep_root is not None and not dep_root.is_absolute():
+            raise ValueError(f"deployment_root must be an absolute path: '{raw_dep_root}'")
+        raw_st_root = data.get("staging_root")
+        st_root = Path(raw_st_root) if raw_st_root else None
+        if st_root is not None and not st_root.is_absolute():
+            raise ValueError(f"staging_root must be an absolute path: '{raw_st_root}'")
         steam_app_id = normalize_steam_app_id(data.get("steam_app_id"))
         custom_icon_path = data.get("custom_icon_path")
 

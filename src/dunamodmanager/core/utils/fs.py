@@ -300,24 +300,38 @@ def get_default_secondary_staging_dir(game_path: Path | str, game_id: str) -> Pa
     from dunamodmanager.core.config import config
 
     mount = get_mount_point(game_path)
-    safe_game = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", game_id).lower()
+    safe_game = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", game_id).lower().strip(".")
+    if not safe_game or safe_game in {".", ".."} or ".." in Path(safe_game).parts:
+        safe_game = "game"
 
+    staging_base = (mount / "dmm_staging").resolve()
     if os.access(mount, os.W_OK):
-        return mount / "dmm_staging" / safe_game
+        candidate = (staging_base / safe_game).resolve()
+        if not candidate.is_relative_to(staging_base):
+            raise ValueError(f"Derived staging directory escapes {staging_base}: {game_id}")
+        return candidate
 
     # If mount root is not writable (e.g. /home or / owned by root),
     # check whether the configured staging root is on the game's device.
     gp = Path(game_path).resolve()
     if is_same_device(gp, config.staging_root):
-        return config.staging_root / safe_game
+        global_base = config.staging_root.resolve()
+        candidate = (global_base / safe_game).resolve()
+        if not candidate.is_relative_to(global_base):
+            raise ValueError(f"Derived staging directory escapes {global_base}: {game_id}")
+        return candidate
 
-    # Walk upward from game_path to find the highest writable directory below mount
-    curr = gp.parent if gp.is_file() else gp
+    # Walk upward from gp.parent to find the highest writable directory below mount
+    # without nesting secondary staging inside the game directory itself.
+    curr = gp.parent
     writable_parent = curr
     while curr != mount and curr.parent != curr:
         if os.access(curr, os.W_OK):
             writable_parent = curr
-            break
         curr = curr.parent
 
-    return writable_parent / "dmm_staging" / safe_game
+    fallback_base = (writable_parent / "dmm_staging").resolve()
+    candidate = (fallback_base / safe_game).resolve()
+    if not candidate.is_relative_to(fallback_base):
+        raise ValueError(f"Derived staging directory escapes {fallback_base}: {game_id}")
+    return candidate

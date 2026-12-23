@@ -606,13 +606,14 @@ class DeploymentRecord:
     sha256: str | None = None
     overridden_by: str | None = None
     target_root: str = "game_root"
+    physical_root: str | None = None
 
     @property
     def dest_rel_path(self) -> str:
         return self.rel_path
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "rel_path": self.rel_path,
             "strategy": self.strategy,
             "source_rel_path": self.source_rel_path,
@@ -620,6 +621,9 @@ class DeploymentRecord:
             "overridden_by": self.overridden_by,
             "target_root": self.target_root,
         }
+        if self.physical_root is not None:
+            data["physical_root"] = self.physical_root
+        return data
 
 
 @dataclass
@@ -629,19 +633,39 @@ class DeploymentManifest:
     mod_uid: str
     file_name: str
     deployed_files: list[DeploymentRecord] = field(default_factory=list)
+    deployment_root: str | None = None
 
     def __post_init__(self) -> None:
         from dunamodmanager.core.models.mod_identity import normalize_mod_uid
 
         self.mod_uid = normalize_mod_uid(self.mod_uid)
 
-    def to_json(self) -> str:
-        data = {
+    def matches_deployment_root(self, current_root: Path | str) -> bool:
+        """Return True when the recorded root matches current_root, or if none was recorded."""
+        if not self.deployment_root:
+            return True
+        return Path(self.deployment_root).resolve() == Path(current_root).resolve()
+
+    def deployment_root_mismatch(self, current_root: Path | str) -> tuple[Path, Path] | None:
+        """Return (recorded_root, current_root) when they resolve to different directories."""
+        if not self.deployment_root:
+            return None
+        recorded = Path(self.deployment_root).resolve()
+        current = Path(current_root).resolve()
+        return None if recorded == current else (recorded, current)
+
+    def _to_payload(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
             "mod_uid": self.mod_uid,
             "file_name": self.file_name,
             "deployed_files": [r.to_dict() for r in self.deployed_files],
         }
-        return json.dumps(data, separators=(",", ":"))
+        if self.deployment_root is not None:
+            data["deployment_root"] = self.deployment_root
+        return data
+
+    def to_json(self) -> str:
+        return json.dumps(self._to_payload(), separators=(",", ":"))
 
     @classmethod
     def from_json(cls, content: str) -> "DeploymentManifest":
@@ -662,6 +686,8 @@ class DeploymentManifest:
                 if raw_src_rel is not None
                 else rel_p
             )
+            raw_phys = r.get("physical_root")
+            phys_root = raw_phys.strip() if isinstance(raw_phys, str) and raw_phys.strip() else None
 
             records.append(
                 DeploymentRecord(
@@ -671,22 +697,23 @@ class DeploymentManifest:
                     sha256=r.get("sha256"),
                     overridden_by=r.get("overridden_by"),
                     target_root=str(r.get("target_root") or "game_root"),
+                    physical_root=phys_root,
                 )
             )
+        raw_dep_root = data.get("deployment_root")
+        dep_root = (
+            raw_dep_root.strip() if isinstance(raw_dep_root, str) and raw_dep_root.strip() else None
+        )
         return cls(
             mod_uid=str(data.get("mod_uid", "")),
             file_name=str(data.get("file_name", "")),
             deployed_files=records,
+            deployment_root=dep_root,
         )
 
     @timed("fs")
     def save(self, path: Path, *, fsync: bool = True) -> None:
-        data = {
-            "mod_uid": self.mod_uid,
-            "file_name": self.file_name,
-            "deployed_files": [r.to_dict() for r in self.deployed_files],
-        }
-        atomic_write_json(path, data, indent=None, fsync=fsync)
+        atomic_write_json(path, self._to_payload(), indent=None, fsync=fsync)
 
     @classmethod
     @timed("fs")
@@ -706,6 +733,22 @@ class DeploymentManifest:
         except Exception as e:
             logger.warning("Failed to load deployment manifest from %s: %s", path, e)
             return None
+
+
+def has_active_deployments(game_staging_dir: Path, deployment_root: Path | None = None) -> bool:
+    """Return True if any non-empty deployment manifest exists under game_staging_dir."""
+    if not game_staging_dir.is_dir():
+        return False
+    for manifest_path in game_staging_dir.glob("*/.dmm_manifest.json"):
+        try:
+            manifest = DeploymentManifest.load(manifest_path)
+        except ValueError:
+            return True
+        if manifest is None or not manifest.deployed_files:
+            continue
+        if deployment_root is None or manifest.matches_deployment_root(deployment_root):
+            return True
+    return False
 
 
 @dataclass

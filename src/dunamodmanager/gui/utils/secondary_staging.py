@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import stat
-import time
+import tempfile
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,10 +13,11 @@ from typing import Any, Literal
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from dunamodmanager.core.config import config
+from dunamodmanager.core.config import config, validate_game_paths
 from dunamodmanager.core.i18n import translate, translate_plural
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.registry import plugin_registry
+from dunamodmanager.core.utils.fs import rename_without_replacing
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_toast
 
@@ -49,6 +51,14 @@ def prepare_secondary_staging(
 
     mount = get_mount_point(game_path)
     path = get_default_secondary_staging_dir(game_path, game_id)
+    resolved_game = game_path.resolve()
+    resolved_path = path.resolve()
+    if resolved_path == resolved_game or resolved_path.is_relative_to(resolved_game):
+        logger.warning(
+            "Ignoring secondary staging suggestion nested inside game directory: %s",
+            resolved_path,
+        )
+        return None
     try:
         is_directory = stat.S_ISDIR(path.stat().st_mode)
     except FileNotFoundError:
@@ -125,35 +135,89 @@ def present_secondary_staging(
     """Present prepared facts and dispatch storage changes after a choice."""
     mount, default_staging = suggestion.mount, suggestion.path
 
-    def _trash_staging_contents(staging_dir: Path) -> None:
-        for item in staging_dir.iterdir():
+    def _quarantine_staging_contents(staging_dir: Path) -> tuple[Path, list[tuple[Path, Path]]]:
+        """Move staging entries into a reversible quarantine directory without replacing files."""
+        fallback_dir = staging_dir.parent / ".trash"
+        fallback_dir.mkdir(parents=True, exist_ok=True)
+        quarantine_dir = Path(tempfile.mkdtemp(dir=fallback_dir, prefix=".pending-clean-"))
+        moved: list[tuple[Path, Path]] = []
+        try:
+            for item in list(staging_dir.iterdir()):
+                target = quarantine_dir / f"{item.name}_{uuid.uuid4().hex}"
+                rename_without_replacing(item, target)
+                moved.append((item, target))
+        except Exception as err:
+            for original, quarantined in reversed(moved):
+                try:
+                    rename_without_replacing(quarantined, original)
+                except OSError as restore_err:
+                    logger.error("Failed restoring %s from quarantine: %s", original, restore_err)
             try:
-                gfile = Gio.File.new_for_path(str(item))
+                quarantine_dir.rmdir()
+            except OSError as rm_err:
+                logger.debug("Quarantine directory retained at %s: %s", quarantine_dir, rm_err)
+            raise OSError(f"Failed to quarantine staging contents: {err}") from err
+        return quarantine_dir, moved
+
+    def _restore_quarantined(quarantine_dir: Path, moved: list[tuple[Path, Path]]) -> None:
+        for original, quarantined in reversed(moved):
+            try:
+                rename_without_replacing(quarantined, original)
+            except OSError as restore_err:
+                logger.error("Failed restoring %s from quarantine: %s", original, restore_err)
+        try:
+            quarantine_dir.rmdir()
+        except OSError as rm_err:
+            logger.debug("Quarantine directory retained at %s: %s", quarantine_dir, rm_err)
+
+    def _finalize_quarantined(
+        staging_dir: Path, quarantine_dir: Path, moved: list[tuple[Path, Path]]
+    ) -> None:
+        fallback_dir = staging_dir.parent / ".trash"
+        for original, quarantined in moved:
+            try:
+                gfile = Gio.File.new_for_path(str(quarantined))
                 gfile.trash(None)
-                logger.info("Moved %s to system trash", item)
+                logger.info("Moved %s to system trash", original)
             except Exception as e:
                 logger.warning(
-                    "Failed to trash %s via Gio, falling back to local .trash: %s", item, e
+                    "Failed to trash %s via Gio, keeping in local .trash: %s", original, e
                 )
-                fallback_dir = staging_dir.parent / ".trash"
+                target = fallback_dir / f"{original.name}_{uuid.uuid4().hex}"
                 try:
-                    fallback_dir.mkdir(parents=True, exist_ok=True)
-                    target = fallback_dir / f"{item.name}_{int(time.time())}"
-                    item.rename(target)
-                    logger.info("Moved %s to local trash %s", item, target)
-                except Exception as err:
-                    logger.error("Failed to move %s to fallback trash: %s", item, err)
-                    raise OSError(f"Failed to move '{item.name}' to trash: {err}") from err
+                    rename_without_replacing(quarantined, target)
+                    logger.info("Moved %s to local trash %s", original, target)
+                except OSError as err:
+                    logger.warning(
+                        "Retained %s in quarantine directory %s: %s",
+                        original.name,
+                        quarantine_dir,
+                        err,
+                    )
+        try:
+            quarantine_dir.rmdir()
+        except OSError as rm_err:
+            logger.debug("Quarantine directory retained at %s: %s", quarantine_dir, rm_err)
 
     def _save_choice(response: str, path: Path = default_staging) -> None:
         def _task() -> None:
+            previous_root = plugin.staging_root
+            previously_dismissed = plugin.dismissed_secondary_staging
+            if response != "skip":
+                candidate = BaseGamePlugin.from_dict(
+                    {**plugin.to_dict(), "staging_root": str(path)}
+                )
+                validate_game_paths(
+                    candidate,
+                    app_config=config,
+                )
+
+            quarantine: tuple[Path, list[tuple[Path, Path]]] | None = None
             if response in ("default", "custom"):
                 path.mkdir(parents=True, exist_ok=True)
             elif response == "clean":
-                _trash_staging_contents(path)
+                quarantine = _quarantine_staging_contents(path)
 
-            previous_root = plugin.staging_root
-            previously_dismissed = plugin.dismissed_secondary_staging
             if response == "skip":
                 plugin.dismissed_secondary_staging = True
             else:
@@ -163,7 +227,11 @@ def present_secondary_staging(
             except Exception:
                 plugin.staging_root = previous_root
                 plugin.dismissed_secondary_staging = previously_dismissed
+                if quarantine is not None:
+                    _restore_quarantined(*quarantine)
                 raise
+            if quarantine is not None:
+                _finalize_quarantined(path, *quarantine)
 
         def _finish() -> None:
             if parent_window is not None:
