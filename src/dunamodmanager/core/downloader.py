@@ -1,6 +1,9 @@
+import base64
+import hashlib
 import logging
 import os
 import re
+import stat
 import threading
 import time
 import urllib.parse
@@ -8,7 +11,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import SplitResult
 from uuid import uuid4
 
@@ -16,7 +19,11 @@ import requests
 from requests.structures import CaseInsensitiveDict
 
 from dunamodmanager.core.api.transport import retry_after_seconds
-from dunamodmanager.core.archive import sanitize_archive
+from dunamodmanager.core.archive import (
+    InvalidArchiveError,
+    sanitize_archive,
+    validate_archive_integrity,
+)
 from dunamodmanager.core.archive_publication import publish_archive, validate_archive_filename
 from dunamodmanager.core.config import config, trim_memory
 from dunamodmanager.core.constants import USER_AGENT
@@ -33,6 +40,7 @@ from dunamodmanager.core.download_destination import (
 from dunamodmanager.core.download_resume import (
     lock_partial,
     open_partial,
+    owner_partial_key,
     read_resume_metadata,
     strong_etag,
     url_identity,
@@ -293,15 +301,79 @@ class DownloadManager:
 
     @staticmethod
     def _discard_partial(part_path: Path, metadata_path: Path) -> None:
+        # Remove the partial before its ownership metadata so failed cleanup retains evidence.
+        part_path.unlink(missing_ok=True)
+        metadata_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _reconcile_published_partial(
+        part_path: Path, metadata_path: Path, download_dir: Path
+    ) -> bool:
+        """Remove a leftover partial hardlink proven to alias a completed archive."""
         try:
-            part_path.unlink(missing_ok=True)
-        finally:
-            metadata_path.unlink(missing_ok=True)
+            part_stat = part_path.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError as error:
+            logger.warning("Failed inspecting partial download at %s: %s", part_path, error)
+            return False
+        if not stat.S_ISREG(part_stat.st_mode) or part_stat.st_nlink <= 1:
+            return False
+        metadata = read_resume_metadata(metadata_path)
+        if metadata.get("cleanup_pending") is not True:
+            return False
+        published_name = metadata.get("published_name")
+        pub_dev = metadata.get("published_dev")
+        pub_ino = metadata.get("published_ino")
+        if (
+            not isinstance(published_name, str)
+            or type(pub_dev) is not int
+            or type(pub_ino) is not int
+        ):
+            return False
+        try:
+            validate_archive_filename(published_name)
+            published_path = download_dir / published_name
+            pub_stat = published_path.lstat()
+            if (
+                not stat.S_ISREG(pub_stat.st_mode)
+                or not os.path.samestat(part_stat, pub_stat)
+                or part_stat.st_dev != pub_dev
+                or part_stat.st_ino != pub_ino
+            ):
+                return False
+            DownloadManager._discard_partial(part_path, metadata_path)
+            return True
+        except (OSError, ValueError) as error:
+            logger.warning(
+                "Failed reconciling leftover published partial at %s: %s", part_path, error
+            )
+            return False
+
+    @staticmethod
+    def _hash_partial_prefix(part_path: Path) -> tuple[Any, int]:
+        hasher = hashlib.sha256()
+        total_read = 0
+        with open(part_path, "rb", opener=open_partial) as stream:
+            while chunk := stream.read(1024 * 1024):
+                hasher.update(chunk)
+                total_read += len(chunk)
+        return hasher, total_read
+
+    @staticmethod
+    def _partial_belongs_to_other(part_path: Path, metadata_path: Path, owner: list[str]) -> bool:
+        if not (part_path.exists() or metadata_path.exists()):
+            return False
+        candidate = read_resume_metadata(metadata_path)
+        existing_owner = candidate.get("owner")
+        if isinstance(existing_owner, list) and existing_owner != owner:
+            return True
+        return False
 
     @staticmethod
     def _prepare_resume(
         job: DownloadJob, part_path: Path, metadata_path: Path, url_digest: str
-    ) -> tuple[int, dict]:
+    ) -> tuple[int, dict, Any | None, bool]:
         candidate = read_resume_metadata(metadata_path)
         legacy = "url" in candidate
         owner = [job.game_domain, job.mod_uid, job.file_id]
@@ -322,7 +394,9 @@ class DownloadManager:
         ):
             resume_bytes = part_path.stat().st_size
             if resume_bytes > 0 and (total is None or resume_bytes < total):
-                metadata = {
+                prefix_hasher: Any | None = None
+                prefix_verified = False
+                metadata: dict[str, Any] = {
                     "url_sha256": url_digest,
                     "representation_sha256": representation,
                     "owner": owner,
@@ -330,6 +404,43 @@ class DownloadManager:
                     "etag": etag,
                     "total": total,
                 }
+                recorded_prefix = candidate.get("prefix_sha256")
+                if recorded_prefix is not None:
+                    recorded_prefix_bytes = candidate.get("prefix_bytes", resume_bytes)
+                    valid_digest = isinstance(recorded_prefix, str) and bool(
+                        re.fullmatch(r"[0-9a-f]{64}", recorded_prefix)
+                    )
+                    if (
+                        not valid_digest
+                        or type(recorded_prefix_bytes) is not int
+                        or recorded_prefix_bytes != resume_bytes
+                    ):
+                        logger.warning(
+                            "Partial download checkpoint mismatch for mod %s; restarting.",
+                            job.mod_uid,
+                        )
+                        DownloadManager._discard_partial(part_path, metadata_path)
+                        return 0, {}, None, False
+                    try:
+                        prefix_hasher, hashed_bytes = DownloadManager._hash_partial_prefix(
+                            part_path
+                        )
+                    except OSError, ValueError:
+                        raise
+                    if (
+                        prefix_hasher is None
+                        or hashed_bytes != resume_bytes
+                        or prefix_hasher.hexdigest() != recorded_prefix
+                    ):
+                        logger.warning(
+                            "Saved partial download prefix for mod %s is corrupted; restarting.",
+                            job.mod_uid,
+                        )
+                        DownloadManager._discard_partial(part_path, metadata_path)
+                        return 0, {}, None, False
+                    metadata["prefix_bytes"] = resume_bytes
+                    metadata["prefix_sha256"] = recorded_prefix
+                    prefix_verified = True
                 if candidate != metadata:
                     try:
                         atomic_write_json(metadata_path, metadata)
@@ -337,12 +448,12 @@ class DownloadManager:
                         if legacy:
                             metadata_path.unlink(missing_ok=True)
                         raise
-                return resume_bytes, metadata
+                return resume_bytes, metadata, prefix_hasher, prefix_verified
 
         if legacy or (not candidate and metadata_path.exists()):
             # Scrub legacy URLs even if the next request fails before streaming.
             metadata_path.unlink(missing_ok=True)
-        return 0, {}
+        return 0, {}, None, False
 
     def _release_worker(self, job: DownloadJob, owned_paths: set[Path]) -> None:
         for path in owned_paths:
@@ -790,11 +901,13 @@ class DownloadManager:
             self._workers[id(job)] = (threading.current_thread(), interrupt)
             job.cancel_event.clear()
         part_path: Path | None = None
+        metadata_path: Path | None = None
         target_path: Path | None = None
         filename = None
         owned_paths: set[Path] = set()
         stack = ExitStack()
         partial_locked = False
+        metadata: dict[str, Any] = {}
         try:
             if not job.start_time:
                 job.start_time = time.time()
@@ -813,9 +926,19 @@ class DownloadManager:
             download_dir.mkdir(parents=True, exist_ok=True)
 
             target_path = download_dir / filename
-            part_path = download_dir / f"{filename}.part"
-            metadata_path = download_dir / f"{filename}.part.json"
-            candidate_paths = {target_path, part_path, metadata_path}
+            default_part_path = download_dir / f"{filename}.part"
+            default_metadata_path = download_dir / f"{filename}.part.json"
+            private_key = owner_partial_key(job.game_domain, job.mod_uid, job.file_id)
+            private_part_path = download_dir / f".dmm-download-{private_key}.part"
+            private_metadata_path = download_dir / f".dmm-download-{private_key}.part.json"
+            owner = [job.game_domain, job.mod_uid, job.file_id]
+
+            use_private = private_part_path.exists() or private_metadata_path.exists()
+            candidate_paths = {
+                target_path,
+                private_part_path if use_private else default_part_path,
+                private_metadata_path if use_private else default_metadata_path,
+            }
             if any(path.is_symlink() for path in candidate_paths):
                 raise ValueError("Download paths must not be symbolic links")
             with self._lock:
@@ -824,13 +947,57 @@ class DownloadManager:
                         job.status = DownloadStatus.QUEUED
                     return
                 self._targets.update(dict.fromkeys(candidate_paths, id(job)))
-                owned_paths = candidate_paths
-            partial_locked = stack.enter_context(lock_partial(part_path))
-            if not partial_locked:
-                with self._lock:
-                    if job.status == DownloadStatus.DOWNLOADING:
-                        job.status = DownloadStatus.QUEUED
-                return
+                owned_paths = set(candidate_paths)
+
+            if use_private:
+                part_path = private_part_path
+                metadata_path = private_metadata_path
+                partial_locked = stack.enter_context(lock_partial(part_path))
+                if not partial_locked:
+                    with self._lock:
+                        if job.status == DownloadStatus.DOWNLOADING:
+                            job.status = DownloadStatus.QUEUED
+                    return
+                self._reconcile_published_partial(part_path, metadata_path, download_dir)
+            else:
+                probe_stack = ExitStack()
+                probe_locked = probe_stack.enter_context(lock_partial(default_part_path))
+                if not probe_locked:
+                    probe_stack.close()
+                    with self._lock:
+                        if job.status == DownloadStatus.DOWNLOADING:
+                            job.status = DownloadStatus.QUEUED
+                    return
+                self._reconcile_published_partial(
+                    default_part_path, default_metadata_path, download_dir
+                )
+                if self._partial_belongs_to_other(default_part_path, default_metadata_path, owner):
+                    probe_stack.close()
+                    private_paths = {private_part_path, private_metadata_path}
+                    if any(path.is_symlink() for path in private_paths):
+                        raise ValueError("Download paths must not be symbolic links")
+                    with self._lock:
+                        if any(path in self._targets for path in private_paths):
+                            if job.status == DownloadStatus.DOWNLOADING:
+                                job.status = DownloadStatus.QUEUED
+                            return
+                        self._targets.update(dict.fromkeys(private_paths, id(job)))
+                        owned_paths.update(private_paths)
+                    part_path = private_part_path
+                    metadata_path = private_metadata_path
+                    partial_locked = stack.enter_context(lock_partial(part_path))
+                    if not partial_locked:
+                        with self._lock:
+                            if job.status == DownloadStatus.DOWNLOADING:
+                                job.status = DownloadStatus.QUEUED
+                        return
+                    self._reconcile_published_partial(part_path, metadata_path, download_dir)
+                else:
+                    stack = probe_stack
+                    partial_locked = True
+                    part_path = default_part_path
+                    metadata_path = default_metadata_path
+
             job.part_file_path = part_path
             job._part_metadata_path = metadata_path
             url_digest = url_identity(job.url)
@@ -839,8 +1006,8 @@ class DownloadManager:
                 if job.cancelled or job.paused or interrupt.is_set() or self._stop_event.is_set():
                     break
 
-                resume_bytes, resume_metadata = self._prepare_resume(
-                    job, part_path, metadata_path, url_digest
+                resume_bytes, resume_metadata, resume_hasher, prefix_verified = (
+                    self._prepare_resume(job, part_path, metadata_path, url_digest)
                 )
 
                 headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
@@ -912,9 +1079,20 @@ class DownloadManager:
                         expected_size = int(total_length) if total_length is not None else None
                         if expected_size is not None and expected_size < 0:
                             raise ValueError("Invalid download Content-Length")
+                        if not is_partial and expected_size == 0:
+                            raise ValueError("Download response is empty")
                         encoding = response_headers.get("Content-Encoding", "identity")
                         if encoding.lower() != "identity":
                             raise ValueError("Encoded download response cannot be verified")
+                        expected_md5_hex: str | None = None
+                        if not is_partial and (content_md5 := response_headers.get("Content-MD5")):
+                            try:
+                                md5_raw = base64.b64decode(content_md5.strip(), validate=True)
+                            except ValueError as exc:
+                                raise ValueError("Invalid Content-MD5 header") from exc
+                            if len(md5_raw) != 16:
+                                raise ValueError("Invalid Content-MD5 header")
+                            expected_md5_hex = md5_raw.hex()
                         if is_partial:
                             content_range = response_headers.get("Content-Range", "")
                             match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
@@ -942,6 +1120,7 @@ class DownloadManager:
                         raise
                     if not is_partial:
                         resume_bytes = 0
+                        prefix_verified = False
 
                     job.total_bytes = expected_size or 0
 
@@ -956,46 +1135,88 @@ class DownloadManager:
                         else STANDARD_DOWNLOAD_CHUNK_SIZE
                     )
 
+                    stream_hasher: Any | None = (
+                        resume_hasher if (is_partial and resume_bytes > 0) else hashlib.sha256()
+                    )
+                    hashed_bytes = resume_bytes if (is_partial and resume_bytes > 0) else 0
+                    md5_hasher = hashlib.md5() if not is_partial else None
                     stream_interrupted = False
                     stream_err: Exception | None = None
                     metadata = {
                         "url_sha256": url_digest,
                         "representation_sha256": representation,
-                        "owner": [job.game_domain, job.mod_uid, job.file_id],
+                        "owner": owner,
                         "partial_id": job._partial_id,
                         "etag": strong_etag(response_headers.get("ETag")),
                         "total": expected_size,
                     }
+                    if stream_hasher is not None and hashed_bytes > 0:
+                        metadata["prefix_bytes"] = hashed_bytes
+                        metadata["prefix_sha256"] = stream_hasher.hexdigest()
+                    write_or_fsync_failed = False
                     try:
                         with open(part_path, open_mode, opener=open_partial) as f:
                             # Truncate a replaced representation before its identity is saved.
                             # An open failure must leave the old bytes bound to the old validator.
                             atomic_write_json(metadata_path, metadata)
-                            for chunk in r.iter_content(chunk_size=stream_chunk_size):
-                                if (
-                                    job.cancelled
-                                    or job.paused
-                                    or interrupt.is_set()
-                                    or self._stop_event.is_set()
-                                ):
-                                    break
-                                if chunk:
-                                    f.write(chunk)
-                                    chunk_len = len(chunk)
-                                    job.downloaded_bytes += chunk_len
-                                    bytes_since_last_report += chunk_len
+                            try:
+                                for chunk in r.iter_content(chunk_size=stream_chunk_size):
+                                    if (
+                                        job.cancelled
+                                        or job.paused
+                                        or interrupt.is_set()
+                                        or self._stop_event.is_set()
+                                    ):
+                                        break
+                                    if chunk:
+                                        try:
+                                            f.write(chunk)
+                                        except OSError:
+                                            write_or_fsync_failed = True
+                                            raise
+                                        chunk_len = len(chunk)
+                                        job.downloaded_bytes += chunk_len
+                                        if stream_hasher is not None:
+                                            stream_hasher.update(chunk)
+                                            hashed_bytes += chunk_len
+                                        if md5_hasher is not None:
+                                            md5_hasher.update(chunk)
+                                        bytes_since_last_report += chunk_len
 
-                                    now = time.time()
-                                    if now - last_reported_time >= 0.5:
-                                        elapsed = now - last_reported_time
-                                        job.speed_bytes_per_sec = bytes_since_last_report / elapsed
-                                        last_reported_time = now
-                                        bytes_since_last_report = 0
+                                        now = time.time()
+                                        if now - last_reported_time >= 0.5:
+                                            elapsed = now - last_reported_time
+                                            job.speed_bytes_per_sec = (
+                                                bytes_since_last_report / elapsed
+                                            )
+                                            last_reported_time = now
+                                            bytes_since_last_report = 0
 
-                                        if job.on_progress:
-                                            job.on_progress(job)
-                            f.flush()
-                            os.fsync(f.fileno())
+                                            if job.on_progress:
+                                                job.on_progress(job)
+                            finally:
+                                if not write_or_fsync_failed and not job.cancelled:
+                                    try:
+                                        f.flush()
+                                        os.fsync(f.fileno())
+                                    except OSError:
+                                        write_or_fsync_failed = True
+                                        raise
+                                    if (
+                                        stream_hasher is not None
+                                        and hashed_bytes == job.downloaded_bytes
+                                        and hashed_bytes > 0
+                                    ):
+                                        metadata["prefix_bytes"] = hashed_bytes
+                                        metadata["prefix_sha256"] = stream_hasher.hexdigest()
+                                        try:
+                                            atomic_write_json(metadata_path, metadata)
+                                        except OSError as meta_err:
+                                            logger.debug(
+                                                "Failed persisting partial checkpoint for %s: %s",
+                                                job.mod_uid,
+                                                meta_err,
+                                            )
                     except (requests.exceptions.RequestException, OSError) as err:
                         logger.debug("Download stream interrupted for mod %s: %s", job.mod_uid, err)
                         stream_interrupted = True
@@ -1050,9 +1271,36 @@ class DownloadManager:
                                 continue
                         raise ValueError("Download length does not match the response")
 
-                if sanitize_archive(part_path) and metadata["etag"] is not None:
+                    if job.downloaded_bytes <= 0 or part_path.stat().st_size <= 0:
+                        self._discard_partial(part_path, metadata_path)
+                        raise ValueError("Downloaded archive is empty")
+
+                    verified_md5_hex = ""
+                    if expected_md5_hex is not None and md5_hasher is not None:
+                        actual_md5_hex = md5_hasher.hexdigest()
+                        if actual_md5_hex != expected_md5_hex:
+                            self._discard_partial(part_path, metadata_path)
+                            raise ValueError(
+                                "Downloaded archive checksum does not match Content-MD5"
+                            )
+                        verified_md5_hex = actual_md5_hex
+
+                if sanitize_archive(part_path) and (
+                    metadata.get("etag") is not None or "prefix_sha256" in metadata
+                ):
                     metadata["etag"] = None
+                    metadata.pop("prefix_bytes", None)
+                    metadata.pop("prefix_sha256", None)
                     atomic_write_json(metadata_path, metadata)
+
+                if expected_size is None or (is_partial and not prefix_verified):
+                    try:
+                        validate_archive_integrity(
+                            part_path, expected_filename=filename, verify_checksums=True
+                        )
+                    except InvalidArchiveError, ValueError:
+                        self._discard_partial(part_path, metadata_path)
+                        raise
 
                 def check_interruption() -> None:
                     with self._lock:
@@ -1075,6 +1323,7 @@ class DownloadManager:
                         job.file_id,
                         part_path,
                         target_path,
+                        md5_hash=verified_md5_hex,
                         before_publish=check_interruption,
                     )
                 with self._lock:
@@ -1103,10 +1352,38 @@ class DownloadManager:
                 on_error(job)
         else:
             if job.status == DownloadStatus.COMPLETED:
-                try:
-                    self._discard_partial(part_path, metadata_path)
-                except OSError as error:
-                    logger.warning("Failed removing completed download data: %s", error)
+                if part_path is not None and metadata_path is not None:
+                    if job.file_path is not None:
+                        try:
+                            part_stat = part_path.lstat()
+                            pub_stat = job.file_path.lstat()
+                            if (
+                                stat.S_ISREG(part_stat.st_mode)
+                                and stat.S_ISREG(pub_stat.st_mode)
+                                and os.path.samestat(part_stat, pub_stat)
+                            ):
+                                cleanup_metadata = dict(metadata)
+                                cleanup_metadata.update(
+                                    {
+                                        "cleanup_pending": True,
+                                        "published_name": job.file_path.name,
+                                        "published_dev": pub_stat.st_dev,
+                                        "published_ino": pub_stat.st_ino,
+                                    }
+                                )
+                                atomic_write_json(metadata_path, cleanup_metadata)
+                        except FileNotFoundError as error:
+                            logger.debug(
+                                "Completed download vanished before metadata update: %s", error
+                            )
+                        except OSError as error:
+                            logger.warning(
+                                "Failed recording completed download cleanup metadata: %s", error
+                            )
+                    try:
+                        self._discard_partial(part_path, metadata_path)
+                    except OSError as error:
+                        logger.warning("Failed removing completed download data: %s", error)
                 job.speed_bytes_per_sec = 0.0
                 for callback in (job.on_progress, job.on_complete):
                     if callback:

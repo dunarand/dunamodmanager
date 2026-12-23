@@ -382,7 +382,20 @@ def _verify_from_staging_scan(
             else "game_root"
         )
         target_root_id = runtime_targets.get(target_root_id, target_root_id)
-        eff_target_dir = target_roots.get(target_root_id, deployment_root)
+        if target_root_id not in target_roots:
+            issues.append(
+                ModVerificationIssue(
+                    mod_uid=mod_uid,
+                    title=title,
+                    file_name=file_name,
+                    issue_type="unresolved_target_root",
+                    detail=f"Cannot resolve deployment target '{target_root_id}' for {rel}",
+                    rel_path=str(rel),
+                    target_root=target_root_id,
+                )
+            )
+            continue
+        eff_target_dir = target_roots[target_root_id]
 
         strategy = plugin.get_deployment_strategy(rel, can_hardlink=can_hardlink_to(eff_target_dir))
         if isinstance(strategy, IgnoreStrategy):
@@ -440,12 +453,12 @@ def _verify_from_manifest(
     conflict_service: Any | None = None,
     game_domain: str | None = None,
     profile_id: str | None = None,
+    plugin: Any | None = None,
 ) -> list[ModVerificationIssue]:
     issues: list[ModVerificationIssue] = []
     manifest_updated = False
 
-    plugin = None
-    if game_name or game_domain:
+    if plugin is None and (game_name or game_domain):
         try:
             from dunamodmanager.core.plugins.registry import plugin_registry
 
@@ -463,13 +476,148 @@ def _verify_from_manifest(
         except Exception as e:
             logger.debug("Failed resolving target roots in verifier: %s", e)
 
+    mismatch = manifest.deployment_root_mismatch(deployment_root)
+    if mismatch is not None:
+        recorded_root, current_root = mismatch
+        return [
+            ModVerificationIssue(
+                mod_uid=mod_uid,
+                title=title,
+                file_name=file_name,
+                issue_type="deployment_root_mismatch",
+                detail=(
+                    f"Mod was deployed to '{recorded_root}', "
+                    f"but active deployment root is '{current_root}'"
+                ),
+            )
+        ]
+
+    from dunamodmanager.core.plugins.strategies import (
+        CopyStrategy,
+        HardlinkStrategy,
+        IgnoreStrategy,
+        SymlinkStrategy,
+    )
+
+    runtime_targets = (
+        plugin.get_runtime_target_ids(deployment_root) if isinstance(plugin, BaseGamePlugin) else {}
+    )
+    can_hardlink_cache: dict[str, bool] = {}
+
+    def _can_hardlink_to(target_dir: Path) -> bool:
+        key = str(target_dir)
+        if key not in can_hardlink_cache:
+            can_hardlink_cache[key] = is_same_device(staging_dir, target_dir)
+        return can_hardlink_cache[key]
+
+    def _strategy_name(strategy_obj: Any) -> str:
+        if isinstance(strategy_obj, IgnoreStrategy):
+            return "ignore"
+        if isinstance(strategy_obj, CopyStrategy):
+            return "copy"
+        if isinstance(strategy_obj, HardlinkStrategy):
+            return "hardlink"
+        if isinstance(strategy_obj, SymlinkStrategy):
+            return "symlink"
+        return "symlink"
+
     for record in manifest.deployed_files:
         target_root_id = getattr(record, "target_root", None) or "game_root"
-        target_root_dir = resolved_target_roots.get(
-            target_root_id, resolved_target_roots["game_root"]
-        )
+        if target_root_id not in resolved_target_roots:
+            issues.append(
+                ModVerificationIssue(
+                    mod_uid=mod_uid,
+                    title=title,
+                    file_name=file_name,
+                    issue_type="unresolved_target_root",
+                    detail=(
+                        f"Cannot resolve deployment target '{target_root_id}' for {record.rel_path}"
+                    ),
+                    rel_path=record.rel_path,
+                    target_root=target_root_id,
+                )
+            )
+            continue
+        target_root_dir = resolved_target_roots[target_root_id]
+        if (
+            record.physical_root
+            and Path(record.physical_root).resolve() != target_root_dir.resolve()
+        ):
+            issues.append(
+                ModVerificationIssue(
+                    mod_uid=mod_uid,
+                    title=title,
+                    file_name=file_name,
+                    issue_type="deployment_root_mismatch",
+                    detail=(
+                        f"Target '{target_root_id}' for {record.rel_path} was deployed to "
+                        f"'{record.physical_root}' but now resolves to '{target_root_dir}'"
+                    ),
+                    rel_path=record.rel_path,
+                    target_root=target_root_id,
+                )
+            )
+            continue
         dest_path = target_root_dir / record.rel_path
         src_path = staging_dir / (record.source_rel_path or record.rel_path)
+
+        if isinstance(plugin, BaseGamePlugin) and record.strategy != "superseded":
+            src_rel = Path(record.source_rel_path or record.rel_path)
+            rule = plugin.get_deployment_rule(src_rel)
+            expected_target = (
+                rule.target_root
+                if rule and isinstance(getattr(rule, "target_root", None), str)
+                else "game_root"
+            )
+            expected_target = runtime_targets.get(expected_target, expected_target)
+            expected_target_dir = resolved_target_roots.get(expected_target, target_root_dir)
+            expected_strategy = _strategy_name(
+                plugin.get_deployment_strategy(
+                    src_rel, can_hardlink=_can_hardlink_to(expected_target_dir)
+                )
+            )
+            if expected_strategy == "ignore":
+                issues.append(
+                    ModVerificationIssue(
+                        mod_uid=mod_uid,
+                        title=title,
+                        file_name=file_name,
+                        issue_type="rule_drift",
+                        detail=f"{record.rel_path} is now ignored by current deployment rules",
+                        rel_path=record.rel_path,
+                        target_root=target_root_id,
+                    )
+                )
+            elif expected_target != target_root_id:
+                issues.append(
+                    ModVerificationIssue(
+                        mod_uid=mod_uid,
+                        title=title,
+                        file_name=file_name,
+                        issue_type="rule_drift",
+                        detail=(
+                            f"{record.rel_path} target root changed from "
+                            f"'{target_root_id}' to '{expected_target}'"
+                        ),
+                        rel_path=record.rel_path,
+                        target_root=target_root_id,
+                    )
+                )
+            elif expected_strategy != record.strategy:
+                issues.append(
+                    ModVerificationIssue(
+                        mod_uid=mod_uid,
+                        title=title,
+                        file_name=file_name,
+                        issue_type="rule_drift",
+                        detail=(
+                            f"{record.rel_path} strategy changed from "
+                            f"'{record.strategy}' to '{expected_strategy}'"
+                        ),
+                        rel_path=record.rel_path,
+                        target_root=target_root_id,
+                    )
+                )
 
         if record.strategy == "superseded":
             # For superseded files, verify that an active dominant mod actually covers this path.
@@ -729,6 +877,7 @@ def _verify_mod_locked(
         conflict_service=conflict_service,
         game_domain=game_domain,
         profile_id=prof_id,
+        plugin=plugin,
     )
 
 

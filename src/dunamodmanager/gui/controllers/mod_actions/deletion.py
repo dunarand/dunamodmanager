@@ -285,6 +285,7 @@ class DeletionActionsMixin(ControllerAccessMixin):
                     self._end_busy()
                     if not is_window_game_current(self.window, game_name, get_active_game_id()):
                         return
+                    self.window.load_mods_from_db(immediate=True)
                     self.show_toast(
                         translate(
                             "ui.controllers.mod_actions.deletion.failed_delete_other_versions",

@@ -57,53 +57,73 @@ def test_mod_item_multiversion_is_outdated():
 
 
 def test_manager_delete_other_versions(tmp_path):
-    mgr = ModManager()
-    mgr.db = MagicMock()
-    mgr.db.identities.get.return_value.game_domain = "test_game"
-    connection = mgr.db.get_connection.return_value.__enter__.return_value
-    connection.execute.return_value.fetchall.return_value = []
-    mgr.get_local_mods = MagicMock(
-        return_value=[
-            {
-                "mod_uid": "c1eadddb-e1c2-5adf-9f58-198d45560e11",
-                "title": "Test Mod",
-                "files": [
-                    {"file_name": "TestMod-100-1-0-1600000000.zip"},
-                    {"file_name": "TestMod-100-2-0-1600000001.zip"},
-                ],
-            }
-        ]
-    )
+    from dunamodmanager.core.db import DatabaseManager
+    from tests.integration.identity_helpers import arrange_mod_identity
 
     dl_dir = tmp_path / "downloads"
     dl_dir.mkdir()
-    f1 = dl_dir / "TestMod-100-1-0-1600000000.zip"
-    f2 = dl_dir / "TestMod-100-2-0-1600000001.zip"
-    f3 = dl_dir / "OtherMod-200-1-0-1600000002.zip"
+    db_path = tmp_path / "test.db"
+    mod_uid = "c1eadddb-e1c2-5adf-9f58-198d45560e11"
+    other_uid = "d2fbeddc-f2d3-5bef-af69-2a9e56671f22"
+    f1_name = "TestMod-100-1-0-1600000000.zip"
+    f2_name = "TestMod-100-2-0-1600000001.zip"
+    f3_name = "OtherMod-200-1-0-1600000002.zip"
+    f1 = dl_dir / f1_name
+    f2 = dl_dir / f2_name
+    f3 = dl_dir / f3_name
     f1.write_text("v1")
     f2.write_text("v2")
     f3.write_text("v3")
 
-    with patch(
-        "dunamodmanager.core.config.config.get_game_download_dir",
-        return_value=dl_dir,
-    ):
-        with patch.object(mgr, "delete_local_file") as mock_delete:
-            deleted = mgr.delete_other_versions(
-                game_name="test_game",
-                mod_uid="c1eadddb-e1c2-5adf-9f58-198d45560e11",
-                title="Test Mod",
-                keep_file_name="TestMod-100-2-0-1600000001.zip",
+    db = DatabaseManager(db_path)
+    try:
+        arrange_mod_identity(db, mod_uid, "test_game", "100")
+        arrange_mod_identity(db, other_uid, "test_game", "200")
+        db.save_local_file("test_game", mod_uid, f1_name, "Downloaded")
+        db.save_local_file("test_game", mod_uid, f2_name, "Downloaded")
+        db.save_local_file("test_game", other_uid, f3_name, "Downloaded")
+
+        mgr = ModManager(db=db)
+        try:
+            mgr.get_local_mods = MagicMock(
+                return_value=[
+                    {
+                        "mod_uid": mod_uid,
+                        "title": "Test Mod",
+                        "files": [
+                            {"file_name": f1_name},
+                            {"file_name": f2_name},
+                        ],
+                    }
+                ]
             )
-            assert "TestMod-100-1-0-1600000000.zip" in deleted
-            assert "TestMod-100-2-0-1600000001.zip" not in deleted
-            assert "OtherMod-200-1-0-1600000002.zip" not in deleted
-            mock_delete.assert_called_once_with(
-                "test_game",
-                "TestMod-100-1-0-1600000000.zip",
-                "c1eadddb-e1c2-5adf-9f58-198d45560e11",
-                "Test Mod",
-            )
+            with patch(
+                "dunamodmanager.core.config.config.get_game_download_dir",
+                return_value=dl_dir,
+            ):
+                deleted = mgr.delete_other_versions(
+                    game_name="test_game",
+                    mod_uid=mod_uid,
+                    title="Test Mod",
+                    keep_file_name=f2_name,
+                )
+        finally:
+            mgr.close()
+
+        assert deleted == [f1_name]
+        assert not f1.exists()
+        assert f2.exists()
+        assert f3.exists()
+        with db.get_connection() as conn:
+            rows = {
+                row["file_name"]: row["status"]
+                for row in conn.execute(
+                    "SELECT file_name, status FROM local_files WHERE game_id = ?", ("test_game",)
+                )
+            }
+        assert rows == {f2_name: "Downloaded", f3_name: "Downloaded"}
+    finally:
+        db.close()
 
 
 def test_main_window_context_menu_actions(monkeypatch):

@@ -114,3 +114,65 @@ def test_download_history_repo_excludes_offsite_mods(tmp_path: Path, request) ->
     count, size = repo.get_download_history_stats()
     assert count == 1
     assert size == 500
+
+
+def test_delete_downloaded_archive_by_name_scoped_preserves_shared_filenames(
+    tmp_path: Path, request
+) -> None:
+    db = DatabaseManager(tmp_path / "test_shared_names.sqlite")
+    request.addfinalizer(db.close)
+    game_id = "test_game"
+    parent_1 = _mod_identity(db, game_id, "100")
+    parent_2 = _mod_identity(db, game_id, "200")
+    repo = DownloadHistoryRepo(db.conn_mgr)
+
+    repo.save_downloaded_archive(game_id, parent_1, "1001", "main.zip", 100, "h1")
+    repo.save_downloaded_archive(game_id, parent_1, "1002", "main.zip", 120, "h1b")
+    repo.save_downloaded_archive(game_id, parent_2, "2001", "main.zip", 200, "h2")
+
+    # Scoping by mod_uid and file_id removes only the matching record.
+    repo.delete_downloaded_archive_by_name(game_id, "main.zip", mod_uid=parent_1, file_id="1001")
+    assert repo.is_archive_downloaded(game_id, parent_1, "1001") is False
+    assert repo.is_archive_downloaded(game_id, parent_1, "1002") is True
+    assert repo.is_archive_downloaded(game_id, parent_2, "2001") is True
+
+    # Scoping by mod_uid preserves unrelated mods sharing the same filename.
+    repo.delete_downloaded_archive_by_name(game_id, "main.zip", mod_uid=parent_1)
+    assert repo.is_archive_downloaded(game_id, parent_1, "1002") is False
+    assert repo.is_archive_downloaded(game_id, parent_2, "2001") is True
+
+    # Backward-compatible 2-arg call still removes matching records.
+    repo.delete_downloaded_archive_by_name(game_id, "main.zip")
+    assert repo.is_archive_downloaded(game_id, parent_2, "2001") is False
+
+
+def test_watcher_delete_skips_ambiguous_shared_filename_history(tmp_path: Path, request) -> None:
+    import gi
+
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio
+
+    from dunamodmanager.core.watcher import DirectoryWatcher
+
+    db = DatabaseManager(tmp_path / "test_watcher_shared.sqlite")
+    request.addfinalizer(db.close)
+    game_id = "test_game"
+    parent_1 = _mod_identity(db, game_id, "100")
+    parent_2 = _mod_identity(db, game_id, "200")
+    db.save_downloaded_archive(game_id, parent_1, "1001", "main.zip", 100, "h1")
+    db.save_downloaded_archive(game_id, parent_2, "2001", "main.zip", 200, "h2")
+    db.save_downloaded_archive(game_id, parent_1, "1002", "unique.zip", 150, "h3")
+
+    watcher = DirectoryWatcher(db)
+    assert watcher._process_download_change(
+        tmp_path / "main.zip", Gio.FileMonitorEvent.DELETED, game_id
+    )
+    assert db.is_archive_downloaded(game_id, parent_1, "1001") is True
+    assert db.is_archive_downloaded(game_id, parent_2, "2001") is True
+
+    assert watcher._process_download_change(
+        tmp_path / "unique.zip", Gio.FileMonitorEvent.DELETED, game_id
+    )
+    assert db.is_archive_downloaded(game_id, parent_1, "1002") is False
+    assert db.is_archive_downloaded(game_id, parent_1, "1001") is True
+    assert db.is_archive_downloaded(game_id, parent_2, "2001") is True

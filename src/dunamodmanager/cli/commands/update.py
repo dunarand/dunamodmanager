@@ -44,6 +44,9 @@ def handle(args: Namespace) -> CommandResult:
     result = service.apply_update(release, on_progress=progress)
     data["applied"] = result.success
     data["needs_restart"] = result.needs_restart
+    data["previous_version"] = result.previous_version
+    data["new_version"] = result.new_version
+    data["message"] = result.message
     if not result.success:
         print(result.message, file=sys.stderr)
         return CommandResult(

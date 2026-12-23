@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from dunamodmanager.core.models.mod_identity import normalize_game_domain
 from dunamodmanager.core.plugins.base import BaseGamePlugin
+from dunamodmanager.core.plugins.models import has_active_deployments
 from dunamodmanager.core.plugins.overlay import OverlayRemovalState, PluginOverlayLoader
 
 if TYPE_CHECKING:
@@ -201,20 +202,157 @@ class GamePluginRegistry:
             plugins = [p for p in plugins if p.domain_name.lower() != "generic"]
         return sorted(plugins, key=lambda p: p.display_name)
 
-    def save_plugin(self, plugin: BaseGamePlugin) -> Path:
+    def save_plugin(
+        self,
+        plugin: BaseGamePlugin,
+        *,
+        app_config: "AppConfig | None" = None,
+        create_only: bool = False,
+        force_replace: bool = False,
+        validate_paths: bool = True,
+        active_deployment_check: Callable[[BaseGamePlugin, BaseGamePlugin], bool] | None = None,
+    ) -> Path:
         """Saves a plugin configuration as sparse user overlay YAML."""
         domain = plugin.domain_name.strip()
         if not domain or not re.match(r"^[a-zA-Z0-9_-]+$", domain):
             raise ValueError(f"Invalid plugin domain name: '{plugin.domain_name}'")
+        domain_slug = domain.lower()
+        if domain_slug == "generic":
+            raise ValueError("Cannot save or overwrite the reserved 'generic' template plugin")
 
-        file_path = self.overlay_loader.save_plugin_overlay(domain, plugin.to_dict())
-        self.register(plugin)
-        logger.info("Saved game plugin overlay: %s -> %s", plugin.display_name, file_path)
+        snapshot = BaseGamePlugin.from_dict({**plugin.to_dict(), "domain_name": domain_slug})
+
+        with self._mutation_lock:
+            existing_plugins = self._unique_plugins()
+            existing_same = next(
+                (p for p in existing_plugins if p.domain_name.lower() == domain_slug),
+                None,
+            )
+            if create_only and existing_same is not None:
+                raise ValueError(f"A game with domain '{domain_slug}' already exists")
+            if (
+                existing_same is not None
+                and not force_replace
+                and existing_same.domain_name != domain
+                and existing_same.game_id.lower() != snapshot.game_id.lower()
+            ):
+                raise ValueError(f"A game with domain '{domain_slug}' already exists")
+            if create_only and (
+                self.overlay_loader.load_bundled_raw(domain_slug, canonical_only=True) is not None
+            ):
+                raise ValueError(f"A bundled game with domain '{domain_slug}' already exists")
+
+            for other in existing_plugins:
+                if other.domain_name.lower() == domain_slug:
+                    continue
+                if (
+                    other.game_id
+                    and snapshot.game_id
+                    and other.game_id.lower() == snapshot.game_id.lower()
+                ):
+                    raise ValueError(
+                        f"A game with identifier '{snapshot.game_id}' already exists "
+                        f"({other.domain_name})"
+                    )
+                if (
+                    create_only
+                    and other.display_name
+                    and snapshot.display_name
+                    and other.display_name.lower() == snapshot.display_name.lower()
+                ):
+                    raise ValueError(
+                        f"A game named '{snapshot.display_name}' already exists "
+                        f"({other.domain_name})"
+                    )
+
+            effective_config = app_config
+            if effective_config is None and self is globals().get("plugin_registry"):
+                from dunamodmanager.core.config import config as global_config
+
+                effective_config = global_config
+
+            if validate_paths:
+                from dunamodmanager.core.config import validate_game_paths
+
+                validate_game_paths(
+                    snapshot,
+                    app_config=effective_config,
+                    other_plugins=existing_plugins,
+                )
+
+            if (
+                existing_same is not None
+                and existing_same.deployment_root is not None
+                and not force_replace
+            ):
+                old_dep = Path(existing_same.deployment_root).resolve()
+                new_dep = (
+                    Path(snapshot.deployment_root).resolve()
+                    if snapshot.deployment_root is not None
+                    else None
+                )
+                old_staging = (
+                    Path(existing_same.staging_root).resolve()
+                    if existing_same.staging_root is not None
+                    else None
+                )
+                new_staging = (
+                    Path(snapshot.staging_root).resolve()
+                    if snapshot.staging_root is not None
+                    else None
+                )
+                dep_changed = new_dep != old_dep
+                staging_changed = new_staging != old_staging
+                if dep_changed or staging_changed:
+                    has_active = False
+                    if active_deployment_check is not None:
+                        has_active = bool(active_deployment_check(existing_same, snapshot))
+                    else:
+                        game_staging: Path | None = None
+                        if existing_same.staging_root is not None:
+                            candidate = Path(existing_same.staging_root).resolve()
+                            if (
+                                effective_config is not None
+                                and candidate == Path(effective_config.staging_root).resolve()
+                            ):
+                                game_staging = candidate / domain_slug
+                            else:
+                                game_staging = candidate
+                        elif effective_config is not None:
+                            game_staging = effective_config.get_game_staging_dir(
+                                domain_slug, create=False
+                            )
+                        if game_staging is not None:
+                            has_active = has_active_deployments(game_staging, old_dep)
+                    if has_active:
+                        changed_label = "deployment" if dep_changed else "staging"
+                        raise ValueError(
+                            f"Cannot change {changed_label} directory while mods are deployed; "
+                            "disable deployed mods first"
+                        )
+
+            file_path = self.overlay_loader.save_plugin_overlay(
+                domain_slug,
+                snapshot.to_dict(),
+                force_replace=force_replace,
+            )
+            with self._lock:
+                if (
+                    existing_same is not None
+                    and existing_same.game_id
+                    and existing_same.game_id.lower() != snapshot.game_id.lower()
+                    and self._plugins.get(existing_same.game_id.lower()) is existing_same
+                ):
+                    self._plugins.pop(existing_same.game_id.lower(), None)
+                self._index_plugin(self._plugins, snapshot)
+                self._clear_domain_cache()
+
+        logger.info("Saved game plugin overlay: %s -> %s", snapshot.display_name, file_path)
 
         try:
             from dunamodmanager.core.events import GamePluginsChanged, event_bus
 
-            event_bus.publish(GamePluginsChanged(domain_name=domain))
+            event_bus.publish(GamePluginsChanged(domain_name=domain_slug))
         except Exception as e:
             logger.debug("Failed to publish GamePluginsChanged on save: %s", e)
 

@@ -308,7 +308,7 @@ def test_mod_context_menu_isolated_tool_two_states():
 
 
 def test_mod_service_isolated_tool_lifecycle(tmp_path: Path):
-    """Verify ModService un-stages isolated tools upon disable (2 states)."""
+    """Verify ModService preserves isolated tool staging when disabling."""
     db = MagicMock()
     db.identities.get.return_value.game_domain = "testgame"
     connection = db.get_connection.return_value.__enter__.return_value
@@ -338,13 +338,7 @@ def test_mod_service_isolated_tool_lifecycle(tmp_path: Path):
                 "ExampleTool",
                 "example_tool.zip",
             )
-            mock_unstage.assert_called_once_with(
-                "Test Game",
-                "8d5699c8-8534-5c29-9f9f-17eb2662aae8",
-                "ExampleTool",
-                "example_tool.zip",
-                skip_db=False,
-            )
+            mock_unstage.assert_not_called()
 
 
 @pytest.mark.gui

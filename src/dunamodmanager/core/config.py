@@ -14,6 +14,7 @@ import os
 import stat
 import threading
 import weakref
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -43,6 +44,7 @@ from dunamodmanager.core.utils.xdg import (
 )
 
 if TYPE_CHECKING:
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
     from dunamodmanager.core.plugins.registry import GamePluginRegistry
 
 logger = logging.getLogger(__name__)
@@ -69,6 +71,142 @@ def _is_single_path_segment(name: str) -> bool:
         and "\\" not in name
         and "\x00" not in name
     )
+
+
+def paths_overlap(path_a: Path | str, path_b: Path | str) -> bool:
+    """Return True when two paths resolve to the same directory or one contains the other."""
+    res_a = Path(path_a).resolve()
+    res_b = Path(path_b).resolve()
+    return res_a == res_b or res_a.is_relative_to(res_b) or res_b.is_relative_to(res_a)
+
+
+def _is_equal_or_ancestor(candidate: Path, target: Path) -> bool:
+    res_cand = candidate.resolve()
+    res_target = target.resolve()
+    return res_cand == res_target or res_target.is_relative_to(res_cand)
+
+
+def validate_library_roots(
+    downloaded_mods_root: Path,
+    staging_root: Path,
+    *,
+    config_dir: Path | None = None,
+    data_dir: Path | None = None,
+    plugins: Iterable["BaseGamePlugin"] = (),
+) -> None:
+    """Validate that global download and staging roots are absolute and disjoint."""
+    if not downloaded_mods_root.is_absolute():
+        raise ValueError(f"downloaded_mods_root must be an absolute path: '{downloaded_mods_root}'")
+    if not staging_root.is_absolute():
+        raise ValueError(f"staging_root must be an absolute path: '{staging_root}'")
+    if paths_overlap(downloaded_mods_root, staging_root):
+        raise ValueError("Download storage and staging storage must not overlap")
+    if config_dir is not None:
+        if paths_overlap(downloaded_mods_root, config_dir):
+            raise ValueError("Download storage must not overlap the configuration directory")
+        if paths_overlap(staging_root, config_dir):
+            raise ValueError("Staging storage must not overlap the configuration directory")
+    if data_dir is not None:
+        if _is_equal_or_ancestor(downloaded_mods_root, data_dir):
+            raise ValueError("Download storage must not equal or contain the data directory")
+        if _is_equal_or_ancestor(staging_root, data_dir):
+            raise ValueError("Staging storage must not equal or contain the data directory")
+    for plugin in plugins:
+        if plugin.deployment_root is not None:
+            if paths_overlap(downloaded_mods_root, plugin.deployment_root):
+                raise ValueError(
+                    f"Download storage overlaps deployment root for '{plugin.display_name}'"
+                )
+            if paths_overlap(staging_root, plugin.deployment_root):
+                raise ValueError(
+                    f"Staging storage overlaps deployment root for '{plugin.display_name}'"
+                )
+        if plugin.staging_root is not None:
+            if paths_overlap(downloaded_mods_root, plugin.staging_root):
+                raise ValueError(
+                    f"Download storage overlaps staging root for '{plugin.display_name}'"
+                )
+            if _is_equal_or_ancestor(plugin.staging_root, staging_root):
+                raise ValueError(
+                    f"Global staging storage overlaps staging root for '{plugin.display_name}'"
+                )
+
+
+def validate_game_paths(
+    plugin: "BaseGamePlugin",
+    *,
+    app_config: "AppConfig | None" = None,
+    other_plugins: Iterable["BaseGamePlugin"] = (),
+) -> None:
+    """Validate that a game plugin's deployment and staging roots are absolute and disjoint."""
+    dep_root = plugin.deployment_root
+    stg_root = plugin.staging_root
+    if dep_root is not None and not Path(dep_root).is_absolute():
+        raise ValueError(f"deployment_root must be an absolute path: '{dep_root}'")
+    if stg_root is not None and not Path(stg_root).is_absolute():
+        raise ValueError(f"staging_root must be an absolute path: '{stg_root}'")
+    if dep_root is not None and stg_root is not None and paths_overlap(dep_root, stg_root):
+        raise ValueError("Deployment directory and game staging directory must not overlap")
+
+    if app_config is not None:
+        dl_root = app_config.downloaded_mods_root
+        global_stg = app_config.staging_root
+        cfg_dir = app_config.config_dir
+        data_dir = app_config.data_dir
+        if dep_root is not None:
+            if isinstance(dl_root, (Path, str)) and paths_overlap(dep_root, dl_root):
+                raise ValueError("Deployment directory must not overlap download storage")
+            if isinstance(global_stg, (Path, str)) and paths_overlap(dep_root, global_stg):
+                raise ValueError("Deployment directory must not overlap staging storage")
+            if isinstance(cfg_dir, (Path, str)) and paths_overlap(dep_root, cfg_dir):
+                raise ValueError("Deployment directory must not overlap configuration storage")
+            if isinstance(data_dir, (Path, str)) and _is_equal_or_ancestor(
+                Path(dep_root), Path(data_dir)
+            ):
+                raise ValueError(
+                    "Deployment directory must not equal or contain the data directory"
+                )
+        if stg_root is not None:
+            if isinstance(dl_root, (Path, str)) and paths_overlap(stg_root, dl_root):
+                raise ValueError("Game staging directory must not overlap download storage")
+            if isinstance(global_stg, (Path, str)) and _is_equal_or_ancestor(
+                Path(stg_root), Path(global_stg)
+            ):
+                raise ValueError(
+                    "Game staging directory must not equal or contain global staging storage"
+                )
+            if isinstance(cfg_dir, (Path, str)) and paths_overlap(stg_root, cfg_dir):
+                raise ValueError("Game staging directory must not overlap configuration storage")
+            if isinstance(data_dir, (Path, str)) and _is_equal_or_ancestor(
+                Path(stg_root), Path(data_dir)
+            ):
+                raise ValueError(
+                    "Game staging directory must not equal or contain the data directory"
+                )
+
+    domain_key = plugin.domain_name.strip().lower()
+    for other in other_plugins:
+        if other.domain_name.strip().lower() == domain_key:
+            continue
+        if dep_root is not None and other.deployment_root is not None:
+            if paths_overlap(dep_root, other.deployment_root):
+                raise ValueError(f"Deployment directory overlaps game '{other.display_name}'")
+        if dep_root is not None and other.staging_root is not None:
+            if paths_overlap(dep_root, other.staging_root):
+                raise ValueError(
+                    f"Deployment directory overlaps staging directory for '{other.display_name}'"
+                )
+        if stg_root is not None and other.deployment_root is not None:
+            if paths_overlap(stg_root, other.deployment_root):
+                raise ValueError(
+                    f"Game staging directory overlaps deployment directory "
+                    f"for '{other.display_name}'"
+                )
+        if stg_root is not None and other.staging_root is not None:
+            if paths_overlap(stg_root, other.staging_root):
+                raise ValueError(
+                    f"Game staging directory overlaps staging directory for '{other.display_name}'"
+                )
 
 
 # XDG Base Directory Specification
@@ -433,9 +571,10 @@ class AppConfig:
         plugin = self._get_registry().find_plugin(game_id)
         if plugin and plugin.staging_root:
             custom_staging = Path(plugin.staging_root)
-            if create and not self.read_only:
-                custom_staging.mkdir(parents=True, exist_ok=True)
-            return custom_staging
+            if custom_staging.resolve() != self.staging_root.resolve():
+                if create and not self.read_only:
+                    custom_staging.mkdir(parents=True, exist_ok=True)
+                return custom_staging
 
         return self._resolve_game_root_dir(self.staging_root, game_id, create=create)
 
@@ -522,7 +661,13 @@ class AppConfig:
                 default_dir = (
                     DOWNLOADS_DIR_NAME if key == "downloaded_mods_root" else STAGING_DIR_NAME
                 )
-                value = Path(value) if value else self.data_dir / default_dir
+                if value:
+                    parsed_path = Path(value)
+                    if not parsed_path.is_absolute():
+                        raise ValueError(f"{key} must be an absolute path: '{value}'")
+                    value = parsed_path
+                else:
+                    value = self.data_dir / default_dir
             elif key == "log_retention" and str(value).lower() in ("all", "0", "-1"):
                 value = "all"
             elif type(default) is int and type(value) in (int, str):
@@ -618,13 +763,21 @@ class AppConfig:
                 settings.update(appearance_theme=theme_id, custom_themes=custom_themes)
                 delta = self._settings_delta(settings)
                 queue = self.state.persistence_queue
-                confirmation = (
-                    queue.submit(self.settings_path, delta, confirm=True) if queue else None
-                )
+                confirmation = None
+                if queue is not None:
+                    try:
+                        confirmation = queue.submit(self.settings_path, delta, confirm=True)
+                    except RuntimeError:
+                        if not queue.closed:
+                            raise
+                        logger.warning(
+                            "Persistence queue is closed; saving appearance synchronously to %s",
+                            self.settings_path,
+                        )
                 self._appearance_saving = True
             try:
                 if confirmation is None:
-                    atomic_write_json(self.settings_path, delta, indent=4)
+                    atomic_write_json(self.settings_path, delta, indent=4, lock=self._save_lock)
                 else:
                     confirmation.result()
                 with self._save_lock:

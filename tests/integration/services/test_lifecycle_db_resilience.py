@@ -148,8 +148,8 @@ def test_batch_enable_updates_active_file_and_batch_stage_demotes_replaced_versi
     assert (root / "pack.bin").read_bytes() == b"v2"
 
 
-def test_batch_disable_sets_isolated_tool_status_to_downloaded(batch_manager_env):
-    """Batch disabling an isolated tool unstages it and records Downloaded, not Disabled."""
+def test_batch_disable_sets_isolated_tool_status_to_disabled(batch_manager_env):
+    """Batch disabling an isolated tool preserves staging and records Disabled."""
     game, _, db, _, manager, add_mod = batch_manager_env
     item, st_dir = add_mod("IsoTool", {"tool.sh": b"#!/bin/sh\n"}, enabled=False)
     mod_uid, title, file_name = item
@@ -170,8 +170,8 @@ def test_batch_disable_sets_isolated_tool_status_to_downloaded(batch_manager_env
 
     res = manager.disable_mods_batch(game, [item])
     assert res.failed == []
-    assert not st_dir.exists()
-    assert db.get_local_file_status(game, file_name) == ModStatus.DOWNLOADED
+    assert st_dir.exists()
+    assert db.get_local_file_status(game, file_name) == ModStatus.DISABLED
 
 
 def test_delete_local_file_without_metadata_unstages_and_cleans_profile_states(batch_manager_env):

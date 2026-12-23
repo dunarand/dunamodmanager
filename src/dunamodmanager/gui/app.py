@@ -54,6 +54,19 @@ def _build_restart_argv(orig_argv: Sequence[str], executable: str) -> list[str]:
     return args
 
 
+def _is_inside_backup_tree(cwd: Path, app_root: Path) -> bool:
+    """Return True if ``cwd`` sits at or beneath a moved ``<app>.backup.*/<app>`` tree."""
+    try:
+        rel = cwd.relative_to(app_root.parent)
+    except ValueError:
+        return False
+    return (
+        len(rel.parts) >= 2
+        and rel.parts[0].startswith(f"{app_root.name}.backup.")
+        and rel.parts[1] == app_root.name
+    )
+
+
 def _refresh_restart_cwd(executable: str) -> None:
     """Avoid keeping the restarted process's working directory inside a moved update backup."""
     exe_path = Path(executable)
@@ -66,11 +79,7 @@ def _refresh_restart_cwd(executable: str) -> None:
         cwd = Path.cwd()
     except OSError:
         cwd = None
-    if cwd is None or (
-        cwd.parent.parent == app_root.parent
-        and cwd.parent.name.startswith(f"{app_root.name}.backup.")
-        and cwd.name == app_root.name
-    ):
+    if cwd is None or _is_inside_backup_tree(cwd, app_root):
         try:
             os.chdir(app_root)
         except OSError:
@@ -106,6 +115,7 @@ class DunaModManagerApp(Adw.Application):
         self._runtime_started = False
         self._runtime_stopped = False
         self._restart_requested = False
+        self._restart_blocked = False
         self._abort_source = 0
         self._cleanup_stop = threading.Event()
         self._cleanup_done = threading.Event()
@@ -142,13 +152,27 @@ class DunaModManagerApp(Adw.Application):
         finally:
             if self._runtime_started:
                 self._teardown_runtime()
-        if self._restart_requested and not status and not self.exit_code:
-            try:
-                _refresh_restart_cwd(sys.executable)
-                os.execv(sys.executable, _build_restart_argv(sys.orig_argv, sys.executable))
-            except OSError:
-                logger.exception("Failed to restart application automatically")
-                self.exit_code = 1
+        if self._restart_requested:
+            if not status and not self._restart_blocked:
+                if self.exit_code:
+                    logger.warning(
+                        "Proceeding with requested restart despite non-fatal shutdown warning "
+                        "(exit_code=%s)",
+                        self.exit_code,
+                    )
+                try:
+                    _refresh_restart_cwd(sys.executable)
+                    os.execv(sys.executable, _build_restart_argv(sys.orig_argv, sys.executable))
+                except OSError:
+                    logger.exception("Failed to restart application automatically")
+                    self.exit_code = 1
+            else:
+                logger.error(
+                    "Automatic restart aborted due to shutdown failure (status=%s, exit_code=%s); "
+                    "please restart Duna Mod Manager manually.",
+                    status,
+                    self.exit_code,
+                )
         return status or self.exit_code
 
     def request_restart(self) -> None:
@@ -485,28 +509,33 @@ class DunaModManagerApp(Adw.Application):
         )
         if not drained:
             self.exit_code = 1
+            self._restart_blocked = True
 
         if drained and window is not None:
             _shutdown_step("Troubleshooting session", window._flush_troubleshooting_session)
         flush_ok = _shutdown_step("Background persistence", config.flush_background_persistence)
+        if not flush_ok:
+            self._restart_blocked = True
 
         if self._scenario_init_error is not None or dev_harness.scenario_init_error is not None:
             self.exit_code = 1
+            self._restart_blocked = True
         if not config.read_only:
-            if window is not None:
-                _shutdown_step(
-                    "Window state",
-                    config.save_ui_state,
-                    failure_message="%s failed to save during shutdown",
-                )
+            if window is not None and not _shutdown_step(
+                "Window state",
+                config.save_ui_state,
+                failure_message="%s failed to save during shutdown",
+            ):
+                self._restart_blocked = True
             if drained and (
                 not self.exit_code or not flush_ok or config.settings_dirty or config.state_dirty
             ):
-                _shutdown_step(
+                if not _shutdown_step(
                     "Settings",
                     config.save_settings,
                     failure_message="%s failed to save during shutdown",
-                )
+                ):
+                    self._restart_blocked = True
 
         _shutdown_step("Scenario runtime", dev_harness.stop_scenario_runtime)
         if self._scenario_init_error is not None:
@@ -536,6 +565,7 @@ def main(
 
     from dunamodmanager.core.config import config
     from dunamodmanager.core.logger import setup_logging
+    from dunamodmanager.core.services.dmm_update_service import recover_interrupted_swap_on_startup
     from dunamodmanager.core.services.game_removal import recover_game_removal_on_startup
     from dunamodmanager.core.utils.process_identity import (
         register_application_scope,
@@ -546,6 +576,7 @@ def main(
     register_application_scope()
 
     setup_logging(verbose, file_logging=False)
+    recover_interrupted_swap_on_startup()
     recover_game_removal_on_startup()
     app = DunaModManagerApp(gapplication_service=gapplication_service, verbose=verbose)
     try:

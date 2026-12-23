@@ -174,7 +174,7 @@ def test_game_config_view_tabs_a11y_and_preserves_target_root_and_fallback(
     monkeypatch.setattr(
         game_config_view.plugin_registry,
         "save_plugin",
-        lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+        lambda p, **_kwargs: saved.append(p) or (tmp_path / "test_game.yaml"),
     )
 
     mock_window = MagicMock()
@@ -332,7 +332,7 @@ def test_unsaved_changes_prompt_on_back_supports_cancel_discard_and_save(
     monkeypatch.setattr(
         game_config_view.plugin_registry,
         "save_plugin",
-        lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+        lambda p, **_kwargs: saved.append(p) or (tmp_path / "test_game.yaml"),
     )
 
     dialogs: list[Adw.AlertDialog] = []
@@ -413,7 +413,7 @@ def test_staged_deployment_root_triggers_secondary_staging_and_scan_only_on_save
     monkeypatch.setattr(
         game_config_view.plugin_registry,
         "save_plugin",
-        lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+        lambda p, **_kwargs: saved.append(p) or (tmp_path / "test_game.yaml"),
     )
 
     def _fake_check_staging(
@@ -557,7 +557,7 @@ def test_reset_to_bundled_defaults_preserves_directories_and_delete_requires_con
     monkeypatch.setattr(
         game_config_view.plugin_registry,
         "save_plugin",
-        lambda p: saved.append(p) or (tmp_path / "test_game.yaml"),
+        lambda p, **_kwargs: saved.append(p) or (tmp_path / "test_game.yaml"),
     )
     monkeypatch.setattr(
         game_config_view.plugin_registry,
@@ -914,3 +914,101 @@ def test_game_config_view_edits_and_clears_storefront_domains(
             assert view.is_dirty() is False
         finally:
             view.dispose()
+
+
+def test_saving_custom_game_preserves_ignore_rule_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ignore and skip patterns stay ahead of broad deployment rules after saving."""
+    from dunamodmanager.core.plugins.strategies import IgnoreStrategy
+
+    plugin = BaseGamePlugin(
+        game_id="sample_custom",
+        domain_name="sample_custom",
+        display_name="Sample Custom",
+        deployment_root=tmp_path / "game",
+        deployment_rules=[
+            DeploymentRule(pattern="fomod/**", strategy="ignore"),
+            DeploymentRule(pattern="*.txt", strategy="ignore"),
+            DeploymentRule(pattern="Data/readme.md", strategy="ignore"),
+            DeploymentRule(pattern="Data/**", strategy="copy"),
+            DeploymentRule(pattern="**", strategy="hardlink", fallback="symlink"),
+        ],
+    )
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        view.setup_game(plugin)
+        collected = view._collect_plugin(plugin)
+        assert isinstance(
+            collected.get_deployment_strategy(Path("fomod/ModuleConfig.xml")), IgnoreStrategy
+        )
+        assert isinstance(collected.get_deployment_strategy(Path("README.txt")), IgnoreStrategy)
+        assert isinstance(collected.get_deployment_strategy(Path("Data/readme.md")), IgnoreStrategy)
+        assert not isinstance(
+            collected.get_deployment_strategy(Path("Data/mod.pak")), IgnoreStrategy
+        )
+    finally:
+        view.dispose()
+
+
+def test_open_yaml_reveals_corrupt_overlay_without_saving_and_keeps_banner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open YAML reveals an existing corrupt overlay directly and preserves its bytes."""
+    from dunamodmanager.core.plugins.overlay import PluginOverlayLoader
+
+    bundled_dir = tmp_path / "bundled"
+    user_dir = tmp_path / "user"
+    bundled_game = bundled_dir / "ctrlgame"
+    bundled_game.mkdir(parents=True)
+    (bundled_game / "game.yaml").write_text(
+        "game_id: ctrlgame\ndomain_name: ctrlgame\ndisplay_name: Ctrl Game\n",
+        encoding="utf-8",
+    )
+    user_dir.mkdir(parents=True)
+    corrupt_file = user_dir / "ctrlgame.yaml"
+    corrupt_text = "deployment_root: [broken\n"
+    corrupt_file.write_text(corrupt_text, encoding="utf-8")
+
+    loader = PluginOverlayLoader(bundled_dir=bundled_dir, user_dir=user_dir)
+    assert loader.load_user_overlay_raw("ctrlgame") is None
+    revealed: list[Path] = []
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+    monkeypatch.setattr(game_config_view.plugin_registry, "overlay_loader", loader)
+    monkeypatch.setattr(
+        game_config_view.plugin_registry,
+        "find_plugin",
+        lambda _d: BaseGamePlugin("ctrlgame", "ctrlgame", "Ctrl Game"),
+    )
+    monkeypatch.setattr(
+        game_config_view,
+        "reveal_in_file_manager",
+        lambda path: revealed.append(path),
+    )
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        view.setup_game(BaseGamePlugin("ctrlgame", "ctrlgame", "Ctrl Game"))
+        assert view._overlay_error is not None
+        assert view.banner.get_revealed() is True
+
+        # Editing an unrelated field must not hide the corrupt-overlay banner
+        view._on_field_changed()
+        assert view.banner.get_revealed() is True
+
+        view._on_open_yaml()
+        assert revealed == [corrupt_file]
+        assert corrupt_file.read_text(encoding="utf-8") == corrupt_text
+    finally:
+        view.dispose()

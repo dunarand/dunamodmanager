@@ -205,7 +205,7 @@ def test_proton_canonical_environment_and_tool_log_destination(execution, tmp_pa
     compatdata = tmp_path / "custom-compatdata"
     prefix = compatdata / "pfx"
     prefix.mkdir(parents=True)
-    (prefix / "user.reg").write_text("initialized")
+    (prefix / "user.reg").write_text("WINE REGISTRY Version 2\n")
     stale_prefix = game.parent.parent / "compatdata/12345/pfx"
     stale_prefix.mkdir(parents=True)
     exe = game / "tool with spaces.exe"
@@ -296,16 +296,15 @@ def test_log_storage_failures_are_observable(execution, monkeypatch, stage, erro
     manager, plugin, tool, events = execution
     runner = manager.tool_runner_service
     log_path = runner.get_tool_log_path(plugin.game_id, tool.tool_id)
-    original_open = Path.open
+    original_os_open = os.open
+    original_fdopen = os.fdopen
 
     class FaultyLog:
         def __init__(self, stream):
             self.stream = stream
-            self.writes = 0
 
         def write(self, data):
-            self.writes += 1
-            if (stage == "header" and self.writes == 1) or (stage == "output" and self.writes > 1):
+            if stage == "header":
                 raise OSError(error_number, "log write denied")
             return self.stream.write(data)
 
@@ -317,14 +316,35 @@ def test_log_storage_failures_are_observable(execution, monkeypatch, stage, erro
         def __getattr__(self, name):
             return getattr(self.stream, name)
 
-    def open_log(path, *args, **kwargs):
-        if path != log_path:
-            return original_open(path, *args, **kwargs)
-        if stage == "open":
+    def fake_os_open(path, flags, mode=0o777, *args, **kwargs):
+        if Path(path) == log_path and stage == "open":
             raise OSError(error_number, "log open denied")
-        return FaultyLog(original_open(path, *args, **kwargs))
+        return original_os_open(path, flags, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", open_log)
+    def fake_fdopen(fd, *args, **kwargs):
+        stream = original_fdopen(fd, *args, **kwargs)
+        if stage in ("header", "close"):
+            return FaultyLog(stream)
+        return stream
+
+    if stage == "open":
+        monkeypatch.setattr(
+            "dunamodmanager.core.services.process_execution_service.os.open", fake_os_open
+        )
+    elif stage in ("header", "close"):
+        monkeypatch.setattr(
+            "dunamodmanager.core.services.process_execution_service.os.fdopen", fake_fdopen
+        )
+    elif stage == "output":
+
+        def fail_atomic_write(*_a, **_kw):
+            raise OSError(error_number, "log write denied")
+
+        monkeypatch.setattr(
+            "dunamodmanager.core.services.process_execution_service._write_log_snapshot_atomic",
+            fail_atomic_write,
+        )
+
     if stage in ("open", "header"):
         with pytest.raises(OSError) as raised:
             manager.launch_tool(plugin.game_id, tool.tool_id, tool_override=tool)
@@ -499,3 +519,75 @@ def test_manager_launches_deployed_script_at_logical_game_location(
     result = manager.tool_runner_service.wait_for_tool(plugin.game_id, tool.tool_id, 5)
     assert result.returncode == 0
     assert "game companion" in result.log_path.read_text()
+
+
+def test_process_execution_rejects_symlink_log_and_restores_rotation_on_spawn_error(
+    tmp_path: Path,
+) -> None:
+    service = ProcessExecutionService(max_log_bytes=4096, retained_logs=2)
+    victim = tmp_path / "outside.txt"
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    symlink_log = log_dir / "tool.log"
+    symlink_log.symlink_to(victim)
+
+    with pytest.raises(ValueError, match="symlink"):
+        service.launch("sym", [sys.executable, "-c", "pass"], tmp_path, {}, symlink_log, "hdr\n")
+    assert not victim.exists()
+
+    fail_log = log_dir / "fail.log"
+    fail_log.write_text("GOOD_RUN_1\n", encoding="utf-8")
+    Path(f"{fail_log}.1").write_text("GOOD_RUN_0\n", encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        service.launch(
+            "missing", [str(tmp_path / "nonexistent_bin")], tmp_path, {}, fail_log, "hdr\n"
+        )
+    assert fail_log.read_text(encoding="utf-8") == "GOOD_RUN_1\n"
+    assert Path(f"{fail_log}.1").read_text(encoding="utf-8") == "GOOD_RUN_0\n"
+
+
+def test_process_execution_mid_write_enospc_preserves_prior_log_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    service = ProcessExecutionService(max_log_bytes=4096, retained_logs=1)
+    log_path = tmp_path / "capture.log"
+    orig_ntf = tempfile.NamedTemporaryFile
+
+    class FailingTemp:
+        def __init__(self, real):
+            self._real = real
+
+        def __enter__(self):
+            self._fh = self._real.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._real.__exit__(*args)
+
+        def write(self, data):
+            if b"SECOND" in data:
+                self._fh.write(data[:4])
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return self._fh.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self._fh, name)
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.process_execution_service.tempfile.NamedTemporaryFile",
+        lambda *a, **kw: FailingTemp(orig_ntf(*a, **kw)),
+    )
+    script = (
+        "import sys; "
+        "print('FIRST_VALID_CHUNK', flush=True); "
+        "print('SECOND_FAILING_CHUNK', flush=True)"
+    )
+    service.launch("enospc", [sys.executable, "-c", script], tmp_path, {}, log_path, "HEADER\n")
+    result = service.wait("enospc", timeout=5)
+    assert result.returncode == 0
+    assert result.error and "No space left" in result.error
+    # Header was written cleanly and prior valid snapshot wasn't truncated in place
+    assert log_path.read_text(encoding="utf-8").startswith("HEADER\n")
+    assert list(tmp_path.glob("*.tmp")) == []

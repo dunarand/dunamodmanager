@@ -87,11 +87,18 @@ class GameLaunchSession:
             self._dispatch_time = time.monotonic()
             self._dispatched.set()
 
-    def exited(self, post_hooks: Callable[[], None]) -> None:
+    def exited(self, post_hooks: Callable[[], None], *, returncode: int | None = None) -> None:
         with self._lock:
             if self._exit_claimed or self.done.is_set() or self.cancel_event.is_set():
                 return
             self._exit_claimed = True
+        if returncode is not None and returncode != 0:
+            self._set(
+                GameLaunchState.FAILED,
+                f"Game exited with non-zero status {returncode}",
+                terminal=True,
+            )
+            return
         try:
             post_hooks()
         except InterruptedError, CancelledError:

@@ -57,7 +57,7 @@ def test_fetch_cover_image_async_network(tmp_path: Path):
                 if t:
                     t.result(timeout=10.0)
                 assert cb.called
-                saved = cache_dir / "0fbb0881-cea8-5141-975e-0ee6b586a0a0.jpg"
+                saved = cache_dir / "0fbb0881-cea8-5141-975e-0ee6b586a0a0.png"
                 assert saved.exists()
                 assert saved.read_bytes() == TINY_PNG
 
@@ -91,7 +91,7 @@ def test_fetch_cover_image_async_custom_dispatcher(tmp_path: Path):
                 t.result(timeout=10.0)
             assert cb.called
             assert len(dispatched) == 1
-            assert dispatched[0] == cache_dir / "2cb3faeb-4285-52df-90ad-0687a99d247d.jpg"
+            assert dispatched[0] == cache_dir / "2cb3faeb-4285-52df-90ad-0687a99d247d.png"
 
 
 def test_fetch_cover_image_async_missing_url_dispatches_once():
@@ -554,3 +554,80 @@ def test_managed_game_cover_uniform_measurement_and_cover_crop(monkeypatch):
     finally:
         view_with.dispose()
         view_missing.dispose()
+
+
+def test_save_cover_image_bytes_normalizes_extension_to_detected_format(tmp_path: Path) -> None:
+    from dunamodmanager.core.image_cache import save_cover_image_bytes
+
+    cache_dir = tmp_path / "images"
+    cache_dir.mkdir()
+    mod_uid = "22222222-2222-2222-2222-222222222222"
+
+    with patch.object(config, "image_cache_dir", cache_dir):
+        saved = save_cover_image_bytes(mod_uid, TINY_PNG, ".jpg")
+        assert saved == cache_dir / f"{mod_uid}.png"
+        assert saved.read_bytes() == TINY_PNG
+        assert not (cache_dir / f"{mod_uid}.jpg").exists()
+
+
+def test_abrupt_exit_cover_backup_is_swept_by_cleanup(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    cache_dir = tmp_path / "images"
+    cache_dir.mkdir()
+    db_path = tmp_path / "covers.db"
+    mod_uid = "33333333-3333-3333-3333-333333333333"
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_file = outside_dir / "keep.txt"
+    outside_file.write_text("intact", encoding="utf-8")
+
+    crash_script = """
+import os
+import sys
+from pathlib import Path
+from dunamodmanager.core import image_cache
+from dunamodmanager.core.config import config
+from dunamodmanager.core.dev.archive_server import TINY_PNG
+
+config.image_cache_dir = Path(sys.argv[1])
+uid = sys.argv[2]
+image_cache.save_cover_image_bytes(uid, TINY_PNG, ".png")
+
+def crash_write(_path, _data):
+    os._exit(42)
+
+image_cache.atomic_write_bytes = crash_write
+image_cache.save_cover_image_bytes(uid, TINY_PNG, ".jpg")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", crash_script, str(cache_dir), mod_uid],
+        check=False,
+    )
+    assert proc.returncode == 42
+
+    backups = [p for p in cache_dir.iterdir() if p.name.startswith(".cover_backup_")]
+    assert len(backups) == 1
+
+    # Add a symlink named like a backup dir to verify cleanup never follows symlinks.
+    (cache_dir / ".cover_backup_symlink").symlink_to(outside_dir, target_is_directory=True)
+
+    from dunamodmanager.core.cleanup import cleanup_orphaned_image_cache
+    from dunamodmanager.core.db.manager import DatabaseManager
+
+    db = DatabaseManager(db_path)
+    try:
+        with patch.object(config, "image_cache_dir", cache_dir):
+            # Recent backup directories are kept to avoid racing active replacements.
+            cleanup_orphaned_image_cache(db)
+            assert backups[0].exists()
+
+            old_time = backups[0].stat().st_mtime - 3600
+            os.utime(backups[0], (old_time, old_time))
+            cleanup_orphaned_image_cache(db)
+            assert not backups[0].exists()
+            assert outside_file.read_text(encoding="utf-8") == "intact"
+    finally:
+        db.close()

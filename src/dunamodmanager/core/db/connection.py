@@ -35,8 +35,9 @@ def check_database_recovery_sidecars(db_path: Path) -> None:
     """Abort before opening a missing or empty database alongside recovery sidecars."""
     if _is_memory_db_path(db_path):
         return
+    resolved_path = db_path.resolve(strict=False)
     try:
-        info = db_path.stat()
+        info = resolved_path.stat()
     except FileNotFoundError:
         db_state = "missing"
     else:
@@ -46,7 +47,7 @@ def check_database_recovery_sidecars(db_path: Path) -> None:
 
     sidecars: list[Path] = []
     for suffix in _RECOVERY_SIDECAR_SUFFIXES:
-        sidecar = Path(f"{db_path}{suffix}")
+        sidecar = Path(f"{resolved_path}{suffix}")
         try:
             sidecar.lstat()
         except FileNotFoundError:

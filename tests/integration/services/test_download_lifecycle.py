@@ -1013,3 +1013,379 @@ def test_interrupted_request_failure_preserves_control_state_and_resumable_callb
         manager._download_worker(job)
         assert job.status == "Completed"
         assert completed == [b"new"]
+
+
+def _stored_zip_bytes(member_name: str = "sample.dat", payload: bytes = b"Z" * 128) -> bytes:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
+        archive.writestr(member_name, payload)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("headers", [{"Content-Length": "0"}, {"X-Lengthless": "1"}])
+def test_empty_download_is_rejected_and_does_not_block_retry(
+    manager, monkeypatch, tmp_path, headers
+):
+    from dunamodmanager.core.archive_publication import find_existing_archive
+
+    job = queue(manager, "sample.zip")
+    valid = _stored_zip_bytes()
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(lambda: [], 200, headers),
+    )
+    manager._download_worker(job)
+    assert job.status == "Error"
+    assert not (tmp_path / "sample.zip").exists()
+    db = DatabaseManager(config.db_path)
+    try:
+        assert find_existing_archive(db, tmp_path, "test_game", job.mod_uid, job.file_id) is None
+        monkeypatch.setattr(
+            "dunamodmanager.core.downloader.requests.get",
+            lambda *a, **kw: Response(lambda: [valid], 200, {"Content-Length": str(len(valid))}),
+        )
+        manager.retry_job(job)
+        manager._download_worker(job)
+        assert job.status == "Completed"
+        assert (tmp_path / "sample.zip").read_bytes() == valid
+        assert (
+            find_existing_archive(db, tmp_path, "test_game", job.mod_uid, job.file_id)
+            == "sample.zip"
+        )
+    finally:
+        db.close()
+
+
+def test_lengthless_truncated_zip_fails_and_valid_lengthless_transfers_succeed(
+    manager, monkeypatch, tmp_path
+):
+    from dunamodmanager.core.archive_publication import find_existing_archive
+
+    valid = _stored_zip_bytes()
+    truncated = valid[:85]
+    job = queue(manager, "sample.zip")
+
+    # Truncated lengthless ZIP must fail and leave nothing blocking retry.
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(lambda: [truncated], 200, {"X-Lengthless": "1"}),
+    )
+    manager._download_worker(job)
+    assert job.status == "Error"
+    assert not (tmp_path / "sample.zip").exists()
+    assert not list(tmp_path.glob("*.part*"))
+    db = DatabaseManager(config.db_path)
+    try:
+        assert find_existing_archive(db, tmp_path, "test_game", job.mod_uid, job.file_id) is None
+    finally:
+        db.close()
+
+    # Valid lengthless ZIP must succeed.
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(lambda: [valid], 200, {"X-Lengthless": "1"}),
+    )
+    manager.retry_job(job)
+    manager._download_worker(job)
+    assert job.status == "Completed"
+    assert (tmp_path / "sample.zip").read_bytes() == valid
+
+    # Valid lengthless non-archive format must still succeed.
+    other = queue(manager, "payload.bin")
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(lambda: [b"binary-data"], 200, {"X-Lengthless": "1"}),
+    )
+    manager._download_worker(other)
+    assert other.status == "Completed"
+    assert (tmp_path / "payload.bin").read_bytes() == b"binary-data"
+
+
+def test_content_md5_header_is_verified_before_publication(manager, monkeypatch, tmp_path):
+    import base64
+    import hashlib
+
+    valid = _stored_zip_bytes()
+    good_md5 = base64.b64encode(hashlib.md5(valid).digest()).decode("ascii")
+    bad_md5 = base64.b64encode(hashlib.md5(b"wrong").digest()).decode("ascii")
+    job = queue(manager, "digest.zip")
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(
+            lambda: [valid],
+            200,
+            {"Content-Length": str(len(valid)), "Content-MD5": bad_md5},
+        ),
+    )
+    manager._download_worker(job)
+    assert job.status == "Error"
+    assert not (tmp_path / "digest.zip").exists()
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(
+            lambda: [valid],
+            200,
+            {"Content-Length": str(len(valid)), "Content-MD5": good_md5},
+        ),
+    )
+    manager.retry_job(job)
+    manager._download_worker(job)
+    assert job.status == "Completed"
+    assert (tmp_path / "digest.zip").read_bytes() == valid
+
+
+def test_resume_detects_corrupted_local_prefix_and_restarts_cleanly(manager, monkeypatch, tmp_path):
+    valid = _stored_zip_bytes()
+    offset = 85
+    job = queue(manager, "sample.zip")
+    headers_seen = []
+
+    def interrupted_chunks():
+        yield valid[:offset]
+        raise requests.ConnectionError("dropped")
+
+    def send(url, *, headers, **_kwargs):
+        headers_seen.append(dict(headers))
+        if len(headers_seen) == 1:
+            return Response(
+                interrupted_chunks,
+                200,
+                {"Content-Length": str(len(valid)), "ETag": '"v1"'},
+            )
+        if "Range" in headers:
+            assert headers["Range"] == f"bytes={offset}-"
+            return Response(
+                lambda: [valid[offset:]],
+                206,
+                {
+                    "Content-Length": str(len(valid) - offset),
+                    "Content-Range": f"bytes {offset}-{len(valid) - 1}/{len(valid)}",
+                    "ETag": '"v1"',
+                },
+            )
+        return Response(
+            lambda: [valid],
+            200,
+            {"Content-Length": str(len(valid)), "ETag": '"v1"'},
+        )
+
+    monkeypatch.setattr("dunamodmanager.core.downloader.requests.get", send)
+    manager._download_worker(job)
+    assert job.status == "Error"
+    part = job.part_file_path
+    assert part is not None and part.stat().st_size == offset
+
+    # Flip one payload byte without changing length.
+    corrupted = bytearray(part.read_bytes())
+    corrupted[offset - 5] ^= 0xFF
+    part.write_bytes(bytes(corrupted))
+
+    manager.retry_job(job)
+    manager._download_worker(job)
+    assert job.status == "Completed"
+    assert "Range" not in headers_seen[-1]
+    assert (tmp_path / "sample.zip").read_bytes() == valid
+    with zipfile.ZipFile(tmp_path / "sample.zip") as zf:
+        assert zf.testzip() is None
+
+    # Control: unchanged prefix resumes cleanly with Range.
+    headers_seen.clear()
+    control = queue(manager, "control.zip")
+    manager._download_worker(control)
+    assert control.status == "Error"
+    manager.retry_job(control)
+    manager._download_worker(control)
+    assert control.status == "Completed"
+    assert headers_seen[-1]["Range"] == f"bytes={offset}-"
+    assert (tmp_path / "control.zip").read_bytes() == valid
+
+
+def test_resume_legacy_sidecar_corrupted_prefix_fails_validation(manager, monkeypatch, tmp_path):
+    valid = _stored_zip_bytes()
+    offset = 85
+    job = queue(manager, "legacy.zip")
+    corrupted = bytearray(valid[:offset])
+    corrupted[offset - 5] ^= 0xFF
+    part = tmp_path / "legacy.zip.part"
+    part.write_bytes(bytes(corrupted))
+    part.with_name("legacy.zip.part.json").write_text(
+        json.dumps({"url": job.url, "etag": '"v1"', "total": len(valid)})
+    )
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(
+            lambda: [valid[offset:]],
+            206,
+            {
+                "Content-Length": str(len(valid) - offset),
+                "Content-Range": f"bytes {offset}-{len(valid) - 1}/{len(valid)}",
+                "ETag": '"v1"',
+            },
+        ),
+    )
+    manager._download_worker(job)
+    assert job.status == "Error"
+    assert not (tmp_path / "legacy.zip").exists()
+
+
+def test_failed_partial_cleanup_retains_metadata_and_reconciles_hardlink(
+    manager, monkeypatch, tmp_path
+):
+    from pathlib import Path
+
+    first_bytes = _stored_zip_bytes("first.dat", b"A" * 64)
+    second_bytes = _stored_zip_bytes("second.dat", b"B" * 64)
+    real_unlink = Path.unlink
+    deny_once = True
+
+    def deny_part_unlink(path, *args, **kwargs):
+        nonlocal deny_once
+        if deny_once and path.name == "sample.zip.part":
+            deny_once = False
+            raise PermissionError("denied")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", deny_part_unlink)
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(
+            lambda: [first_bytes], 200, {"Content-Length": str(len(first_bytes))}
+        ),
+    )
+    first = queue(manager, "sample.zip")
+    manager._download_worker(first)
+    assert first.status == "Completed"
+    first_archive = tmp_path / "sample.zip"
+    leftover_part = tmp_path / "sample.zip.part"
+    leftover_meta = tmp_path / "sample.zip.part.json"
+    assert first_archive.exists()
+    assert leftover_part.exists()
+    assert leftover_meta.exists()
+    assert os.path.samefile(first_archive, leftover_part)
+    saved_meta = json.loads(leftover_meta.read_text())
+    assert saved_meta["cleanup_pending"] is True
+
+    # A second job for the same filename succeeds after access is restored.
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        lambda *a, **kw: Response(
+            lambda: [second_bytes], 200, {"Content-Length": str(len(second_bytes))}
+        ),
+    )
+    second = queue(manager, "sample.zip")
+    manager._download_worker(second)
+    assert second.status == "Completed"
+    assert first_archive.read_bytes() == first_bytes
+    assert second.file_path != first_archive
+    assert second.file_path.read_bytes() == second_bytes
+    assert not leftover_part.exists()
+    assert not leftover_meta.exists()
+
+    # Negative boundary: an unproven hardlinked partial is still refused before writing.
+    from dunamodmanager.core.download_resume import open_partial
+
+    unrelated = tmp_path / "unrelated.bin"
+    unrelated.write_bytes(b"keep")
+    suspicious_part = tmp_path / "suspicious.bin.part"
+    os.link(unrelated, suspicious_part)
+    with pytest.raises(ValueError, match="one link"):
+        with open(suspicious_part, "wb", opener=open_partial):
+            pass
+    assert unrelated.read_bytes() == b"keep"
+
+
+def test_two_interrupted_same_name_jobs_resume_and_cancel_independently(
+    manager, monkeypatch, tmp_path
+):
+    payload_a = _stored_zip_bytes("a.dat", b"A" * 128)
+    payload_b = _stored_zip_bytes("b.dat", b"B" * 128)
+    offset_a = 85
+    offset_b = 40
+    job_a = queue(manager, "shared_name.zip")
+    job_b = queue(manager, "shared_name.zip")
+    assert job_a.mod_uid != job_b.mod_uid
+    recorded_ranges: list[tuple[str, str | None]] = []
+
+    def make_sender(label: str, payload: bytes, offset: int):
+        def interrupted():
+            yield payload[:offset]
+            raise requests.ConnectionError("interrupted")
+
+        def send(_url, *, headers, **_kwargs):
+            recorded_ranges.append((label, headers.get("Range")))
+            if headers.get("Range") == f"bytes={offset}-":
+                return Response(
+                    lambda: [payload[offset:]],
+                    206,
+                    {
+                        "Content-Length": str(len(payload) - offset),
+                        "Content-Range": f"bytes {offset}-{len(payload) - 1}/{len(payload)}",
+                        "ETag": f'"{label}"',
+                    },
+                )
+            return Response(
+                interrupted,
+                200,
+                {"Content-Length": str(len(payload)), "ETag": f'"{label}"'},
+            )
+
+        return send
+
+    # Interrupt A, then interrupt B (same filename, different mod_uid).
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        make_sender("A", payload_a, offset_a),
+    )
+    manager._download_worker(job_a)
+    assert job_a.status == "Error"
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        make_sender("B", payload_b, offset_b),
+    )
+    manager._download_worker(job_b)
+    assert job_b.status == "Error"
+    assert job_a.part_file_path != job_b.part_file_path
+    assert job_a.part_file_path.exists() and job_a.part_file_path.stat().st_size == offset_a
+    assert job_b.part_file_path.exists() and job_b.part_file_path.stat().st_size == offset_b
+
+    # Complete B first; A's partial must survive and still resume from offset_a.
+    manager.retry_job(job_b)
+    manager._download_worker(job_b)
+    assert job_b.status == "Completed"
+    assert recorded_ranges[-1] == ("B", f"bytes={offset_b}-")
+    assert job_a.part_file_path.exists()
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        make_sender("A", payload_a, offset_a),
+    )
+    manager.retry_job(job_a)
+    manager._download_worker(job_a)
+    assert job_a.status == "Completed"
+    assert recorded_ranges[-1] == ("A", f"bytes={offset_a}-")
+    assert job_a.file_path != job_b.file_path
+    assert job_a.file_path.read_bytes() == payload_a
+    assert job_b.file_path.read_bytes() == payload_b
+
+    # Interrupt two fresh same-name jobs and cancel one; the other keeps its partial.
+    job_c = queue(manager, "cancel_test.zip")
+    job_d = queue(manager, "cancel_test.zip")
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        make_sender("C", payload_a, offset_a),
+    )
+    manager._download_worker(job_c)
+    monkeypatch.setattr(
+        "dunamodmanager.core.downloader.requests.get",
+        make_sender("D", payload_b, offset_b),
+    )
+    manager._download_worker(job_d)
+    assert job_c.part_file_path != job_d.part_file_path
+    manager.cancel_job(job_d.mod_uid, job_d.file_id, job_d.game_domain)
+    assert not job_d.part_file_path.exists()
+    assert job_c.part_file_path.exists()
+    assert job_c.part_file_path.stat().st_size == offset_a

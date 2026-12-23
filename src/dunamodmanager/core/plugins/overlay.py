@@ -26,7 +26,7 @@ from dunamodmanager.core.plugins.archive_transforms import (
     compute_archive_transform_overrides,
     validate_archive_transform_overrides,
 )
-from dunamodmanager.core.plugins.base import KNOWN_STOREFRONT_DOMAINS
+from dunamodmanager.core.plugins.base import KNOWN_STOREFRONT_DOMAINS, BaseGamePlugin
 from dunamodmanager.core.utils.atomic_io import atomic_write_yaml
 from dunamodmanager.core.utils.dict_overlay import (
     clean_empty_structures,
@@ -51,6 +51,7 @@ def _slugify(name: str) -> str:
 
 
 _BUNDLED_PATH_CACHE: dict[str, Path | None] = {}
+_BUNDLED_CANONICAL_PATH_CACHE: dict[str, Path | None] = {}
 _BUNDLED_INDEX_BUILT = False
 _BUNDLED_RAW_CACHE: dict[str, dict[str, Any] | None] = {}
 _BUNDLED_CACHE_LOCK = threading.Lock()
@@ -96,7 +97,7 @@ class PluginOverlayLoader:
             None
         )
         self._custom_bundled_index_cache: (
-            tuple[tuple[Any, ...], dict[str, Path], dict[str, Path]] | None
+            tuple[tuple[Any, ...], dict[str, Path], dict[str, Path], dict[str, Path]] | None
         ) = None
         if not read_only:
             self._ensure_dirs()
@@ -125,8 +126,9 @@ class PluginOverlayLoader:
 
     def _build_bundled_index(
         self, entries: list[tuple[str, Path]]
-    ) -> tuple[dict[str, Path], dict[str, Path]]:
+    ) -> tuple[dict[str, Path], dict[str, Path], dict[str, Path]]:
         stem_index: dict[str, Path] = {}
+        canonical_index: dict[str, Path] = {}
         alias_index: dict[str, Path] = {}
         for dir_name, game_yaml in entries:
             dir_slug = _slugify(dir_name)
@@ -138,6 +140,11 @@ class PluginOverlayLoader:
                 with open(game_yaml, encoding="utf-8") as f:
                     data = yaml.load(f, Loader=_YAML_LOADER)
                 if isinstance(data, dict):
+                    domain_val = data.get("domain_name")
+                    if domain_val is not None:
+                        domain_slug = _slugify(str(domain_val))
+                        if domain_slug:
+                            canonical_index.setdefault(domain_slug, game_yaml)
                     for key in ("domain_name", "game_id", "display_name"):
                         val = data.get(key)
                         if val is not None:
@@ -149,19 +156,22 @@ class PluginOverlayLoader:
                     raise
                 logger.debug("Error inspecting bundled YAML %s: %s", game_yaml, e)
 
-        return stem_index, alias_index
+        return stem_index, canonical_index, alias_index
 
-    def _find_bundled_game_yaml(self, identifier: str) -> Path | None:
-        """Locate bundled game.yaml by directory name, game_id, or domain_name."""
+    def _find_bundled_game_yaml(
+        self, identifier: str, *, canonical_only: bool = False
+    ) -> Path | None:
+        """Locate bundled game.yaml by directory name, domain_name, or (optional) display alias."""
         if not self.bundled_dir.is_dir():
             return None
 
         slug = _slugify(identifier)
         is_default_bundled = self.bundled_dir == DEFAULT_BUNDLED_PLUGINS_DIR
         if is_default_bundled:
+            target_cache = _BUNDLED_CANONICAL_PATH_CACHE if canonical_only else _BUNDLED_PATH_CACHE
             with _BUNDLED_CACHE_LOCK:
-                if slug in _BUNDLED_PATH_CACHE:
-                    return _BUNDLED_PATH_CACHE[slug]
+                if slug in target_cache:
+                    return target_cache[slug]
                 if _BUNDLED_INDEX_BUILT:
                     return None
 
@@ -170,29 +180,36 @@ class PluginOverlayLoader:
                 if direct.is_file():
                     with _BUNDLED_CACHE_LOCK:
                         _BUNDLED_PATH_CACHE[slug] = direct
+                        _BUNDLED_CANONICAL_PATH_CACHE[slug] = direct
                     return direct
 
-            return self._build_and_lookup_default_bundled(slug)
+            return self._build_and_lookup_default_bundled(slug, canonical_only=canonical_only)
 
-        return self._lookup_custom_bundled_game_yaml(slug)
+        return self._lookup_custom_bundled_game_yaml(slug, canonical_only=canonical_only)
 
-    def _build_and_lookup_default_bundled(self, slug: str) -> Path | None:
+    def _build_and_lookup_default_bundled(
+        self, slug: str, *, canonical_only: bool = False
+    ) -> Path | None:
         global _BUNDLED_INDEX_BUILT
         with _BUNDLED_CACHE_LOCK:
-            if slug in _BUNDLED_PATH_CACHE:
-                return _BUNDLED_PATH_CACHE[slug]
-            if _BUNDLED_INDEX_BUILT:
-                return None
-            _, entries = self._scan_bundled_dir(self.bundled_dir)
-            stem_index, alias_index = self._build_bundled_index(entries)
-            for key, path in alias_index.items():
-                _BUNDLED_PATH_CACHE.setdefault(key, path)
-            for key, path in stem_index.items():
-                _BUNDLED_PATH_CACHE[key] = path
-            _BUNDLED_INDEX_BUILT = True
-            return _BUNDLED_PATH_CACHE.get(slug)
+            if not _BUNDLED_INDEX_BUILT:
+                _, entries = self._scan_bundled_dir(self.bundled_dir)
+                stem_index, canonical_index, alias_index = self._build_bundled_index(entries)
+                for key, path in alias_index.items():
+                    _BUNDLED_PATH_CACHE.setdefault(key, path)
+                for key, path in canonical_index.items():
+                    _BUNDLED_CANONICAL_PATH_CACHE.setdefault(key, path)
+                    _BUNDLED_PATH_CACHE.setdefault(key, path)
+                for key, path in stem_index.items():
+                    _BUNDLED_CANONICAL_PATH_CACHE[key] = path
+                    _BUNDLED_PATH_CACHE[key] = path
+                _BUNDLED_INDEX_BUILT = True
+            target_cache = _BUNDLED_CANONICAL_PATH_CACHE if canonical_only else _BUNDLED_PATH_CACHE
+            return target_cache.get(slug)
 
-    def _lookup_custom_bundled_game_yaml(self, slug: str) -> Path | None:
+    def _lookup_custom_bundled_game_yaml(
+        self, slug: str, *, canonical_only: bool = False
+    ) -> Path | None:
         with self._lock:
             if slug:
                 direct = self.bundled_dir / slug / "game.yaml"
@@ -205,11 +222,18 @@ class PluginOverlayLoader:
                 self._custom_bundled_index_cache is not None
                 and self._custom_bundled_index_cache[0] == snapshot_key
             ):
-                _, stem_index, alias_index = self._custom_bundled_index_cache
+                _, stem_index, canonical_index, alias_index = self._custom_bundled_index_cache
             else:
-                stem_index, alias_index = self._build_bundled_index(entries)
-                self._custom_bundled_index_cache = (snapshot_key, stem_index, alias_index)
-            return stem_index.get(slug) or alias_index.get(slug)
+                stem_index, canonical_index, alias_index = self._build_bundled_index(entries)
+                self._custom_bundled_index_cache = (
+                    snapshot_key,
+                    stem_index,
+                    canonical_index,
+                    alias_index,
+                )
+            if canonical_only:
+                return stem_index.get(slug) or canonical_index.get(slug)
+            return stem_index.get(slug) or canonical_index.get(slug) or alias_index.get(slug)
 
     def _scan_user_dir(self) -> tuple[tuple[Any, ...], list[Path], list[Path]]:
         entries: list[tuple[Any, ...]] = []
@@ -335,6 +359,73 @@ class PluginOverlayLoader:
                 None,
             )
 
+    def find_user_overlay_path(self, identifier: str) -> Path | None:
+        """Return the existing user overlay file path for a game, if any."""
+        return self._find_user_game_yaml(identifier)
+
+    def _find_all_user_game_yamls(self, identifier: str) -> list[Path]:
+        """Locate all user overlay files matching identifier (canonical and non-canonical)."""
+        with self._lock:
+            if not self.user_dir.is_dir():
+                return []
+            slug = _slugify(identifier)
+            if not slug:
+                return []
+            matches: list[Path] = []
+            seen: set[Path] = set()
+
+            def _add(candidate: Path) -> None:
+                if candidate not in seen and os.path.lexists(candidate):
+                    seen.add(candidate)
+                    matches.append(candidate)
+
+            canonical = self.user_dir / f"{slug}.yaml"
+            _add(canonical)
+            _add(self.user_dir / f"{slug}.yml")
+            _add(self.user_dir / slug / "game.yaml")
+
+            _snapshot_key, yaml_files, game_dirs = self._scan_user_dir()
+            for item in yaml_files:
+                if item in seen:
+                    continue
+                if _slugify(item.stem) == slug:
+                    _add(item)
+                    continue
+                try:
+                    data = self._read_user_yaml(item)
+                except OSError, ValueError, yaml.YAMLError:
+                    continue
+                for key in ("domain_name", "game_id"):
+                    val = data.get(key)
+                    if val is not None and _slugify(str(val)) == slug:
+                        _add(item)
+                        break
+
+            for sub_dir in game_dirs:
+                sub_yaml = sub_dir / "game.yaml"
+                if sub_yaml in seen:
+                    continue
+                if _slugify(sub_dir.name) == slug:
+                    _add(sub_yaml)
+                    continue
+                try:
+                    data = self._read_user_yaml(sub_yaml)
+                except OSError, ValueError, yaml.YAMLError:
+                    continue
+                for key in ("domain_name", "game_id"):
+                    val = data.get(key)
+                    if val is not None and _slugify(str(val)) == slug:
+                        _add(sub_yaml)
+                        break
+
+            for path, domains in self._user_load_failures.items():
+                if slug in domains:
+                    _add(path)
+            for path, (domains, _warnings) in self._user_validation_warnings.items():
+                if slug in domains:
+                    _add(path)
+            return matches
+
     @staticmethod
     def _read_user_yaml(path: Path) -> dict[str, Any]:
         with path.open(encoding="utf-8") as f:
@@ -401,20 +492,22 @@ class PluginOverlayLoader:
         else:
             self._user_validation_warnings.pop(path, None)
 
-    def load_bundled_raw(self, identifier: str) -> dict[str, Any] | None:
+    def load_bundled_raw(
+        self, identifier: str, *, canonical_only: bool = False
+    ) -> dict[str, Any] | None:
         """Load pure bundled default dictionary for a game without user overrides."""
         with self._lock:
             slug = _slugify(identifier)
             is_default_bundled = self.bundled_dir == DEFAULT_BUNDLED_PLUGINS_DIR
-            if is_default_bundled:
+            if is_default_bundled and not canonical_only:
                 with _BUNDLED_CACHE_LOCK:
                     if slug in _BUNDLED_RAW_CACHE:
                         cached = _BUNDLED_RAW_CACHE[slug]
                         return copy.deepcopy(cached) if cached is not None else None
 
-            yaml_path = self._find_bundled_game_yaml(identifier)
+            yaml_path = self._find_bundled_game_yaml(identifier, canonical_only=canonical_only)
             if not yaml_path:
-                if is_default_bundled:
+                if is_default_bundled and not canonical_only:
                     with _BUNDLED_CACHE_LOCK:
                         _BUNDLED_RAW_CACHE[slug] = None
                 return None
@@ -431,11 +524,27 @@ class PluginOverlayLoader:
                     logger.error("Failed to load bundled YAML %s: %s", yaml_path, e, exc_info=True)
                     data = None
 
-            if is_default_bundled:
+            if is_default_bundled and not canonical_only:
                 with _BUNDLED_CACHE_LOCK:
                     _BUNDLED_RAW_CACHE[slug] = copy.deepcopy(data) if data is not None else None
 
             return data
+
+    def _validate_user_overlay_schema(
+        self, identifier: str, slug: str, data: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Validate overlay field types and paths against BaseGamePlugin.from_dict."""
+        bundled = self.load_bundled_raw(identifier, canonical_only=True)
+        if bundled is not None:
+            merged = self._merge_bundled_and_overlay(bundled, data)
+            BaseGamePlugin.from_dict(merged)
+            return bundled
+        candidate = dict(data)
+        candidate.setdefault("domain_name", slug)
+        candidate.setdefault("game_id", candidate.get("domain_name", slug))
+        candidate.setdefault("display_name", candidate.get("game_id", slug))
+        BaseGamePlugin.from_dict(candidate)
+        return None
 
     def load_user_overlay_raw(self, identifier: str) -> dict[str, Any] | None:
         """Load user override dictionary for a game."""
@@ -460,7 +569,15 @@ class PluginOverlayLoader:
                     return None
                 yaml_path = found
                 data = self._read_user_yaml(yaml_path)
-            except (OSError, ValueError, yaml.YAMLError) as err:
+                self._validate_user_overlay_schema(identifier, slug, data)
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                yaml.YAMLError,
+            ) as err:
                 self._record_user_load_failure(yaml_path, slug, err)
                 self._user_validation_warnings.pop(yaml_path, None)
                 return None
@@ -527,6 +644,92 @@ class PluginOverlayLoader:
         }
         return bundled_copy
 
+    @staticmethod
+    def _apply_dict_deletion_overrides(
+        merged: dict[str, Any], overlay_copy: dict[str, Any]
+    ) -> None:
+        """Apply explicit dict-key removals and empty-dict clears from a user overlay."""
+        overlay_targets = overlay_copy.get("target_roots")
+        if isinstance(overlay_targets, dict):
+            if not overlay_targets:
+                merged["target_roots"] = {}
+            elif isinstance(merged.get("target_roots"), dict):
+                for key, val in overlay_targets.items():
+                    if val is None:
+                        merged["target_roots"].pop(key, None)
+
+        overlay_deploy_order = overlay_copy.get("deploy_order")
+        if isinstance(overlay_deploy_order, dict) and "entry_mapping" in overlay_deploy_order:
+            overlay_mapping = overlay_deploy_order["entry_mapping"]
+            if isinstance(overlay_mapping, dict):
+                merged.setdefault("deploy_order", {})["entry_mapping"] = copy.deepcopy(
+                    overlay_mapping
+                )
+
+    @staticmethod
+    def _apply_dict_deletion_deltas(
+        delta: dict[str, Any],
+        bundled_base: dict[str, Any],
+        current_data: dict[str, Any],
+    ) -> None:
+        """Persist explicit deletions/clears for editable nested plugin dictionaries."""
+        bundled_targets = bundled_base.get("target_roots")
+        current_targets = current_data.get("target_roots")
+        if (
+            isinstance(bundled_targets, dict)
+            and isinstance(current_targets, dict)
+            and current_targets != bundled_targets
+        ):
+            if not current_targets:
+                delta["target_roots"] = {}
+            else:
+                tr_delta: dict[str, Any] = {}
+                for key in bundled_targets:
+                    if key not in current_targets:
+                        tr_delta[key] = None
+                for key, curr_val in current_targets.items():
+                    if key not in bundled_targets:
+                        tr_delta[key] = copy.deepcopy(curr_val)
+                    elif isinstance(bundled_targets[key], dict) and isinstance(curr_val, dict):
+                        sub_delta = sparse_delta_diff(bundled_targets[key], curr_val)
+                        if sub_delta:
+                            tr_delta[key] = sub_delta
+                    elif curr_val != bundled_targets[key]:
+                        tr_delta[key] = copy.deepcopy(curr_val)
+                if tr_delta:
+                    delta["target_roots"] = tr_delta
+
+        bundled_order = bundled_base.get("deploy_order")
+        current_order = current_data.get("deploy_order")
+        bundled_mapping = (
+            bundled_order.get("entry_mapping") if isinstance(bundled_order, dict) else None
+        )
+        current_mapping = (
+            current_order.get("entry_mapping") if isinstance(current_order, dict) else None
+        )
+        if (
+            isinstance(bundled_mapping, dict)
+            and isinstance(current_mapping, dict)
+            and current_mapping != bundled_mapping
+        ):
+            delta.setdefault("deploy_order", {})["entry_mapping"] = copy.deepcopy(current_mapping)
+
+    def _merge_bundled_and_overlay(
+        self, bundled: dict[str, Any], user_overlay: dict[str, Any]
+    ) -> dict[str, Any]:
+        overlay_copy = self._migrate_legacy_overlay_domains(user_overlay)
+        bundled_base = self._with_synthesized_bundled_domains(bundled)
+        merged = deep_merge(bundled_base, overlay_copy)
+        self._apply_dict_deletion_overrides(merged, overlay_copy)
+        if "archive_transform_overrides" in user_overlay:
+            raw_overrides = user_overlay.get("archive_transform_overrides")
+            merged["archive_transforms"] = apply_archive_transform_overrides(
+                bundled.get("archive_transforms"),
+                raw_overrides,
+            )
+            merged.pop("archive_transform_overrides", None)
+        return merged
+
     def load_resolved_plugin_data(self, identifier: str) -> dict[str, Any] | None:
         """Load resolved game plugin configuration with user overlay merged.
 
@@ -534,13 +737,11 @@ class PluginOverlayLoader:
         archive transform overrides when present.
         """
         with self._lock:
-            bundled = self.load_bundled_raw(identifier)
+            bundled = self.load_bundled_raw(identifier, canonical_only=True)
             user_overlay = self.load_user_overlay_raw(identifier)
 
             if bundled is not None and user_overlay is not None:
-                overlay_copy = self._migrate_legacy_overlay_domains(user_overlay)
-                bundled_base = self._with_synthesized_bundled_domains(bundled)
-                merged = deep_merge(bundled_base, overlay_copy)
+                merged = self._merge_bundled_and_overlay(bundled, user_overlay)
                 slug = _slugify(identifier)
                 for domains, _warns in self._user_validation_warnings.values():
                     if slug in domains:
@@ -549,13 +750,6 @@ class PluginOverlayLoader:
                             for key in ("domain_name", "game_id", "display_name")
                             if isinstance(value := bundled.get(key), str)
                         )
-                if "archive_transform_overrides" in user_overlay:
-                    raw_overrides = user_overlay.get("archive_transform_overrides")
-                    merged["archive_transforms"] = apply_archive_transform_overrides(
-                        bundled.get("archive_transforms"),
-                        raw_overrides,
-                    )
-                    merged.pop("archive_transform_overrides", None)
                 return merged
             if bundled is not None:
                 # A bundled directory name can differ from the domain used by saves.
@@ -579,7 +773,28 @@ class PluginOverlayLoader:
             if slug in domains:
                 raise ValueError(f"Reload or reset the unreadable plugin overlay at {path}")
 
-    def save_plugin_overlay(self, domain_name: str, current_data: dict[str, Any]) -> Path:
+    def _retire_overlay_path(self, overlay_path: Path, slug: str) -> None:
+        if not overlay_path.parent.resolve().is_relative_to(self.user_dir.resolve()):
+            raise ValueError(f"Plugin overlay is outside the user directory: {overlay_path}")
+        overlay_path.unlink(missing_ok=True)
+        self._user_load_failures.pop(overlay_path, None)
+        self._user_load_errors.pop(overlay_path, None)
+        self._user_validation_warnings.pop(overlay_path, None)
+        parent_dir = overlay_path.parent
+        if parent_dir != self.user_dir:
+            try:
+                parent_dir.rmdir()
+            except OSError as exc:
+                logger.debug("Overlay directory retained: %s", exc)
+        self._user_index_cache = None
+
+    def save_plugin_overlay(
+        self,
+        domain_name: str,
+        current_data: dict[str, Any],
+        *,
+        force_replace: bool = False,
+    ) -> Path:
         """Save user modifications as a sparse delta diff against bundled defaults."""
         if self.read_only:
             raise PermissionError("read-only plugins")
@@ -587,11 +802,12 @@ class PluginOverlayLoader:
             domain_slug = _slugify(domain_name)
             if not domain_slug:
                 raise ValueError("Plugin domain must include a valid filename character")
-            self._require_writable_overlay(domain_slug)
-            # Check overlays even when this loader has not loaded the domain yet.
-            self.load_user_overlay_raw(domain_name)
-            self._require_writable_overlay(domain_slug)
-            bundled = self.load_bundled_raw(domain_name)
+            if not force_replace:
+                self._require_writable_overlay(domain_slug)
+                # Check overlays even when this loader has not loaded the domain yet.
+                self.load_user_overlay_raw(domain_name)
+                self._require_writable_overlay(domain_slug)
+            bundled = self.load_bundled_raw(domain_name, canonical_only=True)
 
             if bundled is not None:
                 bundled_base = self._with_synthesized_bundled_domains(bundled)
@@ -606,24 +822,35 @@ class PluginOverlayLoader:
                 if transform_overrides:
                     delta["archive_transform_overrides"] = transform_overrides
                 delta = clean_empty_structures(delta)
+                self._apply_dict_deletion_deltas(delta, bundled_base, current_data)
             else:
                 # Custom game with no bundled defaults: write full configuration
                 delta = {k: v for k, v in current_data.items() if k != "thunderstore_community"}
 
+            existing_overlays = self._find_all_user_game_yamls(domain_slug)
             target_file = self.user_dir / f"{domain_slug}.yaml"
             atomic_write_yaml(target_file, delta, lock=self._lock)
+            self._user_load_failures.pop(target_file, None)
+            self._user_load_errors.pop(target_file, None)
             self._user_validation_warnings.pop(target_file, None)
             self._clear_validation_warnings_for_slug(domain_slug)
+            for old_path in existing_overlays:
+                if old_path != target_file:
+                    try:
+                        self._retire_overlay_path(old_path, domain_slug)
+                    except (OSError, ValueError) as exc:
+                        logger.warning("Could not retire superseded overlay %s: %s", old_path, exc)
+            self._user_index_cache = None
             return target_file
 
     def reset_plugin_to_default(self, identifier: str) -> bool:
-        """Reset a game plugin by deleting its user override file."""
+        """Reset a game plugin by deleting all matching user override files."""
         if self.read_only:
             raise PermissionError("read-only plugins")
         with self._lock:
-            user_yaml = self._find_user_game_yaml(identifier)
+            user_yamls = self._find_all_user_game_yamls(identifier)
             slug = _slugify(identifier)
-            if user_yaml is None:
+            if not user_yamls:
                 for path in list(self._user_load_failures):
                     if slug in self._user_load_failures[path] and not os.path.lexists(path):
                         del self._user_load_failures[path]
@@ -631,65 +858,89 @@ class PluginOverlayLoader:
                 self._clear_validation_warnings_for_slug(slug)
                 return False
 
-            if not user_yaml.parent.resolve().is_relative_to(self.user_dir.resolve()):
-                raise ValueError(f"Plugin overlay is outside the user directory: {user_yaml}")
-            user_yaml.unlink(missing_ok=True)
-            self._user_load_failures.pop(user_yaml, None)
-            self._user_load_errors.pop(user_yaml, None)
-            self._user_validation_warnings.pop(user_yaml, None)
+            user_dir_resolved = self.user_dir.resolve()
+            for user_yaml in user_yamls:
+                if not user_yaml.parent.resolve().is_relative_to(user_dir_resolved):
+                    raise ValueError(f"Plugin overlay is outside the user directory: {user_yaml}")
+            for user_yaml in user_yamls:
+                self._retire_overlay_path(user_yaml, slug)
             self._clear_validation_warnings_for_slug(slug)
-            parent_dir = user_yaml.parent
-            if parent_dir != self.user_dir:
-                try:
-                    parent_dir.rmdir()
-                except OSError as exc:
-                    logger.debug("Overlay directory retained: %s", exc)
             return True
 
     @contextmanager
     def removing_plugin_overlay(
         self, identifiers: tuple[str, ...], *, move_overlay: Callable[[Path], None] | None = None
     ) -> Iterator[OverlayRemovalState]:
-        """Hide a user overlay and restore the original file if removal fails."""
+        """Hide all matching user overlays and restore originals if removal fails."""
         if self.read_only:
             raise PermissionError("read-only plugins")
         with self._lock:
-            user_yaml = next(
-                (path for key in identifiers if key and (path := self._find_user_game_yaml(key))),
-                None,
-            )
-            if user_yaml is not None:
-                if not user_yaml.parent.resolve().is_relative_to(self.user_dir.resolve()):
+            user_yamls: list[Path] = []
+            seen: set[Path] = set()
+            for key in identifiers:
+                if not key:
+                    continue
+                for path in self._find_all_user_game_yamls(key):
+                    if path not in seen:
+                        seen.add(path)
+                        user_yamls.append(path)
+            user_dir_resolved = self.user_dir.resolve()
+            for user_yaml in user_yamls:
+                if not user_yaml.parent.resolve().is_relative_to(user_dir_resolved):
                     raise ValueError(f"Plugin overlay is outside the user directory: {user_yaml}")
-            if user_yaml is not None and move_overlay is not None:
-                move_overlay(user_yaml)
-            if user_yaml is not None and move_overlay is None:
-                backup_dir = Path(tempfile.mkdtemp(dir=user_yaml.parent, prefix=".dmm-removal-"))
-                backup = backup_dir / "overlay"
+            backups: list[tuple[Path, Path, Path]] = []
+            if user_yamls and move_overlay is not None:
+                for user_yaml in user_yamls:
+                    move_overlay(user_yaml)
+            elif user_yamls:
                 try:
-                    user_yaml.rename(backup)
-                except Exception:
-                    try:
-                        backup_dir.rmdir()
-                    except OSError as exc:
-                        logger.warning(
-                            "Game configuration backup retained at %s: %s", backup_dir, exc
+                    for user_yaml in user_yamls:
+                        backup_dir = Path(
+                            tempfile.mkdtemp(dir=user_yaml.parent, prefix=".dmm-removal-")
                         )
+                        backup = backup_dir / "overlay"
+                        try:
+                            user_yaml.rename(backup)
+                        except Exception:
+                            try:
+                                backup_dir.rmdir()
+                            except OSError as exc:
+                                logger.warning(
+                                    "Game configuration backup retained at %s: %s", backup_dir, exc
+                                )
+                            raise
+                        backups.append((user_yaml, backup_dir, backup))
+                except Exception:
+                    for orig, bdir, bfile in reversed(backups):
+                        try:
+                            bfile.rename(orig)
+                        except OSError as exc:
+                            logger.exception(
+                                "Failed to restore game configuration overlay %s from %s: %s",
+                                orig,
+                                bfile,
+                                exc,
+                            )
+                        try:
+                            bdir.rmdir()
+                        except OSError as exc:
+                            logger.warning(
+                                "Game configuration backup retained at %s: %s", bdir, exc
+                            )
                     raise
-            else:
-                backup_dir = None
-                backup = None
 
-        if user_yaml is None:
+        if not user_yamls:
             yield OverlayRemovalState(deleted=False)
             return
-        if backup_dir is None or backup is None:
+        if not backups:
             # The caller owns the backup lifetime and rollback.
             yield OverlayRemovalState(deleted=True)
             with self._lock:
-                self._user_load_failures.pop(user_yaml, None)
-                self._user_load_errors.pop(user_yaml, None)
-                self._user_validation_warnings.pop(user_yaml, None)
+                for user_yaml in user_yamls:
+                    self._user_load_failures.pop(user_yaml, None)
+                    self._user_load_errors.pop(user_yaml, None)
+                    self._user_validation_warnings.pop(user_yaml, None)
+                self._user_index_cache = None
             return
 
         state = OverlayRemovalState(deleted=True)
@@ -700,44 +951,47 @@ class PluginOverlayLoader:
         finally:
             with self._lock:
                 if not removed:
-                    try:
-                        backup.rename(user_yaml)
-                    except OSError as exc:
-                        logger.exception(
-                            "Failed to restore game configuration overlay %s from %s: %s",
-                            user_yaml,
-                            backup,
-                            exc,
-                        )
-                    try:
-                        backup_dir.rmdir()
-                    except OSError as exc:
-                        logger.warning(
-                            "Game configuration backup retained at %s: %s", backup_dir, exc
-                        )
-                else:
-                    self._user_load_failures.pop(user_yaml, None)
-                    self._user_load_errors.pop(user_yaml, None)
-                    self._user_validation_warnings.pop(user_yaml, None)
-                    try:
-                        backup.unlink()
-                    except OSError as exc:
-                        state.cleanup_complete = False
-                        logger.warning(
-                            "Could not remove game configuration backup at %s: %s", backup, exc
-                        )
-                    try:
-                        backup_dir.rmdir()
-                    except OSError as exc:
-                        state.cleanup_complete = False
-                        logger.warning(
-                            "Game configuration backup retained at %s: %s", backup_dir, exc
-                        )
-                    if user_yaml.parent != self.user_dir:
+                    for user_yaml, backup_dir, backup in reversed(backups):
                         try:
-                            user_yaml.parent.rmdir()
+                            backup.rename(user_yaml)
                         except OSError as exc:
-                            logger.debug("Overlay directory retained: %s", exc)
+                            logger.exception(
+                                "Failed to restore game configuration overlay %s from %s: %s",
+                                user_yaml,
+                                backup,
+                                exc,
+                            )
+                        try:
+                            backup_dir.rmdir()
+                        except OSError as exc:
+                            logger.warning(
+                                "Game configuration backup retained at %s: %s", backup_dir, exc
+                            )
+                else:
+                    for user_yaml, backup_dir, backup in backups:
+                        self._user_load_failures.pop(user_yaml, None)
+                        self._user_load_errors.pop(user_yaml, None)
+                        self._user_validation_warnings.pop(user_yaml, None)
+                        try:
+                            backup.unlink()
+                        except OSError as exc:
+                            state.cleanup_complete = False
+                            logger.warning(
+                                "Could not remove game configuration backup at %s: %s", backup, exc
+                            )
+                        try:
+                            backup_dir.rmdir()
+                        except OSError as exc:
+                            state.cleanup_complete = False
+                            logger.warning(
+                                "Game configuration backup retained at %s: %s", backup_dir, exc
+                            )
+                        if user_yaml.parent != self.user_dir:
+                            try:
+                                user_yaml.parent.rmdir()
+                            except OSError as exc:
+                                logger.debug("Overlay directory retained: %s", exc)
+                    self._user_index_cache = None
 
     def discover_all_domain_names(self) -> list[str]:
         """Discover all unique domain names available across bundled and user directories."""

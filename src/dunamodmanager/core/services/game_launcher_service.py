@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.core.plugins.models import LaunchResult, LaunchTarget
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.game_executable import LaunchExecutable, authorize_game_executable
@@ -31,7 +32,10 @@ from dunamodmanager.core.services.game_process_observer import (
     ProcessObservationError,
 )
 from dunamodmanager.core.services.proton.detector import _resolve_case_insensitive_rel
-from dunamodmanager.core.services.proton.execution import ProtonExecutionService
+from dunamodmanager.core.services.proton.execution import (
+    MAX_LAUNCH_LOG_BYTES,
+    ProtonExecutionService,
+)
 from dunamodmanager.core.services.tool_detection_snapshot import canonical_tool_identity
 
 if TYPE_CHECKING:
@@ -68,6 +72,58 @@ def _windows_runner_required(target: LaunchTarget) -> ValueError:
     return ValueError(
         translate("ui.controllers.game_launcher.windows_runner_required", target=target.name)
     )
+
+
+def _resolve_target_working_dir(
+    deployment_root: Path | str | None,
+    raw_working_dir: str | None,
+    default_dir: Path,
+) -> Path:
+    """Resolve a launch target working directory while preventing relative traversal."""
+    if not raw_working_dir or not deployment_root:
+        return default_dir
+    rel = Path(raw_working_dir.replace("\\", "/"))
+    if rel.is_absolute():
+        return rel
+    if ".." in rel.parts:
+        raise ValueError(
+            f"Launch target working directory cannot traverse parent directories: {raw_working_dir}"
+        )
+    root = Path(deployment_root)
+    candidate = Path(os.path.abspath(root / rel))
+    if not candidate.resolve(strict=False).is_relative_to(root.resolve(strict=False)):
+        raise ValueError(f"Launch target working directory escapes game root: {raw_working_dir}")
+    return candidate
+
+
+def _drain_stream_bounded(stream: Any, log_handle: Any, max_bytes: int) -> None:
+    """Copy child output to log_handle up to max_bytes while draining any excess."""
+    written = 0
+    write_failed = False
+    try:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            if not isinstance(chunk, (bytes, bytearray)):
+                break
+            if not write_failed and written < max_bytes:
+                remaining = max_bytes - written
+                to_write = chunk[:remaining]
+                try:
+                    log_handle.write(to_write)
+                    log_handle.flush()
+                    written += len(to_write)
+                except OSError as err:
+                    write_failed = True
+                    logger.warning("Launch log write stopped: %s", err)
+    except (OSError, ValueError) as err:
+        logger.debug("Stopped draining native launch output: %s", err)
+    finally:
+        try:
+            stream.close()
+        except (OSError, ValueError) as err:
+            logger.debug("Failed closing native launch output stream: %s", err)
 
 
 class GameLauncherService:
@@ -134,6 +190,10 @@ class GameLauncherService:
             if proc.poll() is None:
                 return True
             self._forget_process(game_key, proc)
+
+        # 2. Check ProtonExecutionService tracked launch wrappers
+        if self.proton_service and self.proton_service.is_running(game_key):
+            return True
 
         # An unconfigured installation has no process identity to protect.
         if not plugin.deployment_root or not (plugin.exe_names or plugin.preferred_exe):
@@ -221,9 +281,11 @@ class GameLauncherService:
             raise _windows_runner_required(effective_target)
 
         args = shlex.split(target.command_args) if target and target.command_args else []
-        working_dir = Path(deployment_root)
-        if target and target.working_dir:
-            working_dir = working_dir / target.working_dir
+        working_dir = _resolve_target_working_dir(
+            deployment_root,
+            target.working_dir if target else None,
+            Path(deployment_root),
+        )
         options: dict[str, Any] = {"cwd": str(working_dir)}
         if target and target.env_vars:
             options["env"] = {**os.environ, **target.env_vars}
@@ -347,12 +409,17 @@ class GameLauncherService:
         actual_db = db or self.db
         actual_tool_runner = tool_runner or self.tool_runner
         if not resolved_exe and actual_db:
+            game_key = (
+                plugin.domain_name
+                or get_game_domain(plugin.game_id)
+                or plugin.game_id.strip().lower()
+            )
             tools_repo = getattr(actual_db, "tools", actual_db)
             if hasattr(tools_repo, "get_tool"):
-                tool = tools_repo.get_tool(plugin.game_id, target.id)
+                tool = tools_repo.get_tool(game_key, target.id)
                 if not tool:
                     for name in candidates:
-                        tool = tools_repo.get_tool(plugin.game_id, Path(name).name)
+                        tool = tools_repo.get_tool(game_key, Path(name).name)
                         if tool:
                             break
                 if tool and actual_tool_runner:
@@ -367,7 +434,7 @@ class GameLauncherService:
                         elif dep_root and path.is_relative_to(dep_root.absolute()):
                             resolved_exe = authorize_game_executable(plugin, path)
                         elif tool.mod_uid:
-                            staging = config.get_game_staging_dir(plugin.game_id)
+                            staging = config.get_game_staging_dir(game_key)
                             relative = path.relative_to(staging.absolute())
                             package = staging.resolve() / relative.parts[0]
                             resolved_exe = LaunchExecutable.capture(path)
@@ -643,7 +710,7 @@ class GameLauncherService:
                 )
 
         def _post_launch_callback(returncode: int) -> None:
-            session.exited(post_hooks)
+            session.exited(post_hooks, returncode=returncode)
 
         session.check_cancelled()
         observation_error = None
@@ -746,12 +813,9 @@ class GameLauncherService:
                     f"Cannot launch target '{target.name}': executable not resolved."
                 )
 
-            if target.working_dir and plugin.deployment_root:
-                working_dir = Path(
-                    os.path.abspath(Path(plugin.deployment_root) / target.working_dir)
-                )
-            else:
-                working_dir = executable.path.parent
+            working_dir = _resolve_target_working_dir(
+                plugin.deployment_root, target.working_dir, executable.path.parent
+            )
 
             session.check_cancelled()
             executable.check_current()
@@ -786,10 +850,9 @@ class GameLauncherService:
             )
 
         resolved_exe = executable.path
-        if target.working_dir and plugin.deployment_root:
-            working_dir = Path(os.path.abspath(Path(plugin.deployment_root) / target.working_dir))
-        else:
-            working_dir = resolved_exe.parent
+        working_dir = _resolve_target_working_dir(
+            plugin.deployment_root, target.working_dir, resolved_exe.parent
+        )
 
         raw_args = getattr(target, "command_args", None)
         args = shlex.split(raw_args) if isinstance(raw_args, str) and raw_args.strip() else []
@@ -806,24 +869,33 @@ class GameLauncherService:
             f"Working Directory: {working_dir}\n",
             f"{'=' * 70}\n\n",
         ]
+
+        # Run pre-spawn checks before rotating retained launch logs
+        session.check_cancelled()
+        if executable.may_set_mode:
+            executable.ensure_owner_executable()
+        executable.check_current()
+
         log_path, log_handle = ProtonExecutionService.rotate_and_open_launch_log(
             plugin.domain_name, header
         )
 
         try:
-            session.check_cancelled()
-            if executable.may_set_mode:
-                executable.ensure_owner_executable()
-            executable.check_current()
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(working_dir),
-                stdout=log_handle,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 env=env,
             )
         except Exception:
             log_handle.close()
+            old_path = log_path.with_name(f"{log_path.name}.old")
+            if old_path.is_file() and not old_path.is_symlink():
+                try:
+                    os.replace(old_path, log_path)
+                except OSError as err:
+                    logger.debug("Failed restoring prior launch log '%s': %s", log_path, err)
             raise
 
         with self._launch_state_lock:
@@ -834,6 +906,8 @@ class GameLauncherService:
             session.dispatched(direct=True)
 
         def _native_reaper() -> None:
+            if proc.stdout is not None and hasattr(proc.stdout, "read"):
+                _drain_stream_bounded(proc.stdout, log_handle, MAX_LAUNCH_LOG_BYTES)
             ret = proc.wait()
             try:
                 log_handle.close()

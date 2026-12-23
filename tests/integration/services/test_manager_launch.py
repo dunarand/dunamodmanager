@@ -155,7 +155,7 @@ def test_handle_nxm_url_duplicate_notifies_on_error(tmp_path: Path, request) -> 
     dl_dir = tmp_path / "downloads"
     dl_dir.mkdir()
     fname = "mod_100_archive.zip"
-    (dl_dir / fname).touch()
+    (dl_dir / fname).write_bytes(b"archive-data")
 
     mock_config = MagicMock()
     mock_config.db_path = tmp_path / "test.db"

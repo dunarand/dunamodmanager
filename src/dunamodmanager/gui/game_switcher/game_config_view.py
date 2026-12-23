@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
@@ -11,9 +12,11 @@ from typing import Any
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
+from dunamodmanager.core.config import config, validate_game_paths
 from dunamodmanager.core.downloader import GameDownloadInProgressError
 from dunamodmanager.core.i18n import translate, translate_plural
 from dunamodmanager.core.image_cache import MAX_COVER_BYTES
+from dunamodmanager.core.models import ModStatus
 from dunamodmanager.core.plugins.assets import (
     CoverDownloadError,
     CoverTooLargeError,
@@ -24,7 +27,11 @@ from dunamodmanager.core.plugins.assets import (
 )
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.icons import InvalidGameIconError, load_icon_image
-from dunamodmanager.core.plugins.models import ArchiveTransformRule, DeploymentRule
+from dunamodmanager.core.plugins.models import (
+    ArchiveTransformRule,
+    DeploymentRule,
+    has_active_deployments,
+)
 from dunamodmanager.core.plugins.paths import to_portable_plugin_path
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.game_removal import GameRemovalOptions
@@ -1257,7 +1264,8 @@ class GameConfigView(Gtk.Box):
     def _on_field_changed(self) -> None:
         if self._setting_up:
             return
-        self.banner.set_revealed(False)
+        if not self._overlay_error:
+            self.banner.set_revealed(False)
         self._update_header_title()
 
     def _on_launch_controls_changed(self, *_args: Any) -> None:
@@ -1458,6 +1466,11 @@ class GameConfigView(Gtk.Box):
             custom_cover_path = None
 
         rules: list[DeploymentRule] = []
+        # Emit ignore/skip rules before deployment rules because rule matching is first-match-wins.
+        for skip_pat in self._working_skips:
+            cleaned = skip_pat.strip()
+            if cleaned:
+                rules.append(DeploymentRule(pattern=cleaned, strategy="ignore"))
         for item in self._working_rules:
             pat = str(item.get("pattern") or "").strip()
             if not pat:
@@ -1473,10 +1486,6 @@ class GameConfigView(Gtk.Box):
                     target_root=target_root,
                 )
             )
-        for skip_pat in self._working_skips:
-            cleaned = skip_pat.strip()
-            if cleaned:
-                rules.append(DeploymentRule(pattern=cleaned, strategy="ignore"))
 
         deployment_changed = previous.deployment_root != self._draft_deployment_root
         dismissed_secondary = False if deployment_changed else previous.dismissed_secondary_staging
@@ -1505,6 +1514,26 @@ class GameConfigView(Gtk.Box):
             mod_log_dirs=[x.strip() for x in self._working_mod_logs if x.strip()],
         )
 
+    def _has_active_game_mods(self, domain: str, deployment_root: Path | None) -> bool:
+        try:
+            db = getattr(self.manager, "db", None)
+            if db is not None and hasattr(db, "get_local_files"):
+                files = db.get_local_files(domain)
+                if isinstance(files, list) and any(
+                    isinstance(f, dict)
+                    and f.get("status") in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+                    for f in files
+                ):
+                    return True
+        except Exception as err:
+            logger.debug("Could not query active mods for %s: %s", domain, err)
+        try:
+            game_staging = config.get_game_staging_dir(domain, create=False)
+            return has_active_deployments(game_staging, deployment_root)
+        except Exception as err:
+            logger.debug("Could not inspect staging manifests for %s: %s", domain, err)
+        return False
+
     def _on_save(self, *, close_after: bool = False) -> None:
         if self._saving or self._reevaluating or self._plugin is None:
             return
@@ -1524,6 +1553,7 @@ class GameConfigView(Gtk.Box):
         )
         custom_cleared = self._custom_cover_cleared
         deployment_changed = previous.deployment_root != updated.deployment_root
+        staging_changed = previous.staging_root != updated.staging_root
         cover_changed = (
             (
                 previous.steam_app_id,
@@ -1546,6 +1576,22 @@ class GameConfigView(Gtk.Box):
         self._rebuild_overflow_menu()
 
         def _task() -> BaseGamePlugin:
+            validate_game_paths(
+                updated,
+                app_config=config,
+                other_plugins=plugin_registry.get_all_plugins(),
+            )
+            if (deployment_changed or staging_changed) and (previous.deployment_root is not None):
+                if self._has_active_game_mods(updated.domain_name, previous.deployment_root):
+                    if deployment_changed:
+                        raise ValueError(
+                            "Cannot change deployment directory while mods are deployed; "
+                            "disable deployed mods first"
+                        )
+                    raise ValueError(
+                        "Cannot change game staging directory while mods are deployed; "
+                        "disable deployed mods first"
+                    )
             if pending_icon is not None:
                 if load_icon_image(pending_icon) is None:
                     raise InvalidGameIconError(f"Could not load game icon {pending_icon}")
@@ -1593,6 +1639,13 @@ class GameConfigView(Gtk.Box):
                 message = translate("ui.game_config.general.cover_url_failed")
             elif isinstance(error, InvalidGameIconError):
                 message = translate("ui.game_config.general.game_icon_failed")
+            elif self._overlay_error:
+                message = translate(
+                    "ui.game_config.advanced.overlay_corrupt_banner",
+                    error=self._overlay_error,
+                )
+            elif isinstance(error, ValueError):
+                message = str(error)
             else:
                 message = translate("ui.game_config.save_failed_toast")
             self.banner.set_title(message)
@@ -1711,19 +1764,36 @@ class GameConfigView(Gtk.Box):
         generation = self._generation
 
         def _task() -> Path:
+            loader = plugin_registry.overlay_loader
+            existing = (
+                loader.find_user_overlay_path(plugin.domain_name)
+                if hasattr(loader, "find_user_overlay_path")
+                else None
+            )
+            if existing is not None and os.path.lexists(existing):
+                return existing
             return plugin_registry.save_plugin(plugin)
 
         def _done(cfg_path: Path) -> None:
             if self._disposed or generation != self._generation:
                 return
-            if cfg_path.exists():
+            if os.path.lexists(cfg_path):
                 reveal_in_file_manager(cfg_path)
 
-        run_in_background(
-            _task,
-            _done,
-            lambda err: logger.warning("Failed opening game YAML config: %s", err),
-        )
+        def _error(err: Exception) -> None:
+            if self._disposed or generation != self._generation:
+                return
+            logger.warning("Failed opening game YAML config: %s", err)
+            if self._overlay_error:
+                message = translate(
+                    "ui.game_config.advanced.overlay_corrupt_banner",
+                    error=self._overlay_error,
+                )
+            else:
+                message = translate("ui.game_config.save_failed_toast")
+            self._show_toast(message)
+
+        run_in_background(_task, _done, _error)
 
     def _on_view_effective_yaml(self) -> None:
         if self._plugin is None or self._saving:
@@ -1908,15 +1978,14 @@ class GameConfigView(Gtk.Box):
             bundled_raw = plugin_registry.overlay_loader.load_bundled_raw(domain)
             if bundled_raw is None:
                 return None
-            # Remove any corrupt or customized user overlay first so saving preserved paths succeeds
-            plugin_registry.overlay_loader.reset_plugin_to_default(domain)
             restored = BaseGamePlugin.from_dict(bundled_raw)
             restored = replace(
                 restored,
                 deployment_root=keep_dep_root,
                 staging_root=keep_stg_root,
             )
-            plugin_registry.save_plugin(restored)
+            # Atomically overwrite any corrupt or customized user overlay without deleting first.
+            plugin_registry.save_plugin(restored, force_replace=True)
             return plugin_registry.find_plugin(domain) or restored
 
         def _done(restored: BaseGamePlugin | None) -> None:

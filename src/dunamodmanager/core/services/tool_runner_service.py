@@ -23,8 +23,9 @@ if TYPE_CHECKING:
 
 from dunamodmanager.core.models.enums import ToolDeploymentStrategy, ToolRunnerType
 from dunamodmanager.core.models.tool import Tool
+from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.core.plugins.models import DeploymentManifest, validate_manifest_rel_path
-from dunamodmanager.core.services.steam.vdf import _VDF_TOKEN_RE, _unescape_vdf_string
+from dunamodmanager.core.services.steam.vdf import _iter_vdf_tokens
 from dunamodmanager.core.utils.fs import compute_file_sha256
 
 logger = logging.getLogger(__name__)
@@ -42,25 +43,24 @@ def _steam_library_paths(steam_root: Path) -> Iterator[Path]:
 
     sections: list[str] = []
     key: str | None = None
-    for match in _VDF_TOKEN_RE.finditer(content):
-        value, opening, closing = match.groups()
-        if opening is not None:
+    for value, opening, closing in _iter_vdf_tokens(content):
+        if opening:
             sections.append(key or "")
             key = None
-        elif closing is not None:
+        elif closing:
             if not sections:
                 return
             sections.pop()
             key = None
         elif value is not None:
             if key is None:
-                key = _unescape_vdf_string(value).lower()
+                key = value.lower()
                 continue
             if sections[:1] == ["libraryfolders"] and (
                 (len(sections) == 2 and sections[1].isdigit() and key == "path")
                 or (len(sections) == 1 and key.isdigit())
             ):
-                library = Path(_unescape_vdf_string(value))
+                library = Path(value)
                 if library.is_absolute():
                     yield library
             key = None
@@ -74,7 +74,15 @@ class ToolRunnerService:
 
     @staticmethod
     def process_key(game_id: str, tool_id: str) -> str:
-        return json.dumps([game_id, tool_id], separators=(",", ":"))
+        from dunamodmanager.core.plugins.registry import plugin_registry
+
+        plugin = plugin_registry.find_plugin(game_id)
+        norm_game = (
+            plugin.domain_name
+            if plugin is not None and plugin.domain_name
+            else get_game_domain(game_id) or game_id.strip().lower()
+        )
+        return json.dumps([norm_game, tool_id], separators=(",", ":"))
 
     def get_process_state(self, game_id: str, tool_id: str) -> ProcessSnapshot | None:
         return self.proton_service.process_service.snapshot(self.process_key(game_id, tool_id))
@@ -269,8 +277,16 @@ class ToolRunnerService:
                     return candidate
             raise FileNotFoundError(f"Tool '{tool.name}' has no staged executable")
 
-        root = Path(deployment_root) if deployment_root else Path.cwd()
-        return Path(os.path.abspath(root / relative_path))
+        if not deployment_root:
+            raise ValueError(
+                f"Standalone tool '{tool.name}' uses relative executable path "
+                f"'{tool.executable_path}' without a configured game root"
+            )
+        root = Path(deployment_root)
+        candidate = Path(os.path.abspath(root / relative_path))
+        if not candidate.resolve(strict=False).is_relative_to(root.resolve(strict=False)):
+            raise ValueError(f"Tool executable is outside game root: {candidate}")
+        return candidate
 
     def resolve_working_directory(
         self,
@@ -278,7 +294,7 @@ class ToolRunnerService:
         resolved_exe: Path,
         deployment_root: Path | str | None = None,
     ) -> Path:
-        """Resolve custom relative directories beside the executable, preserving symlinks."""
+        """Resolve custom relative directories beside the executable, rejecting traversal."""
         if tool.working_dir:
             if tool.working_dir == "game_dir":
                 if not deployment_root:
@@ -286,9 +302,20 @@ class ToolRunnerService:
                 working_dir = Path(deployment_root)
             else:
                 custom_path = Path(tool.working_dir)
-                working_dir = (
-                    custom_path if custom_path.is_absolute() else resolved_exe.parent / custom_path
-                )
+                if custom_path.is_absolute():
+                    working_dir = custom_path
+                else:
+                    if ".." in custom_path.parts:
+                        raise ValueError(
+                            f"Tool working directory cannot traverse parent directories: "
+                            f"{tool.working_dir}"
+                        )
+                    allowed_root = resolved_exe.parent.resolve(strict=False)
+                    working_dir = resolved_exe.parent / custom_path
+                    if not working_dir.resolve(strict=False).is_relative_to(allowed_root):
+                        raise ValueError(
+                            f"Tool working directory escapes allowed root: {tool.working_dir}"
+                        )
         else:
             working_dir = resolved_exe.parent
         working_dir = Path(os.path.abspath(working_dir))
@@ -331,10 +358,15 @@ class ToolRunnerService:
             if not tool.command_args:
                 return [str(resolved_exe)]
             cmd_template = tool.command_args
+            template_tokens = shlex.split(cmd_template)
+            if not any("%exe%" in token for token in template_tokens):
+                raise ValueError(
+                    f"Custom command template for tool '{tool.name}' must include '%exe%'"
+                )
             dep_str = str(deployment_root) if deployment_root else ""
             return [
                 token.replace("%exe%", str(resolved_exe)).replace("%game_dir%", dep_str)
-                for token in shlex.split(cmd_template)
+                for token in template_tokens
             ]
 
         return [str(resolved_exe), *extra_args]
@@ -376,8 +408,15 @@ class ToolRunnerService:
                     raise PermissionError(f"Tool executable permission is missing: {resolved_exe}")
                 if readiness != ExecutionReadiness.READY:
                     raise ValueError(f"Tool executable is not ready ({readiness}): {resolved_exe}")
-            elif not resolved_exe.is_file():
-                raise FileNotFoundError(f"Tool executable does not exist: {resolved_exe}")
+            else:
+                if not resolved_exe.is_file():
+                    raise FileNotFoundError(f"Tool executable does not exist: {resolved_exe}")
+                if tool.command_args:
+                    template_tokens = shlex.split(tool.command_args)
+                    if not any("%exe%" in token for token in template_tokens):
+                        raise ValueError(
+                            f"Custom command template for tool '{tool.name}' must include '%exe%'"
+                        )
             working_dir = self.resolve_working_directory(tool, resolved_exe, deployment_root)
             log_path = self.get_tool_log_path(tool.game_id, tool.tool_id)
             if tool.runner_type == ToolRunnerType.PROTON:

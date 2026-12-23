@@ -46,7 +46,12 @@ class DmmUpdateDialog(Adw.Window):
         self.release = release
         self.manager = manager
         self.on_updated_callback = on_updated_callback
-        self._update_service = DmmUpdateService()
+        manager_service = (
+            getattr(manager, "dmm_update_service", None) if manager is not None else None
+        )
+        self._update_service = (
+            manager_service if isinstance(manager_service, DmmUpdateService) else DmmUpdateService()
+        )
         self._manual_appimage_update = self._update_service.is_appimage()
         self._updating = False
         self._closed = False
@@ -218,7 +223,7 @@ class DmmUpdateDialog(Adw.Window):
 
     def _on_btn_update_clicked(self, _btn: Gtk.Button) -> None:
         """Dispatches update execution to background thread."""
-        if self._manual_appimage_update:
+        if self._manual_appimage_update or self._updating or self._closed:
             return
         self._updating = True
         self.set_deletable(False)

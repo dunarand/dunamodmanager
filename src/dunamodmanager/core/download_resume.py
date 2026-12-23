@@ -18,6 +18,12 @@ def url_identity(url: str) -> str:
     return hashlib.sha256(url.encode("utf-8")).hexdigest()
 
 
+def owner_partial_key(game_domain: str, mod_uid: str, file_id: str) -> str:
+    """Return a short, stable key identifying one transfer owner."""
+    identity = json.dumps([game_domain, mod_uid, file_id], separators=(",", ":"))
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+
+
 def strong_etag(value: object) -> str | None:
     if isinstance(value, str) and re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]*"', value):
         return value

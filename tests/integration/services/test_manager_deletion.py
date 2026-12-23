@@ -346,6 +346,270 @@ def test_delete_other_versions_preserves_other_variants(
         assert (dl_dir / fname_v1).exists()
 
 
+def test_delete_other_versions_aborts_when_selected_archive_missing_or_symlinked(
+    tmp_path: Path, request
+) -> None:
+    import zipfile
+
+    import pytest
+
+    game_domain = "test_game"
+    mod_uid = _fixture_uid("missing_selected_version")
+    provider_mod_id = "7001"
+    title = "Sample Package"
+    names = [
+        f"sample-{provider_mod_id}-1-0-1700000001.zip",
+        f"sample-{provider_mod_id}-2-0-1700000002.zip",
+        f"sample-{provider_mod_id}-3-0-1700000003.zip",
+    ]
+    dl_dir = tmp_path / "downloads" / game_domain
+    dl_dir.mkdir(parents=True)
+    for fn in names:
+        with zipfile.ZipFile(dl_dir / fn, "w") as zf:
+            zf.writestr("asset.bin", fn)
+
+    mock_config = MagicMock()
+    mock_config.db_path = tmp_path / "test.db"
+    mock_config.get_game_download_dir.return_value = dl_dir
+    mock_config.get_game_staging_dir.return_value = tmp_path / "staging" / game_domain
+
+    with (
+        patch("dunamodmanager.core.manager.config", mock_config),
+        patch("dunamodmanager.core.staging.config", mock_config),
+    ):
+        manager = ModManager()
+        request.addfinalizer(manager.close)
+        _arrange_identity(manager.db, mod_uid, game_domain, provider_mod_id)
+        manager.db.save_mod_metadata(game_domain, mod_uid, {"name": title, "version": "3.0"})
+        manager.db.save_mod_files(
+            game_domain,
+            mod_uid,
+            [
+                {
+                    "file_id": str(idx),
+                    "name": title,
+                    "version": f"{idx}.0",
+                    "category_name": "MAIN" if idx == 3 else "OLD_VERSION",
+                    "uploaded_timestamp": 1700000000 + idx,
+                }
+                for idx in (1, 2, 3)
+            ],
+            [],
+        )
+        for idx, fn in enumerate(names, start=1):
+            manager.db.save_downloaded_archive(game_domain, mod_uid, str(idx), fn, 64, f"h{idx}")
+            manager.db.save_local_file(game_domain, mod_uid, fn, "Downloaded")
+        manager.db.set_active_file(game_domain, mod_uid, title, names[2])
+        actual_title = manager.get_local_mods("Test Game")[0]["title"]
+        if actual_title != title:
+            title = actual_title
+            manager.db.set_active_file(game_domain, mod_uid, title, names[2])
+
+        # Remove the selected copy before deletion proceeds.
+        (dl_dir / names[2]).unlink()
+        with pytest.raises(FileNotFoundError):
+            manager.delete_other_versions("Test Game", mod_uid, title, names[2])
+
+        for fn in names[:2]:
+            assert (dl_dir / fn).exists()
+            assert manager.db.get_local_file_status(game_domain, fn) == "Downloaded"
+
+        # Replace the selected name with a symlink to an outside file.
+        outside = tmp_path / "outside.zip"
+        outside.write_bytes(b"external")
+        (dl_dir / names[2]).symlink_to(outside)
+        with pytest.raises((OSError, ValueError)):
+            manager.delete_other_versions("Test Game", mod_uid, title, names[2])
+
+        for fn in names[:2]:
+            assert (dl_dir / fn).exists()
+            assert manager.db.get_local_file_status(game_domain, fn) == "Downloaded"
+        assert outside.read_bytes() == b"external"
+
+
+def test_delete_other_versions_stale_title_preserves_all_variants(tmp_path: Path, request) -> None:
+    import zipfile
+
+    import pytest
+
+    game_domain = "test_game"
+    mod_uid = _fixture_uid("stale_title_variants")
+    provider_mod_id = "7002"
+    mod_name = "Parent Bundle"
+    v1_name = "Variant Alpha"
+    v2_name = "Variant Beta"
+    fname_v1 = f"{mod_name}-{provider_mod_id}-1-0-1700000000.zip"
+    fname_v2_old = f"{mod_name}-{provider_mod_id}-1-0-1700000060.zip"
+    fname_v2_keep = f"{mod_name}-{provider_mod_id}-2-0-1700000120.zip"
+
+    dl_dir = tmp_path / "downloads" / game_domain
+    dl_dir.mkdir(parents=True)
+    for fn in (fname_v1, fname_v2_old, fname_v2_keep):
+        with zipfile.ZipFile(dl_dir / fn, "w") as zf:
+            zf.writestr("asset.bin", fn)
+
+    mock_config = MagicMock()
+    mock_config.db_path = tmp_path / "test.db"
+    mock_config.get_game_download_dir.return_value = dl_dir
+    mock_config.get_game_staging_dir.return_value = tmp_path / "staging" / game_domain
+
+    with (
+        patch("dunamodmanager.core.manager.config", mock_config),
+        patch("dunamodmanager.core.staging.config", mock_config),
+    ):
+        manager = ModManager()
+        request.addfinalizer(manager.close)
+        _arrange_identity(manager.db, mod_uid, game_domain, provider_mod_id)
+        manager.db.save_mod_metadata(game_domain, mod_uid, {"name": mod_name, "version": "2.0"})
+        manager.db.save_mod_files(
+            game_domain,
+            mod_uid,
+            [
+                {
+                    "file_id": "2001",
+                    "name": v1_name,
+                    "version": "1.0",
+                    "category_name": "MAIN",
+                    "uploaded_timestamp": 1700000000,
+                },
+                {
+                    "file_id": "2002",
+                    "name": v2_name,
+                    "version": "1.0",
+                    "category_name": "OLD_VERSION",
+                    "uploaded_timestamp": 1700000060,
+                },
+                {
+                    "file_id": "2003",
+                    "name": v2_name,
+                    "version": "2.0",
+                    "category_name": "MAIN",
+                    "uploaded_timestamp": 1700000120,
+                },
+            ],
+            [],
+        )
+        for fid, fn in (("2001", fname_v1), ("2002", fname_v2_old), ("2003", fname_v2_keep)):
+            manager.db.save_downloaded_archive(game_domain, mod_uid, fid, fn, 64, f"h-{fid}")
+            manager.db.save_local_file(game_domain, mod_uid, fn, "Downloaded")
+
+        # Calling with an outdated or renamed title must abort rather than scan sibling variants.
+        with pytest.raises(ValueError, match="could not be confirmed"):
+            manager.delete_other_versions(
+                "Test Game", mod_uid, "Outdated Variant Title", fname_v2_keep
+            )
+
+        for fn in (fname_v1, fname_v2_old, fname_v2_keep):
+            assert (dl_dir / fn).exists()
+            assert manager.db.get_local_file_status(game_domain, fn) == "Downloaded"
+        assert manager.db.get_downloaded_archive_filename(game_domain, mod_uid, "2001") == fname_v1
+
+
+def test_delete_other_versions_rolls_back_on_partial_unlink_or_db_failure(
+    tmp_path: Path, request
+) -> None:
+    import sqlite3
+    import zipfile
+
+    import pytest
+
+    game_domain = "test_game"
+    mod_uid = _fixture_uid("atomic_multiversion_delete")
+    provider_mod_id = "7003"
+    title = "Atomic Bundle"
+    names = [
+        f"bundle-{provider_mod_id}-1-0-1700000001.zip",
+        f"bundle-{provider_mod_id}-2-0-1700000002.zip",
+        f"bundle-{provider_mod_id}-3-0-1700000003.zip",
+    ]
+    dl_dir = tmp_path / "downloads" / game_domain
+    dl_dir.mkdir(parents=True)
+    for fn in names:
+        with zipfile.ZipFile(dl_dir / fn, "w") as zf:
+            zf.writestr("asset.bin", fn)
+
+    mock_config = MagicMock()
+    mock_config.db_path = tmp_path / "test.db"
+    mock_config.get_game_download_dir.return_value = dl_dir
+    mock_config.get_game_staging_dir.return_value = tmp_path / "staging" / game_domain
+
+    with (
+        patch("dunamodmanager.core.manager.config", mock_config),
+        patch("dunamodmanager.core.staging.config", mock_config),
+    ):
+        manager = ModManager()
+        request.addfinalizer(manager.close)
+        _arrange_identity(manager.db, mod_uid, game_domain, provider_mod_id)
+        manager.db.save_mod_metadata(game_domain, mod_uid, {"name": title, "version": "3.0"})
+        manager.db.save_mod_files(
+            game_domain,
+            mod_uid,
+            [
+                {
+                    "file_id": str(idx),
+                    "name": title,
+                    "version": f"{idx}.0",
+                    "category_name": "MAIN" if idx == 3 else "OLD_VERSION",
+                    "uploaded_timestamp": 1700000000 + idx,
+                }
+                for idx in (1, 2, 3)
+            ],
+            [],
+        )
+        for idx, fn in enumerate(names, start=1):
+            manager.db.save_downloaded_archive(game_domain, mod_uid, str(idx), fn, 64, f"h{idx}")
+            manager.db.save_local_file(game_domain, mod_uid, fn, "Downloaded")
+        manager.db.set_active_file(game_domain, mod_uid, title, names[2])
+        actual_title = manager.get_local_mods("Test Game")[0]["title"]
+        if actual_title != title:
+            title = actual_title
+            manager.db.set_active_file(game_domain, mod_uid, title, names[2])
+
+        # Failure 1: second unlink raises PermissionError.
+        real_unlink = manager.mod_service._unlink_archive
+        calls = 0
+
+        def fail_second_unlink(path: Path, root: Path) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise PermissionError("denied")
+            real_unlink(path, root)
+
+        with patch.object(manager.mod_service, "_unlink_archive", side_effect=fail_second_unlink):
+            with pytest.raises(PermissionError, match="denied"):
+                manager.delete_other_versions("Test Game", mod_uid, title, names[2])
+
+        for idx, fn in enumerate(names, start=1):
+            assert (dl_dir / fn).exists()
+            assert manager.db.get_local_file_status(game_domain, fn) == "Downloaded"
+            assert manager.db.get_downloaded_archive_filename(game_domain, mod_uid, str(idx)) == fn
+        opts = manager.db.get_mod_user_options(game_domain, mod_uid=mod_uid)
+        assert opts[f"{mod_uid}_{title}"]["active_file_name"] == names[2]
+        assert manager.db.get_pending_cleanups() == []
+
+        # Failure 2: database failure after unlinks rolls back both files and rows.
+        enqueue_calls = 0
+        real_enqueue = manager.db.enqueue_cleanup
+
+        def fail_second_enqueue(**kwargs):
+            nonlocal enqueue_calls
+            enqueue_calls += 1
+            if enqueue_calls == 2:
+                raise sqlite3.OperationalError("database locked")
+            return real_enqueue(**kwargs)
+
+        with patch.object(manager.db, "enqueue_cleanup", side_effect=fail_second_enqueue):
+            with pytest.raises(sqlite3.OperationalError, match="database locked"):
+                manager.delete_other_versions("Test Game", mod_uid, title, names[2])
+
+        for idx, fn in enumerate(names, start=1):
+            assert (dl_dir / fn).exists()
+            assert manager.db.get_local_file_status(game_domain, fn) == "Downloaded"
+            assert manager.db.get_downloaded_archive_filename(game_domain, mod_uid, str(idx)) == fn
+        assert manager.db.get_pending_cleanups() == []
+
+
 def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 

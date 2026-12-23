@@ -452,6 +452,7 @@ def test_on_delete_other_versions_success_and_error():
         callback(dlg, "delete")
 
         win.spinner.stop.assert_called_once()
+        win.load_mods_from_db.assert_called_once_with(immediate=True)
         win.show_toast.assert_called_once_with("Failed to delete other versions: permission denied")
 
 

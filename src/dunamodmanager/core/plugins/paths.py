@@ -75,18 +75,31 @@ def find_proton_prefix(
         except Exception as e:
             logger.debug("Error checking relative steamapps directory: %s", e)
 
-    # 2. Check standard Steam library compatdata paths
+    # 2. Check standard and custom Steam library compatdata paths
     if app_id:
-        standard_roots = [
+        steam_roots = [
             Path.home() / ".local" / "share" / "Steam",
             Path.home() / ".steam" / "steam",
             Path.home() / ".steam" / "root",
             Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
         ]
-        for s_root in standard_roots:
-            pfx = s_root / "steamapps" / "compatdata" / str(app_id) / "pfx"
-            if pfx.is_dir():
-                return pfx
+        try:
+            from dunamodmanager.core.config import config
+
+            for raw_lib in config.custom_steam_libraries or ():
+                if isinstance(raw_lib, str) and raw_lib.strip():
+                    lib_path = Path(raw_lib.strip())
+                    if lib_path not in steam_roots:
+                        steam_roots.append(lib_path)
+        except Exception as e:
+            logger.debug("Could not inspect custom Steam libraries: %s", e)
+        for s_root in steam_roots:
+            candidates = [s_root / "steamapps" / "compatdata" / str(app_id) / "pfx"]
+            if s_root.name.lower() == "steamapps":
+                candidates.append(s_root / "compatdata" / str(app_id) / "pfx")
+            for pfx in candidates:
+                if pfx.is_dir():
+                    return pfx
 
     # 3. Check if deployment_root itself is inside a custom Wine prefix
     if dep_root:
@@ -224,13 +237,25 @@ def resolve_portable_path(
 
     # 4. If it's a relative path (does not start with / or ~)
     if not p_str.startswith("/") and not p_str.startswith("~"):
-        if deployment_root:
-            res = Path(deployment_root) / p_str
-        else:
-            res = Path(p_str)
-    else:
-        res = Path(p_str).expanduser()
+        if deployment_root is None:
+            return None
+        dep_base = (
+            Path(deployment_root).resolve()
+            if follow_symlinks
+            else Path(os.path.normpath(str(Path(deployment_root).absolute())))
+        )
+        res = dep_base / p_str
+        resolved = res.resolve() if follow_symlinks else Path(os.path.normpath(str(res.absolute())))
+        if not resolved.is_relative_to(dep_base):
+            logger.warning(
+                "Rejected relative path '%s' escaping deployment root '%s'",
+                path_str,
+                dep_base,
+            )
+            return None
+        return resolved
 
+    res = Path(p_str).expanduser()
     return res.resolve() if follow_symlinks else Path(os.path.normpath(str(res.absolute())))
 
 

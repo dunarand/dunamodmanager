@@ -166,6 +166,9 @@ def _resolve_checked_sibling(parent: Path, parent_resolved: Path, name: str) -> 
 
 def _load_pending_backup_rotation(target_path: Path) -> PendingBackupRotation | None:
     journal_path = pending_backup_journal_path(target_path)
+    if journal_path.is_symlink():
+        logger.error("Refusing symlinked pending backup journal at %s", journal_path)
+        return None
     if not journal_path.is_file():
         return None
     try:

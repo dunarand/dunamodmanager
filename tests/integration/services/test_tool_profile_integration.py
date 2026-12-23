@@ -87,23 +87,33 @@ def test_profile_switch_disables_and_reactivates_registered_package(profile_tool
     saved = [entry.to_dict() for entry in manager.get_registered_tools(game_id)]
     assert manager.db.get_local_file_status(game_id, "package.zip") == ModStatus.ACTIVE_TOOL
 
+    staged_dir = get_mod_staging_dir(game_id, tool.mod_uid, "Package")
+    preset_file = staged_dir / "user_presets.ini"
+    preset_file.write_text("saved_preset=1\n", encoding="utf-8")
+
     result = manager.profile_service.apply_profile_loadout(game_id, "inactive", manager)
 
     assert result["disabled"] == 1
     assert not (plugin.deployment_root / "tool.exe").exists()
     assert manager.db.get_local_file_status(game_id, "package.zip") != ModStatus.ACTIVE_TOOL
-    with pytest.raises(FileNotFoundError):
-        manager.tool_runner_service.resolve_executable_path(
-            tool,
-            plugin.deployment_root,
-            get_mod_staging_dir(game_id, tool.mod_uid, "Package"),
-        )
+    if kind == "isolated":
+        assert manager.db.get_local_file_status(game_id, "package.zip") == ModStatus.DISABLED
+        assert preset_file.read_text(encoding="utf-8") == "saved_preset=1\n"
+    else:
+        with pytest.raises(FileNotFoundError):
+            manager.tool_runner_service.resolve_executable_path(
+                tool,
+                plugin.deployment_root,
+                staged_dir,
+            )
     assert [entry.to_dict() for entry in manager.get_registered_tools(game_id)] == saved
 
     result = manager.profile_service.apply_profile_loadout(game_id, "default", manager)
 
-    assert result["enabled"] == 1
+    if kind != "isolated":
+        assert result["enabled"] == 1
     assert manager.db.get_local_file_status(game_id, "package.zip") == ModStatus.ACTIVE_TOOL
+    assert preset_file.read_text(encoding="utf-8") == "saved_preset=1\n"
     executable = manager.tool_runner_service.resolve_executable_path(
         tool,
         plugin.deployment_root,
@@ -188,3 +198,24 @@ def test_batch_stage_reports_the_same_package_readiness_as_single_stage(profile_
         manager.profile_service.get_profile_states(game_id, "default")["package.zip"]["status"]
         == expected
     )
+
+
+def test_disable_isolated_tool_without_archive_preserves_staging_and_user_files(
+    profile_tool_package,
+):
+    manager, plugin, tool, kind = profile_tool_package
+    if kind != "isolated":
+        pytest.skip("isolated tool only")
+    game_id = plugin.game_id
+    staged_dir = get_mod_staging_dir(game_id, tool.mod_uid, "Package")
+    preset_file = staged_dir / "user_presets.ini"
+    preset_file.write_text("custom=true\n", encoding="utf-8")
+    (config.get_game_download_dir(game_id) / "package.zip").unlink()
+
+    manager.disable_mod(game_id, tool.mod_uid, "Package", "package.zip")
+
+    assert manager.db.get_local_file_status(game_id, "package.zip") == ModStatus.DISABLED
+    assert staged_dir.is_dir()
+    assert (staged_dir / "tool.exe").is_file()
+    assert preset_file.read_text(encoding="utf-8") == "custom=true\n"
+    assert not (staged_dir / ".dmm_manifest.json").exists()

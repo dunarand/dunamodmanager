@@ -3854,6 +3854,7 @@
     "complete": "Update complete!",
     "updated": "Duna Mod Manager updated to {version}.",
     "git_failed": "Could not install release {tag}. Check the update log and try again.",
+    "downgrade_blocked": "Cannot install v{target} over v{current}; only newer releases are allowed.",
     "updated_backup": "Updated to {version}. Your previous installation is saved at {backup}. You can remove that backup after verifying the update.",
     "git_failed_restored": "Could not install release {tag}. The previous installation was restored. Check the update log and try again.",
     "rollback_failed_active_incomplete": "Could not install release {tag}, and automatic rollback failed. {app_root} still contains the incomplete update; your previous installation is preserved at {backup}. Replace {app_root} with {backup} to restore it.",

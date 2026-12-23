@@ -12,6 +12,7 @@ from dunamodmanager.core.config import config
 from dunamodmanager.core.utils.fs import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
+KNOWN_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".json", ".bin")
 
 
 class DiskCache:
@@ -28,6 +29,7 @@ class DiskCache:
     ) -> None:
         self._lock = threading.RLock()
         self._total_size: int | None = None
+        self._dir_mtimes: dict[Path, int] | None = None
         self.base_dir = base_dir or (config.cache_dir / "storage")
         self._explicit_max_bytes: int | None = max_size_bytes
 
@@ -79,6 +81,37 @@ class DiskCache:
             return None
         return path
 
+    def _candidate_paths(self, ns_dir: Path, key: str) -> list[Path]:
+        candidates: list[Path] = []
+        seen: set[Path] = set()
+        for name in (key, *(f"{key}{ext}" for ext in KNOWN_EXTENSIONS)):
+            candidate = self._cache_path(ns_dir, name)
+            if candidate is not None and candidate not in seen:
+                seen.add(candidate)
+                candidates.append(candidate)
+        return candidates
+
+    def _snapshot_dir_mtimes(self) -> dict[Path, int]:
+        snapshot: dict[Path, int] = {}
+        if not self.base_dir.exists():
+            return snapshot
+        for root, _, _ in os.walk(self.base_dir):
+            root_path = Path(root)
+            if not self._is_contained(root_path, allow_base=True):
+                continue
+            try:
+                snapshot[root_path] = os.stat(root_path).st_mtime_ns
+            except OSError as exc:
+                logger.debug("Could not stat cache directory %s: %s", root_path, exc)
+        return snapshot
+
+    def _invalidate_if_externally_modified(self) -> None:
+        if self._total_size is None:
+            return
+        if self._dir_mtimes is None or self._snapshot_dir_mtimes() != self._dir_mtimes:
+            self._total_size = None
+            self._dir_mtimes = None
+
     def get(self, namespace: str, key: str) -> bytes | None:
         """Get cached bytes for key in namespace, touching access timestamp."""
         with self._lock:
@@ -105,7 +138,7 @@ class DiskCache:
             if direct.is_file() and direct.stat().st_size > 0:
                 return direct
 
-            for ext in (".jpg", ".jpeg", ".png", ".webp", ".json", ".bin"):
+            for ext in KNOWN_EXTENSIONS:
                 candidate = self._cache_path(ns_dir, f"{key}{ext}")
                 if candidate is not None and candidate.is_file() and candidate.stat().st_size > 0:
                     return candidate
@@ -114,11 +147,19 @@ class DiskCache:
     def put(self, namespace: str, key: str, data: bytes, extension: str = "") -> Path:
         """Store bytes atomically under namespace/key and enforce size limits."""
         with self._lock:
+            if not data:
+                raise ValueError("Cache data cannot be empty")
             ns_dir = self._cache_path(self.base_dir, namespace)
             filename = f"{key}{extension}" if extension and not key.endswith(extension) else key
             dest = self._cache_path(ns_dir, filename) if ns_dir is not None else None
-            if dest is None:
+            if dest is None or ns_dir is None:
                 raise ValueError("Cache destination is outside its configured storage")
+            new_size = len(data)
+            if new_size > self.max_size_bytes:
+                raise ValueError("Cache entry exceeds maximum cache size")
+
+            self._invalidate_if_externally_modified()
+
             old_size = 0
             if dest.is_file():
                 try:
@@ -126,27 +167,48 @@ class DiskCache:
                 except OSError as e:
                     logger.debug("Failed stat on old cached file '%s' for size delta: %s", dest, e)
                     old_size = 0
+
             atomic_write_bytes(dest, data)
-            new_size = len(data)
+
+            for sibling in self._candidate_paths(ns_dir, key):
+                if sibling == dest or not sibling.is_file():
+                    continue
+                try:
+                    sibling_size = sibling.stat().st_size
+                    sibling.unlink(missing_ok=True)
+                    old_size += sibling_size
+                except OSError as e:
+                    logger.debug("Failed removing sibling cache entry '%s': %s", sibling, e)
+
             if self._total_size is not None:
-                self._total_size += new_size - old_size
-            self._enforce_size_limit()
+                self._total_size = max(0, self._total_size + new_size - old_size)
+                self._dir_mtimes = self._snapshot_dir_mtimes()
+            self._enforce_size_limit(protected_path=dest)
             return dest
 
     def delete(self, namespace: str, key: str) -> bool:
-        """Remove a cached entry."""
+        """Remove a cached entry and any sibling extension variants, including empty files."""
         with self._lock:
-            path = self.get_path(namespace, key)
-            if path and path.is_file():
+            ns_dir = self._cache_path(self.base_dir, namespace)
+            if ns_dir is None:
+                return False
+            self._invalidate_if_externally_modified()
+            removed_any = False
+            removed_bytes = 0
+            for path in self._candidate_paths(ns_dir, key):
+                if not path.is_file():
+                    continue
                 try:
                     size = path.stat().st_size
                     path.unlink(missing_ok=True)
-                    if self._total_size is not None:
-                        self._total_size = max(0, self._total_size - size)
-                    return True
+                    removed_bytes += size
+                    removed_any = True
                 except OSError as e:
                     logger.debug("Failed to delete cached entry %s: %s", path, e)
-            return False
+            if removed_any and self._total_size is not None:
+                self._total_size = max(0, self._total_size - removed_bytes)
+                self._dir_mtimes = self._snapshot_dir_mtimes()
+            return removed_any
 
     def clear(self, namespace: str | None = None) -> None:
         """Clear cache for a specific namespace or the entire disk cache."""
@@ -165,6 +227,7 @@ class DiskCache:
                 logger.debug("Could not clear cache path %s: %s", exc.filename, exc)
 
             self._total_size = None
+            self._dir_mtimes = None
             for root, dirs, files in os.walk(target, topdown=False, onerror=record_error):
                 if not self._is_contained(Path(root), allow_base=True):
                     failed = True
@@ -185,11 +248,17 @@ class DiskCache:
                         record_error(e)
             if namespace is None and not failed:
                 self._total_size = 0
+                self._dir_mtimes = self._snapshot_dir_mtimes()
 
     def get_total_size(self) -> int:
         """Calculate total size in bytes of all cached entries."""
         with self._lock:
-            if self._total_size is not None:
+            current_mtimes = self._snapshot_dir_mtimes()
+            if (
+                self._total_size is not None
+                and self._dir_mtimes is not None
+                and current_mtimes == self._dir_mtimes
+            ):
                 return self._total_size
             total = 0
             for path in self._contained_files():
@@ -198,11 +267,13 @@ class DiskCache:
                 except OSError as e:
                     logger.debug("Failed getsize for cache file %s: %s", path, e)
             self._total_size = total
+            self._dir_mtimes = current_mtimes
             return total
 
     def prune_older_than(self, max_age_seconds: float) -> int:
         """Remove cached files older than max_age_seconds based on last modification time."""
         with self._lock:
+            self._invalidate_if_externally_modified()
             cutoff = time.time() - max_age_seconds
             pruned_count = 0
             bytes_removed = 0
@@ -217,13 +288,14 @@ class DiskCache:
                     logger.debug("Failed age prune stat/removal for cache file '%s': %s", path, e)
             if self._total_size is not None:
                 self._total_size = max(0, self._total_size - bytes_removed)
+                self._dir_mtimes = self._snapshot_dir_mtimes()
             if pruned_count > 0:
                 logger.info(
                     "DiskCache: pruned %d files older than %.0fs", pruned_count, max_age_seconds
                 )
             return pruned_count
 
-    def prune_to_max_size(self, max_bytes: int) -> int:
+    def prune_to_max_size(self, max_bytes: int, *, protected_path: Path | None = None) -> int:
         """Evict oldest accessed files until total size is at or below max_bytes."""
         with self._lock:
             total_size = self.get_total_size()
@@ -232,6 +304,8 @@ class DiskCache:
 
             entries: list[tuple[Path, float, int]] = []
             for path in self._contained_files():
+                if protected_path is not None and path == protected_path:
+                    continue
                 try:
                     stat = path.stat()
                     entries.append((path, stat.st_mtime, stat.st_size))
@@ -256,6 +330,7 @@ class DiskCache:
                     continue
             if self._total_size is not None:
                 self._total_size = max(0, self._total_size - bytes_removed)
+                self._dir_mtimes = self._snapshot_dir_mtimes()
             return evicted
 
     def _contained_files(self) -> Iterator[Path]:
@@ -265,7 +340,7 @@ class DiskCache:
                 if self._is_contained(path):
                     yield path
 
-    def _enforce_size_limit(self) -> None:
+    def _enforce_size_limit(self, *, protected_path: Path | None = None) -> None:
         """Evict oldest accessed files when total size exceeds max_size_bytes."""
         with self._lock:
             effective_max = self.max_size_bytes
@@ -275,7 +350,7 @@ class DiskCache:
 
             # Target 85% watermark of current max
             target_watermark = int(effective_max * 0.85)
-            self.prune_to_max_size(target_watermark)
+            self.prune_to_max_size(target_watermark, protected_path=protected_path)
 
     def evict_aggressive(self) -> int:
         """

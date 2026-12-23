@@ -21,6 +21,11 @@ from dunamodmanager.core.utils.fs import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
 COVER_EXTENSIONS = (".jpg", ".png", ".jpeg", ".webp")
+_FORMAT_EXTENSIONS = {
+    "png": ".png",
+    "jpeg": ".jpg",
+    "webp": ".webp",
+}
 MAX_COVER_BYTES = 10 * 1024 * 1024
 MAX_COVER_DIMENSION = 8192
 MAX_COVER_PIXELS = 32 * 1024 * 1024
@@ -123,6 +128,27 @@ def is_valid_image(target: Path | bytes | str) -> bool:
     except Exception:
         logger.debug("Cover image validation failed", exc_info=True)
         return False
+
+
+def _detect_image_extension(data: bytes) -> str | None:
+    """Inspect validated image header bytes to derive the canonical file extension."""
+    try:
+        import gi
+
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+
+        with tempfile.NamedTemporaryFile() as image:
+            image.write(data)
+            image.flush()
+            image_format, _, _ = GdkPixbuf.Pixbuf.get_file_info(image.name)
+            format_name = image_format.get_name() if image_format is not None else None
+            if not format_name:
+                return None
+            return _FORMAT_EXTENSIONS.get(format_name)
+    except Exception:
+        logger.debug("Cover image format detection failed", exc_info=True)
+        return None
 
 
 def is_corrupted_image(target: Path | bytes | str) -> bool:
@@ -228,7 +254,8 @@ def save_cover_image_bytes(mod_uid: str, data: bytes, suffix: str = ".jpg") -> P
         raise ValueError("Cover image is empty")
     if not is_valid_image(data):
         raise ValueError("Cover image is corrupted")
-    ext = suffix.lower() if suffix.lower() in COVER_EXTENSIONS else ".jpg"
+    detected_ext = _detect_image_extension(data)
+    ext = detected_ext or (suffix.lower() if suffix.lower() in COVER_EXTENSIONS else ".jpg")
     with _lock:
         paths = {suffix: _cover_path(mod_uid, suffix) for suffix in COVER_EXTENSIONS}
         target = paths[ext]

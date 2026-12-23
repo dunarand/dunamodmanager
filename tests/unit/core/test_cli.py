@@ -220,6 +220,9 @@ def test_update_failure_contract(boundary, capsys):
     assert output["error"]["message"]
     if boundary == "apply":
         assert output["data"]["applied"] is False
+        assert output["data"]["message"] == "failed"
+        assert "previous_version" in output["data"]
+        assert "new_version" in output["data"]
 
 
 def test_updater_apply_retains_restart_result(capsys):

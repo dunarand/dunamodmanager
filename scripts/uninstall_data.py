@@ -338,8 +338,35 @@ def delete_downloads(root: Path, data_dir: Path, staging_roots: list[Path] | Non
     return True
 
 
+def _is_owned_clone_dir(clone: Path, data_dir: Path) -> bool:
+    """Return True if ``clone`` is a DMM-owned staged update clone directory."""
+    marker = clone / ".dmm_install_marker"
+    if marker.is_file() and not marker.is_symlink():
+        safe_root(marker, data_dir)
+        if marker.read_bytes().rstrip(b"\n") == b"dunamodmanager-install-v1":
+            return True
+    pyproject = clone / "pyproject.toml"
+    init_py = clone / "src" / "dunamodmanager" / "__init__.py"
+    if (
+        pyproject.is_file()
+        and not pyproject.is_symlink()
+        and init_py.is_file()
+        and not init_py.is_symlink()
+    ):
+        safe_root(pyproject, data_dir)
+        safe_root(init_py, data_dir)
+        import tomllib
+
+        try:
+            project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project")
+        except OSError, ValueError:
+            return False
+        return isinstance(project, dict) and project.get("name") == "dunamodmanager"
+    return False
+
+
 def delete_backups(data_dir: Path) -> bool:
-    """Remove marked installer trees and updater containers, preserving unknown data."""
+    """Remove marked installer trees, updater containers, and owned clone orphans."""
     complete = True
     owned = []
     for backup in sorted(data_dir.glob("app.backup.*")):
@@ -374,9 +401,24 @@ def delete_backups(data_dir: Path) -> bool:
             complete = False
             continue
         owned.append(backup)
-    for backup in owned:
-        print(f"Removing previous application backup: {backup}")
-        shutil.rmtree(backup)
+    for clone in sorted(data_dir.glob("app.clone.*")):
+        safe_root(clone, data_dir)
+        if not clone.is_dir():
+            print(f"Preserving unrecognized application clone: {clone}", file=sys.stderr)
+            complete = False
+            continue
+        reject_mounted_contents(clone)
+        if not _is_owned_clone_dir(clone, data_dir):
+            print(f"Preserving unrecognized application clone: {clone}", file=sys.stderr)
+            complete = False
+            continue
+        owned.append(clone)
+    for path in owned:
+        if path.name.startswith("app.clone."):
+            print(f"Removing orphaned application clone: {path}")
+        else:
+            print(f"Removing previous application backup: {path}")
+        shutil.rmtree(path)
     return complete
 
 

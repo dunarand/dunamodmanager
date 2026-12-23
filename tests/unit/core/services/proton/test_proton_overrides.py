@@ -491,3 +491,367 @@ class TestProxyDllDetectorAndEnvironmentService:
         is_active, matched = detector.is_rule_deployed(rule, manifest=manifest)
         assert is_active is True
         assert matched == ["bin/x64/version.dll"]
+
+    def test_user_reg_rejects_empty_and_utf16_and_preserves_latin1_bytes(
+        self, tmp_path: Path
+    ) -> None:
+        reg_svc = ProtonPrefixRegService()
+
+        empty_pfx = tmp_path / "empty_pfx"
+        empty_pfx.mkdir()
+        (empty_pfx / "user.reg").write_bytes(b"")
+        assert reg_svc.get_prefix_state(empty_pfx) == ProtonPrefixState.UNINITIALIZED
+        assert reg_svc.set_dll_override(empty_pfx, "winhttp", "native,builtin") is False
+        assert (empty_pfx / "user.reg").read_bytes() == b""
+
+        utf16_pfx = tmp_path / "utf16_pfx"
+        utf16_pfx.mkdir()
+        utf16_bytes = ("WINE REGISTRY Version 2\n").encode("utf-16")
+        (utf16_pfx / "user.reg").write_bytes(utf16_bytes)
+        assert reg_svc.set_dll_override(utf16_pfx, "winhttp", "native,builtin") is False
+        assert (utf16_pfx / "user.reg").read_bytes() == utf16_bytes
+
+        latin_pfx = tmp_path / "latin_pfx"
+        latin_pfx.mkdir()
+        latin_line = b'"UserDir"="C:\\\\Users\\\\Ren\xe9\\\\Caf\xe9"\n'
+        raw = (
+            b"WINE REGISTRY Version 2\n\n"
+            b"[Software\\\\UserApp] 1728394000\n"
+            + latin_line
+            + b"\n[Software\\\\Wine\\\\DllOverrides] 1728394012\n"
+            b'"dxgi"="native,builtin"\n'
+        )
+        (latin_pfx / "user.reg").write_bytes(raw)
+        with patch.object(reg_svc, "is_prefix_busy", return_value=False):
+            assert reg_svc.set_dll_override(latin_pfx, "winhttp", "native,builtin") is True
+        updated = (latin_pfx / "user.reg").read_bytes()
+        assert latin_line in updated
+        assert b"\xef\xbf\xbd" not in updated
+        assert reg_svc.get_dll_overrides(latin_pfx)["winhttp"] == "native,builtin"
+
+    def test_user_reg_handles_typed_commented_and_star_prefixed_entries_without_duplication(
+        self, tmp_path: Path
+    ) -> None:
+        pfx = tmp_path / "pfx"
+        pfx.mkdir()
+        (pfx / "user.reg").write_text(
+            "WINE REGISTRY Version 2\n\n"
+            "[Software\\\\Wine\\\\DllOverrides] 1728394012\n"
+            '"*winhttp"="builtin"\n'
+            '"version"=str(2):"native,builtin"\n'
+            '"dinput8"="native,builtin" ; trailing comment\n',
+            encoding="utf-8",
+        )
+        reg_svc = ProtonPrefixRegService()
+        assert reg_svc.get_dll_overrides(pfx) == {
+            "winhttp": "builtin",
+            "version": "native,builtin",
+            "dinput8": "native,builtin",
+        }
+        with patch.object(reg_svc, "is_prefix_busy", return_value=False):
+            assert reg_svc.set_dll_override(pfx, "winhttp", "native,builtin") is True
+            assert reg_svc.set_dll_override(pfx, "version", "native") is True
+            assert reg_svc.set_dll_override(pfx, "dinput8", "native") is True
+        text = (pfx / "user.reg").read_text(encoding="utf-8")
+        assert '"*winhttp"="native,builtin"' in text
+        assert '"version"=str(2):"native"' in text
+        assert '"dinput8"="native" ; trailing comment' in text
+        assert text.count("winhttp") == 1
+        assert text.count("version") == 1
+        assert text.count("dinput8") == 1
+
+    def test_user_reg_rejects_syntax_injection_characters(self, tmp_path: Path) -> None:
+        pfx = tmp_path / "pfx"
+        pfx.mkdir()
+        original = _make_sample_user_reg()
+        (pfx / "user.reg").write_text(original, encoding="utf-8")
+        reg_svc = ProtonPrefixRegService()
+        with patch.object(reg_svc, "is_prefix_busy", return_value=False):
+            assert (
+                reg_svc.set_dll_override(pfx, "winhttp", 'native"\n[Software\\\\Injected]\n"x"="y')
+                is False
+            )
+            assert reg_svc.set_dll_override(pfx, 'bad"name', "native") is False
+            assert reg_svc.set_dll_override(pfx, "winhttp", "native;evil") is False
+        assert (pfx / "user.reg").read_text(encoding="utf-8") == original
+
+    def test_busy_prefix_handles_symlinked_wineprefix_and_ignores_sibling_id(
+        self, tmp_path: Path
+    ) -> None:
+        import subprocess
+        import sys
+
+        real_compat = tmp_path / "real" / "compatdata"
+        pfx_123 = real_compat / "123" / "pfx"
+        pfx_123.mkdir(parents=True)
+        (pfx_123 / "user.reg").write_text(_make_sample_user_reg(), encoding="utf-8")
+        pfx_1230 = real_compat / "1230" / "pfx"
+        pfx_1230.mkdir(parents=True)
+        (pfx_1230 / "user.reg").write_text(_make_sample_user_reg(), encoding="utf-8")
+        sym_compat = tmp_path / "steam_symlink"
+        sym_compat.symlink_to(real_compat)
+
+        reg_svc = ProtonPrefixRegService()
+        child_env = {
+            **os.environ,
+            "WINEPREFIX": str(sym_compat / "123" / "pfx"),
+            "STEAM_COMPAT_DATA_PATH": str(sym_compat / "123"),
+        }
+        proc_sym = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE,
+            env=child_env,
+        )
+        try:
+            assert reg_svc.is_prefix_busy(pfx_123) is True
+            assert reg_svc.set_dll_override(pfx_123, "winhttp", "native,builtin") is False
+        finally:
+            if proc_sym.stdin:
+                proc_sym.stdin.close()
+            proc_sym.wait(timeout=5)
+
+        sibling_env = {
+            **os.environ,
+            "STEAM_COMPAT_DATA_PATH": str(real_compat / "1230"),
+        }
+        sibling_env.pop("WINEPREFIX", None)
+        proc_sib = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE,
+            env=sibling_env,
+        )
+        try:
+            assert reg_svc.is_prefix_busy(pfx_123) is False
+            assert reg_svc.is_prefix_busy(pfx_1230) is True
+        finally:
+            if proc_sib.stdin:
+                proc_sib.stdin.close()
+            proc_sib.wait(timeout=5)
+
+    def test_concurrent_set_dll_override_serializes_without_losing_updates(
+        self, tmp_path: Path
+    ) -> None:
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        pfx = tmp_path / "pfx"
+        pfx.mkdir()
+        (pfx / "user.reg").write_text(_make_sample_user_reg(), encoding="utf-8")
+        svc_a = ProtonPrefixRegService()
+        svc_b = ProtonPrefixRegService()
+        barrier = threading.Barrier(2)
+
+        def write_one(svc: ProtonPrefixRegService, dll: str) -> bool:
+            with patch.object(svc, "is_prefix_busy", return_value=False):
+                barrier.wait(timeout=5)
+                return svc.set_dll_override(pfx, dll, "native,builtin")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(write_one, svc_a, "winhttp")
+            f2 = pool.submit(write_one, svc_b, "version")
+            assert f1.result(timeout=5) is True
+            assert f2.result(timeout=5) is True
+
+        overrides = svc_a.get_dll_overrides(pfx)
+        assert overrides["winhttp"] == "native,builtin"
+        assert overrides["version"] == "native,builtin"
+        assert overrides["dxgi"] == "native,builtin"
+
+    def test_set_dll_override_preserves_symlink_target_and_file_mode(self, tmp_path: Path) -> None:
+        pfx = tmp_path / "pfx"
+        pfx.mkdir()
+        shared = tmp_path / "shared_user.reg"
+        shared.write_text(_make_sample_user_reg(), encoding="utf-8")
+        os.chmod(shared, 0o644)
+        user_reg = pfx / "user.reg"
+        user_reg.symlink_to(shared)
+
+        reg_svc = ProtonPrefixRegService()
+        with patch.object(reg_svc, "is_prefix_busy", return_value=False):
+            assert reg_svc.set_dll_override(pfx, "winhttp", "native,builtin") is True
+
+        assert user_reg.is_symlink()
+        assert user_reg.resolve() == shared.resolve()
+        assert (shared.stat().st_mode & 0o777) == 0o644
+        assert reg_svc.get_dll_overrides(pfx)["winhttp"] == "native,builtin"
+
+    def test_set_dll_override_failed_write_preserves_prior_backup_generation(
+        self, tmp_path: Path
+    ) -> None:
+        import multiprocessing
+
+        pfx = tmp_path / "pfx"
+        pfx.mkdir()
+        user_reg = pfx / "user.reg"
+        original = _make_sample_user_reg()
+        user_reg.write_text(original, encoding="utf-8")
+        backup = pfx / "user.reg.dmm.bak"
+        backup.write_text("OLDER_BACKUP_GEN_0\n", encoding="utf-8")
+
+        reg_svc = ProtonPrefixRegService()
+        with (
+            patch.object(reg_svc, "is_prefix_busy", return_value=False),
+            patch(
+                "dunamodmanager.core.services.proton.registry.os.replace",
+                side_effect=OSError(errno.ENOSPC, "No space left on device"),
+            ),
+        ):
+            assert reg_svc.set_dll_override(pfx, "winhttp", "native,builtin") is False
+
+        assert user_reg.read_text(encoding="utf-8") == original
+        assert backup.read_text(encoding="utf-8") == "OLDER_BACKUP_GEN_0\n"
+        assert list(pfx.glob("*.tmp")) == []
+
+        # Verify abrupt child exit before target publication leaves backup untouched and reconciles
+        def crash_before_publish(pfx_str: str) -> None:
+            svc = ProtonPrefixRegService()
+            with (
+                patch.object(svc, "is_prefix_busy", return_value=False),
+                patch(
+                    "dunamodmanager.core.services.proton.registry.os.replace",
+                    side_effect=lambda *_: os._exit(23),
+                ),
+            ):
+                svc.set_dll_override(Path(pfx_str), "version", "native,builtin")
+
+        ctx = multiprocessing.get_context("fork")
+        child = ctx.Process(target=crash_before_publish, args=(str(pfx),))
+        child.start()
+        child.join(timeout=5)
+        assert child.exitcode == 23
+        assert user_reg.read_text(encoding="utf-8") == original
+        assert backup.read_text(encoding="utf-8") == "OLDER_BACKUP_GEN_0\n"
+        with patch.object(reg_svc, "is_prefix_busy", return_value=False):
+            assert reg_svc.set_dll_override(pfx, "version", "native,builtin") is True
+        assert reg_svc.get_dll_overrides(pfx)["version"] == "native,builtin"
+
+    def test_steam_vdf_stops_cross_account_leak_and_ignores_unrelated_apps_sections(
+        self, tmp_path: Path
+    ) -> None:
+        steam_root = tmp_path / "Steam"
+        acc_new = steam_root / "userdata" / "1001" / "config"
+        acc_old = steam_root / "userdata" / "2002" / "config"
+        acc_new.mkdir(parents=True)
+        acc_old.mkdir(parents=True)
+
+        vdf_new = acc_new / "localconfig.vdf"
+        vdf_new.write_text(
+            'UserLocalConfigStore { Broadcast { apps { 555 { LaunchOptions "WRONG" } } } '
+            'Software { Valve { Steam { apps { 555 { LaunchOptions "" } } } } } }',
+            encoding="utf-8",
+        )
+        vdf_old = acc_old / "localconfig.vdf"
+        vdf_old.write_text(
+            '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { '
+            '"555" { "LaunchOptions" "STEAM_COMPAT_DATA_PATH=\\"/other\\" %command%" } '
+            "} } } } }",
+            encoding="utf-8",
+        )
+        os.utime(vdf_old, (1000, 1000))
+        os.utime(vdf_new, (2000, 2000))
+
+        svc = SteamVdfService(steam_roots=[steam_root])
+        assert svc.get_launch_options("555") == ""
+
+        # Latin-1 byte preserved instead of replaced with U+FFFD
+        latin_vdf = acc_new / "localconfig.vdf"
+        latin_vdf.write_bytes(
+            b'UserLocalConfigStore { Software { Valve { Steam { apps { 556 { LaunchOptions "'
+            b'DIR=\\"/caf\xe9\\" %command%" } } } } } }'
+        )
+        opts = svc.get_launch_options("556")
+        assert opts is not None
+        assert "\ufffd" not in opts
+        assert "caf\xe9" in opts
+
+    def test_steam_vdf_merge_launch_options_shell_safe_and_wrapper_order(self) -> None:
+        svc = SteamVdfService(steam_roots=[])
+        assert (
+            svc.merge_launch_options('MY_WINEDLLOVERRIDES="foo=b" %command%', ["winhttp=n,b"])
+            == 'WINEDLLOVERRIDES="winhttp=n,b" MY_WINEDLLOVERRIDES="foo=b" %command%'
+        )
+        assert (
+            svc.merge_launch_options(
+                'WINEDLLOVERRIDES="dinput8=n,b" WINEDLLOVERRIDES="winhttp=b" %command%',
+                ["winhttp=n,b"],
+            )
+            == 'WINEDLLOVERRIDES="dinput8=n,b;winhttp=n,b" %command%'
+        )
+        assert (
+            svc.merge_launch_options('%command% --arg WINEDLLOVERRIDES="foo=b"', ["winhttp=n,b"])
+            == 'WINEDLLOVERRIDES="winhttp=n,b" %command% --arg WINEDLLOVERRIDES="foo=b"'
+        )
+        assert (
+            svc.merge_launch_options('PROTON_LOG_DIR="/my logs/game" -dx11', ["winhttp=n,b"])
+            == 'WINEDLLOVERRIDES="winhttp=n,b" PROTON_LOG_DIR="/my logs/game" %command% -dx11'
+        )
+        assert (
+            svc.merge_launch_options("gamemoderun -skipintro", ["winhttp=n,b"])
+            == 'WINEDLLOVERRIDES="winhttp=n,b" gamemoderun %command% -skipintro'
+        )
+        merged_escaped = svc.merge_launch_options(
+            r'WINEDLLOVERRIDES="foo=bar\\baz;dinput8=n,b" %command%', ["winhttp=n,b"]
+        )
+        assert r"foo=bar\\baz" in merged_escaped
+        assert "winhttp=n,b" in merged_escaped
+        assert (
+            svc.merge_wrapper_launch_options("-skipintro -vulkan", "./run_bepinex.sh %command%")
+            == "./run_bepinex.sh %command% -skipintro -vulkan"
+        )
+
+    def test_evaluate_game_overrides_reports_steam_conflict_as_missing(
+        self, tmp_path: Path
+    ) -> None:
+        dep_root = tmp_path / "game"
+        (dep_root / "bin" / "x64").mkdir(parents=True)
+        (dep_root / "bin" / "x64" / "TestGame.exe").write_bytes(b"MZ")
+        (dep_root / "winhttp.dll").write_bytes(b"MZ")
+        pfx = tmp_path / "pfx"
+        pfx.mkdir()
+        (pfx / "user.reg").write_text(
+            "WINE REGISTRY Version 2\n\n"
+            "[Software\\\\Wine\\\\DllOverrides]\n"
+            '"winhttp"="native,builtin"\n',
+            encoding="utf-8",
+        )
+        vdf = MagicMock()
+        vdf.get_launch_options.return_value = 'WINEDLLOVERRIDES="winhttp=b" %command%'
+        vdf.parse_env_overrides_from_launch_options.return_value = {"winhttp": "b"}
+        vdf.merge_launch_options.return_value = 'WINEDLLOVERRIDES="winhttp=n,b" %command%'
+
+        plugin = self._create_test_plugin(dep_root)
+        env_svc = ProtonEnvironmentService(vdf_service=vdf, reg_service=ProtonPrefixRegService())
+        results = env_svc.evaluate_game_overrides(plugin, prefix_dir=pfx)
+        assert len(results) == 1
+        assert results[0].status == OverrideStatus.MISSING
+        assert results[0].is_satisfied is False
+        assert results[0].steam_override_value == "b"
+
+    def test_detect_platform_ignores_broken_exe_symlink_and_glob_probe_is_case_insensitive(
+        self, tmp_path: Path
+    ) -> None:
+        dep_root = tmp_path / "game"
+        dep_root.mkdir()
+        (dep_root / "TestGame.x86_64").write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 56)
+        (dep_root / "TestGame.exe").symlink_to(tmp_path / "missing_target.exe")
+        (dep_root / "bin").mkdir()
+        (dep_root / "bin" / "VERSION.DLL").write_bytes(b"MZ")
+
+        plugin = self._create_test_plugin(dep_root)
+        env_svc = ProtonEnvironmentService(
+            vdf_service=SteamVdfService(steam_roots=[]),
+            reg_service=ProtonPrefixRegService(),
+        )
+        assert env_svc.detect_installed_binary_platform(plugin) == "linux"
+
+        detector = ProxyDllDetector()
+        rule = ProxyOverrideRule(
+            id="glob_rule",
+            name="Glob Rule",
+            target_dll="version",
+            probe_patterns=["**/version.dll"],
+        )
+        active, matched = detector.is_rule_deployed(rule, deployment_root=dep_root)
+        assert active is True
+        assert matched == ["bin/VERSION.DLL"]
+        assert detector.are_all_probes_present(rule, dep_root) is True

@@ -1,22 +1,26 @@
 """Deferred background garbage collection and disk cache cleanup pipeline."""
 
 import fcntl
+import json
 import logging
 import shutil
+import stat
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from dunamodmanager.core import image_cache
 from dunamodmanager.core.config import config
-from dunamodmanager.core.constants.archive import TEMP_DOWNLOAD_SUFFIXES
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.deployment_lock import hold_deployment_lock
+from dunamodmanager.core.download_resume import lock_partial, read_resume_metadata
 from dunamodmanager.core.image_cache import COVER_EXTENSIONS, invalidate_cover_image
 from dunamodmanager.core.models.mod_identity import normalize_mod_uid
 from dunamodmanager.core.parser import get_game_domain
 
 logger = logging.getLogger(__name__)
+COVER_BACKUP_MAX_AGE_SECONDS = 300.0
 
 
 def is_safe_cleanup_path(target: Path, allowed_roots: list[Path] | None = None) -> bool:
@@ -102,13 +106,11 @@ def _empty_cleanup_stats() -> dict[str, int]:
     }
 
 
-def _variant_was_reimported(db: DatabaseManager, game_id: str, payload: dict) -> bool:
-    """A legacy deletion may refer to a path now owned by a different archive."""
-    names = {Path(path).name for path in payload.get("archive_paths", [])}
-    for directory in payload.get("staging_dirs", []):
-        marker = Path(directory) / ".dmm_staged"
-        if marker.is_file() and not marker.is_symlink() and is_safe_cleanup_path(marker):
-            names.add(marker.read_text(encoding="utf-8").strip())
+def _has_live_archive_registration(db: DatabaseManager, game_id: str, names: set[str]) -> bool:
+    """Return True if any filename is currently registered for the game under any owner."""
+    clean_names = [name for name in names if name]
+    if not clean_names:
+        return False
     with db.get_connection() as conn:
         return any(
             conn.execute(
@@ -118,8 +120,55 @@ def _variant_was_reimported(db: DatabaseManager, game_id: str, payload: dict) ->
                 (game_id, name, game_id, name),
             ).fetchone()
             is not None
-            for name in names
+            for name in clean_names
         )
+
+
+def _legacy_deletion_conflicts_with_live_records(
+    db: DatabaseManager, game_id: str, payload: dict
+) -> bool:
+    """A legacy deletion without generation proof must not erase a reimported archive."""
+    names = {Path(path).name for path in payload.get("archive_paths", []) if path}
+    manifest_uids: set[str] = set()
+    for directory in payload.get("staging_dirs", []):
+        dir_path = Path(directory)
+        marker = dir_path / ".dmm_staged"
+        if marker.is_file() and not marker.is_symlink() and is_safe_cleanup_path(marker):
+            try:
+                names.add(marker.read_text(encoding="utf-8").strip())
+            except OSError:
+                return True
+        manifest = dir_path / ".dmm_manifest.json"
+        if manifest.is_file() and not manifest.is_symlink() and is_safe_cleanup_path(manifest):
+            try:
+                raw = json.loads(manifest.read_text(encoding="utf-8"))
+            except OSError, ValueError, TypeError:
+                return True
+            if isinstance(raw, dict):
+                file_name = raw.get("file_name")
+                if isinstance(file_name, str) and file_name.strip():
+                    names.add(file_name.strip())
+                raw_uid = raw.get("mod_uid")
+                if isinstance(raw_uid, str) and raw_uid.strip():
+                    try:
+                        manifest_uids.add(normalize_mod_uid(raw_uid))
+                    except ValueError:
+                        return True
+    if _has_live_archive_registration(db, game_id, names):
+        return True
+    if manifest_uids:
+        with db.get_connection() as conn:
+            return any(
+                conn.execute(
+                    "SELECT 1 FROM local_files WHERE game_id = ? AND mod_uid = ? "
+                    "UNION ALL SELECT 1 FROM downloaded_archives "
+                    "WHERE game_id = ? AND mod_uid = ? LIMIT 1",
+                    (game_id, uid, game_id, uid),
+                ).fetchone()
+                is not None
+                for uid in manifest_uids
+            )
+    return False
 
 
 def _process_cleanup_queue(db: DatabaseManager, limit: int) -> dict[str, int]:
@@ -160,9 +209,8 @@ def _process_cleanup_queue(db: DatabaseManager, limit: int) -> dict[str, int]:
                         continue
                 if (
                     item_type == "mod_deletion"
-                    and not mod_uid
                     and not payload.get("paths_removed")
-                    and _variant_was_reimported(db, game_id, payload)
+                    and _legacy_deletion_conflicts_with_live_records(db, game_id, payload)
                 ):
                     db.delete_cleanup_item(item_id)
                     stats["processed"] += 1
@@ -200,29 +248,28 @@ def _process_cleanup_queue(db: DatabaseManager, limit: int) -> dict[str, int]:
                             purged = db.delete_all_mod_subsidiary_records(game_id, mod_uid)
                             stats["db_records_purged"] += sum(purged.values())
 
+                elif item_type == "file_deletion" and payload.get("paths_removed"):
+                    if payload.get("file_name"):
+                        db.mods.local_files.invalidate_game_cache(game_id)
+
                 elif item_type == "file_deletion" and not payload.get("paths_removed"):
                     file_name = payload.get("file_name")
-                    if file_name:
-                        with db.get_connection() as conn:
-                            owners = conn.execute(
-                                "SELECT mod_uid FROM local_files "
-                                "WHERE game_id = ? AND file_name = ? "
-                                "UNION SELECT mod_uid FROM downloaded_archives "
-                                "WHERE game_id = ? AND file_name = ?",
-                                (game_id, file_name, game_id, file_name),
-                            ).fetchall()
-                        if any(row[0] != mod_uid for row in owners):
-                            db.delete_cleanup_item(item_id)
-                            stats["processed"] += 1
-                            continue
                     archive_paths = payload.get("archive_paths", [])
+                    candidate_names = {Path(p_str).name for p_str in archive_paths if p_str}
+                    if file_name:
+                        candidate_names.add(str(file_name))
+                    if _has_live_archive_registration(db, game_id, candidate_names):
+                        # Legacy file_deletion lacks generation proof; preserve live
+                        # registrations and files (including same-UUID reimports).
+                        db.delete_cleanup_item(item_id)
+                        stats["processed"] += 1
+                        continue
                     for p_str in archive_paths:
                         p = Path(p_str)
                         if p.exists() and is_safe_cleanup_path(p):
                             p.unlink(missing_ok=True)
                             stats["files_deleted"] += 1
 
-                    file_name = payload.get("file_name")
                     if file_name:
                         with db.get_connection() as conn:
                             conn.execute(
@@ -262,10 +309,15 @@ def _process_cleanup_queue(db: DatabaseManager, limit: int) -> dict[str, int]:
     return stats
 
 
-def cleanup_orphaned_image_cache(db: DatabaseManager) -> int:
+def cleanup_orphaned_image_cache(
+    db: DatabaseManager,
+    *,
+    backup_max_age_seconds: float = COVER_BACKUP_MAX_AGE_SECONDS,
+) -> int:
     """
     Scans the image cache directory and deletes cover art for mods that are no
-    longer registered in any active game library.
+    longer registered in any active game library, as well as stale cover backup
+    directories left behind by interrupted replacements.
     """
     cache_dir = config.image_cache_dir
     if not cache_dir.exists():
@@ -285,6 +337,27 @@ def cleanup_orphaned_image_cache(db: DatabaseManager) -> int:
                 """
             )
             known_mod_uids = {str(row[0]).strip() for row in cur.fetchall() if row[0]}
+
+        allowed_cache_root = [cache_dir.resolve()]
+        cutoff = time.time() - max(0.0, backup_max_age_seconds)
+        with image_cache._lock:
+            for item in cache_dir.iterdir():
+                if not item.name.startswith(".cover_backup_") or item.is_symlink():
+                    continue
+                if not item.is_dir():
+                    continue
+                try:
+                    if item.stat().st_mtime > cutoff:
+                        continue
+                except OSError:
+                    continue
+                if is_safe_cleanup_path(item, allowed_roots=allowed_cache_root):
+                    try:
+                        shutil.rmtree(item)
+                        removed += 1
+                        logger.debug("Cleaned stale cover backup directory: %s", item.name)
+                    except OSError as exc:
+                        logger.debug("Failed removing stale cover backup %s: %s", item.name, exc)
 
         for item in cache_dir.iterdir():
             if not item.is_file() or item.name.startswith("."):
@@ -309,36 +382,156 @@ def cleanup_orphaned_image_cache(db: DatabaseManager) -> int:
     return removed
 
 
+def _has_dmm_resume_metadata(metadata_path: Path) -> bool:
+    """Return True if a .part.json sidecar contains valid downloader resume metadata."""
+    try:
+        if not stat.S_ISREG(metadata_path.lstat().st_mode):
+            return False
+    except OSError:
+        return False
+    payload = read_resume_metadata(metadata_path)
+    if not payload:
+        return False
+    owner = payload.get("owner")
+    has_owner = (
+        isinstance(owner, list) and len(owner) == 3 and all(isinstance(v, str) for v in owner)
+    )
+    return (
+        isinstance(payload.get("url_sha256"), str)
+        or isinstance(payload.get("partial_id"), str)
+        or has_owner
+    )
+
+
+def _classify_owned_download_temp(entry: Path) -> tuple[bool, Path | None, bool]:
+    """Identify DMM-owned partial downloads and import temp files.
+
+    Returns ``(is_owned, lock_target, is_orphan_part_meta)``.
+    """
+    try:
+        mode = entry.lstat().st_mode
+    except OSError:
+        return False, None, False
+    if not stat.S_ISREG(mode):
+        return False, None, False
+
+    name = entry.name
+    name_lower = name.lower()
+    if name.startswith(".dmm-download-"):
+        if name_lower.endswith(".part"):
+            return True, entry, False
+        if name_lower.endswith(".part.json"):
+            paired_part = entry.with_name(name[:-5])
+            if paired_part.exists():
+                return False, None, False
+            return True, paired_part, True
+        return False, None, False
+
+    if name_lower.endswith(".part"):
+        meta_path = entry.with_name(name + ".json")
+        if _has_dmm_resume_metadata(meta_path):
+            return True, entry, False
+        return False, None, False
+
+    if name_lower.endswith(".part.json"):
+        paired_part = entry.with_name(name[:-5])
+        if not paired_part.exists() and _has_dmm_resume_metadata(entry):
+            return True, paired_part, True
+        return False, None, False
+
+    if name.startswith(".import_"):
+        return True, None, False
+
+    return False, None, False
+
+
+def _collect_registered_archive_paths(
+    db: DatabaseManager | None,
+    downloads_root: Path | None,
+) -> tuple[set[Path], set[str]]:
+    """Collect resolved final archive paths and game IDs registered in the database."""
+    registered_paths: set[Path] = set()
+    game_ids: set[str] = set()
+    if db is None:
+        return registered_paths, game_ids
+    try:
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT game_id, file_name FROM local_files "
+                "UNION SELECT game_id, file_name FROM downloaded_archives"
+            ).fetchall()
+    except Exception as exc:
+        logger.debug("Failed querying registered archive paths during cleanup: %s", exc)
+        return registered_paths, game_ids
+
+    for row in rows:
+        game_id = str(row[0] or "").strip()
+        file_name = str(row[1] or "").strip()
+        if not game_id or not file_name:
+            continue
+        game_ids.add(game_id)
+        try:
+            game_dl = config.get_game_download_dir(game_id, create=False)
+            registered_paths.add((game_dl / file_name).resolve())
+        except (OSError, RuntimeError) as err:
+            logger.debug("Skipping download path resolution for %s/%s: %s", game_id, file_name, err)
+        if downloads_root is not None:
+            try:
+                registered_paths.add((downloads_root / file_name).resolve())
+            except (OSError, RuntimeError) as err:
+                logger.debug("Skipping root download path resolution for %s: %s", file_name, err)
+    return registered_paths, game_ids
+
+
 def cleanup_partial_downloads(
     downloads_root: Path | None = None,
     max_age_seconds: int = 0,
+    *,
+    db: DatabaseManager | None = None,
 ) -> int:
     """
-    Sweeps download roots for uncleaned partial or temporary download
-    files (.part, .crdownload, .download, .tmp), safely skipping any files
-    currently associated with active download jobs.
+    Sweeps DMM download directories for uncleaned DMM-owned partial downloads
+    and temporary import files, preserving registered archives, unrecognized
+    user files, active download jobs, and locked partials.
 
-    Returns the count of removed partial download files.
+    Returns the count of removed partial/temporary files.
     """
+    registered_paths, db_game_ids = _collect_registered_archive_paths(db, downloads_root)
     roots_to_check: list[Path] = []
-    base_dl = downloads_root or config.downloads_dir
-    if base_dl.exists():
-        roots_to_check.append(base_dl)
+    seen_roots: set[Path] = set()
 
-    try:
-        from dunamodmanager.core.plugins.registry import plugin_registry
+    def _add_root(candidate: Path) -> None:
+        try:
+            if not candidate.exists() or not candidate.is_dir() or candidate.is_symlink():
+                return
+            resolved = candidate.resolve()
+        except OSError, RuntimeError:
+            return
+        if resolved not in seen_roots:
+            seen_roots.add(resolved)
+            roots_to_check.append(candidate)
 
-        for plugin in plugin_registry.get_all_plugins():
-            gid = getattr(plugin, "game_id", None)
-            if gid:
-                try:
-                    game_dl = config.get_game_download_dir(gid, create=False)
-                    if game_dl.exists() and game_dl not in roots_to_check:
-                        roots_to_check.append(game_dl)
-                except Exception as e:
-                    logger.debug("Failed resolving plugin download dir for %s: %s", gid, e)
-    except Exception as e:
-        logger.debug("Failed querying plugin registry for download roots: %s", e)
+    if downloads_root is not None:
+        _add_root(downloads_root)
+    else:
+        _add_root(config.downloads_dir)
+        try:
+            from dunamodmanager.core.plugins.registry import plugin_registry
+
+            for plugin in plugin_registry.get_all_plugins():
+                gid = getattr(plugin, "game_id", None)
+                if gid:
+                    try:
+                        _add_root(config.get_game_download_dir(gid, create=False))
+                    except Exception as e:
+                        logger.debug("Failed resolving plugin download dir for %s: %s", gid, e)
+        except Exception as e:
+            logger.debug("Failed querying plugin registry for download roots: %s", e)
+        for gid in sorted(db_game_ids):
+            try:
+                _add_root(config.get_game_download_dir(gid, create=False))
+            except Exception as e:
+                logger.debug("Failed resolving DB game download dir for %s: %s", gid, e)
 
     active_part_files: set[Path] = set()
     try:
@@ -353,23 +546,16 @@ def cleanup_partial_downloads(
     except Exception as e:
         logger.debug("Failed inspecting active downloader jobs: %s", e)
 
-    temp_suffixes = TEMP_DOWNLOAD_SUFFIXES
     now = time.time()
     removed = 0
     seen: set[Path] = set()
 
     for root in roots_to_check:
         try:
-            for p in root.rglob("*"):
-                is_orphan_part_meta = p.name.lower().endswith(".part.json")
-                if not p.is_file() or (
-                    p.suffix.lower() not in temp_suffixes and not is_orphan_part_meta
-                ):
+            for p in root.iterdir():
+                is_owned, lock_target, is_orphan_part_meta = _classify_owned_download_temp(p)
+                if not is_owned:
                     continue
-                if is_orphan_part_meta:
-                    paired_part = p.with_name(p.name[:-5])
-                    if paired_part.exists():
-                        continue
 
                 try:
                     resolved = p.resolve()
@@ -380,6 +566,10 @@ def cleanup_partial_downloads(
                 if resolved in seen:
                     continue
                 seen.add(resolved)
+
+                if resolved in registered_paths:
+                    logger.debug("Skipping registered archive path: %s", p.name)
+                    continue
 
                 if resolved in active_part_files:
                     logger.debug("Skipping active partial download: %s", p.name)
@@ -399,14 +589,6 @@ def cleanup_partial_downloads(
                     continue
 
                 try:
-                    from dunamodmanager.core.download_resume import lock_partial
-
-                    lock_target: Path | None = None
-                    if p.suffix.lower() == ".part":
-                        lock_target = p
-                    elif is_orphan_part_meta:
-                        lock_target = p.with_name(p.name[:-5])
-
                     if lock_target is not None:
                         with lock_partial(lock_target) as acquired:
                             if not acquired:
@@ -416,8 +598,10 @@ def cleanup_partial_downloads(
                                 continue
                             p.unlink(missing_ok=True)
                             removed += 1
-                            if p.suffix.lower() == ".part":
-                                p.with_name(p.name + ".json").unlink(missing_ok=True)
+                            if p.name.lower().endswith(".part"):
+                                meta_sibling = p.with_name(p.name + ".json")
+                                if not meta_sibling.is_symlink():
+                                    meta_sibling.unlink(missing_ok=True)
                     else:
                         p.unlink(missing_ok=True)
                         removed += 1
@@ -553,7 +737,7 @@ def run_deferred_cleanup_pipeline(
         if full_sweep:
             logger.info("Starting full deferred garbage collection sweep...")
             orphaned_images = cleanup_orphaned_image_cache(active_db)
-            partial_downloads = cleanup_partial_downloads(max_age_seconds=86400)
+            partial_downloads = cleanup_partial_downloads(max_age_seconds=86400, db=active_db)
             db_orphans = active_db.cleanup_orphaned_records()
 
         elapsed = time.perf_counter() - start_time

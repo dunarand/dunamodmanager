@@ -91,7 +91,11 @@ def test_custom_proton_prefix_takes_precedence_over_a_stale_default(
     localconfig = tmp_path / "userdata" / "1" / "config" / "localconfig.vdf"
     localconfig.parent.mkdir(parents=True)
     options = rf"STEAM_COMPAT_DATA_PATH=\"{base}/${{STEAM_COMPAT_APP_ID}}\" %command%"
-    localconfig.write_text(f'"apps" {{ "{app_id}" {{ "LaunchOptions" "{options}" }} }}')
+    localconfig.write_text(
+        '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { '
+        f'"apps" {{ "{app_id}" {{ "LaunchOptions" "{options}" }} }} '
+        "} } } }"
+    )
     monkeypatch.setattr(
         "dunamodmanager.core.services.steam.vdf.find_steam_roots", lambda: [tmp_path]
     )
@@ -395,3 +399,64 @@ def test_plugin_log_glob_controls_temp_file_discovery(tmp_path, read_only):
     }
     plugin.game_log_dirs.pop()
     assert discovery.scan_candidate_files(plugin) == [(temp / "crash.json", "engine")]
+
+
+def test_resolve_portable_path_rejects_escape_and_missing_deployment_root(
+    tmp_path: Path,
+) -> None:
+    """Relative target paths cannot escape deployment_root or resolve against cwd."""
+    from dunamodmanager.core.plugins.models import TargetRootConfig
+
+    dep_root = tmp_path / "games" / "nested" / "sample_game"
+    dep_root.mkdir(parents=True)
+
+    assert resolve_portable_path("../../escaped_target", deployment_root=dep_root) is None
+    assert resolve_portable_path("sub/dir", deployment_root=None) is None
+    assert (
+        resolve_portable_path("sub/../ok", deployment_root=dep_root) == (dep_root / "ok").resolve()
+    )
+
+    plugin = BaseGamePlugin(
+        game_id="sample",
+        domain_name="sample",
+        display_name="Sample",
+        deployment_root=None,
+        target_roots={
+            "rel": TargetRootConfig(id="rel", label="Rel", path="sub"),
+            "escape": TargetRootConfig(id="escape", label="Escape", path="../../escaped_target"),
+        },
+    )
+    resolved_none = plugin.resolve_target_roots()
+    assert "game_root" not in resolved_none
+    assert "rel" not in resolved_none
+    assert "escape" not in resolved_none
+
+    plugin.deployment_root = dep_root
+    resolved_with_root = plugin.resolve_target_roots()
+    assert resolved_with_root["game_root"] == dep_root.resolve()
+    assert resolved_with_root["rel"] == (dep_root / "sub").resolve()
+    assert "escape" not in resolved_with_root
+
+
+def test_find_proton_prefix_searches_custom_steam_libraries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """find_proton_prefix discovers prefixes located in config.custom_steam_libraries."""
+    from dunamodmanager.core import config as config_mod
+
+    custom_lib = tmp_path / "extra_steam_lib"
+    pfx = custom_lib / "steamapps" / "compatdata" / "88888" / "pfx"
+    pfx.mkdir(parents=True)
+    game_dir = tmp_path / "standalone_game"
+    game_dir.mkdir()
+
+    monkeypatch.setattr(config_mod.config, "custom_steam_libraries", [str(custom_lib)])
+    monkeypatch.delenv("STEAM_COMPAT_DATA_PATH", raising=False)
+    plugin = BaseGamePlugin(
+        game_id="standalone",
+        domain_name="standalone",
+        display_name="Standalone",
+        deployment_root=game_dir,
+        steam_app_id="88888",
+    )
+    assert find_proton_prefix(plugin, allow_simulation=False) == pfx

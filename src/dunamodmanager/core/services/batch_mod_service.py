@@ -1356,17 +1356,7 @@ class BatchModService:
                             uid, _, filename = self.extract_mod_triple(item)
                             if not filename:
                                 continue
-                            registrations = tools_map.get(str(uid), [])
-                            is_isolated = bool(registrations) and all(
-                                t.deployment_strategy == ToolDeploymentStrategy.ISOLATED
-                                for t in registrations
-                            )
-                            updates.append(
-                                (
-                                    filename,
-                                    ModStatus.DOWNLOADED if is_isolated else ModStatus.DISABLED,
-                                )
-                            )
+                            updates.append((filename, ModStatus.DISABLED))
                         existing = _filter_existing_local_files(
                             db, game_domain, [fn for fn, _ in updates]
                         )

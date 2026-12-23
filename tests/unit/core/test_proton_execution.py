@@ -94,6 +94,8 @@ def test_build_proton_command_flatpak_fallback(execution_service: ProtonExecutio
             "/usr/bin/flatpak",
             "run",
             "--command=protontricks-launch",
+            "--env=SteamAppId=12345",
+            "--env=SteamGameId=12345",
             "com.github.Matoking.protontricks",
             "--appid",
             "12345",
@@ -270,3 +272,91 @@ def test_launch_proton_executable_lifecycle(
             mock_proc.terminate.assert_called_once_with()
     finally:
         stop_event.set()
+
+
+def test_build_launch_environment_normalizes_and_preserves_user_override(
+    execution_service: ProtonExecutionService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WINEDLLOVERRIDES", "*winhttp=b;dinput8,version=n,b")
+    execution_service.vdf_service.get_launch_options.return_value = None
+    execution_service.vdf_service.parse_env_overrides_from_launch_options.return_value = {}
+    rule = ProxyOverrideRule(
+        id="proxy_winhttp",
+        name="Proxy",
+        target_dll="winhttp",
+        override_type="native,builtin",
+    )
+    execution_service.env_service.evaluate_game_overrides.return_value = [
+        OverrideEvaluationResult(rule=rule, status=MagicMock(), prefix_state=MagicMock())
+    ]
+    plugin = BaseGamePlugin(game_id="test_game", domain_name="test_game", display_name="Test Game")
+
+    env = execution_service.build_launch_environment(
+        plugin=plugin,
+        steam_app_id="12345",
+        env_overrides={"WINEDLLOVERRIDES": "dxgi,d3d11=n,b"},
+    )
+    overrides = dict(item.split("=") for item in env["WINEDLLOVERRIDES"].split(";"))
+    assert overrides == {
+        "winhttp": "b",
+        "dinput8": "n,b",
+        "version": "n,b",
+        "dxgi": "n,b",
+        "d3d11": "n,b",
+    }
+
+
+def test_launch_proton_executable_resolves_prefix_without_plugin(
+    execution_service: ProtonExecutionService, tmp_path: Path
+) -> None:
+    pfx = tmp_path / "steamapps" / "compatdata" / "7777" / "pfx"
+    pfx.mkdir(parents=True)
+    (pfx / "user.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+    execution_service.reg_service.is_prefix_initialized.return_value = True
+    mock_proc = MagicMock()
+    mock_proc.pid = 4321
+    mock_proc.poll.return_value = None
+    mock_proc.wait.return_value = 0
+
+    with (
+        patch(
+            "dunamodmanager.core.services.proton.execution.find_proton_prefix",
+            return_value=pfx,
+        ) as mock_find,
+        patch("shutil.which", return_value="/usr/bin/protontricks-launch"),
+        patch("subprocess.Popen", return_value=mock_proc),
+    ):
+        execution_service.launch_proton_executable(
+            process_key="app_7777",
+            steam_app_id="7777",
+            executable_path=tmp_path / "tool.exe",
+            plugin=None,
+            require_initialized_prefix=True,
+        )
+    assert mock_find.call_args.args[0].steam_app_id == "7777"
+
+
+def test_rotate_and_open_launch_log_rejects_traversal_and_symlinks(tmp_path: Path) -> None:
+    with patch("dunamodmanager.core.services.proton.execution.config") as mock_config:
+        mock_config.logs_dir = tmp_path / "logs"
+
+        with pytest.raises(ValueError, match="Unsafe launch log domain"):
+            ProtonExecutionService.rotate_and_open_launch_log("../../escaped", ["BAD\n"])
+
+        launch_dir = tmp_path / "logs" / "launch"
+        launch_dir.mkdir(parents=True)
+        victim = tmp_path / "victim.txt"
+        victim.write_text("ORIGINAL", encoding="utf-8")
+        sym_log = launch_dir / "symgame.log"
+        sym_log.symlink_to(victim)
+
+        with pytest.raises(ValueError, match="symlink"):
+            ProtonExecutionService.rotate_and_open_launch_log("symgame", ["OVERWRITE\n"])
+        assert victim.read_text(encoding="utf-8") == "ORIGINAL"
+
+        sym_log.unlink()
+        sym_log.write_text("REAL_LOG", encoding="utf-8")
+        (launch_dir / "symgame.log.old").mkdir()
+        with pytest.raises(IsADirectoryError):
+            ProtonExecutionService.rotate_and_open_launch_log("symgame", ["NEW\n"])
+        assert sym_log.read_text(encoding="utf-8") == "REAL_LOG"

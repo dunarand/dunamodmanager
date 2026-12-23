@@ -2048,6 +2048,12 @@ def _retire_single_deployment(
     require_source_containment: bool = True,
 ) -> bool:
     """Validate containment and retire one deployed file record; return True if retired."""
+    try:
+        root_mode = root.stat().st_mode
+    except OSError as exc:
+        raise OSError(f"Deployment target root is unavailable: {root}") from exc
+    if not stat.S_ISDIR(root_mode):
+        raise NotADirectoryError(f"Deployment target root is not a directory: {root}")
     root_resolved = root.resolve()
     destination = root / record.rel_path
     source = mod_dir / (record.source_rel_path or record.rel_path)
@@ -2064,8 +2070,16 @@ def _retire_single_deployment(
             raise ValueError(f"Deployment source is outside staging: {source}")
         return False
     symlink = destination.is_symlink()
-    if not remove_deployed and (not symlink or not source.is_file()):
-        return False
+    if not remove_deployed:
+        if not symlink:
+            return False
+        if record.strategy != "copy" and destination.resolve() == source.resolve():
+            if not source.is_file():
+                raise OSError(
+                    f"Cannot preserve deployed symlink without readable source: {destination}"
+                )
+        else:
+            return False
     owned = (
         record.strategy != "copy" and destination.resolve() == source.resolve()
         if symlink
@@ -2396,7 +2410,12 @@ def stage_mod(
             )
 
         # Save empty manifest recording isolated staging status
-        manifest = DeploymentManifest(mod_uid=mod_uid, file_name=file_name, deployed_files=[])
+        manifest = DeploymentManifest(
+            mod_uid=mod_uid,
+            file_name=file_name,
+            deployed_files=[],
+            deployment_root=str(deployment_root.resolve()),
+        )
         manifest_path = mod_dir / ".dmm_manifest.json"
         manifest.save(manifest_path)
         if conflict_service and hasattr(conflict_service, "cache_manifest"):
@@ -2569,6 +2588,7 @@ def stage_mod(
                                 sha256=compute_file_sha256(item),
                                 overridden_by=dom_winner or None,
                                 target_root=target_root_id,
+                                physical_root=str(target_root_dir.resolve()),
                             )
                         )
                         continue
@@ -2625,6 +2645,7 @@ def stage_mod(
                     source_rel_path=rel_path.as_posix(),
                     sha256=sha,
                     target_root=target_root_id,
+                    physical_root=str(target_root_dir.resolve()),
                 )
             )
 
@@ -2708,7 +2729,12 @@ def stage_mod(
                 else:
                     _cleanup_parent_directories(parents_to_clean)
     # Save deployment manifest
-    manifest = DeploymentManifest(mod_uid=mod_uid, file_name=file_name, deployed_files=records)
+    manifest = DeploymentManifest(
+        mod_uid=mod_uid,
+        file_name=file_name,
+        deployed_files=records,
+        deployment_root=str(deployment_root.resolve()),
+    )
     manifest.save(manifest_path)
     if conflict_service and hasattr(conflict_service, "cache_manifest"):
         try:

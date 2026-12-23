@@ -261,9 +261,12 @@ class ProtonEnvironmentService:
 
             in_prefix = is_override_mode_satisfied(pfx_val, rule.override_type)
             in_steam = is_override_mode_satisfied(stm_val, rule.override_type)
+            steam_conflicts = stm_val is not None and not in_steam
 
             if dll_key in ignored_set:
                 status = OverrideStatus.IGNORED
+            elif steam_conflicts:
+                status = OverrideStatus.MISSING
             elif in_prefix and in_steam:
                 status = OverrideStatus.SATISFIED_BOTH
             elif in_prefix:

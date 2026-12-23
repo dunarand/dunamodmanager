@@ -132,3 +132,58 @@ def test_typed_configuration_rejects_invalid_runner():
         PreconfiguredTool.from_dict(
             {"id": "editor", "name": "Editor", "config": {"runner_type": "unsupported"}}
         )
+
+
+def test_default_user_dir_follows_xdg_config_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from dunamodmanager.core.config import config
+
+    xdg_config = tmp_path / "custom_xdg"
+    monkeypatch.setattr(config, "config_dir", xdg_config / "dunamodmanager")
+    loader = ToolConfigLoader(bundled_dir=tmp_path / "bundled")
+    assert loader.user_dir == xdg_config / "dunamodmanager" / "plugins"
+
+
+def test_rejects_game_id_path_traversal(tmp_path: Path):
+    bundled = tmp_path / "bundled"
+    user = tmp_path / "user"
+    user.mkdir()
+    outside = write_config(
+        tmp_path, "outside_dir", {"tools": [{"id": "escaped", "name": "Escaped"}]}
+    )
+    assert outside.is_file()
+    loader = ToolConfigLoader(bundled, user)
+    assert loader.has_game_config("../outside_dir") is False
+    assert loader.load_config("../outside_dir").tools == []
+
+
+def test_strips_whitespace_tool_ids_on_merge(tmp_path: Path):
+    bundled = tmp_path / "bundled"
+    user = tmp_path / "user"
+    write_config(bundled, "test_game", {"tools": [{"id": "editor", "name": "Editor"}]})
+    write_config(
+        user,
+        "test_game",
+        {"tools": [{"id": " editor ", "config": {"command_args": "--fast"}}]},
+    )
+    tools = ToolConfigLoader(bundled, user).load_config("test_game").tools
+    assert len(tools) == 1
+    assert tools[0].id == "editor"
+    assert tools[0].command_args == "--fast"
+
+
+def test_resolves_alias_deterministically_and_refreshes_on_edit(tmp_path: Path):
+    import os
+
+    bundled = tmp_path / "bundled"
+    user = tmp_path / "user"
+    cfg_path = write_config(
+        user, "Space Game", {"tools": [{"id": "space_tool", "name": "First Name"}]}
+    )
+    loader_a = ToolConfigLoader(bundled, user)
+    assert [t.id for t in loader_a.load_config("spacegame").tools] == ["space_tool"]
+    assert [t.id for t in loader_a.load_config("Space Game").tools] == ["space_tool"]
+
+    write_config(user, "Space Game", {"tools": [{"id": "space_tool", "name": "Updated Name"}]})
+    st = cfg_path.stat()
+    os.utime(cfg_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert loader_a.load_config("spacegame").tools[0].name == "Updated Name"

@@ -1509,9 +1509,19 @@ def test_managed_install_applies_successive_selected_releases(
     desktop_template = upstream / "share/com.github.dunarand.dunamodmanager.desktop.in"
     original_desktop = desktop_template.read_text()
 
+    init_file = upstream / "src/dunamodmanager/__init__.py"
+    init_file.parent.mkdir(parents=True, exist_ok=True)
+    init_file.write_text("", encoding="utf-8")
+    (upstream / "pyproject.toml").write_text(
+        '[project]\nname = "dunamodmanager"\nversion = "1.1.0"\n', encoding="utf-8"
+    )
     desktop_template.write_text(original_desktop.replace("Test application", "First release"))
+    git(upstream, "add", "src/dunamodmanager/__init__.py")
     git(upstream, "commit", "-am", "First release")
     git(upstream, "tag", "-a", "v1.1.0", "-m", "First release")
+    (upstream / "pyproject.toml").write_text(
+        '[project]\nname = "dunamodmanager"\nversion = "1.2.0"\n', encoding="utf-8"
+    )
     desktop_template.write_text(original_desktop.replace("Test application", "Second release"))
     git(upstream, "commit", "-am", "Second release")
     git(upstream, "tag", "v1.2.0")

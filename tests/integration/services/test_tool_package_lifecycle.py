@@ -401,6 +401,61 @@ def test_registration_reconciliation_keeps_deployment_lock_through_status_write(
     assert not (plugin.deployment_root / "loader.exe").exists()
 
 
+def test_save_tool_validates_paths_and_rejects_traversal(tool_package):
+    manager, plugin, tool, _ = tool_package
+    with pytest.raises(ValueError, match="parent directories|normalized relative"):
+        manager.save_tool(
+            replace(
+                tool,
+                tool_id="bad_standalone",
+                mod_uid=None,
+                executable_path="../../../etc/passwd",
+            )
+        )
+    with pytest.raises(ValueError, match="parent directories"):
+        manager.save_tool(
+            replace(
+                tool,
+                tool_id="bad_workdir",
+                mod_uid=None,
+                executable_path="/usr/bin/env",
+                working_dir="../../../tmp",
+            )
+        )
+    with pytest.raises(ValueError):
+        manager.save_tool(replace(tool, executable_path="/abs/path/tool.exe"))
+    assert manager.get_tool(plugin.game_id, "bad_standalone") is None
+    assert manager.get_tool(plugin.game_id, "bad_workdir") is None
+
+
+def test_isolated_tool_stage_without_deployment_root_stays_disabled(tool_package):
+    manager, plugin, tool, _ = tool_package
+    manager.save_tool(replace(tool, deployment_strategy=ToolDeploymentStrategy.ISOLATED))
+    plugin.deployment_root = None
+    manager.stage_mod(plugin.game_id, tool.mod_uid, "Package", "old.zip")
+    staged = get_mod_staging_dir(plugin.game_id, tool.mod_uid, "Package")
+    assert not (staged / ".dmm_manifest.json").exists()
+    assert manager.db.get_local_file_status(plugin.game_id, "old.zip") == ModStatus.DISABLED
+
+
+def test_set_active_version_disabled_isolated_tool_removes_manifest(tool_package):
+    manager, plugin, tool, _ = tool_package
+    activate(tool_package)
+    manager.save_tool(replace(tool, deployment_strategy=ToolDeploymentStrategy.ISOLATED))
+    manager.disable_mod(plugin.game_id, tool.mod_uid, "Package", "old.zip")
+
+    manager.set_active_version(
+        plugin.game_id,
+        tool.mod_uid,
+        "Package",
+        "new.zip",
+        previous_status=ModStatus.DISABLED,
+    )
+    staged_new = get_mod_staging_dir(plugin.game_id, tool.mod_uid, "Package", file_name="new.zip")
+    assert manager.db.get_local_file_status(plugin.game_id, "new.zip") == ModStatus.DISABLED
+    assert not (staged_new / ".dmm_manifest.json").exists()
+
+
 def test_failed_version_commit_does_not_emit_success(tool_package, monkeypatch):
     from dunamodmanager.core.events import ModStatusChanged, event_bus
 

@@ -102,7 +102,7 @@ def test_game_config_view_manages_archive_transforms_and_persists(
     monkeypatch.setattr(
         plugin_registry,
         "save_plugin",
-        lambda p: (saved.append(replace(p)), tmp_path / "test_game.yaml")[1],
+        lambda p, force_replace=False: (saved.append(replace(p)), tmp_path / "test_game.yaml")[1],
     )
     monkeypatch.setattr(plugin_registry.overlay_loader, "load_bundled_raw", lambda _d: bundled_raw)
     monkeypatch.setattr(plugin_registry.overlay_loader, "load_user_overlay_raw", lambda _d: None)
@@ -191,7 +191,11 @@ def test_game_config_view_surfaces_corrupt_overlay_and_runs_reevaluation(
     monkeypatch.setattr(
         plugin_registry,
         "save_plugin",
-        lambda p: (saved.append(replace(p)), tmp_path / "test_game.yaml")[1],
+        lambda p, force_replace=False: (
+            saved.append(replace(p)),
+            reset_calls.append(p.domain_name) if force_replace else None,
+            tmp_path / "test_game.yaml",
+        )[2],
     )
     monkeypatch.setattr(
         plugin_registry.overlay_loader, "load_bundled_raw", lambda _d: plugin.to_dict()
@@ -231,7 +235,7 @@ def test_game_config_view_surfaces_corrupt_overlay_and_runs_reevaluation(
         # Reset to Defaults MUST be enabled when overlay is corrupt so user can recover
         assert view._act_reset_defaults.get_enabled() is True
 
-        # Executing Reset Defaults clears the corrupt overlay first before saving preserved paths
+        # Executing Reset Defaults atomically replaces the corrupt overlay without deleting first
         view._execute_reset_defaults()
         assert reset_calls == ["test_game"]
         assert len(saved) == 1

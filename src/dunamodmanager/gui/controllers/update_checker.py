@@ -45,6 +45,8 @@ class UpdateCheckController(BaseController):
         self._scheduled_update_source_id: int | None = None
         self._update_task_token: threading.Event | None = None
         self._requirements_cancelled = threading.Event()
+        self._dmm_update_check_in_flight = False
+        self._dmm_update_dialog: Any = None
 
     def _is_window_closed(self) -> bool:
         return getattr(self.window, "_subscriptions_cleaned", False) is True
@@ -68,6 +70,7 @@ class UpdateCheckController(BaseController):
             self._update_task_token.set()
             self._update_task_token = None
         self._requirements_cancelled.set()
+        self._dmm_update_dialog = None
         if self._scheduled_update_source_id is not None:
             try:
                 GLib.source_remove(self._scheduled_update_source_id)
@@ -1013,20 +1016,46 @@ class UpdateCheckController(BaseController):
         """Checks upstream GitHub for Duna Mod Manager application updates."""
         if self._is_window_closed() or (not manual and not get_config().auto_check_app_updates):
             return
+        if self._dmm_update_check_in_flight:
+            return
+        existing_dialog = self._dmm_update_dialog
+        if existing_dialog is not None and not getattr(existing_dialog, "_closed", True):
+            if manual:
+                existing_dialog.present()
+            return
 
         from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo, DmmUpdateService
         from dunamodmanager.gui.dmm_update_dialog import DmmUpdateDialog
+
+        self._dmm_update_check_in_flight = True
+
+        def _present_dialog(release: DmmReleaseInfo) -> None:
+            current = self._dmm_update_dialog
+            if current is not None and not getattr(current, "_closed", True):
+                current.present()
+                return
+            dialog = DmmUpdateDialog(self.window, release, manager=self.manager)
+            self._dmm_update_dialog = dialog
+            connect = getattr(dialog, "connect", None)
+            if callable(connect):
+
+                def _clear_dialog(_widget: Any) -> None:
+                    if self._dmm_update_dialog is dialog:
+                        self._dmm_update_dialog = None
+
+                connect("destroy", _clear_dialog)
+            dialog.present()
 
         def worker() -> DmmReleaseInfo | None:
             return self.manager.check_for_dmm_updates(force=manual)
 
         def on_success(release: DmmReleaseInfo | None) -> None:
+            self._dmm_update_check_in_flight = False
             if self._is_window_closed() or (not manual and not get_config().auto_check_app_updates):
                 return
             if release and release.is_newer:
                 if manual or release.is_simulated:
-                    dialog = DmmUpdateDialog(self.window, release, manager=self.manager)
-                    dialog.present()
+                    _present_dialog(release)
                     return
 
                 toast = make_plain_toast(
@@ -1041,14 +1070,18 @@ class UpdateCheckController(BaseController):
                     if DmmUpdateService.is_appimage()
                     else translate("ui.dmm_update.btn_update_now", default="Update")
                 )
-                toast.connect(
-                    "button-clicked",
-                    lambda _t: DmmUpdateDialog(
-                        self.window, release, manager=self.manager
-                    ).present(),
-                )
+                toast.connect("button-clicked", lambda _t: _present_dialog(release))
                 self.window.toast_overlay.add_toast(toast)
             elif manual:
+                if release is None:
+                    self.show_toast(
+                        translate(
+                            "ui.dmm_update.toast_check_failed",
+                            default="Update check failed: {error}",
+                            error=translate("cli.update.check_failed"),
+                        )
+                    )
+                    return
                 curr_ver = getattr(self.manager.dmm_update_service, "current_version", APP_VERSION)
                 toast = make_plain_toast(
                     translate(
@@ -1060,6 +1093,7 @@ class UpdateCheckController(BaseController):
                 self.window.toast_overlay.add_toast(toast)
 
         def on_error(err: Exception) -> None:
+            self._dmm_update_check_in_flight = False
             logger.debug("Failed to check for DMM application updates: %s", err)
             if self._is_window_closed():
                 return

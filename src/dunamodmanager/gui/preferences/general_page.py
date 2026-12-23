@@ -704,6 +704,35 @@ def on_select_dl_dir(win: Any, btn: Gtk.Button) -> None:
     dialog.select_folder(win, None, win.on_dl_dir_selected)
 
 
+def _validate_and_apply_library_root(
+    win: Any,
+    *,
+    downloaded_mods_root: Path | None = None,
+    staging_root: Path | None = None,
+) -> bool:
+    from dunamodmanager.core.config import validate_library_roots
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    new_dl = (
+        downloaded_mods_root if downloaded_mods_root is not None else config.downloaded_mods_root
+    )
+    new_st = staging_root if staging_root is not None else config.staging_root
+    try:
+        validate_library_roots(
+            new_dl,
+            new_st,
+            config_dir=config.config_dir,
+            data_dir=config.data_dir,
+            plugins=plugin_registry.get_all_plugins(),
+        )
+    except ValueError as err:
+        logger.warning("Rejected invalid library root selection: %s", err)
+        if hasattr(win, "add_toast"):
+            win.add_toast(make_plain_toast(str(err), timeout=6))
+        return False
+    return True
+
+
 def on_dl_dir_selected(
     win: Any,
     dialog: Gtk.FileDialog,
@@ -714,9 +743,14 @@ def on_dl_dir_selected(
         folder = dialog.select_folder_finish(result)
         if folder and (folder_path := folder.get_path()):
             path = Path(folder_path)
+            if not _validate_and_apply_library_root(win, downloaded_mods_root=path):
+                return
+            previous = config.downloaded_mods_root
             config.downloaded_mods_root = path
-            _save_settings_with_feedback(win)
-            win.dl_row.set_subtitle(str(path))
+            if _save_settings_with_feedback(win):
+                win.dl_row.set_subtitle(str(path))
+            else:
+                config.downloaded_mods_root = previous
     except GLib.Error as e:
         logger.debug("Folder selection dialog cancelled or error: %s", e)
 
@@ -739,9 +773,14 @@ def on_st_dir_selected(
         folder = dialog.select_folder_finish(result)
         if folder and (folder_path := folder.get_path()):
             path = Path(folder_path)
+            if not _validate_and_apply_library_root(win, staging_root=path):
+                return
+            previous = config.staging_root
             config.staging_root = path
-            _save_settings_with_feedback(win)
-            win.st_row.set_subtitle(str(path))
+            if _save_settings_with_feedback(win):
+                win.st_row.set_subtitle(str(path))
+            else:
+                config.staging_root = previous
     except GLib.Error as e:
         logger.debug("Staging folder selection dialog cancelled or error: %s", e)
 

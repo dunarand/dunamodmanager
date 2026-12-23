@@ -156,3 +156,33 @@ def test_tool_registrations_with_same_id_are_game_scoped(isolated_db):
     assert repo.delete_tool("test_game", "shared")
     assert repo.list_tools("test_game") == []
     assert [tool.name for tool in repo.list_tools("other_game")] == ["other_game"]
+
+
+def test_tools_repo_normalizes_game_id_on_queries(isolated_db, monkeypatch):
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    plugin = BaseGamePlugin(game_id="Test Game", domain_name="test_game", display_name="Test Game")
+    monkeypatch.setattr(
+        plugin_registry,
+        "find_plugin",
+        lambda gid: plugin if gid in ("Test Game", "test_game") else None,
+    )
+    repo = isolated_db.tools
+    repo.save_tool(
+        Tool(
+            tool_id="loader",
+            game_id="test_game",
+            name="Loader",
+            executable_path="/opt/loader",
+            is_pre_launch=True,
+            is_post_launch=True,
+        )
+    )
+    assert repo.get_tool("Test Game", "loader") is not None
+    assert repo.get_tool("test_game", "loader") is not None
+    assert [t.tool_id for t in repo.list_tools("Test Game")] == ["loader"]
+    assert [t.tool_id for t in repo.get_pre_launch_tools("Test Game")] == ["loader"]
+    assert [t.tool_id for t in repo.get_post_launch_tools("Test Game")] == ["loader"]
+    assert repo.delete_tool("Test Game", "loader") is True
+    assert repo.list_tools("test_game") == []

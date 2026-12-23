@@ -255,3 +255,41 @@ def test_plugin_target_roots_copies_instances_and_skips_malformed_list_ids() -> 
         }
     )
     assert list(plugin_from_list.target_roots.keys()) == ["valid_root"]
+
+
+def test_deployment_manifest_physical_root_roundtrip_and_mismatch_helper(tmp_path: Path) -> None:
+    """Manifest records physical deployment roots and flags mismatches against a new root."""
+    from dunamodmanager.core.plugins.models import has_active_deployments
+
+    root_a = tmp_path / "game_a"
+    root_b = tmp_path / "game_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    mod_stage = tmp_path / "staging" / "mod_1"
+    mod_stage.mkdir(parents=True)
+
+    manifest = DeploymentManifest(
+        mod_uid="4cee8f4d-fcc1-5b66-95af-b50dead93d05",
+        file_name="mod.zip",
+        deployment_root=str(root_a),
+        deployed_files=[
+            DeploymentRecord(
+                rel_path="mod.dat",
+                strategy="copy",
+                target_root="game_root",
+                physical_root=str(root_a),
+            )
+        ],
+    )
+    manifest_file = mod_stage / ".dmm_manifest.json"
+    manifest.save(manifest_file)
+
+    loaded = DeploymentManifest.load(manifest_file)
+    assert loaded is not None
+    assert loaded.deployment_root == str(root_a)
+    assert loaded.deployed_files[0].physical_root == str(root_a)
+    assert loaded.matches_deployment_root(root_a) is True
+    assert loaded.matches_deployment_root(root_b) is False
+    assert loaded.deployment_root_mismatch(root_b) == (root_a.resolve(), root_b.resolve())
+    assert has_active_deployments(tmp_path / "staging", root_a) is True
+    assert has_active_deployments(tmp_path / "staging", root_b) is False
