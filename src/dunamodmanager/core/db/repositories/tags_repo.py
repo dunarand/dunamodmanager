@@ -27,6 +27,9 @@ class TagsRepository:
         is_internal: bool | int = False,
     ) -> str:
         """Create a user tag and return its ID."""
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise ValueError("Tag name must not be empty or whitespace")
         tag_id = str(uuid.uuid4())[:8]
         with self.conn_mgr.get_connection() as conn:
             conn.execute(
@@ -39,7 +42,7 @@ class TagsRepository:
                 (
                     game_id,
                     tag_id,
-                    name.strip(),
+                    cleaned_name,
                     color,
                     description.strip(),
                     1 if is_hidden else 0,
@@ -49,7 +52,7 @@ class TagsRepository:
             )
         logger.info(
             "Created tag '%s' (id=%s) for game '%s' (color=%s, hidden=%s, system=%s, internal=%s)",
-            name.strip(),
+            cleaned_name,
             tag_id,
             game_id,
             color,
@@ -138,8 +141,11 @@ class TagsRepository:
         updates: list[str] = []
         params: list[Any] = []
         if name is not None:
+            cleaned_name = name.strip()
+            if not cleaned_name:
+                raise ValueError("Tag name must not be empty or whitespace")
             updates.append("name = ?")
-            params.append(name.strip())
+            params.append(cleaned_name)
         if color is not None:
             updates.append("color = ?")
             params.append(color.strip())
@@ -190,6 +196,8 @@ class TagsRepository:
     def delete_tag(self, game_id: str, tag_id: str) -> None:
         """Delete a tag and its assignments (preventing deletion of system or internal tags)."""
         with self.conn_mgr.get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute(
                 "SELECT is_system, is_internal FROM user_tags WHERE game_id = ? AND tag_id = ?",
                 (game_id, tag_id),

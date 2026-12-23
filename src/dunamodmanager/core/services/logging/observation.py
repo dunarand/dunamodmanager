@@ -24,6 +24,8 @@ def read_logs(
     level: str = "DEBUG",
     tail: int = 100,
 ) -> dict[str, Any]:
+    if tail < 0:
+        raise ValueError("tail must be non-negative")
     candidates: list[tuple[Path, str]] = []
     if plugin is None:
         if logs_dir.is_dir():
@@ -82,6 +84,7 @@ def read_logs(
         sources.append(source)
     entries.sort(key=lambda e: (e.timestamp or datetime.min, str(e.source_path), e.line_number))
     tail_truncated = len(entries) > tail
+    selected_entries = [] if tail == 0 else entries[-tail:]
     data = {
         "complete": complete,
         "sources": sources,
@@ -91,7 +94,7 @@ def read_logs(
                 "timestamp": e.timestamp.isoformat() if e.timestamp else None,
                 "source_path": str(e.source_path) if e.source_path else None,
             }
-            for e in entries[-tail:]
+            for e in selected_entries
         ],
         "truncated": tail_truncated or any(s.get("truncated", False) for s in sources),
         "tail_truncated": tail_truncated,
