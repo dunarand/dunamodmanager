@@ -6,12 +6,14 @@ Complies with XDG Base Directory specification:
 - Sane defaults are bundled with the application in src/dunamodmanager/configs/settings.json.
 """
 
+import copy
 import gc
 import json
 import logging
 import os
 import stat
 import threading
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -33,11 +35,29 @@ from dunamodmanager.core.utils.dict_overlay import (
     sparse_delta_diff,
 )
 from dunamodmanager.core.utils.persistence_queue import JsonPersistenceQueue
+from dunamodmanager.core.utils.xdg import (
+    xdg_cache_home,
+    xdg_config_home,
+    xdg_data_home,
+    xdg_state_home,
+)
 
 if TYPE_CHECKING:
     from dunamodmanager.core.plugins.registry import GamePluginRegistry
 
 logger = logging.getLogger(__name__)
+_status_locks_guard = threading.Lock()
+_status_locks: weakref.WeakKeyDictionary["AppConfig", threading.Lock] = weakref.WeakKeyDictionary()
+
+
+def _get_status_lock(cfg: "AppConfig") -> threading.Lock:
+    """Return the leaf lock shared with the persistence worker for cfg."""
+    with _status_locks_guard:
+        lock = _status_locks.get(cfg)
+        if lock is None:
+            lock = threading.Lock()
+            _status_locks[cfg] = lock
+        return lock
 
 
 def _is_single_path_segment(name: str) -> bool:
@@ -52,10 +72,10 @@ def _is_single_path_segment(name: str) -> bool:
 
 
 # XDG Base Directory Specification
-XDG_DATA_HOME = Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-XDG_CONFIG_HOME = Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config"))
-XDG_CACHE_HOME = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache"))
-XDG_STATE_HOME = Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+XDG_DATA_HOME = xdg_data_home()
+XDG_CONFIG_HOME = xdg_config_home()
+XDG_CACHE_HOME = xdg_cache_home()
+XDG_STATE_HOME = xdg_state_home()
 
 DEFAULT_BUNDLED_SETTINGS_PATH = (
     Path(__file__).resolve().parent.parent / "configs" / SETTINGS_FILENAME
@@ -76,16 +96,11 @@ class AppConfig:
     ) -> None:
         self.read_only = read_only
         self._registry = registry
-        self.data_dir = (
-            Path(os.getenv("XDG_DATA_HOME", XDG_DATA_HOME)) if read_only else XDG_DATA_HOME
-        ) / APP_NAME
+        self.data_dir = (xdg_data_home() if read_only else XDG_DATA_HOME) / APP_NAME
         self.config_dir = config_dir or (
-            (Path(os.getenv("XDG_CONFIG_HOME", XDG_CONFIG_HOME)) if read_only else XDG_CONFIG_HOME)
-            / APP_NAME
+            (xdg_config_home() if read_only else XDG_CONFIG_HOME) / APP_NAME
         )
-        self.cache_dir = (
-            Path(os.getenv("XDG_CACHE_HOME", XDG_CACHE_HOME)) if read_only else XDG_CACHE_HOME
-        ) / APP_NAME
+        self.cache_dir = (xdg_cache_home() if read_only else XDG_CACHE_HOME) / APP_NAME
         if read_only and state_manager is not None and not state_manager.read_only:
             raise ValueError("read-only configuration requires read-only state")
         self.state = state_manager or StateManager(read_only=read_only)
@@ -179,6 +194,9 @@ class AppConfig:
         self._extra_settings: dict[str, Any] = {}
         self._default_settings = self._to_current_settings_dict()
         self._settings_load_failed = False
+        self._settings_dirty = False
+        self._last_settings_save_error: Exception | None = None
+        self._settings_save_generation = 0
 
         if not read_only:
             self._ensure_dirs()
@@ -213,6 +231,45 @@ class AppConfig:
         self.state.set_last_update_check_timestamp(value)
 
     @property
+    def settings_load_failed(self) -> bool:
+        """Return True when the last settings load failed and writes are blocked."""
+        with self._save_lock:
+            return self._settings_load_failed
+
+    @property
+    def settings_dirty(self) -> bool:
+        """Return True when settings have an unsaved or failed write."""
+        with _get_status_lock(self):
+            return self._settings_dirty
+
+    @property
+    def last_settings_save_error(self) -> Exception | None:
+        """Return the last unresolved persistence error for settings.json, if any."""
+        with _get_status_lock(self):
+            return self._last_settings_save_error
+
+    @property
+    def state_dirty(self) -> bool:
+        """Return True when runtime state has an unsaved or failed write."""
+        return self.state.is_dirty
+
+    @property
+    def last_state_save_error(self) -> Exception | None:
+        """Return the last unresolved persistence error for state.json, if any."""
+        return self.state.last_save_error
+
+    def get_persistence_errors(self) -> dict[Path, Exception]:
+        """Return unresolved persistence errors keyed by target file path."""
+        errors: dict[Path, Exception] = {}
+        with _get_status_lock(self):
+            if self._last_settings_save_error is not None:
+                errors[self.settings_path] = self._last_settings_save_error
+        state_error = self.state.last_save_error
+        if state_error is not None:
+            errors[self.state.state_path] = state_error
+        return errors
+
+    @property
     def ui_state(self) -> dict[str, Any]:
         """UI window geometry and column configuration (delegated to StateManager)."""
         return self.state.ui_state
@@ -221,13 +278,16 @@ class AppConfig:
     def ui_state(self, value: dict[str, Any]) -> None:
         if self.read_only or self.state.read_only:
             raise PermissionError("read-only state")
+        if not isinstance(value, dict):
+            raise TypeError("ui_state must be a dict")
+        json.dumps(value, allow_nan=False)
         with self.state._lock:
             self.state.ui_state = value
             self.state.save_state()
 
-    def save_ui_state(self) -> None:
+    def save_ui_state(self) -> bool:
         """Persist dynamic UI runtime state atomically to state.json."""
-        self.state.save_state()
+        return self.state.save_state()
 
     def enable_background_persistence(self) -> None:
         """Share one serialized writer for GUI settings and runtime state."""
@@ -240,9 +300,9 @@ class AppConfig:
         with self._appearance_save_lock, self._save_lock:
             self.state.flush_background_persistence()
 
-    def save_state(self) -> None:
+    def save_state(self) -> bool:
         """Persist dynamic application runtime state atomically to state.json."""
-        self.state.save_state()
+        return self.state.save_state()
 
     def get_ui_state(self, key: str, default: Any = None) -> Any:
         """Thread-safely retrieve a key from UI state."""
@@ -400,7 +460,13 @@ class AppConfig:
         """Load overrides; a failed load blocks writes until a successful reload."""
         with self._appearance_save_lock, self._save_lock, self.state._lock:
             if self.state.persistence_queue is not None:
-                self.state.persistence_queue.flush()
+                try:
+                    self.state.persistence_queue.flush()
+                except Exception as err:
+                    logger.warning(
+                        "Background persistence flush failed before reloading settings: %s",
+                        err,
+                    )
             self._bundled_defaults_cache = None
             self._load_settings()
             self.state.load_state()
@@ -425,6 +491,8 @@ class AppConfig:
                 raise ValueError("expected a settings object")
             self._apply_settings(deep_merge(bundled, user_data))
         except (OSError, ValueError, TypeError, KeyError) as err:
+            with _get_status_lock(self):
+                self._last_settings_save_error = err
             logger.error("Failed to load settings from %s: %s", self.settings_path, err)
             try:
                 self._apply_settings(bundled)
@@ -436,6 +504,12 @@ class AppConfig:
                 )
         else:
             self._settings_load_failed = False
+            with _get_status_lock(self):
+                self._settings_dirty = False
+                self._last_settings_save_error = None
+                self._settings_save_generation += 1
+            if self.state.persistence_queue is not None:
+                self.state.persistence_queue.clear_error(self.settings_path)
 
     def _apply_settings(self, data: dict[str, Any]) -> None:
         """Validate the complete settings snapshot before applying it."""
@@ -556,6 +630,14 @@ class AppConfig:
                 with self._save_lock:
                     self.appearance_theme = theme_id
                     self.custom_themes = custom_themes
+                    if not self._settings_save_deferred:
+                        with _get_status_lock(self):
+                            self._settings_dirty = False
+                            self._last_settings_save_error = None
+            except Exception as err:
+                with _get_status_lock(self):
+                    self._last_settings_save_error = err
+                raise
             finally:
                 with self._save_lock, self.state._lock:
                     self._appearance_saving = False
@@ -563,38 +645,103 @@ class AppConfig:
                         self._settings_save_deferred = False
                         self._save_settings_snapshot()
 
-    def save_settings(self) -> None:
+    def _write_settings_sync(self, delta: dict[str, Any]) -> bool:
+        try:
+            atomic_write_json(self.settings_path, delta, indent=4, lock=self._save_lock)
+        except OSError as e:
+            logger.error("Failed to save settings to %s: %s", self.settings_path, e, exc_info=True)
+            with _get_status_lock(self):
+                self._settings_dirty = True
+                self._last_settings_save_error = e
+            return False
+        with _get_status_lock(self):
+            self._settings_dirty = False
+            self._last_settings_save_error = None
+        return True
+
+    def save_settings(self) -> bool:
         """Save settings to JSON atomically as a sparse delta diff against bundled defaults."""
         if self.read_only:
             raise PermissionError("read-only configuration")
         with self._save_lock, self.state._lock:
             if self._settings_load_failed:
+                with _get_status_lock(self):
+                    self._settings_dirty = True
+                    if self._last_settings_save_error is None:
+                        self._last_settings_save_error = OSError(
+                            "settings must be loaded successfully before saving"
+                        )
                 logger.error(
                     "Refusing to overwrite settings after a failed load from %s; "
                     "repair the file and reload settings before saving",
                     self.settings_path,
                 )
+                settings_ok = False
             elif self._appearance_saving:
                 # A snapshot taken now would risk replacing the pending appearance change.
                 self._settings_save_deferred = True
+                with _get_status_lock(self):
+                    self._settings_dirty = True
+                settings_ok = True
             else:
-                self._save_settings_snapshot()
+                settings_ok = self._save_settings_snapshot()
 
             try:
-                self.state.save_state()
+                state_ok = self.state.save_state()
             except OSError as e:
                 logger.error("Failed to save state during save_settings: %s", e, exc_info=True)
+                state_ok = False
+            return settings_ok and state_ok
 
-    def _save_settings_snapshot(self) -> None:
+    def _save_settings_snapshot(self) -> bool:
         """Write ordinary settings with the config and state locks held."""
         delta = self._settings_delta(self._to_current_settings_dict())
+        snapshot = copy.deepcopy(delta)
+        with _get_status_lock(self):
+            self._settings_save_generation += 1
+            gen = self._settings_save_generation
+            self._settings_dirty = True
+        queue = self.state.persistence_queue
+        if queue is None:
+            return self._write_settings_sync(snapshot)
+
+        def _on_success() -> None:
+            with _get_status_lock(self):
+                if gen == self._settings_save_generation:
+                    self._settings_dirty = False
+                    self._last_settings_save_error = None
+
+        def _on_error(err: Exception) -> None:
+            with _get_status_lock(self):
+                if gen == self._settings_save_generation:
+                    self._settings_dirty = True
+                    self._last_settings_save_error = err
+
         try:
-            if self.state.persistence_queue is not None:
-                self.state.persistence_queue.submit(self.settings_path, delta)
-            else:
-                atomic_write_json(self.settings_path, delta, indent=4, lock=self._save_lock)
+            queue.submit(
+                self.settings_path,
+                build_snapshot=lambda: snapshot,
+                on_success=_on_success,
+                on_error=_on_error,
+                coalesce=True,
+            )
+        except RuntimeError as e:
+            if queue.closed:
+                logger.warning(
+                    "Persistence queue is closed; saving settings synchronously to %s",
+                    self.settings_path,
+                )
+                return self._write_settings_sync(snapshot)
+            logger.error("Failed to save settings to %s: %s", self.settings_path, e, exc_info=True)
+            with _get_status_lock(self):
+                self._last_settings_save_error = e
+            return False
         except OSError as e:
             logger.error("Failed to save settings to %s: %s", self.settings_path, e, exc_info=True)
+            with _get_status_lock(self):
+                self._last_settings_save_error = e
+            return False
+        return True
 
 
 if TYPE_CHECKING:

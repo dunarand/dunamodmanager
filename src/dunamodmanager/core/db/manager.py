@@ -8,7 +8,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Sequence
 
-from dunamodmanager.core.db.connection import ConnectionManager
+from dunamodmanager.core.db.connection import (
+    ConnectionManager,
+    check_database_recovery_sidecars,
+)
 from dunamodmanager.core.db.repositories.activity_feed_repo import ActivityFeedRepository
 from dunamodmanager.core.db.repositories.cleanup_repo import CleanupRepository
 from dunamodmanager.core.db.repositories.deploy_order_repo import DeployOrderRepository
@@ -58,6 +61,7 @@ class DatabaseManager:
         self.overwrites = OverwriteRepository(self.conn_mgr)
         self.recipes = StagingRecipeRepository(self.conn_mgr)
         with self._initialization_lock:
+            check_database_recovery_sidecars(self._resolved_path)
             try:
                 stat = self._resolved_path.stat()
             except FileNotFoundError:

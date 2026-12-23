@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from dunamodmanager.core.utils.atomic_io import (
+    PendingBackupRotation,
+    abort_backup_rotation,
+    commit_backup_rotation,
     fsync_directory,
-    restore_file_backups,
-    rotate_file_backups,
+    prepare_backup_rotation,
+    reconcile_file_backups,
     snapshot_file_backups,
 )
 
@@ -258,6 +261,7 @@ class BaseManifestWriter(ABC):
             op_gen = _manifest_target_locks.reserve_generation(state, generation)
 
             target_path.parent.mkdir(parents=True, exist_ok=True)
+            reconcile_file_backups(target_path)
             existing_content: str | None = None
             if reconcile:
                 try:
@@ -289,16 +293,27 @@ class BaseManifestWriter(ABC):
                     )
 
                 backup_snapshot: dict[Path, bytes] | None = None
+                rotation_plan: PendingBackupRotation | None = None
+                published = False
                 if retention > 0 and target_path.exists():
                     backup_snapshot = snapshot_file_backups(target_path)
+                    rotation_plan = prepare_backup_rotation(target_path, tmp_file, retention)
 
                 try:
-                    rotate_file_backups(target_path, retention)
                     os.replace(tmp_file, target_path)
+                    published = True
+                    if rotation_plan is not None:
+                        commit_backup_rotation(rotation_plan)
+                    else:
+                        fsync_directory(target_path.parent)
                 except Exception:
-                    if backup_snapshot is not None:
+                    if rotation_plan is not None:
                         try:
-                            restore_file_backups(target_path, backup_snapshot)
+                            abort_backup_rotation(
+                                rotation_plan,
+                                restore_target=published,
+                                backup_snapshot=backup_snapshot if published else None,
+                            )
                         except OSError as rb_err:
                             logger.error(
                                 "Failed rolling back backup history for %s: %s",
@@ -306,7 +321,6 @@ class BaseManifestWriter(ABC):
                                 rb_err,
                             )
                     raise
-                fsync_directory(target_path.parent)
                 state.committed_generation = max(state.committed_generation, op_gen)
             finally:
                 if tmp_file.exists():
@@ -330,6 +344,7 @@ class BaseManifestWriter(ABC):
         target_path.parent.mkdir(parents=True, exist_ok=True)
 
         with _manifest_target_locks.lock(target_path) as state:
+            reconcile_file_backups(target_path)
             if generation is not None and generation < state.committed_generation:
                 raise ManifestStaleOperationError(
                     f"Stale manifest restore rejected: requested generation {generation} "

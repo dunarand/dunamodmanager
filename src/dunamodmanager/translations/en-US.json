@@ -119,6 +119,7 @@
         "appearance": "Appearance"
       },
       "general": {
+        "save_failed_toast": "Could not save preferences. Check file permissions or repair settings and retry.",
         "nexus_api": {
           "title": "Nexus Mods API",
           "description": "Authenticate with Nexus Mods to access mod metadata, version updates, and premium high-speed downloads.",

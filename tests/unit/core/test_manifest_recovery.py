@@ -4,6 +4,8 @@ import errno
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -45,7 +47,9 @@ def _plugin(strategy: str, **options) -> BaseGamePlugin:
     )
 
 
-@pytest.mark.parametrize("failing_sync", [1, 2], ids=["new_manifest", "copied_backup"])
+@pytest.mark.parametrize(
+    "failing_sync", [1, 2, 3], ids=["new_manifest", "copied_backup", "rotation_journal"]
+)
 def test_disk_full_preserves_live_manifest_and_backup_slots(
     manifest_target, monkeypatch: pytest.MonkeyPatch, failing_sync: int
 ) -> None:
@@ -199,3 +203,174 @@ def test_rollback_failure_persists_recovery_ledger(
     data = json.loads(ledger.read_text())
     assert data["failed_targets"] == [str(target)]
     assert data["errors"] == ["restore denied"]
+
+
+def _run_child_interrupted_write(target: Path, retention: int, interrupt_point: str) -> None:
+    script = """
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from dunamodmanager.core.plugins.base import BaseGamePlugin
+from dunamodmanager.core.plugins.models import DeployOrderConfig
+from dunamodmanager.core.services.manifest import ManifestEntry, TxtLinesManifestWriter
+
+target = Path(sys.argv[1])
+retention = int(sys.argv[2])
+point = sys.argv[3]
+
+plugin = BaseGamePlugin(
+    game_id="test_game",
+    domain_name="test_game",
+    display_name="Test Game",
+    deploy_order=DeployOrderConfig(enabled=True, strategy="text_lines"),
+)
+entries = [ManifestEntry(mod_uid="m1", name="New", folder_name="New", enabled=True)]
+writer = TxtLinesManifestWriter()
+real_replace = os.replace
+
+def interrupt_base_replace(src, dst):
+    if Path(dst) == target and point == "before_target_replace":
+        os._exit(99)
+    real_replace(src, dst)
+    if Path(dst) == target and point == "after_target_replace":
+        os._exit(99)
+
+def interrupt_mid_rotation(src, dst):
+    real_replace(src, dst)
+    if Path(dst).name.endswith(".dmm.bak.1"):
+        os._exit(99)
+
+if point in ("before_target_replace", "after_target_replace"):
+    with patch(
+        "dunamodmanager.core.services.manifest.base.os.replace",
+        side_effect=interrupt_base_replace,
+    ):
+        writer.write(entries, target, plugin, retention=retention)
+elif point == "mid_backup_rotation":
+    with patch(
+        "dunamodmanager.core.utils.atomic_io.os.replace",
+        side_effect=interrupt_mid_rotation,
+    ):
+        writer.write(entries, target, plugin, retention=retention)
+else:
+    raise AssertionError(f"Unknown interrupt point: {point}")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(target), str(retention), interrupt_point],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 99, f"Expected exit 99, got {proc.returncode}: {proc.stderr}"
+
+
+def _reconcile_in_fresh_process(target: Path) -> bool:
+    script = """
+import sys
+from pathlib import Path
+from dunamodmanager.core.utils.atomic_io import reconcile_file_backups
+
+changed = reconcile_file_backups(Path(sys.argv[1]))
+print("reconciled" if changed else "unchanged")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(target)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    return proc.stdout.strip() == "reconciled"
+
+
+def _read_dir_files(directory: Path) -> dict[str, str]:
+    return {path.name: path.read_text(encoding="utf-8") for path in directory.iterdir()}
+
+
+@pytest.mark.parametrize(
+    ("retention", "initial_backups"),
+    [
+        (1, {"order.txt.dmm.bak": "Older\n"}),
+        (2, {"order.txt.dmm.bak": "Prev\n", "order.txt.dmm.bak.1": "Older\n"}),
+    ],
+)
+@pytest.mark.parametrize("interrupt_point", ["before_target_replace", "after_target_replace"])
+def test_interrupted_manifest_write_keeps_backup_history_recoverable(
+    tmp_path: Path,
+    retention: int,
+    initial_backups: dict[str, str],
+    interrupt_point: str,
+) -> None:
+    directory = tmp_path / "game"
+    directory.mkdir()
+    target = directory / "order.txt"
+    target.write_text("Current\n", encoding="utf-8")
+    for name, content in initial_backups.items():
+        (directory / name).write_text(content, encoding="utf-8")
+
+    _run_child_interrupted_write(target, retention, interrupt_point)
+
+    # Even prior to reconciliation, no older backup generation has been overwritten.
+    for name, content in initial_backups.items():
+        assert (directory / name).read_text(encoding="utf-8") == content
+
+    assert _reconcile_in_fresh_process(target) is True
+
+    if interrupt_point == "before_target_replace":
+        expected = {"order.txt": "Current\n", **initial_backups}
+    elif retention == 1:
+        expected = {"order.txt": "New\n", "order.txt.dmm.bak": "Current\n"}
+    else:
+        expected = {
+            "order.txt": "New\n",
+            "order.txt.dmm.bak": "Current\n",
+            "order.txt.dmm.bak.1": "Prev\n",
+        }
+
+    assert _read_dir_files(directory) == expected
+
+
+def test_interrupted_mid_backup_rotation_recovers_full_history(tmp_path: Path) -> None:
+    directory = tmp_path / "game"
+    directory.mkdir()
+    target = directory / "order.txt"
+    target.write_text("Current\n", encoding="utf-8")
+    (directory / "order.txt.dmm.bak").write_text("Prev\n", encoding="utf-8")
+    (directory / "order.txt.dmm.bak.1").write_text("Older\n", encoding="utf-8")
+
+    _run_child_interrupted_write(target, retention=2, interrupt_point="mid_backup_rotation")
+    assert _reconcile_in_fresh_process(target) is True
+
+    assert _read_dir_files(directory) == {
+        "order.txt": "New\n",
+        "order.txt.dmm.bak": "Current\n",
+        "order.txt.dmm.bak.1": "Prev\n",
+    }
+
+
+def test_next_manifest_write_reconciles_interrupted_rotation_automatically(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "game"
+    directory.mkdir()
+    target = directory / "order.txt"
+    target.write_text("Current\n", encoding="utf-8")
+    (directory / "order.txt.dmm.bak").write_text("Prev\n", encoding="utf-8")
+    (directory / "order.txt.dmm.bak.1").write_text("Older\n", encoding="utf-8")
+
+    _run_child_interrupted_write(target, retention=2, interrupt_point="after_target_replace")
+
+    TxtLinesManifestWriter().write(
+        [ManifestEntry(mod_uid="m2", name="Latest", folder_name="Latest", enabled=True)],
+        target,
+        _plugin("text_lines"),
+        retention=2,
+    )
+
+    assert _read_dir_files(directory) == {
+        "order.txt": "Latest\n",
+        "order.txt.dmm.bak": "New\n",
+        "order.txt.dmm.bak.1": "Current\n",
+    }

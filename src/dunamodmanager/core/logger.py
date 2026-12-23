@@ -1,11 +1,15 @@
 import logging
 import os
+import re
 import resource
+import stat
 import sys
 import threading
 import tracemalloc
 from collections.abc import Callable
 from datetime import datetime
+from io import TextIOWrapper
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from dunamodmanager.core.config import config
@@ -200,6 +204,49 @@ def set_debug_memory_enabled(enabled: bool) -> None:
         handler.setFormatter(formatter)
 
 
+_ROTATED_SESSION_LOG_RE = re.compile(r"^(dmm_.+\.log)\..+$")
+
+
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler that creates and reopens log files with 0600 permissions."""
+
+    def _open(self) -> TextIOWrapper:
+        fd = os.open(
+            self.baseFilename,
+            os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW,
+            0o600,
+        )
+        owned = True
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError as err:
+                sys.stderr.write(
+                    f"Failed to restrict permissions on log file '{self.baseFilename}': {err}\n"
+                )
+            stream = os.fdopen(
+                fd,
+                self.mode,
+                encoding=self.encoding,
+                errors=self.errors,
+            )
+            owned = False
+            return stream  # type: ignore[return-value]
+        finally:
+            if owned:
+                os.close(fd)
+
+
+def _session_log_base_name(filename: str) -> str | None:
+    """Return the base session log filename for a session log or rotated backup."""
+    if filename.startswith("dmm_") and filename.endswith(".log"):
+        return filename
+    match = _ROTATED_SESSION_LOG_RE.match(filename)
+    if match:
+        return match.group(1)
+    return None
+
+
 def setup_logging(verbose: bool, file_logging: bool = True) -> None:
     """Sets up root logging with console, file, and GUI handlers."""
     global current_log_file
@@ -209,7 +256,9 @@ def setup_logging(verbose: bool, file_logging: bool = True) -> None:
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
 
-    # Clear existing handlers and filters to prevent duplicates
+    # Clear existing handlers first, then attach console handler before closing old ones
+    # so close failures are logged without touching broken handlers or colliding on reopen.
+    old_handlers = list(root_logger.handlers)
     root_logger.handlers.clear()
     root_logger.filters.clear()
 
@@ -218,16 +267,21 @@ def setup_logging(verbose: bool, file_logging: bool = True) -> None:
     ch.setLevel(level)
     root_logger.addHandler(ch)
 
-    # 2. Session File Handler (dmm_YYYY-MM-DD_HH-MM-SS.log)
-    if file_logging:
-        from logging.handlers import RotatingFileHandler
+    for handler in old_handlers:
+        if handler is not gui_handler:
+            try:
+                handler.close()
+            except Exception as err:
+                logger.debug("Failed to close previous log handler %r: %s", handler, err)
 
+    # 2. Session File Handler (dmm_YYYY-MM-DD_HH-MM-SS_<pid>.log)
+    if file_logging:
         config.logs_dir.mkdir(parents=True, exist_ok=True)
         timestamp_str = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        log_file = config.logs_dir / f"dmm_{timestamp_str}.log"
+        log_file = config.logs_dir / f"dmm_{timestamp_str}_{os.getpid()}.log"
         current_log_file = log_file
 
-        fh = RotatingFileHandler(
+        fh = _PrivateRotatingFileHandler(
             log_file, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8"
         )
         fh.setLevel(level)
@@ -250,10 +304,14 @@ def setup_logging(verbose: bool, file_logging: bool = True) -> None:
 
 
 def clear_all_logs() -> int:
-    """Deletes all session log files in logs_dir, returning the count of deleted files."""
+    """Deletes all session log files and rotated backups in logs_dir."""
     deleted_count = 0
-    if config.logs_dir.exists():
-        for f in config.logs_dir.glob("*.log"):
+    if config.logs_dir.is_dir():
+        for f in config.logs_dir.iterdir():
+            if not (f.name.endswith(".log") or (f.name.startswith("dmm_") and ".log." in f.name)):
+                continue
+            if f.is_dir() and not f.is_symlink():
+                continue
             try:
                 os.remove(f)
                 deleted_count += 1
@@ -263,11 +321,11 @@ def clear_all_logs() -> int:
 
 
 def prune_old_logs(retention: int | str | None = None) -> int:
-    """Prunes older session log files based on retention policy.
+    """Prunes older session log files and their rotated backups based on retention policy.
 
-    Keeps the N newest log files (default 5, or configured value).
-    If retention is 'all', 0, or negative, no files are pruned.
-    Returns the count of deleted files.
+    Keeps the N newest session logs (default 5, or configured value) along with
+    their rotated backup siblings. If retention is 'all', 0, or negative, no
+    files are pruned. Returns the count of deleted files.
     """
     val = config.log_retention if retention is None else retention
 
@@ -285,28 +343,53 @@ def prune_old_logs(retention: int | str | None = None) -> int:
     if limit <= 0:
         return 0
 
-    if not config.logs_dir.exists():
+    if not config.logs_dir.is_dir():
         return 0
 
-    log_files = sorted(
-        config.logs_dir.glob("dmm_*.log"),
-        key=lambda p: p.stat().st_mtime,
+    session_groups: dict[str, list[tuple[Path, float]]] = {}
+    for entry in config.logs_dir.iterdir():
+        base_name = _session_log_base_name(entry.name)
+        if base_name is None or entry.is_symlink():
+            continue
+        try:
+            entry_stat = entry.stat()
+        except OSError as e:
+            logger.debug("Skipping unreadable log entry '%s' during prune: %s", entry, e)
+            continue
+        if not stat.S_ISREG(entry_stat.st_mode):
+            continue
+        session_groups.setdefault(base_name, []).append((entry, entry_stat.st_mtime))
+
+    if len(session_groups) <= limit:
+        return 0
+
+    sorted_groups = sorted(
+        session_groups.items(),
+        key=lambda item: (max(mtime for _, mtime in item[1]), item[0]),
         reverse=True,
     )
 
-    if len(log_files) <= limit:
-        return 0
-
-    files_to_delete = log_files[limit:]
-    deleted_count = 0
-    for f in files_to_delete:
-        if current_log_file and f.resolve() == current_log_file.resolve():
-            continue
+    current_resolved: Path | None = None
+    if current_log_file is not None:
         try:
-            os.remove(f)
-            deleted_count += 1
-        except OSError as e:
-            logger.debug("Failed removing old log file '%s' during prune: %s", f, e)
+            current_resolved = current_log_file.resolve()
+        except OSError:
+            current_resolved = None
+
+    deleted_count = 0
+    for base_name, members in sorted_groups[limit:]:
+        if current_resolved is not None:
+            try:
+                if (config.logs_dir / base_name).resolve() == current_resolved:
+                    continue
+            except OSError as e:
+                logger.debug("Failed resolving session log '%s' during prune: %s", base_name, e)
+        for f, _ in members:
+            try:
+                os.remove(f)
+                deleted_count += 1
+            except OSError as e:
+                logger.debug("Failed removing old log file '%s' during prune: %s", f, e)
     return deleted_count
 
 

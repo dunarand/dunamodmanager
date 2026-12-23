@@ -421,11 +421,16 @@ class DunaModManagerApp(Adw.Application):
         from dunamodmanager.core.logger import delete_logs_if_requested
         from dunamodmanager.gui.utils.async_helpers import shutdown_background_tasks
 
-        def _shutdown_step(label: str, action: Callable[[], object]) -> bool:
+        def _shutdown_step(
+            label: str,
+            action: Callable[[], object],
+            *,
+            failure_message: str = "%s did not finish before the shutdown deadline",
+        ) -> bool:
             try:
                 if action() is not False:
                     return True
-                logger.error("%s did not finish before the shutdown deadline", label)
+                logger.error(failure_message, label)
             except Exception:
                 logger.exception("%s failed during shutdown", label)
             self.exit_code = 1
@@ -483,15 +488,25 @@ class DunaModManagerApp(Adw.Application):
 
         if drained and window is not None:
             _shutdown_step("Troubleshooting session", window._flush_troubleshooting_session)
-        _shutdown_step("Background persistence", config.flush_background_persistence)
+        flush_ok = _shutdown_step("Background persistence", config.flush_background_persistence)
 
         if self._scenario_init_error is not None or dev_harness.scenario_init_error is not None:
             self.exit_code = 1
         if not config.read_only:
             if window is not None:
-                _shutdown_step("Window state", config.save_ui_state)
-            if not self.exit_code:
-                _shutdown_step("Settings", config.save_settings)
+                _shutdown_step(
+                    "Window state",
+                    config.save_ui_state,
+                    failure_message="%s failed to save during shutdown",
+                )
+            if drained and (
+                not self.exit_code or not flush_ok or config.settings_dirty or config.state_dirty
+            ):
+                _shutdown_step(
+                    "Settings",
+                    config.save_settings,
+                    failure_message="%s failed to save during shutdown",
+                )
 
         _shutdown_step("Scenario runtime", dev_harness.stop_scenario_runtime)
         if self._scenario_init_error is not None:

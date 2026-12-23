@@ -1,13 +1,17 @@
+import errno
 import fcntl
 import json
 import logging
 import os
+import stat
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import keyring
+from keyring.errors import PasswordDeleteError
 
 from dunamodmanager.core.api.constants import (
     KEYRING_GITHUB_TOKEN,
@@ -17,6 +21,7 @@ from dunamodmanager.core.api.constants import (
     KEYRING_USERNAME,
 )
 from dunamodmanager.core.utils.atomic_io import atomic_write_json
+from dunamodmanager.core.utils.xdg import xdg_config_home
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +43,16 @@ def _read_keyring_password(username: str) -> str | None:
             if password is not None:
                 _credential_cache[username] = password
         return _credential_cache.get(username)
+
+
+def _read_keyring_password_live(username: str) -> str | None:
+    with _KEYRING_THREAD_LOCK:
+        password = keyring.get_password(KEYRING_SERVICE, username)
+        if password is None:
+            _credential_cache.pop(username, None)
+        else:
+            _credential_cache[username] = password
+        return password
 
 
 def _store_keyring_password(username: str, password: str) -> None:
@@ -73,12 +88,7 @@ def _is_dev_plaintext_keyring() -> bool:
 
 def _get_dev_keyring_file() -> Path:
     """Return the path to the dev plaintext credentials file."""
-    config_dir_env = os.environ.get("XDG_CONFIG_HOME")
-    if config_dir_env:
-        base_dir = Path(config_dir_env)
-    else:
-        base_dir = Path.home() / ".config"
-    dev_dir = base_dir / "dunamodmanager"
+    dev_dir = xdg_config_home() / "dunamodmanager"
     dev_dir.mkdir(parents=True, exist_ok=True)
     return dev_dir / ".dev_keyring.json"
 
@@ -107,6 +117,29 @@ def _load_dev_keyring() -> dict[str, str]:
             return {}
 
 
+@contextmanager
+def _dev_keyring_lock(lock_file: Path) -> Iterator[None]:
+    """Open and lock a regular dev keyring lock file without following symlinks."""
+    lock_fd = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            raise OSError(
+                errno.EINVAL,
+                f"Dev keyring lock path is not a regular file: {lock_file}",
+            )
+        try:
+            os.fchmod(lock_fd, 0o600)
+        except OSError as err:
+            logger.debug("Failed setting 0600 permissions on lock file %s: %s", lock_file, err)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(lock_fd)
+
+
 def _save_dev_keyring(data: dict[str, str], acquire_lock: bool = True) -> None:
     """Atomically save dev keyring data with private 0600 mode and error propagation."""
     target = _get_dev_keyring_file()
@@ -115,43 +148,19 @@ def _save_dev_keyring(data: dict[str, str], acquire_lock: bool = True) -> None:
         return
 
     lock_file = target.with_name(target.name + ".lock")
-    with _KEYRING_THREAD_LOCK:
-        lock_fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            try:
-                os.fchmod(lock_fd, 0o600)
-            except OSError as err:
-                logger.debug("Failed setting 0600 permissions on lock file %s: %s", lock_file, err)
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            try:
-                atomic_write_json(target, data, indent=2, mode=0o600)
-            finally:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        finally:
-            os.close(lock_fd)
+    with _KEYRING_THREAD_LOCK, _dev_keyring_lock(lock_file):
+        atomic_write_json(target, data, indent=2, mode=0o600)
 
 
-def _update_dev_keyring(updater: Callable[[dict[str, str]], None]) -> dict[str, str]:
+def _update_dev_keyring(updater: Callable[[dict[str, str]], bool | None]) -> dict[str, str]:
     """Atomically execute a read-modify-write update across threads and processes."""
     target = _get_dev_keyring_file()
     lock_file = target.with_name(target.name + ".lock")
-    with _KEYRING_THREAD_LOCK:
-        lock_fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            try:
-                os.fchmod(lock_fd, 0o600)
-            except OSError as err:
-                logger.debug("Failed setting 0600 permissions on lock file %s: %s", lock_file, err)
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            try:
-                data = _read_dev_keyring(target)
-                updater(data)
-                _save_dev_keyring(data, acquire_lock=False)
-                return data
-            finally:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        finally:
-            os.close(lock_fd)
+    with _KEYRING_THREAD_LOCK, _dev_keyring_lock(lock_file):
+        data = _read_dev_keyring(target)
+        if updater(data) is not False:
+            _save_dev_keyring(data, acquire_lock=False)
+        return data
 
 
 def get_api_key() -> str | None:
@@ -192,8 +201,8 @@ def delete_api_key() -> None:
         return
     try:
         _delete_keyring_password(KEYRING_USERNAME)
-    except Exception as e:
-        logger.debug("Failed deleting API key from keyring (may not exist): %s", e)
+    except PasswordDeleteError as e:
+        logger.debug("API key not present in keyring during delete: %s", e)
 
 
 def get_github_token() -> str | None:
@@ -239,8 +248,26 @@ def delete_github_token() -> None:
         return
     try:
         _delete_keyring_password(KEYRING_GITHUB_TOKEN)
+    except PasswordDeleteError as e:
+        logger.debug("GitHub token not present in keyring during delete: %s", e)
+
+
+def _get_oauth_tokens_from_keyring(*, use_cache: bool) -> dict[str, Any] | None:
+    reader = _read_keyring_password if use_cache else _read_keyring_password_live
+    try:
+        with _KEYRING_THREAD_LOCK:
+            access_token = reader(KEYRING_OAUTH_ACCESS_TOKEN)
+            refresh_token = reader(KEYRING_OAUTH_REFRESH_TOKEN)
+            if access_token or refresh_token:
+                metadata = reader(_KEYRING_OAUTH_METADATA)
+            else:
+                metadata = None
+                if not use_cache:
+                    _credential_cache.pop(_KEYRING_OAUTH_METADATA, None)
+        return _oauth_credentials(access_token, refresh_token, metadata)
     except Exception as e:
-        logger.debug("Failed deleting GitHub token from keyring (may not exist): %s", e)
+        logger.debug("Failed reading OAuth tokens from keyring: %s", e)
+        return None
 
 
 def get_oauth_tokens() -> dict[str, Any] | None:
@@ -252,19 +279,7 @@ def get_oauth_tokens() -> dict[str, Any] | None:
             data.get("oauth_refresh_token"),
             data.get("oauth_metadata"),
         )
-    try:
-        with _KEYRING_THREAD_LOCK:
-            access_token = _read_keyring_password(KEYRING_OAUTH_ACCESS_TOKEN)
-            refresh_token = _read_keyring_password(KEYRING_OAUTH_REFRESH_TOKEN)
-            metadata = (
-                _read_keyring_password(_KEYRING_OAUTH_METADATA)
-                if access_token or refresh_token
-                else None
-            )
-        return _oauth_credentials(access_token, refresh_token, metadata)
-    except Exception as e:
-        logger.debug("Failed reading OAuth tokens from keyring: %s", e)
-        return None
+    return _get_oauth_tokens_from_keyring(use_cache=True)
 
 
 def _oauth_credentials(
@@ -350,21 +365,68 @@ def set_oauth_tokens(
             raise
 
 
+def _apply_oauth_tokens_to_dict(
+    data: dict[str, str],
+    access_token: str,
+    refresh_token: str,
+    metadata: str,
+) -> None:
+    if access_token:
+        data["oauth_access_token"] = access_token.strip()
+        data["oauth_metadata"] = metadata
+    if refresh_token:
+        data["oauth_refresh_token"] = refresh_token.strip()
+    elif access_token:
+        data.pop("oauth_refresh_token", None)
+
+
 def store_refreshed_oauth_tokens(
     previous: dict[str, Any], refreshed: dict[str, Any], client_id: str
 ) -> dict[str, Any] | None:
     """Store refresh results only while the credentials used for refresh are current."""
+    access_token = refreshed["access_token"]
+    refresh_token = refreshed.get("refresh_token") or previous["refresh_token"]
+    expires_at = refreshed["expires_at"]
+
+    if _is_dev_plaintext_keyring():
+        result: dict[str, Any] | None = None
+
+        def _update(data: dict[str, str]) -> bool:
+            nonlocal result
+            current = _oauth_credentials(
+                data.get("oauth_access_token"),
+                data.get("oauth_refresh_token"),
+                data.get("oauth_metadata"),
+            )
+            if current != previous:
+                result = current
+                return False
+            logger.warning(
+                "Storing OAuth tokens in plaintext dev keyring (DMM_DEV_PLAINTEXT_KEYRING active)"
+            )
+            metadata = json.dumps({"expires_at": expires_at, "client_id": client_id})
+            _apply_oauth_tokens_to_dict(data, access_token, refresh_token, metadata)
+            result = _oauth_credentials(
+                data.get("oauth_access_token"),
+                data.get("oauth_refresh_token"),
+                data.get("oauth_metadata"),
+            )
+            return True
+
+        _update_dev_keyring(_update)
+        return result
+
     with _KEYRING_THREAD_LOCK:
-        current = get_oauth_tokens()
+        current = _get_oauth_tokens_from_keyring(use_cache=False)
         if current != previous:
             return current
         set_oauth_tokens(
-            refreshed["access_token"],
-            refreshed.get("refresh_token") or previous["refresh_token"],
-            expires_at=refreshed["expires_at"],
+            access_token,
+            refresh_token,
+            expires_at=expires_at,
             client_id=client_id,
         )
-        return get_oauth_tokens()
+        return _get_oauth_tokens_from_keyring(use_cache=False)
 
 
 def clear_oauth_tokens() -> None:
@@ -378,6 +440,7 @@ def clear_oauth_tokens() -> None:
 
         _update_dev_keyring(_update)
         return
+    first_error: Exception | None = None
     with _KEYRING_THREAD_LOCK:
         for key_name in (
             KEYRING_OAUTH_ACCESS_TOKEN,
@@ -386,8 +449,14 @@ def clear_oauth_tokens() -> None:
         ):
             try:
                 _delete_keyring_password(key_name)
+            except PasswordDeleteError as e:
+                logger.debug("OAuth token %s not present in keyring during delete: %s", key_name, e)
             except Exception as e:
                 logger.debug("Failed deleting OAuth token %s from keyring: %s", key_name, e)
+                if first_error is None:
+                    first_error = e
+    if first_error is not None:
+        raise first_error
 
 
 def has_valid_credentials() -> bool:

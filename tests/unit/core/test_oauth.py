@@ -1,11 +1,16 @@
 """Unit tests for Nexus Mods OAuth 2.0 PKCE authentication and account integration."""
 
+import errno
+import json
+import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from keyring.errors import NoKeyringError
+from keyring.errors import NoKeyringError, PasswordDeleteError
 
 from dunamodmanager.core.api.auth import (
+    _get_dev_keyring_file,
     clear_cached_credentials,
     clear_oauth_tokens,
     delete_api_key,
@@ -17,6 +22,7 @@ from dunamodmanager.core.api.auth import (
     set_api_key,
     set_github_token,
     set_oauth_tokens,
+    store_refreshed_oauth_tokens,
 )
 from dunamodmanager.core.api.oauth import (
     OAUTH_TOKEN_URL,
@@ -322,12 +328,152 @@ def test_keyring_write_reports_backend_failure(write, error) -> None:
 
 
 @pytest.mark.usefixtures("os_keyring")
+@pytest.mark.parametrize(
+    ("delete", "attempts"),
+    [(delete_api_key, 1), (delete_github_token, 1), (clear_oauth_tokens, 3)],
+)
+def test_keyring_delete_ignores_missing_entry(delete, attempts) -> None:
+    with patch("keyring.delete_password", side_effect=PasswordDeleteError("missing")) as remove:
+        delete()
+    assert remove.call_count == attempts
+
+
+@pytest.mark.usefixtures("os_keyring")
 @pytest.mark.parametrize("error", [RuntimeError, NoKeyringError])
 @pytest.mark.parametrize(
     ("delete", "attempts"),
     [(delete_api_key, 1), (delete_github_token, 1), (clear_oauth_tokens, 3)],
 )
-def test_keyring_delete_handles_backend_failure(delete, attempts, error) -> None:
-    with patch("keyring.delete_password", side_effect=error("backend unavailable")) as remove:
+def test_keyring_delete_propagates_backend_failure(delete, attempts, error) -> None:
+    with (
+        patch("keyring.delete_password", side_effect=error("KeyringLocked")) as remove,
+        pytest.raises(error, match="KeyringLocked"),
+    ):
         delete()
     assert remove.call_count == attempts
+
+
+def test_dev_keyring_lock_rejects_symlink_and_fifo(tmp_path: Path, monkeypatch) -> None:
+    xdg_config = tmp_path / "config"
+    app_dir = xdg_config / "dunamodmanager"
+    app_dir.mkdir(parents=True)
+    monkeypatch.setenv("DMM_DEV_PLAINTEXT_KEYRING", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("do not touch")
+    victim.chmod(0o644)
+    lock_file = app_dir / ".dev_keyring.json.lock"
+    lock_file.symlink_to(victim)
+
+    with pytest.raises(OSError) as exc_info:
+        set_api_key("MY_DEV_KEY")
+    assert exc_info.value.errno == errno.ELOOP
+    assert (victim.stat().st_mode & 0o777) == 0o644
+    assert not (app_dir / ".dev_keyring.json").exists()
+
+    lock_file.unlink()
+    os.mkfifo(lock_file)
+    with pytest.raises(OSError) as fifo_exc:
+        set_api_key("MY_DEV_KEY")
+    assert fifo_exc.value.errno == errno.EINVAL
+    assert not (app_dir / ".dev_keyring.json").exists()
+
+
+@pytest.mark.usefixtures("os_keyring")
+def test_store_refreshed_oauth_tokens_bypasses_stale_cache() -> None:
+    from dunamodmanager.core.api.auth import _KEYRING_OAUTH_METADATA
+    from dunamodmanager.core.api.constants import (
+        KEYRING_OAUTH_ACCESS_TOKEN,
+        KEYRING_OAUTH_REFRESH_TOKEN,
+        KEYRING_SERVICE,
+    )
+
+    backing_store: dict[tuple[str, str], str] = {
+        (KEYRING_SERVICE, KEYRING_OAUTH_ACCESS_TOKEN): "tok_v1",
+        (KEYRING_SERVICE, KEYRING_OAUTH_REFRESH_TOKEN): "ref_v1",
+        (KEYRING_SERVICE, _KEYRING_OAUTH_METADATA): json.dumps(
+            {"expires_at": 1000, "client_id": "cid"}
+        ),
+    }
+
+    with (
+        patch("keyring.get_password", side_effect=lambda s, u: backing_store.get((s, u))),
+        patch(
+            "keyring.set_password",
+            side_effect=lambda s, u, p: backing_store.__setitem__((s, u), p),
+        ),
+        patch("keyring.delete_password", side_effect=lambda s, u: backing_store.pop((s, u), None)),
+    ):
+        # Populate Process A's credential cache with v1
+        previous = get_oauth_tokens()
+        assert previous is not None and previous["access_token"] == "tok_v1"
+
+        # Simulate Process B rotating credentials directly in the OS keyring
+        backing_store[(KEYRING_SERVICE, KEYRING_OAUTH_ACCESS_TOKEN)] = "tok_v2_other_proc"
+        backing_store[(KEYRING_SERVICE, KEYRING_OAUTH_REFRESH_TOKEN)] = "ref_v2_other_proc"
+        backing_store[(KEYRING_SERVICE, _KEYRING_OAUTH_METADATA)] = json.dumps(
+            {"expires_at": 2000, "client_id": "cid"}
+        )
+
+        # Process A attempts compare-and-swap with its stale refresh result
+        result = store_refreshed_oauth_tokens(
+            previous,
+            {
+                "access_token": "tok_v1_stale_a",
+                "refresh_token": "ref_v1_stale_a",
+                "expires_at": 1500,
+            },
+            "cid",
+        )
+        assert result is not None
+        assert result["access_token"] == "tok_v2_other_proc"
+        assert backing_store[(KEYRING_SERVICE, KEYRING_OAUTH_ACCESS_TOKEN)] == "tok_v2_other_proc"
+        assert backing_store[(KEYRING_SERVICE, KEYRING_OAUTH_REFRESH_TOKEN)] == "ref_v2_other_proc"
+
+
+def test_store_refreshed_oauth_tokens_dev_keyring_cas(tmp_path: Path, monkeypatch) -> None:
+    xdg_config = tmp_path / "config"
+    monkeypatch.setenv("DMM_DEV_PLAINTEXT_KEYRING", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))
+    set_oauth_tokens("tok_v1", "ref_v1", expires_at=1000, client_id="cid")
+    previous = get_oauth_tokens()
+    assert previous is not None
+
+    # Simulate another process updating .dev_keyring.json before this CAS acquires the lock
+    keyring_file = _get_dev_keyring_file()
+    set_oauth_tokens("tok_v2_other_proc", "ref_v2_other_proc", expires_at=2000, client_id="cid")
+    before_bytes = keyring_file.read_bytes()
+
+    result = store_refreshed_oauth_tokens(
+        previous,
+        {"access_token": "tok_v1_stale", "refresh_token": "ref_v1_stale", "expires_at": 1500},
+        "cid",
+    )
+    assert result is not None and result["access_token"] == "tok_v2_other_proc"
+    assert keyring_file.read_bytes() == before_bytes
+
+    # When current matches previous, CAS updates the file atomically
+    updated = store_refreshed_oauth_tokens(
+        result,
+        {"access_token": "tok_v3_fresh", "refresh_token": "ref_v3_fresh", "expires_at": 3000},
+        "cid",
+    )
+    assert updated is not None and updated["access_token"] == "tok_v3_fresh"
+    persisted = json.loads(keyring_file.read_text(encoding="utf-8"))
+    assert persisted["oauth_access_token"] == "tok_v3_fresh"
+    assert persisted["oauth_refresh_token"] == "ref_v3_fresh"
+
+
+@pytest.mark.parametrize("raw_xdg", ["", "relative/config"])
+def test_dev_keyring_file_ignores_empty_or_relative_xdg_config_home(
+    tmp_path: Path, monkeypatch, raw_xdg: str
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setenv("XDG_CONFIG_HOME", raw_xdg)
+
+    target = _get_dev_keyring_file()
+    assert target == fake_home / ".config" / "dunamodmanager" / ".dev_keyring.json"
+    assert target.is_absolute()

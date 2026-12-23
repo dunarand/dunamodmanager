@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from dunamodmanager.core.constants.database import CURRENT_SCHEMA_VERSION
+from dunamodmanager.core.db.connection import check_database_recovery_sidecars
 from dunamodmanager.core.db.schema import create_tables
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.observation import ObservationError
@@ -20,6 +21,7 @@ _INTROSPECTION = {
     "index_info",
     "index_xinfo",
     "foreign_key_list",
+    "foreign_key_check",
 }
 _VALUE_PRAGMAS = {"user_version", "schema_version", "application_id", "compile_options"}
 _READ_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_RECURSIVE}
@@ -62,6 +64,33 @@ def baseline_layout() -> dict[str, tuple[tuple[object, ...], ...]]:
         conn.close()
 
 
+def validate_foreign_keys(conn: sqlite3.Connection) -> None:
+    """Reject a database when existing rows violate declared foreign-key constraints."""
+    cursor = conn.execute("PRAGMA foreign_key_check")
+    try:
+        violations = cursor.fetchmany(10)
+    finally:
+        cursor.close()
+    if not violations:
+        return
+    sample = [
+        {
+            "table": str(row[0]),
+            "rowid": row[1],
+            "parent": str(row[2]),
+            "fkid": row[3],
+        }
+        for row in violations
+    ]
+    tables = ", ".join(sorted({entry["table"] for entry in sample}))
+    raise ObservationError(
+        "integrity_error",
+        f"Database foreign-key integrity check failed for table(s): {tables}. "
+        "No upgrade or deletion was performed.",
+        {"violations": sample, "truncated": len(violations) == 10},
+    )
+
+
 def validate_schema(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in (0, CURRENT_SCHEMA_VERSION):
@@ -82,18 +111,22 @@ def validate_schema(conn: sqlite3.Connection) -> None:
                 translate("cli.inspect.unsupported_schema"),
                 {"table": table, "version": version},
             )
+    if version == 0:
+        validate_foreign_keys(conn)
 
 
 @contextmanager
 def open_database(path: Path, *, timeout: float = 5.0) -> Generator[sqlite3.Connection, None, None]:
     """Never initialize, migrate, change journal mode, or reopen read-write."""
+    resolved_path = path.resolve()
+    check_database_recovery_sidecars(resolved_path)
     if not path.is_file():
         raise ObservationError(
             "database_missing", translate("cli.inspect.database_missing"), {"path": str(path)}
         )
     deadline = time.monotonic() + timeout
     try:
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+        conn = sqlite3.connect(resolved_path.as_uri() + "?mode=ro", uri=True, timeout=timeout)
     except sqlite3.Error as exc:
         raise ObservationError(
             "database_error",

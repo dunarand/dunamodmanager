@@ -704,3 +704,247 @@ def test_app_config_and_state_save_handle_oserror_gracefully(
         ):
             state.save_state()
         assert "Failed to save state" in caplog.text
+
+
+def test_relative_and_empty_xdg_env_vars_fall_back_to_home(tmp_path: Path) -> None:
+    """Empty or relative XDG directory variables fall back to absolute paths under HOME."""
+    import os
+    import subprocess
+    import sys
+
+    home = tmp_path / "home"
+    work = tmp_path / "cwd"
+    home.mkdir()
+    work.mkdir()
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": "relative_config",
+            "XDG_DATA_HOME": "relative_data",
+            "XDG_CACHE_HOME": "relative_cache",
+            "XDG_STATE_HOME": "",
+        }
+    )
+    script = (
+        "import json\n"
+        "from dunamodmanager.core.config import AppConfig\n"
+        "from dunamodmanager.core.state import StateManager\n"
+        "st = StateManager()\n"
+        "cfg = AppConfig(state_manager=st)\n"
+        "ro = AppConfig(read_only=True)\n"
+        "print(json.dumps({\n"
+        "    'config_dir': str(cfg.config_dir),\n"
+        "    'data_dir': str(cfg.data_dir),\n"
+        "    'cache_dir': str(cfg.cache_dir),\n"
+        "    'state_dir': str(st.state_dir),\n"
+        "    'ro_config_dir': str(ro.config_dir),\n"
+        "    'ro_data_dir': str(ro.data_dir),\n"
+        "    'ro_cache_dir': str(ro.cache_dir),\n"
+        "    'ro_state_dir': str(ro.state.state_dir),\n"
+        "}))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=work,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    resolved = json.loads(result.stdout)
+    assert resolved["config_dir"] == str(home / ".config" / "dunamodmanager")
+    assert resolved["data_dir"] == str(home / ".local" / "share" / "dunamodmanager")
+    assert resolved["cache_dir"] == str(home / ".cache" / "dunamodmanager")
+    assert resolved["state_dir"] == str(home / ".local" / "state" / "dunamodmanager")
+    assert resolved["ro_config_dir"] == resolved["config_dir"]
+    assert resolved["ro_data_dir"] == resolved["data_dir"]
+    assert resolved["ro_cache_dir"] == resolved["cache_dir"]
+    assert resolved["ro_state_dir"] == resolved["state_dir"]
+
+
+def test_per_file_persistence_errors_and_retry_recovery(tmp_path: Path) -> None:
+    """Failed background and synchronous writes retain dirty state until retry succeeds."""
+    import errno
+
+    state = StateManager(tmp_path / "runtime")
+    cfg = AppConfig(config_dir=tmp_path / "preferences", state_manager=state)
+    cfg.auto_tag_adult_content = True
+    cfg.set_ui_state("x", 1)
+    assert cfg.save_settings() is True
+    assert cfg.settings_dirty is False
+    assert cfg.state_dirty is False
+    assert cfg.get_persistence_errors() == {}
+
+    old_settings = cfg.settings_path.read_bytes()
+    old_state = state.state_path.read_bytes()
+
+    # Background failure retains per-file dirty flags and errors.
+    cfg.enable_background_persistence()
+    cfg.auto_tag_adult_content = False
+    cfg.set_ui_state("x", 2, auto_save=False)
+    with patch(
+        "dunamodmanager.core.utils.persistence_queue.atomic_write_json",
+        side_effect=OSError(errno.ENOSPC, "No space left"),
+    ):
+        assert cfg.save_settings() is True
+        with pytest.raises(OSError, match="No space left"):
+            cfg.flush_background_persistence()
+
+    assert cfg.settings_path.read_bytes() == old_settings
+    assert state.state_path.read_bytes() == old_state
+    assert cfg.settings_dirty is True
+    assert cfg.state_dirty is True
+    errors = cfg.get_persistence_errors()
+    assert cfg.settings_path in errors
+    assert state.state_path in errors
+
+    # Synchronous failure reports False and keeps dirty state.
+    with (
+        patch(
+            "dunamodmanager.core.config.atomic_write_json",
+            side_effect=OSError(errno.ENOSPC, "Still full"),
+        ),
+        patch(
+            "dunamodmanager.core.state.atomic_write_json",
+            side_effect=OSError(errno.ENOSPC, "Still full"),
+        ),
+    ):
+        assert cfg.save_settings() is False
+    assert cfg.settings_dirty is True
+    assert cfg.state_dirty is True
+
+    # State-only failure still returns False and leaves settings clean.
+    with patch(
+        "dunamodmanager.core.state.atomic_write_json",
+        side_effect=OSError(errno.ENOSPC, "State full"),
+    ):
+        assert cfg.save_settings() is False
+    assert cfg.settings_dirty is False
+    assert cfg.state_dirty is True
+    assert cfg.settings_path not in cfg.get_persistence_errors()
+    assert state.state_path in cfg.get_persistence_errors()
+
+    # Successful retry clears all dirty/error state and survives reload.
+    assert cfg.save_settings() is True
+    assert cfg.settings_dirty is False
+    assert cfg.state_dirty is False
+    assert cfg.get_persistence_errors() == {}
+
+    reloaded_state = StateManager(tmp_path / "runtime")
+    reloaded = AppConfig(config_dir=tmp_path / "preferences", state_manager=reloaded_state)
+    assert reloaded.auto_tag_adult_content is False
+    assert reloaded.get_ui_state("x") == 2
+
+
+def test_failed_load_guard_reports_false_and_preserves_bytes_for_both_files(
+    tmp_path: Path,
+) -> None:
+    """Unreadable settings and state block saves, report errors, and recover after reload."""
+    import errno
+
+    cfg_dir = tmp_path / "preferences"
+    state_dir = tmp_path / "runtime"
+    cfg_dir.mkdir()
+    state_dir.mkdir()
+    settings_path = cfg_dir / "settings.json"
+    state_path = state_dir / "state.json"
+    custom_staging = tmp_path / "custom-staging"
+    settings_path.write_text(json.dumps({"staging_root": str(custom_staging)}))
+    state_path.write_text(json.dumps({"ui_state": {"saved": 9}}))
+    original_settings = settings_path.read_bytes()
+    original_state = state_path.read_bytes()
+    real_open = open
+
+    def deny_files(path, *args, **kwargs):
+        if Path(path) in (settings_path, state_path):
+            raise PermissionError(errno.EACCES, "denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    with (
+        patch("dunamodmanager.core.config.open", side_effect=deny_files),
+        patch("dunamodmanager.core.state.open", side_effect=deny_files),
+    ):
+        state = StateManager(state_dir)
+        cfg = AppConfig(config_dir=cfg_dir, state_manager=state)
+
+    assert cfg.settings_load_failed is True
+    assert state.load_failed is True
+    cfg.auto_tag_adult_content = False
+    cfg.set_ui_state("saved", 10, auto_save=False)
+    assert cfg.save_settings() is False
+    assert cfg.settings_dirty is True
+    assert cfg.state_dirty is True
+    assert settings_path.read_bytes() == original_settings
+    assert state_path.read_bytes() == original_state
+
+    cfg.load_settings()
+    assert cfg.settings_load_failed is False
+    assert state.load_failed is False
+    assert cfg.staging_root == custom_staging
+    assert cfg.get_ui_state("saved") == 9
+    assert cfg.save_settings() is True
+    assert cfg.get_persistence_errors() == {}
+
+
+def test_load_settings_succeeds_after_prior_background_write_error(tmp_path: Path) -> None:
+    """A prior background write failure does not block reloading valid settings."""
+    import errno
+
+    state = StateManager(tmp_path / "runtime")
+    cfg = AppConfig(config_dir=tmp_path / "preferences", state_manager=state)
+    cfg.auto_tag_adult_content = True
+    assert cfg.save_settings() is True
+    cfg.enable_background_persistence()
+    queue = state.persistence_queue
+    assert queue is not None
+
+    cfg.auto_tag_adult_content = False
+    with patch(
+        "dunamodmanager.core.utils.persistence_queue.atomic_write_json",
+        side_effect=OSError(errno.ENOSPC, "No space"),
+    ):
+        cfg.save_settings()
+        with pytest.raises(OSError, match="No space"):
+            queue.flush()
+
+    cfg.load_settings()
+    assert cfg.auto_tag_adult_content is True
+    assert cfg.settings_dirty is False
+    assert cfg.last_settings_save_error is None
+    cfg.flush_background_persistence()
+
+
+def test_ui_state_setter_rejects_non_serializable_values_without_mutating(tmp_path: Path) -> None:
+    """AppConfig.ui_state setter validates dicts and JSON serializability before mutating."""
+    cfg = AppConfig(
+        config_dir=tmp_path / "preferences",
+        state_manager=StateManager(tmp_path / "runtime"),
+    )
+    cfg.ui_state = {"valid": 1}
+    with pytest.raises(TypeError):
+        cfg.ui_state = ["not", "a", "dict"]  # type: ignore[assignment]
+    with pytest.raises(TypeError):
+        cfg.ui_state = {"bad": Path("/tmp/example")}
+    with pytest.raises(ValueError):
+        cfg.ui_state = {"nan": float("nan")}
+    assert cfg.ui_state == {"valid": 1}
+
+
+def test_save_settings_with_closed_queue_falls_back_synchronously(tmp_path: Path) -> None:
+    """Saving settings against an already-closed queue falls back to synchronous atomic write."""
+    state = StateManager(tmp_path / "runtime")
+    cfg = AppConfig(config_dir=tmp_path / "preferences", state_manager=state)
+    cfg.enable_background_persistence()
+    queue = state.persistence_queue
+    assert queue is not None
+    queue.close()
+
+    cfg.auto_tag_adult_content = False
+    assert cfg.save_settings() is True
+    assert cfg.settings_dirty is False
+    reloaded = AppConfig(
+        config_dir=tmp_path / "preferences",
+        state_manager=StateManager(state.state_dir),
+    )
+    assert reloaded.auto_tag_adult_content is False

@@ -156,6 +156,63 @@ def test_mod_item_update_from_dict_user_tags():
     assert "experimental" in item.search_index
 
 
+@pytest.mark.parametrize("bad_name", ["", "   ", "\t\n"])
+def test_user_tags_reject_empty_or_whitespace_names(tmp_env, bad_name: str) -> None:
+    """Creating or renaming a tag to empty/whitespace raises ValueError without mutating rows."""
+    manager: ModManager = tmp_env["manager"]
+    game_name = tmp_env["game_name"]
+
+    with pytest.raises(ValueError, match="empty or whitespace"):
+        manager.create_tag(game_name, bad_name)
+    assert manager.get_tags(game_name) == []
+
+    tag_id = manager.create_tag(game_name, "Valid")
+    with pytest.raises(ValueError, match="empty or whitespace"):
+        manager.update_tag(game_name, tag_id, name=bad_name)
+    tags = manager.get_tags(game_name)
+    assert len(tags) == 1
+    assert tags[0]["name"] == "Valid"
+
+
+def test_delete_tag_begins_immediate_transaction(tmp_env) -> None:
+    """delete_tag acquires BEGIN IMMEDIATE before checking system/internal flags and deleting."""
+    from contextlib import contextmanager
+
+    from dunamodmanager.core.db.repositories.tags_repo import TagsRepository
+
+    manager: ModManager = tmp_env["manager"]
+    game_name = tmp_env["game_name"]
+    tag_id = manager.create_tag(game_name, "Removable")
+    repo = TagsRepository(manager.db.conn_mgr)
+
+    executed_sql: list[str] = []
+    real_get_connection = manager.db.conn_mgr.get_connection
+
+    class RecordingConnection:
+        def __init__(self, conn):
+            self._conn = conn
+
+        @property
+        def in_transaction(self) -> bool:
+            return self._conn.in_transaction
+
+        def execute(self, sql: str, *args, **kwargs):
+            executed_sql.append(sql)
+            return self._conn.execute(sql, *args, **kwargs)
+
+    @contextmanager
+    def recording_get_connection():
+        with real_get_connection() as conn:
+            yield RecordingConnection(conn)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(repo.conn_mgr, "get_connection", recording_get_connection)
+        repo.delete_tag(tmp_env["game_domain"], tag_id)
+
+    assert executed_sql[0] == "BEGIN IMMEDIATE"
+    assert not any(t["tag_id"] == tag_id for t in manager.get_tags(game_name))
+
+
 def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 

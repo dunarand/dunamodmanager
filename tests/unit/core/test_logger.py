@@ -76,7 +76,7 @@ def test_logging_redacts_messages_and_tracebacks_in_all_handlers(tmp_path, capsy
 
 @pytest.mark.usefixtures("isolated_logging")
 def test_setup_logging_session_filename(tmp_path: Path) -> None:
-    """setup_logging creates a log file as dmm_YYYY-MM-DD_HH-MM-SS.log."""
+    """setup_logging creates a private PID-disambiguated session log file."""
     mock_config = MagicMock()
     mock_config.logs_dir = tmp_path / "logs"
     mock_config.debug_memory = False
@@ -88,8 +88,136 @@ def test_setup_logging_session_filename(tmp_path: Path) -> None:
 
         assert log_file is not None
         assert log_file.exists()
-        pattern = r"^dmm_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$"
+        pattern = rf"^dmm_\d{{4}}-\d{{2}}-\d{{2}}_\d{{2}}-\d{{2}}-\d{{2}}_{os.getpid()}\.log$"
         assert re.match(pattern, log_file.name)
+        assert (log_file.stat().st_mode & 0o777) == 0o600
+
+
+@pytest.mark.usefixtures("isolated_logging")
+def test_setup_logging_closes_previous_file_handlers_on_reinit(tmp_path: Path) -> None:
+    """Re-initializing setup_logging closes prior file handlers to avoid leaking FDs."""
+    mock_config = MagicMock(logs_dir=tmp_path / "logs", debug_memory=False, log_retention=5)
+    root = logging.getLogger()
+
+    with patch("dunamodmanager.core.logger.config", mock_config):
+        setup_logging(verbose=False, file_logging=True)
+        first_file_handlers = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
+        assert len(first_file_handlers) == 1
+        first_stream = first_file_handlers[0].stream
+        assert first_stream is not None and not first_stream.closed
+
+        setup_logging(verbose=True, file_logging=True)
+        assert first_stream.closed
+        second_file_handlers = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
+        assert len(second_file_handlers) == 1
+        assert second_file_handlers[0] is not first_file_handlers[0]
+        assert second_file_handlers[0].stream is not None
+        assert not second_file_handlers[0].stream.closed
+
+
+def test_clear_and_prune_include_rotated_backups_and_skip_broken_symlinks(tmp_path: Path) -> None:
+    """Prune and clear remove rotated backups safely without crashing on broken symlinks."""
+    from dunamodmanager.core.logger import clear_all_logs, prune_old_logs
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+
+    # Create 4 session logs with rotated siblings and an orphan backup
+    sessions: list[list[Path]] = []
+    for i in range(4):
+        base = logs_dir / f"dmm_2026-01-0{i + 1}_12-00-00_{100 + i}.log"
+        rot1 = logs_dir / f"{base.name}.1"
+        rot2 = logs_dir / f"{base.name}.2"
+        for p, ts in ((base, 1000 + i * 100), (rot1, 990 + i * 100), (rot2, 980 + i * 100)):
+            p.write_text(f"data {i}")
+            os.utime(p, (ts, ts))
+        sessions.append([base, rot1, rot2])
+
+    orphan = logs_dir / "dmm_2026-01-00_00-00-00_99.log.1"
+    orphan.write_text("orphan backup")
+    os.utime(orphan, (500, 500))
+
+    broken_symlink = logs_dir / "dmm_2026-12-23_00-00-00_42.log"
+    broken_symlink.symlink_to(tmp_path / "does_not_exist.log")
+
+    unrelated_dir = logs_dir / "keep_me.log"
+    unrelated_dir.mkdir()
+
+    mock_config = MagicMock(logs_dir=logs_dir, log_retention=2)
+    with (
+        patch("dunamodmanager.core.logger.config", mock_config),
+        patch("dunamodmanager.core.logger.current_log_file", None),
+    ):
+        deleted = prune_old_logs(retention=2)
+
+    # Sessions 0 and 1 (3 files each) plus orphan (1 file) = 7 deleted
+    assert deleted == 7
+    assert not orphan.exists()
+    for p in sessions[0] + sessions[1]:
+        assert not p.exists()
+    for p in sessions[2] + sessions[3]:
+        assert p.exists()
+    assert broken_symlink.is_symlink()
+
+    with patch("dunamodmanager.core.logger.config", mock_config):
+        cleared = clear_all_logs()
+
+    # Remaining 6 files plus broken symlink = 7 removed; directory skipped
+    assert cleared == 7
+    for p in sessions[2] + sessions[3]:
+        assert not p.exists()
+    assert not broken_symlink.is_symlink()
+    assert unrelated_dir.is_dir()
+
+
+@pytest.mark.usefixtures("isolated_logging")
+def test_setup_logging_tolerates_broken_symlink_in_logs_dir(tmp_path: Path) -> None:
+    """setup_logging succeeds even when logs_dir contains broken session log symlinks."""
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    for i in range(6):
+        p = logs_dir / f"dmm_2026-01-0{i + 1}_12-00-00_{i}.log"
+        p.write_text("old")
+        os.utime(p, (100 + i * 10, 100 + i * 10))
+    (logs_dir / "dmm_2026-12-23_00-00-00_999.log").symlink_to(tmp_path / "missing.log")
+
+    mock_config = MagicMock(logs_dir=logs_dir, debug_memory=False, log_retention=2)
+    with patch("dunamodmanager.core.logger.config", mock_config):
+        setup_logging(verbose=False, file_logging=True)
+        log_file = get_current_log_file()
+        assert log_file is not None and log_file.exists()
+        assert (log_file.stat().st_mode & 0o777) == 0o600
+
+
+@pytest.mark.usefixtures("isolated_logging")
+def test_logging_redacts_credential_fields_and_bare_tokens(tmp_path: Path) -> None:
+    """DiagnosticLogFilter redacts compound credential names and standalone tokens."""
+    mock_config = MagicMock(logs_dir=tmp_path, debug_memory=False, log_retention=5)
+    jwt_token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEyMyJ9.sig_MARKER_JWT"
+    with patch("dunamodmanager.core.logger.config", mock_config):
+        setup_logging(verbose=True, file_logging=True)
+        logging.getLogger("auth.test").warning(
+            "github_token=ghp_FIELD_MARKER oauth_access_token=OAT_MARKER "
+            "oauth_refresh_token: ORT_MARKER nexus_api_key=NAK_MARKER "
+            "bare ghp_BARE_MARKER github_pat_PAT_MARKER %s Bearer BARE_BEARER_MARKER "
+            "status_code=404 exit_code=1",
+            jwt_token,
+        )
+        content = get_current_log_file().read_text()
+
+    for secret in (
+        "ghp_FIELD_MARKER",
+        "OAT_MARKER",
+        "ORT_MARKER",
+        "NAK_MARKER",
+        "ghp_BARE_MARKER",
+        "github_pat_PAT_MARKER",
+        "sig_MARKER_JWT",
+        "BARE_BEARER_MARKER",
+    ):
+        assert secret not in content
+    assert "status_code=404" in content
+    assert "exit_code=1" in content
 
 
 @pytest.mark.usefixtures("isolated_logging")
@@ -199,15 +327,24 @@ def test_prune_old_logs_never_deletes_current_log(tmp_path: Path) -> None:
     mock_config.logs_dir = logs_dir
     mock_config.log_retention = 1
 
+    old_rot = logs_dir / f"{old_log.name}.1"
+    old_rot.write_text("old active rotated")
+    os.utime(old_rot, (99, 99))
+    mid_rot = logs_dir / f"{mid_log.name}.1"
+    mid_rot.write_text("mid rotated")
+    os.utime(mid_rot, (199, 199))
+
     with (
         patch("dunamodmanager.core.logger.config", mock_config),
         patch("dunamodmanager.core.logger.current_log_file", old_log),
     ):
         deleted = prune_old_logs(retention=1)
 
-    assert deleted == 1
+    assert deleted == 2
     assert old_log.exists()
+    assert old_rot.exists()
     assert not mid_log.exists()
+    assert not mid_rot.exists()
     assert new_log.exists()
 
 

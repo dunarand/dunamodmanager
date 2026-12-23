@@ -157,3 +157,103 @@ def test_close_rejects_late_submission_without_stranding_it(tmp_path: Path) -> N
         closed.result(timeout=5)
     assert (tmp_path / "accepted.json").is_file()
     assert not (tmp_path / "late.json").exists()
+
+
+def test_non_coalescible_task_acts_as_barrier_and_runs_callbacks(tmp_path: Path) -> None:
+    """Confirmed non-coalescible tasks are never dropped by coalesced saves for the same path."""
+    path = tmp_path / "state.json"
+    started = threading.Event()
+    release = threading.Event()
+    events: list[str] = []
+    committed = False
+
+    def write(target: Path, data: dict[str, object], **kwargs: object) -> None:
+        if data.get("step") == "block":
+            started.set()
+            assert release.wait(timeout=5)
+        atomic_write_json(target, data, **kwargs)  # type: ignore[arg-type]
+
+    def on_section_ok() -> None:
+        nonlocal committed
+        committed = True
+        events.append("section_committed")
+
+    queue = JsonPersistenceQueue()
+    try:
+        with patch("dunamodmanager.core.utils.persistence_queue.atomic_write_json", write):
+            queue.submit(path, {"step": "block"})
+            assert started.wait(timeout=5)
+            queue.submit(
+                path,
+                build_snapshot=lambda: {"step": "ui_before"},
+                coalesce=True,
+            )
+            confirmation = queue.submit(
+                path,
+                build_snapshot=lambda: {"step": "section", "committed": committed},
+                on_success=on_section_ok,
+                confirm=True,
+                coalesce=False,
+            )
+            queue.submit(
+                path,
+                build_snapshot=lambda: {"step": "ui_after", "committed": committed},
+                on_success=lambda: events.append("ui_after"),
+                coalesce=True,
+            )
+            release.set()
+            assert confirmation is not None
+            confirmation.result(timeout=5)
+            queue.close()
+    finally:
+        release.set()
+        queue.close()
+
+    assert queue.closed is True
+    assert events == ["section_committed", "ui_after"]
+    assert json.loads(path.read_text()) == {"step": "ui_after", "committed": True}
+
+
+def test_clear_error_respects_pending_writes(tmp_path: Path) -> None:
+    """clear_error drops an idle path error without masking an active pending write."""
+    path = tmp_path / "state.json"
+    other = tmp_path / "other.json"
+    started = threading.Event()
+    release = threading.Event()
+
+    queue = JsonPersistenceQueue()
+    try:
+        with patch(
+            "dunamodmanager.core.utils.persistence_queue.atomic_write_json",
+            side_effect=OSError(errno.ENOSPC, "full"),
+        ):
+            queue.submit(path, {"value": 1})
+            queue.submit(other, {"value": 1})
+            with pytest.raises(OSError, match="full"):
+                queue.flush()
+
+        assert queue.error_for(path) is not None
+        assert queue.error_for(other) is not None
+
+        def hold_write(target: Path, data: dict[str, object], **kwargs: object) -> None:
+            started.set()
+            assert release.wait(timeout=5)
+            atomic_write_json(target, data, **kwargs)  # type: ignore[arg-type]
+
+        with patch("dunamodmanager.core.utils.persistence_queue.atomic_write_json", hold_write):
+            queue.submit(path, {"value": 2})
+            assert started.wait(timeout=5)
+            queue.submit(path, {"value": 3})
+            queue.clear_error(path)
+            assert queue.error_for(path) is not None
+            release.set()
+            with pytest.raises(OSError, match="full"):
+                queue.flush()
+
+        assert queue.error_for(path) is None
+        assert queue.error_for(other) is not None
+        queue.clear_error(other)
+        assert queue.error_for(other) is None
+    finally:
+        release.set()
+        queue.close()
