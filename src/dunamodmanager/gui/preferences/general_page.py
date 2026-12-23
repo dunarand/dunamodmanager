@@ -22,6 +22,22 @@ from dunamodmanager.gui.utils.markup import (
 logger = logging.getLogger(__name__)
 
 
+def _save_settings_with_feedback(win: Any) -> bool:
+    """Persist settings and show a retryable toast when saving fails or is blocked."""
+    saved = config.save_settings()
+    if saved is not False:
+        return True
+    if hasattr(win, "add_toast"):
+        toast = make_plain_toast(
+            translate("ui.preferences.general.save_failed_toast"),
+            timeout=6,
+        )
+        toast.set_button_label(translate("ui.common.retry"))
+        toast.connect("button-clicked", lambda _t: _save_settings_with_feedback(win))
+        win.add_toast(toast)
+    return False
+
+
 def build_general_page(win: Any) -> None:
     """Builds the General preferences page."""
     general_page = win.general_page
@@ -117,7 +133,7 @@ def build_general_page(win: Any) -> None:
 
     def _on_adult_tag_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.auto_tag_adult_content = switch.get_active()
-        config.save_settings()
+        _save_settings_with_feedback(win)
 
     win.adult_tag_switch.connect("notify::active", _on_adult_tag_changed)
     api_group.add(win.adult_tag_switch)
@@ -211,7 +227,7 @@ def build_general_page(win: Any) -> None:
             config.startup_page = "game_switcher"
         else:
             config.startup_page = "last_game"
-        config.save_settings()
+        _save_settings_with_feedback(win)
 
     win.startup_view_combo.connect("notify::selected", _on_startup_view_changed)
     startup_group.add(win.startup_view_combo)
@@ -228,7 +244,7 @@ def build_general_page(win: Any) -> None:
 
     def _on_app_updates_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.auto_check_app_updates = switch.get_active()
-        config.save_settings()
+        _save_settings_with_feedback(win)
         parent = win.get_transient_for()
         if (
             config.auto_check_app_updates
@@ -699,7 +715,7 @@ def on_dl_dir_selected(
         if folder and (folder_path := folder.get_path()):
             path = Path(folder_path)
             config.downloaded_mods_root = path
-            config.save_settings()
+            _save_settings_with_feedback(win)
             win.dl_row.set_subtitle(str(path))
     except GLib.Error as e:
         logger.debug("Folder selection dialog cancelled or error: %s", e)
@@ -724,7 +740,7 @@ def on_st_dir_selected(
         if folder and (folder_path := folder.get_path()):
             path = Path(folder_path)
             config.staging_root = path
-            config.save_settings()
+            _save_settings_with_feedback(win)
             win.st_row.set_subtitle(str(path))
     except GLib.Error as e:
         logger.debug("Staging folder selection dialog cancelled or error: %s", e)
@@ -759,7 +775,7 @@ def rebuild_steam_libs_rows(win: Any) -> None:
                     folder_path = folder.get_path()
                     if folder_path and folder_path not in config.custom_steam_libraries:
                         config.custom_steam_libraries.append(folder_path)
-                        config.save_settings()
+                        _save_settings_with_feedback(win)
                         win._rebuild_steam_libs_rows()
             except Exception as e:
                 logger.debug("Add custom steam library error: %s", e)
@@ -789,7 +805,7 @@ def rebuild_steam_libs_rows(win: Any) -> None:
         def _on_rescan_clicked(_b: Gtk.Button) -> None:
             if config.ignored_steam_libraries:
                 config.ignored_steam_libraries.clear()
-                config.save_settings()
+                _save_settings_with_feedback(win)
             win._rebuild_steam_libs_rows()
 
         rescan_btn.connect("clicked", _on_rescan_clicked)
@@ -845,7 +861,7 @@ def rebuild_steam_libs_rows(win: Any) -> None:
                 else:
                     if path_val not in config.ignored_steam_libraries:
                         config.ignored_steam_libraries.append(path_val)
-                config.save_settings()
+                _save_settings_with_feedback(win)
                 win._rebuild_steam_libs_rows()
 
             remove_btn.connect("clicked", _on_remove)

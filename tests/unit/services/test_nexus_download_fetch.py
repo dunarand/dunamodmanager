@@ -1,6 +1,7 @@
 """Collection deadlines, manual control and independently persisted Nexus results."""
 
 import errno
+import json
 from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -404,19 +405,22 @@ def test_saved_countdown_excludes_application_downtime(queue_factory, tmp_path):
     "mutation", [{"version": 2}, {"remaining": float("inf")}, {"paused": "yes"}]
 )
 def test_invalid_journal_is_rejected_without_dispatch(queue_factory, tmp_path, mutation):
-    state = StateManager(tmp_path / "runtime")
-    state.save_runtime_section(
-        "nexus_download_fetch_queue",
-        {
+    state_dir = tmp_path / "runtime"
+    state = StateManager(state_dir)
+    payload = {
+        "nexus_download_fetch_queue": {
             "version": 1,
             "paused": True,
             "remaining": 60,
             "intents": [],
             **mutation,
-        },
-    )
+        }
+    }
+    state.state_path.parent.mkdir(parents=True, exist_ok=True)
+    state.state_path.write_text(json.dumps(payload, allow_nan=True), encoding="utf-8")
+    reloaded = StateManager(state_dir)
     with pytest.raises(ValueError):
-        queue_factory(state=state)
+        queue_factory(state=reloaded)
 
 
 def test_changed_credentials_reject_inflight_result_until_explicit_retry(queue_factory):
