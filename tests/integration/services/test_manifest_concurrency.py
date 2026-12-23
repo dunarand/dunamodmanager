@@ -439,6 +439,51 @@ def test_write_restores_backup_history_on_mid_rotation_failure(tmp_path: Path) -
     assert list(tmp_path.glob("*.tmp*")) == []
 
 
+def test_write_restores_backup_history_after_first_shift_failure(tmp_path: Path) -> None:
+    """An I/O error on the second shift reverses the first shift and restores target and backups."""
+    target = tmp_path / "live_manifest.txt"
+    target.write_text("Live_V3\n", encoding="utf-8")
+    bak0 = tmp_path / "live_manifest.txt.dmm.bak"
+    bak1 = tmp_path / "live_manifest.txt.dmm.bak.1"
+    bak2 = tmp_path / "live_manifest.txt.dmm.bak.2"
+    bak0.write_text("Backup_V2\n", encoding="utf-8")
+    bak1.write_text("Backup_V1\n", encoding="utf-8")
+    bak2.write_text("Backup_V0\n", encoding="utf-8")
+
+    plugin = _create_mock_plugin("live_manifest.txt")
+    writer = TxtLinesManifestWriter()
+
+    real_replace = os.replace
+    replace_calls = 0
+
+    def _fail_after_first_shift(src: Any, dst: Any) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
+        # Call 1 publishes the journal, call 2 shifts bak1 -> bak2, call 3 shifts bak0 -> bak1.
+        if replace_calls == 3:
+            raise OSError(errno.EIO, "Simulated second shift I/O error")
+        real_replace(src, dst)
+
+    with patch(
+        "dunamodmanager.core.utils.atomic_io.os.replace", side_effect=_fail_after_first_shift
+    ):
+        with pytest.raises(OSError) as exc_info:
+            writer.write(
+                [ManifestEntry("mod", "Mod", folder_name="Live_V4")],
+                target,
+                plugin,
+                retention=3,
+            )
+
+    assert exc_info.value.errno == errno.EIO
+    assert target.read_text(encoding="utf-8") == "Live_V3\n"
+    assert bak0.read_text(encoding="utf-8") == "Backup_V2\n"
+    assert bak1.read_text(encoding="utf-8") == "Backup_V1\n"
+    assert bak2.read_text(encoding="utf-8") == "Backup_V0\n"
+    assert list(tmp_path.glob("*.tmp*")) == []
+    assert list(tmp_path.glob("*.pending.json")) == []
+
+
 def test_write_restores_pruned_backup_history_on_publication_failure(tmp_path: Path) -> None:
     """A failure at live-file replacement restores rotated and pruned backups."""
     target = tmp_path / "live_manifest.txt"
@@ -501,3 +546,26 @@ def test_manifest_sync_service_restore_manifest_backup(tmp_path: Path) -> None:
     ok = svc.restore_manifest_backup(plugin, backup)
     assert ok is True
     assert target.read_text(encoding="utf-8") == "Restored_Mod\n"
+
+
+def test_restore_backup_reconciles_interrupted_rotation_before_restoring(tmp_path: Path) -> None:
+    """restore_backup finalizes any pending backup rotation before reading the backup slot."""
+    from dunamodmanager.core.utils.atomic_io import prepare_backup_rotation
+
+    target = tmp_path / "order.txt"
+    bak0 = tmp_path / "order.txt.dmm.bak"
+    target.write_text("Outgoing_V2\n", encoding="utf-8")
+    bak0.write_text("Older_V1\n", encoding="utf-8")
+
+    staged = tmp_path / ".order.txt.tmp.new"
+    staged.write_text("Published_V3\n", encoding="utf-8")
+    plan = prepare_backup_rotation(target, staged, retention=1)
+    assert plan is not None
+    os.replace(staged, target)
+
+    writer = TxtLinesManifestWriter()
+    writer.restore_backup(target, bak0)
+
+    assert target.read_text(encoding="utf-8") == "Outgoing_V2\n"
+    assert bak0.read_text(encoding="utf-8") == "Outgoing_V2\n"
+    assert not plan.journal_path.exists()

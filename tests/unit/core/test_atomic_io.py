@@ -12,10 +12,16 @@ import yaml
 
 from dunamodmanager.core.utils import atomic_write_bytes as package_write_bytes
 from dunamodmanager.core.utils.atomic_io import (
+    abort_backup_rotation,
     atomic_write_bytes,
     atomic_write_json,
     atomic_write_text,
     atomic_write_yaml,
+    commit_backup_rotation,
+    pending_backup_journal_path,
+    prepare_backup_rotation,
+    reconcile_file_backups,
+    snapshot_file_backups,
 )
 from dunamodmanager.core.utils.fs import atomic_write_bytes as fs_write_bytes
 
@@ -184,3 +190,263 @@ def test_atomic_write_chmod_failure_propagates_and_preserves(
     # Destination unchanged
     assert json.loads(target.read_text(encoding="utf-8")) == initial_data
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize(
+    ("retention", "existing_backups", "expected_backups"),
+    [
+        (1, {"": b"older\n"}, {"": b"current\n"}),
+        (1, {"": b"older\n", ".1": b"oldest\n"}, {"": b"current\n"}),
+        (
+            2,
+            {"": b"prev\n", ".1": b"older\n", ".2": b"oldest\n"},
+            {"": b"current\n", ".1": b"prev\n"},
+        ),
+    ],
+)
+def test_backup_rotation_prepare_commit_preserves_requested_history(
+    tmp_path: Path,
+    retention: int,
+    existing_backups: dict[str, bytes],
+    expected_backups: dict[str, bytes],
+) -> None:
+    target = tmp_path / "order.txt"
+    target.write_bytes(b"current\n")
+    for suffix, content in existing_backups.items():
+        target.with_name(f"{target.name}.dmm.bak{suffix}").write_bytes(content)
+
+    staged = tmp_path / ".order.txt.tmp.new"
+    staged.write_bytes(b"updated\n")
+
+    plan = prepare_backup_rotation(target, staged, retention)
+    assert plan is not None
+    # Nothing live or backed up has been modified prior to target replacement.
+    assert target.read_bytes() == b"current\n"
+    for suffix, content in existing_backups.items():
+        assert target.with_name(f"{target.name}.dmm.bak{suffix}").read_bytes() == content
+    assert pending_backup_journal_path(target).is_file()
+
+    os.replace(staged, target)
+    commit_backup_rotation(plan)
+
+    actual_backups = {
+        path.name.removeprefix(f"{target.name}.dmm.bak"): path.read_bytes()
+        for path in tmp_path.glob(f"{target.name}.dmm.bak*")
+    }
+    assert target.read_bytes() == b"updated\n"
+    assert actual_backups == expected_backups
+    assert not pending_backup_journal_path(target).exists()
+    assert list(tmp_path.glob("*.tmp*")) == []
+
+
+def test_backup_rotation_abort_reverses_partial_moves_and_restores_target(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "order.txt"
+    target.write_bytes(b"current\n")
+    bak0 = tmp_path / "order.txt.dmm.bak"
+    bak1 = tmp_path / "order.txt.dmm.bak.1"
+    bak2 = tmp_path / "order.txt.dmm.bak.2"
+    bak0.write_bytes(b"prev\n")
+    bak1.write_bytes(b"older\n")
+    bak2.write_bytes(b"oldest\n")
+
+    snapshot = snapshot_file_backups(target)
+    staged = tmp_path / ".order.txt.tmp.new"
+    staged.write_bytes(b"updated\n")
+
+    plan = prepare_backup_rotation(target, staged, retention=3)
+    assert plan is not None
+    os.replace(staged, target)
+    # Simulate partial forward shift (bak1 -> bak2, overwriting oldest).
+    os.replace(bak1, bak2)
+
+    abort_backup_rotation(plan, restore_target=True, backup_snapshot=snapshot)
+
+    assert target.read_bytes() == b"current\n"
+    assert bak0.read_bytes() == b"prev\n"
+    assert bak1.read_bytes() == b"older\n"
+    assert bak2.read_bytes() == b"oldest\n"
+    assert not pending_backup_journal_path(target).exists()
+    assert list(tmp_path.glob("*.tmp*")) == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{corrupt-json",
+        json.dumps({"version": 99, "target_name": "order.txt"}),
+        json.dumps({"version": 1, "target_name": "other.txt"}),
+        json.dumps(
+            {
+                "version": 1,
+                "target_name": "order.txt",
+                "retention": 1,
+                "staged_target": "../escape.tmp",
+                "staged_backup": ".order.txt.dmm.bak.tmp.1",
+                "prior_target_id": [1, 1],
+                "new_target_id": [1, 2],
+                "staged_backup_id": [1, 3],
+                "moves": [],
+                "prune": [],
+            }
+        ),
+        json.dumps(
+            {
+                "version": 1,
+                "target_name": "order.txt",
+                "retention": 2,
+                "staged_target": ".order.txt.tmp.1",
+                "staged_backup": ".order.txt.dmm.bak.tmp.1",
+                "prior_target_id": [1, 1],
+                "new_target_id": [1, 2],
+                "staged_backup_id": [1, 3],
+                "moves": [
+                    {
+                        "src": "order.txt",
+                        "dst": "order.txt.dmm.bak.1",
+                        "src_dev": 1,
+                        "src_ino": 4,
+                    }
+                ],
+                "prune": [],
+            }
+        ),
+    ],
+)
+def test_reconcile_file_backups_refuses_corrupt_or_invalid_journal(
+    tmp_path: Path, payload: str
+) -> None:
+    target = tmp_path / "order.txt"
+    target.write_bytes(b"current\n")
+    bak0 = tmp_path / "order.txt.dmm.bak"
+    bak0.write_bytes(b"older\n")
+    journal = pending_backup_journal_path(target)
+    journal.write_text(payload, encoding="utf-8")
+
+    assert reconcile_file_backups(target) is False
+    assert target.read_bytes() == b"current\n"
+    assert bak0.read_bytes() == b"older\n"
+    assert journal.is_file()
+
+
+def test_reconcile_file_backups_preserves_externally_replaced_target(tmp_path: Path) -> None:
+    target = tmp_path / "order.txt"
+    target.write_bytes(b"current\n")
+    bak0 = tmp_path / "order.txt.dmm.bak"
+    bak0.write_bytes(b"older\n")
+    staged = tmp_path / ".order.txt.tmp.new"
+    staged.write_bytes(b"updated\n")
+
+    plan = prepare_backup_rotation(target, staged, retention=1)
+    assert plan is not None
+    os.replace(staged, target)
+
+    external = tmp_path / ".external.tmp"
+    external.write_bytes(b"external\n")
+    os.replace(external, target)
+
+    assert reconcile_file_backups(target) is False
+    assert target.read_bytes() == b"external\n"
+    assert bak0.read_bytes() == b"older\n"
+    assert plan.journal_path.is_file()
+    assert plan.staged_backup.is_file()
+
+
+def test_reconcile_file_backups_cleans_uncommitted_stage_after_external_target_write(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "order.txt"
+    target.write_bytes(b"current\n")
+    bak0 = tmp_path / "order.txt.dmm.bak"
+    bak0.write_bytes(b"older\n")
+    staged = tmp_path / ".order.txt.tmp.new"
+    staged.write_bytes(b"updated\n")
+
+    plan = prepare_backup_rotation(target, staged, retention=1)
+    assert plan is not None
+
+    external = tmp_path / ".external.tmp"
+    external.write_bytes(b"external\n")
+    os.replace(external, target)
+
+    assert reconcile_file_backups(target) is True
+    assert target.read_bytes() == b"external\n"
+    assert bak0.read_bytes() == b"older\n"
+    assert not plan.journal_path.exists()
+    assert not plan.staged_target.exists()
+    assert not plan.staged_backup.exists()
+
+
+def test_reconcile_file_backups_commits_identical_content_replacement(tmp_path: Path) -> None:
+    target = tmp_path / "order.txt"
+    target.write_bytes(b"same\n")
+    bak0 = tmp_path / "order.txt.dmm.bak"
+    bak0.write_bytes(b"older\n")
+    staged = tmp_path / ".order.txt.tmp.new"
+    staged.write_bytes(b"same\n")
+
+    plan = prepare_backup_rotation(target, staged, retention=1)
+    assert plan is not None
+    os.replace(staged, target)
+
+    assert reconcile_file_backups(target) is True
+    assert target.read_bytes() == b"same\n"
+    assert bak0.read_bytes() == b"same\n"
+    assert not plan.journal_path.exists()
+
+
+def test_abort_backup_rotation_restores_target_and_backups_after_base_backup_publish(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "order.txt"
+    target.write_bytes(b"current\n")
+    bak0 = tmp_path / "order.txt.dmm.bak"
+    bak0.write_bytes(b"prev\n")
+    bak1 = tmp_path / "order.txt.dmm.bak.1"
+    bak1.write_bytes(b"oldest\n")
+    bak2 = tmp_path / "order.txt.dmm.bak.2"
+    bak2.write_bytes(b"expired\n")
+    staged = tmp_path / ".order.txt.tmp.new"
+    staged.write_bytes(b"updated\n")
+
+    snapshot = snapshot_file_backups(target)
+    plan = prepare_backup_rotation(target, staged, retention=2)
+    assert plan is not None
+    os.replace(staged, target)
+
+    # Simulate commit_backup_rotation moving forward shifts and base_backup into place
+    # before a late prune or journal-unlink failure triggers abort_backup_rotation.
+    for move in plan.moves:
+        os.replace(tmp_path / move["src"], tmp_path / move["dst"])
+    os.replace(plan.staged_backup, bak0)
+
+    abort_backup_rotation(plan, restore_target=True, backup_snapshot=snapshot)
+
+    assert target.read_bytes() == b"current\n"
+    assert bak0.read_bytes() == b"prev\n"
+    assert bak1.read_bytes() == b"oldest\n"
+    assert bak2.read_bytes() == b"expired\n"
+    assert not plan.journal_path.exists()
+    assert not plan.staged_backup.exists()
+
+
+def test_abort_backup_rotation_after_base_backup_publish_retention_one(tmp_path: Path) -> None:
+    target = tmp_path / "order.txt"
+    target.write_bytes(b"current\n")
+    bak0 = tmp_path / "order.txt.dmm.bak"
+    bak0.write_bytes(b"prev\n")
+    staged = tmp_path / ".order.txt.tmp.new"
+    staged.write_bytes(b"updated\n")
+
+    snapshot = snapshot_file_backups(target)
+    plan = prepare_backup_rotation(target, staged, retention=1)
+    assert plan is not None
+    os.replace(staged, target)
+    os.replace(plan.staged_backup, bak0)
+
+    abort_backup_rotation(plan, restore_target=True, backup_snapshot=snapshot)
+
+    assert target.read_bytes() == b"current\n"
+    assert bak0.read_bytes() == b"prev\n"
+    assert not plan.journal_path.exists()
