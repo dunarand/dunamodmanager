@@ -1075,8 +1075,8 @@ def test_github_service_check_existing_download_and_guard(isolated_db, tmp_path:
         )
         is None
     )
-    # Verify stale DB records were cleaned up
-    assert db.get_downloaded_archive_filename("testgame", mod_uid, "1001") is None
+    # Read-only lookup preserves DB records when an archive is missing from disk
+    assert db.get_downloaded_archive_filename("testgame", mod_uid, "1001") == "tool-1.0.0.zip"
 
     # 6. Verify download_release_asset guards against duplicate download
     (dl_dir / "sample-asset.zip").write_bytes(b"PK\x03\x04test2")

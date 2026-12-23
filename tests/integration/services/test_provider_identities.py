@@ -453,9 +453,15 @@ def test_nxm_requests_use_raw_ids_and_completion_persists_uuid(
     job = queue.jobs[0]
     assert job.source == ModSourceType.NEXUS and job.provider_mod_id == "100"
     assert UUID(job.mod_uid).version == 4
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("mod.dat", b"download")
     response = requests.Response()
     response.status_code = 200
-    response._content = b"download"
+    response._content = buf.getvalue()
     response._content_consumed = True
     monkeypatch.setattr("dunamodmanager.core.downloader.requests.get", lambda *a, **kw: response)
     worker = DownloadManager(max_concurrent=0)

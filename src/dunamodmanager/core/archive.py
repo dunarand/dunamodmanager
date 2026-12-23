@@ -230,6 +230,120 @@ def detect_archive_format(archive_path: Path) -> str:
     return "unknown"
 
 
+def _archive_format_for_validation(archive_path: Path, expected_filename: str | None) -> str:
+    fmt = detect_archive_format(archive_path)
+    if fmt != "unknown" or not expected_filename:
+        return fmt
+    lower_name = expected_filename.lower()
+    if lower_name.endswith(".zip"):
+        return "zip"
+    if lower_name.endswith(".7z"):
+        return "7z"
+    if lower_name.endswith(".rar"):
+        return "rar"
+    if lower_name.endswith(TAR_ARCHIVE_EXTENSIONS):
+        return "tar"
+    return "unknown"
+
+
+def validate_archive_integrity(
+    archive_path: Path,
+    *,
+    expected_filename: str | None = None,
+    verify_checksums: bool = True,
+) -> None:
+    """Validate that a downloaded archive is non-empty and readable in its format."""
+    if not archive_path.is_file():
+        raise InvalidArchiveError(f"Archive file does not exist: {archive_path.name}")
+    if archive_path.stat().st_size <= 0:
+        raise InvalidArchiveError("Downloaded archive is empty")
+
+    fmt = _archive_format_for_validation(archive_path, expected_filename)
+    if fmt == "zip":
+        try:
+            with open_zip(archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES) as zf:
+                _check_zip_limits(zf)
+                if verify_checksums:
+                    total_read = 0
+                    for info in zf.infolist():
+                        if info.is_dir() or (info.flag_bits & 0x1):
+                            continue
+                        with zf.open(info, "r") as member:
+                            while chunk := member.read(
+                                min(1024 * 1024, MAX_UNCOMPRESSED_SIZE - total_read + 1)
+                            ):
+                                total_read += len(chunk)
+                                if total_read > MAX_UNCOMPRESSED_SIZE:
+                                    raise ValueError("Archive exceeds maximum uncompressed size.")
+        except (
+            zipfile.BadZipFile,
+            ArchiveLimitError,
+            EOFError,
+            zlib.error,
+            OSError,
+            NotImplementedError,
+        ) as exc:
+            raise InvalidArchiveError(f"Invalid ZIP archive: {exc}") from exc
+    elif fmt == "7z":
+        try:
+            with py7zr.SevenZipFile(archive_path, mode="r") as szf:
+                szf.getnames()
+                if verify_checksums:
+                    bad = szf.testzip()
+                    if bad is not None:
+                        raise InvalidArchiveError(f"Corrupt 7z archive member: {bad}")
+        except py7zr.exceptions.PasswordRequired:
+            return
+        except InvalidArchiveError:
+            raise
+        except (
+            py7zr.exceptions.Bad7zFile,
+            py7zr.exceptions.CrcError,
+            EOFError,
+            OSError,
+            ValueError,
+            zlib.error,
+        ) as exc:
+            raise InvalidArchiveError(f"Invalid 7z archive: {exc}") from exc
+    elif fmt == "rar":
+        try:
+            with open_rar(
+                archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES, errors="strict"
+            ) as rf:
+                _check_rar_limits(rf)
+                if verify_checksums:
+                    bad = rf.testrar()
+                    if bad is not None:
+                        raise InvalidArchiveError(f"Corrupt RAR archive member: {bad}")
+        except RarExtractorUnavailableError, rarfile.RarCannotExec:
+            return
+        except InvalidArchiveError:
+            raise
+        except (rarfile.Error, ArchiveLimitError, EOFError, OSError, ValueError) as exc:
+            raise InvalidArchiveError(f"Invalid RAR archive: {exc}") from exc
+    elif fmt == "tar":
+        try:
+            with open_tar(
+                archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES, MAX_UNCOMPRESSED_SIZE
+            ) as tf:
+                total_read = 0
+                for member in tf:
+                    if not verify_checksums or not member.isfile():
+                        continue
+                    extracted = tf.extractfile(member)
+                    if extracted is None:
+                        continue
+                    with extracted:
+                        while chunk := extracted.read(
+                            min(1024 * 1024, MAX_UNCOMPRESSED_SIZE - total_read + 1)
+                        ):
+                            total_read += len(chunk)
+                            if total_read > MAX_UNCOMPRESSED_SIZE:
+                                raise ValueError("Archive exceeds maximum uncompressed size.")
+        except (tarfile.TarError, ArchiveLimitError, EOFError, zlib.error, OSError) as exc:
+            raise InvalidArchiveError(f"Invalid TAR archive: {exc}") from exc
+
+
 def _zip_directory_prefix(source: BinaryIO, eocd_offset: int, record: bytes) -> int | None:
     """Validate a single-disk directory and return its absolute ZIP payload start.
 

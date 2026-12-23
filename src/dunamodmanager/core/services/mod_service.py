@@ -2,6 +2,8 @@
 
 import inspect
 import logging
+import os
+import stat
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager, nullcontext
@@ -285,7 +287,33 @@ class ModService:
             pending.append(event)
 
     def save_tool(self, tool: Tool) -> None:
-        """Persist a registration and reconcile its active package atomically."""
+        """Persist a validated registration and reconcile its active package atomically."""
+        from dunamodmanager.core.models.enums import ToolRunnerType
+        from dunamodmanager.core.plugins.models import validate_manifest_rel_path
+
+        try:
+            runner_type = (
+                tool.runner_type
+                if isinstance(tool.runner_type, ToolRunnerType)
+                else ToolRunnerType(tool.runner_type)
+            )
+        except ValueError as err:
+            raise ValueError(f"Invalid tool runner_type: {tool.runner_type!r}") from err
+        tool.runner_type = runner_type
+        if not tool.executable_path or not tool.executable_path.strip():
+            raise ValueError("Tool executable_path must be a non-empty path")
+        if tool.mod_uid is not None:
+            validate_manifest_rel_path(tool.executable_path, "executable_path")
+        elif ".." in Path(tool.executable_path.replace("\\", "/")).parts:
+            raise ValueError(
+                f"Tool executable_path cannot traverse parent directories: {tool.executable_path}"
+            )
+        if tool.working_dir and tool.working_dir != "game_dir":
+            if ".." in Path(tool.working_dir.replace("\\", "/")).parts:
+                raise ValueError(
+                    f"Tool working_dir cannot traverse parent directories: {tool.working_dir}"
+                )
+
         with hold_deployment_lock(tool.game_id, manager=self._manager, db=self.db):
             previous = self.db.tools.get_tool(tool.game_id, tool.tool_id)
             if previous and previous.mod_uid != tool.mod_uid:
@@ -808,7 +836,7 @@ class ModService:
                     game_id=game_domain,
                     profile_id=profile_id,
                 )
-            target_status = ModStatus.ACTIVE_TOOL
+                target_status = ModStatus.ACTIVE_TOOL
         if not skip_db:
             self._update_local_file_status(
                 game_domain, file_name, target_status, sync_profile_states=sync_profile_states
@@ -1410,36 +1438,9 @@ class ModService:
             if staged_file:
                 file_name = staged_file
 
-        # Check if mod is registered as an isolated tool
-        if tools_map is not None:
-            registered_tools = tools_map.get(str(mod_uid), [])
-        else:
-            registered_tools = self.db.tools.get_tools_for_mod(game_domain, mod_uid)
-
-        is_isolated_tool = bool(registered_tools) and all(
-            t.deployment_strategy == ToolDeploymentStrategy.ISOLATED for t in registered_tools
-        )
-        if is_isolated_tool:
-            # Isolated tools strictly maintain 2 states: Enabled (staged) and Downloaded (unstaged).
-            # Disabling an isolated tool unlinks/removes its staging and returns to Downloaded.
-            unstage_kwargs: dict[str, Any] = {"skip_db": skip_db}
-            if staging_index is not None:
-                unstage_kwargs["staging_index"] = staging_index
-            if profile_id is not None:
-                unstage_kwargs["profile_id"] = profile_id
-            if not clear_conflict_cache:
-                unstage_kwargs["clear_conflict_cache"] = clear_conflict_cache
-            if not sync_profile_states:
-                unstage_kwargs["sync_profile_states"] = False
-            self.unstage_mod(
-                game_name,
-                mod_uid,
-                title,
-                file_name or "",
-                **unstage_kwargs,
-            )
-            return None
-
+        # Isolated tools keep their staging directory intact on disable/profile switch
+        # so tool-created configs, presets, and archive-less copies are never destroyed.
+        # Destructive removal is reserved for explicit unstage_mod.
         mod_dir = get_mod_staging_dir(
             game_name, mod_uid, title, staging_index=staging_index, file_name=file_name
         )
@@ -1779,6 +1780,20 @@ class ModService:
                     )
                 elif prev_status in (ModStatus.DISABLED, ModStatus.STAGED):
                     _stage(game_name, mod_uid, title, file_name)
+                    staged_dir = get_mod_staging_dir(
+                        game_domain, mod_uid, title, file_name=file_name
+                    )
+                    manifest_file = staged_dir / ".dmm_manifest.json"
+                    registered_for_mod = self.db.tools.get_tools_for_mod(game_domain, mod_uid)
+                    if (
+                        registered_for_mod
+                        and all(
+                            t.deployment_strategy == ToolDeploymentStrategy.ISOLATED
+                            for t in registered_for_mod
+                        )
+                        and manifest_file.is_file()
+                    ):
+                        manifest_file.unlink(missing_ok=True)
                     self.db.update_local_file_status(game_domain, file_name, ModStatus.DISABLED)
                     new_status = ModStatus.DISABLED
                     self._publish_status_change(
@@ -1981,7 +1996,7 @@ class ModService:
         self._unlink_archive(file_path, dl_dir)
 
         self.db.delete_local_file(game_domain, file_name)
-        self.db.delete_downloaded_archive_by_name(game_domain, file_name)
+        self.db.delete_downloaded_archive_by_name(game_domain, file_name, mod_uid=mod_uid)
         with self.db.get_connection() as conn:
             conn.execute(
                 "DELETE FROM mod_profile_states WHERE game_id = ? AND file_name = ?",
@@ -2071,42 +2086,69 @@ class ModService:
         keep_file_name: str,
     ) -> list[str]:
         """
-        Safely deletes all downloaded archive files for a mod variant except the
-        specified keep_file_name.
+        Safely deletes all downloaded archive files for a confirmed mod variant
+        except the specified keep_file_name in a single transaction.
         Returns the list of deleted file names.
         """
         game_domain = get_game_domain(game_name)
-        self._validate_archive_owner(game_domain, mod_uid, "")
-        dl_dir = self.config.get_game_download_dir(game_domain)
-        deleted: list[str] = []
         target_mod_uid = normalize_mod_uid(mod_uid)
-        local_mods = self._get_local_mods(game_name, mod_uids=[target_mod_uid])
-        matching_mod = next(
-            (
+        deleted: list[str] = []
+        with self._deletion_transaction(game_name) as conflicts:
+            self._validate_archive_owner(game_domain, target_mod_uid, keep_file_name)
+            if (
+                not keep_file_name
+                or Path(keep_file_name).name != keep_file_name
+                or keep_file_name in (".", "..")
+                or "\\" in keep_file_name
+                or "\x00" in keep_file_name
+            ):
+                raise ValueError("Selected archive filename must be a single path segment")
+
+            dl_dir = self.config.get_game_download_dir(game_domain)
+            keep_path = dl_dir / keep_file_name
+            if keep_path.parent != dl_dir or not keep_path.resolve().is_relative_to(
+                dl_dir.resolve()
+            ):
+                raise ValueError("Selected archive path is outside the downloads directory")
+            fd = os.open(keep_path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise ValueError("Selected archive is not a regular file")
+            finally:
+                os.close(fd)
+
+            local_mods = self._get_local_mods(game_name, mod_uids=[target_mod_uid])
+            matching_groups = [
                 m
                 for m in local_mods
-                if str(m.get("mod_uid")) == str(target_mod_uid) and m.get("title") == title
-            ),
-            None,
-        )
-        del_fn = (
-            self._manager.delete_local_file
-            if (self._manager and hasattr(self._manager, "delete_local_file"))
-            else self.delete_local_file
-        )
-        if matching_mod:
-            for f in matching_mod.get("files", []):
-                fname = f.get("file_name")
-                if fname and fname != keep_file_name:
-                    del_fn(game_name, fname, mod_uid, title)
-                    deleted.append(fname)
-        elif dl_dir.exists():
-            for p in dl_dir.iterdir():
-                if p.is_file() and p.name != keep_file_name:
-                    p_info = self._get_registered_archive(game_domain, p.name)
-                    if p_info and str(p_info.get("mod_uid")) == str(target_mod_uid):
-                        del_fn(game_name, p.name, mod_uid, title)
-                        deleted.append(p.name)
+                if str(m.get("mod_uid")) == str(target_mod_uid)
+                and m.get("title") == title
+                and any(f.get("file_name") == keep_file_name for f in m.get("files", []))
+            ]
+            if len(matching_groups) != 1:
+                raise ValueError(
+                    "Selected version could not be confirmed for this mod variant; "
+                    "refresh and retry"
+                )
+
+            targets = list(
+                dict.fromkeys(
+                    fname
+                    for f in matching_groups[0].get("files", [])
+                    if (fname := f.get("file_name")) and fname != keep_file_name
+                )
+            )
+            for fname in targets:
+                self._validate_archive_owner(game_domain, target_mod_uid, fname)
+            for fname in targets:
+                self._delete_file_locked(
+                    game_name, game_domain, fname, target_mod_uid, title, conflicts
+                )
+                deleted.append(fname)
+
+        if deleted:
+            start_deferred_cleanup_pipeline_async(self.db, delay_seconds=0.0, full_sweep=False)
+            self._publish_deletion(game_domain, target_mod_uid)
         return deleted
 
     def delete_local_mod(
@@ -2211,7 +2253,9 @@ class ModService:
                         self._unlink_archive(file_path, dl_dir)
                         archives_to_clean.append(str(file_path))
                         self.db.delete_local_file(game_domain, fname)
-                        self.db.delete_downloaded_archive_by_name(game_domain, fname)
+                        self.db.delete_downloaded_archive_by_name(
+                            game_domain, fname, mod_uid=target_mod_uid
+                        )
                         deleted_file_names.append(fname)
         elif not title and dl_dir.exists():
             for p in dl_dir.iterdir():
@@ -2221,7 +2265,9 @@ class ModService:
                         self._unlink_archive(p, dl_dir)
                         archives_to_clean.append(str(p))
                         self.db.delete_local_file(game_domain, p.name)
-                        self.db.delete_downloaded_archive_by_name(game_domain, p.name)
+                        self.db.delete_downloaded_archive_by_name(
+                            game_domain, p.name, mod_uid=target_mod_uid
+                        )
                         deleted_file_names.append(p.name)
 
         if deleted_file_names:

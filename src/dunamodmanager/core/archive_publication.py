@@ -51,26 +51,22 @@ def registered_archive_owners(
 def find_existing_archive(
     db: DatabaseManager, directory: Path, game_domain: str, mod_uid: str, file_id: str
 ) -> str | None:
-    """Resolve an exact download and retire its stale history entry if the file is gone."""
-    if not db.get_downloaded_archive_filename(game_domain, mod_uid, file_id):
-        return None
+    """Resolve an exact completed download without mutating registrations or installation state."""
     with db.get_connection() as conn:
-        if not conn.in_transaction:
-            conn.execute("BEGIN IMMEDIATE")
         filename = db.get_downloaded_archive_filename(game_domain, mod_uid, file_id)
         if filename is None:
             return None
         validate_archive_filename(filename)
-        target = directory / filename
         if registered_archive_owners(conn, game_domain, filename) != {mod_uid}:
             return None
-        if target.is_file() and not target.is_symlink():
-            return filename
-        if not os.path.lexists(target):
-            db.delete_downloaded_archive_by_id(game_domain, mod_uid, file_id)
-            if db.get_file_id_by_filename(game_domain, mod_uid, filename) is None:
-                db.delete_local_file(game_domain, filename)
+    target = directory / filename
+    try:
+        target_stat = target.lstat()
+    except OSError:
         return None
+    if not stat.S_ISREG(target_stat.st_mode) or target_stat.st_size <= 0:
+        return None
+    return filename
 
 
 def _same_contents(source: Path, target: Path) -> bool:
@@ -125,10 +121,13 @@ def publish_archive(
     md5_hash: str = "",
     local_import: bool = False,
     before_publish: Callable[[], None] | None = None,
+    after_register: Callable[[Path], None] | None = None,
 ) -> Path:
     """Register a complete archive without replacing an existing directory entry."""
     validate_archive_filename(target.name)
     file_size = source.stat().st_size
+    if file_size <= 0:
+        raise ValueError("Archive file is empty")
     with db.get_connection() as conn:
         # Keep database ownership stable through the link and commit, including
         # when another app instance publishes to the same download directory.
@@ -195,6 +194,8 @@ def publish_archive(
                     game_domain, mod_uid, file_id, candidate.name, file_size, md5_hash
                 )
                 db.save_local_file(game_domain, mod_uid, candidate.name, ModStatus.DOWNLOADED)
+                if after_register is not None:
+                    after_register(candidate)
                 # On commit failure, undo publication before releasing the database lock.
                 conn.commit()
             except Exception:
@@ -324,28 +325,59 @@ def parse_archive_name_heuristics(filename: str, *, is_directory: bool = False) 
     return clean_title, version
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def package_directory_to_archive(source_dir: Path, target_archive_path: Path) -> Path:
     """Package a loose mod directory into a clean .zip archive with containment checks."""
     source_dir = source_dir.resolve()
     if not source_dir.is_dir():
         raise NotADirectoryError(f"Source directory does not exist: {source_dir}")
 
-    target_archive_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with zipfile.ZipFile(target_archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for file_path in sorted(source_dir.rglob("*")):
-            if file_path.is_file():
+    target_resolved = target_archive_path.resolve()
+    files_to_pack: list[Path] = []
+    for root, dirnames, filenames in os.walk(
+        source_dir, onerror=_raise_walk_error, followlinks=False
+    ):
+        dirnames.sort()
+        filenames.sort()
+        root_path = Path(root)
+        for name in filenames:
+            file_path = root_path / name
+            if file_path.is_symlink():
                 resolved_file = file_path.resolve()
-                if resolved_file == target_archive_path.resolve():
-                    continue
                 if not resolved_file.is_relative_to(source_dir):
                     logger.warning(
                         "Skipping symlink traversing outside source directory: %s",
                         file_path,
                     )
                     continue
+                if not resolved_file.is_file():
+                    continue
+            else:
+                if not file_path.is_file():
+                    continue
+                resolved_file = file_path.resolve()
+                if not resolved_file.is_relative_to(source_dir):
+                    logger.warning(
+                        "Skipping file traversing outside source directory: %s",
+                        file_path,
+                    )
+                    continue
+            if resolved_file == target_resolved:
+                continue
+            files_to_pack.append(file_path)
+
+    target_archive_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with zipfile.ZipFile(target_archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for file_path in files_to_pack:
                 arcname = file_path.relative_to(source_dir)
                 zf.write(file_path, arcname=str(arcname))
+    except Exception:
+        target_archive_path.unlink(missing_ok=True)
+        raise
 
     logger.info("Packaged directory '%s' to archive '%s'", source_dir, target_archive_path)
     return target_archive_path
@@ -358,6 +390,8 @@ def import_archive_to_downloads(
     game_domain: str,
     mod_uid: str,
     file_id: str | None = None,
+    *,
+    after_register: Callable[[Path], None] | None = None,
 ) -> Path:
     """Copy, package, or adopt a local archive into download_dir and register its final name."""
     archive_name = f"{source.name}.zip" if source.is_dir() else source.name
@@ -376,6 +410,7 @@ def import_archive_to_downloads(
             target,
             md5_hash=md5_hash,
             local_import=True,
+            after_register=after_register,
         )
 
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -401,6 +436,7 @@ def import_archive_to_downloads(
             target,
             md5_hash=md5_hash,
             local_import=True,
+            after_register=after_register,
         )
     finally:
         temp_path.unlink(missing_ok=True)
