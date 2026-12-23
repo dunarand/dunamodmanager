@@ -144,7 +144,8 @@ def test_local_mod_scanner_resolves_active_tool_for_isolated_mod(
         lambda *a, **kw: staging_dir,
     )
 
-    # 1. Isolated tool: Staged on disk -> ACTIVE_TOOL
+    # 1. Isolated tool: Staged on disk with active manifest -> ACTIVE_TOOL
+    (staging_dir / ".dmm_manifest.json").write_text("{}", encoding="utf-8")
     resolved = scanner._resolve_staging_and_status(
         game_name="Test Game",
         game_domain="test_game",
@@ -160,7 +161,8 @@ def test_local_mod_scanner_resolves_active_tool_for_isolated_mod(
         "test_game", "example_tool.zip", ModStatus.ACTIVE_TOOL
     )
 
-    # 2. Isolated tool: staged on disk resolves to ACTIVE_TOOL (2 states)
+    # 2. Isolated tool: staged on disk without manifest remains DISABLED
+    (staging_dir / ".dmm_manifest.json").unlink()
     resolved_staged = scanner._resolve_staging_and_status(
         game_name="Test Game",
         game_domain="test_game",
@@ -171,7 +173,7 @@ def test_local_mod_scanner_resolves_active_tool_for_isolated_mod(
         staging_index=None,
         registered_tools=[tool],
     )
-    assert resolved_staged == ModStatus.ACTIVE_TOOL
+    assert resolved_staged == ModStatus.DISABLED
 
     # 3. Isolated tool: Not staged -> DOWNLOADED
     non_existent = tmp_path / "does_not_exist"

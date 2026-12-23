@@ -314,3 +314,76 @@ def test_cancelled_preparation_never_dispatches_even_with_optional_hooks(tmp_pat
     dispatch.assert_not_called()
     assert service.get_launch_state("test_game").state == GameLaunchState.CANCELLED
     service.close()
+
+
+def test_nonzero_direct_exit_fails_without_running_post_hooks(tmp_path, monkeypatch):
+    game = tmp_path / "crashing_game"
+    game.write_text("#!/bin/sh\nexit 139\n")
+    game.chmod(0o755)
+    plugin = BaseGamePlugin(
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deployment_root=tmp_path,
+        exe_names=["crashing_game"],
+        launch_method="native",
+    )
+    monkeypatch.setattr(plugin_registry, "get_plugin", lambda _: plugin)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.game_launcher_service.config.logs_dir", tmp_path / "logs"
+    )
+    post_called = threading.Event()
+
+    def run(_plugin, tools, *_a, **_kw):
+        if tools:
+            post_called.set()
+        return []
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.game_launcher_service.GameHookService",
+        lambda *_a: SimpleNamespace(run=run),
+    )
+    repo = SimpleNamespace(
+        get_pre_launch_tools=lambda _: [], get_post_launch_tools=lambda _: [object()]
+    )
+    service = GameLauncherService(db=SimpleNamespace(tools=repo), tool_runner=MagicMock())
+    service.launch_game("test_game")
+    snapshot = service.wait_for_launch("test_game", timeout=3)
+    assert snapshot.state == GameLaunchState.FAILED
+    assert "139" in (snapshot.error or "")
+    assert not post_called.is_set()
+    service.close()
+
+
+def test_cancelled_native_launch_preserves_prior_log_generations(tmp_path, monkeypatch):
+    game = tmp_path / "game"
+    game.write_text("#!/bin/sh\nexit 0\n")
+    game.chmod(0o755)
+    logs_dir = tmp_path / "logs"
+    launch_dir = logs_dir / "launch"
+    launch_dir.mkdir(parents=True)
+    current_log = launch_dir / "test_game.log"
+    older_log = launch_dir / "test_game.log.old"
+    current_log.write_text("RECENT_GOOD_LOG\n", encoding="utf-8")
+    older_log.write_text("OLDER_GOOD_LOG\n", encoding="utf-8")
+
+    plugin = BaseGamePlugin(
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deployment_root=tmp_path,
+        exe_names=["game"],
+        launch_method="native",
+    )
+    monkeypatch.setattr(plugin_registry, "get_plugin", lambda _: plugin)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.game_launcher_service.config.logs_dir", logs_dir
+    )
+    cancel = threading.Event()
+    cancel.set()
+    service = GameLauncherService()
+    with pytest.raises(InterruptedError):
+        service.launch_game("test_game", cancel_event=cancel)
+    assert current_log.read_text(encoding="utf-8") == "RECENT_GOOD_LOG\n"
+    assert older_log.read_text(encoding="utf-8") == "OLDER_GOOD_LOG\n"
+    service.close()

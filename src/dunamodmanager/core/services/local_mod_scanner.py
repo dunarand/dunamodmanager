@@ -700,7 +700,9 @@ class LocalModScanner:
                             "Tool %s is not ready during library scan: %s", tool.tool_id, err
                         )
                         ready = False
-                target_status = ModStatus.ACTIVE_TOOL if ready else ModStatus.DISABLED
+                target_status = (
+                    ModStatus.ACTIVE_TOOL if (ready and is_deployed) else ModStatus.DISABLED
+                )
                 if status != target_status:
                     self.db.update_local_file_status(game_domain, file_name, target_status)
                 status = target_status

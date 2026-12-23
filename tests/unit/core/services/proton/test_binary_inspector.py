@@ -339,7 +339,9 @@ def test_linux_framework_onboarding_detects_nested_staged_wrapper_and_handles_ab
     assert ev_staged.merged_launch_options == "./start_game_bepinex.sh %command%"
 
 
-def test_steam_vdf_get_launch_options_falls_back_across_localconfig_files(tmp_path: Path) -> None:
+def test_steam_vdf_get_launch_options_stops_at_most_recent_account_with_app(
+    tmp_path: Path,
+) -> None:
     import os
 
     steam_root = tmp_path / "Steam"
@@ -360,9 +362,9 @@ def test_steam_vdf_get_launch_options_falls_back_across_localconfig_files(tmp_pa
         '"999999" { "LaunchOptions" "./start_game_bepinex.sh %command%" } } } } } }',
         encoding="utf-8",
     )
-    # Make the empty account newer so it is inspected first
+    # Make the empty account newer so it is inspected first and prevents cross-account leakage
     os.utime(configured_vdf, (1000, 1000))
     os.utime(empty_vdf, (2000, 2000))
 
     vdf = SteamVdfService(steam_roots=[steam_root])
-    assert vdf.get_launch_options("999999") == "./start_game_bepinex.sh %command%"
+    assert vdf.get_launch_options("999999") is None

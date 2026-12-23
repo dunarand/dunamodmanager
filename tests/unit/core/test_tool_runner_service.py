@@ -481,3 +481,51 @@ def test_tool_runner_distinguishes_native_and_flatpak_secondary_libraries(
     assert ToolRunnerService.is_flatpak_steam() is True
     assert ToolRunnerService.is_flatpak_steam(native_game) is False
     assert ToolRunnerService.is_flatpak_steam(flatpak_game) is True
+
+
+def test_resolve_working_directory_rejects_parent_traversal(tmp_path: Path) -> None:
+    exe = tmp_path / "sub" / "tool.sh"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool = Tool("trav", "test_game", "Trav", str(exe), working_dir="../..")
+    with pytest.raises(ValueError, match="parent directories"):
+        ToolRunnerService().resolve_working_directory(tool, exe, tmp_path)
+
+
+def test_standalone_relative_executable_requires_game_root() -> None:
+    tool = Tool("rel", "test_game", "Rel", "sub/tool.sh", runner_type=ToolRunnerType.NATIVE)
+    with pytest.raises(ValueError, match="without a configured game root"):
+        ToolRunnerService().resolve_executable_path(tool, deployment_root=None)
+
+
+def test_custom_runner_requires_exe_placeholder(tmp_path: Path) -> None:
+    target = tmp_path / "not_executable.txt"
+    target.write_text("plain text", encoding="utf-8")
+    tool = Tool(
+        "custom",
+        "test_game",
+        "Custom",
+        str(target),
+        runner_type=ToolRunnerType.CUSTOM,
+        command_args=f"{sys.executable} -c 'print(1)'",
+    )
+    with pytest.raises(ValueError, match="%exe%"):
+        ToolRunnerService().launch_tool(tool)
+
+
+def test_tool_log_path_normalizes_game_domain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    plugin = BaseGamePlugin(game_id="Test Game", domain_name="test_game", display_name="Test Game")
+    monkeypatch.setattr(
+        plugin_registry,
+        "find_plugin",
+        lambda gid: plugin if gid in ("Test Game", "test_game") else None,
+    )
+    monkeypatch.setattr(ToolRunnerService, "get_tool_log_dir", lambda: tmp_path)
+    assert ToolRunnerService.get_tool_log_path(
+        "Test Game", "mytool"
+    ) == ToolRunnerService.get_tool_log_path("test_game", "mytool")

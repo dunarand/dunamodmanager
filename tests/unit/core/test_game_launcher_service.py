@@ -630,7 +630,7 @@ def test_is_game_running_detection(launcher_service: GameLauncherService, tmp_pa
 
         # 2. Running in ProtonExecutionService
         launcher_service.proton_service.is_running.return_value = True
-        assert launcher_service.is_game_running("test_game") is False
+        assert launcher_service.is_game_running("test_game") is True
         launcher_service.proton_service.is_running.return_value = False
 
         # 3. Running as tracked child process
@@ -649,6 +649,54 @@ def test_close_disables_proton_process_service(launcher_service):
     launcher_service.close()
 
     launcher_service.proton_service.process_service.close.assert_called_once_with()
+
+
+def test_resolve_launch_target_normalizes_display_name_plugin_game_id(
+    launcher_service: GameLauncherService, tmp_path: Path
+) -> None:
+    from dunamodmanager.core.models.tool import Tool
+    from dunamodmanager.core.plugins.models import LaunchTarget
+
+    loader = tmp_path / "loader.sh"
+    loader.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    loader.chmod(0o755)
+    plugin = BaseGamePlugin(
+        game_id="Test Game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deployment_root=tmp_path,
+        launch_targets=[
+            LaunchTarget(
+                id="custom_loader", name="Custom Loader", runner="native", executable="missing.sh"
+            )
+        ],
+    )
+    saved_tool = Tool(
+        tool_id="custom_loader",
+        game_id="test_game",
+        name="Custom Loader",
+        executable_path=str(loader),
+    )
+    tools_repo = MagicMock()
+    tools_repo.get_tool.side_effect = lambda gid, tid: (
+        saved_tool if (gid, tid) == ("test_game", "custom_loader") else None
+    )
+    runner = MagicMock()
+    runner.resolve_executable_path.return_value = loader
+
+    target, exe_path, fallback, _ = launcher_service.resolve_launch_target(
+        plugin, target_id="custom_loader", db=tools_repo, tool_runner=runner
+    )
+    assert target.id == "custom_loader"
+    assert exe_path == loader
+    assert fallback is False
+
+
+def test_launch_target_working_dir_rejects_traversal(tmp_path: Path) -> None:
+    from dunamodmanager.core.services.game_launcher_service import _resolve_target_working_dir
+
+    with pytest.raises(ValueError, match="traverse parent directories"):
+        _resolve_target_working_dir(tmp_path, "../escape", tmp_path)
 
 
 def test_finished_process_probe_keeps_newer_launch_tracked(launch_dispatch, tmp_path, monkeypatch):

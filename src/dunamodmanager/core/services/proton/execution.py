@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import fcntl
 import io
 import logging
 import os
+import re
 import shlex
 import shutil
+import stat
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import copy
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.dev import dev_harness
@@ -25,7 +29,7 @@ from dunamodmanager.core.services.process_execution_service import (
 )
 from dunamodmanager.core.services.proton.environment import ProtonEnvironmentService
 from dunamodmanager.core.services.proton.registry import ProtonPrefixRegService
-from dunamodmanager.core.services.steam.vdf import SteamVdfService
+from dunamodmanager.core.services.steam.vdf import SteamVdfService, parse_winedlloverrides
 
 if TYPE_CHECKING:
     from dunamodmanager.core.plugins.base import BaseGamePlugin
@@ -33,6 +37,69 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 FLATPAK_PROTONTRICKS_ID = "com.github.Matoking.protontricks"
+MAX_LAUNCH_LOG_BYTES = 5 * 1024 * 1024
+
+_SAFE_LOG_DOMAIN_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_FLATPAK_FORWARD_ENV_KEYS = (
+    "SteamAppId",
+    "SteamGameId",
+    "WINEDLLOVERRIDES",
+    "STEAM_COMPAT_DATA_PATH",
+    "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+    "PROTON_LOG",
+    "PROTON_LOG_DIR",
+    "PROTON_USE_WINED3D",
+    "PROTON_NO_ESYNC",
+    "PROTON_NO_FSYNC",
+)
+_LAUNCH_LOG_LOCKS_GUARD = threading.Lock()
+_LAUNCH_LOG_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _get_launch_log_lock(path: Path) -> threading.Lock:
+    with _LAUNCH_LOG_LOCKS_GUARD:
+        lock = _LAUNCH_LOG_LOCKS.get(path)
+        if lock is None:
+            lock = threading.Lock()
+            _LAUNCH_LOG_LOCKS[path] = lock
+        return lock
+
+
+def _sanitize_launch_log_domain(domain_name: str, launch_dir: Path) -> str:
+    """Validate domain_name as a single safe filename segment contained inside launch_dir."""
+    if not isinstance(domain_name, str):
+        raise ValueError("Invalid launch log domain name")
+    clean = domain_name.strip()
+    if (
+        not clean
+        or clean in (".", "..")
+        or "/" in clean
+        or "\\" in clean
+        or "\x00" in clean
+        or not _SAFE_LOG_DOMAIN_RE.match(clean)
+    ):
+        raise ValueError(f"Unsafe launch log domain name: {domain_name!r}")
+    resolved_dir = launch_dir.resolve(strict=False)
+    for suffix in (".log", ".log.old"):
+        candidate_path = launch_dir / f"{clean}{suffix}"
+        _reject_symlink_or_non_regular(candidate_path)
+        candidate = candidate_path.resolve(strict=False)
+        if candidate.parent != resolved_dir:
+            raise ValueError(f"Launch log path escapes logs directory: {domain_name!r}")
+    return clean
+
+
+def _reject_symlink_or_non_regular(path: Path) -> os.stat_result | None:
+    """Return lstat result if path is a regular file, None if absent, or raise if unsafe."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"Refusing to follow symlink for log file: {path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise IsADirectoryError(f"Log path is not a regular file: {path}")
+    return st
 
 
 class ProtonExecutionService:
@@ -129,6 +196,7 @@ class ProtonExecutionService:
         executable_path: Path,
         args: list[str] | str | None = None,
         executable_display_name: str | None = None,
+        env_vars: Mapping[str, str] | None = None,
     ) -> list[str]:
         """Constructs the protontricks command line for launching inside the prefix."""
         if not steam_app_id:
@@ -169,10 +237,22 @@ class ProtonExecutionService:
         # 3. Flatpak protontricks
         if self.is_flatpak_protontricks_available():
             flatpak_cmd = shutil.which("flatpak") or "flatpak"
+            source_env = env_vars if env_vars is not None else os.environ
+            env_flags: list[str] = [
+                f"--env=SteamAppId={source_env.get('SteamAppId') or str(steam_app_id)}",
+                f"--env=SteamGameId={source_env.get('SteamGameId') or str(steam_app_id)}",
+            ]
+            for key in _FLATPAK_FORWARD_ENV_KEYS:
+                if key in ("SteamAppId", "SteamGameId"):
+                    continue
+                val = source_env.get(key)
+                if val:
+                    env_flags.append(f"--env={key}={val}")
             return [
                 flatpak_cmd,
                 "run",
                 "--command=protontricks-launch",
+                *env_flags,
                 FLATPAK_PROTONTRICKS_ID,
                 "--appid",
                 str(steam_app_id),
@@ -211,14 +291,10 @@ class ProtonExecutionService:
 
         overrides: dict[str, str] = {}
 
-        # 1. Existing WINEDLLOVERRIDES from env
+        # 1. Existing WINEDLLOVERRIDES from env (comma-grouped and '*' normalized)
         existing = env.get("WINEDLLOVERRIDES", "")
         if existing:
-            for part in existing.split(";"):
-                if "=" in part:
-                    k, v = part.split("=", 1)
-                    if k.strip():
-                        overrides[k.strip().lower().removesuffix(".dll")] = v.strip()
+            overrides.update(parse_winedlloverrides(existing))
 
         # 2. Extract Steam LaunchOptions WINEDLLOVERRIDES via SteamVdfService
         if steam_app_id and self.vdf_service:
@@ -228,26 +304,24 @@ class ProtonExecutionService:
                 env["STEAM_COMPAT_DATA_PATH"] = str(compatdata)
             vdf_overrides = self.vdf_service.parse_env_overrides_from_launch_options(raw_opts)
             for k, v in vdf_overrides.items():
-                overrides[k.strip().lower().removesuffix(".dll")] = v.strip()
+                dll_key = k.strip().lstrip("*").lower().removesuffix(".dll")
+                if dll_key:
+                    overrides[dll_key] = v.strip()
 
-        # 3. Evaluate active non-ignored proxy_overrides via ProtonEnvironmentService
+        # 3. Evaluate active non-ignored proxy_overrides without clobbering explicit user values
         if plugin and self.env_service:
             eval_results = self.env_service.evaluate_game_overrides(plugin)
             ignored = {d.strip().lower().removesuffix(".dll") for d in plugin.ignored_dll_overrides}
             for res in eval_results:
-                dll_key = res.rule.target_dll.strip().lower().removesuffix(".dll")
-                if dll_key not in ignored and res.rule.override_type:
-                    overrides[dll_key] = res.rule.override_type
+                dll_key = res.rule.target_dll.strip().lstrip("*").lower().removesuffix(".dll")
+                if dll_key and dll_key not in ignored and res.rule.override_type:
+                    overrides.setdefault(dll_key, res.rule.override_type)
 
-        # 4. Merge explicit env_overrides
+        # 4. Merge explicit env_overrides (comma-grouped and '*' normalized)
         if env_overrides:
             for ek, ev in env_overrides.items():
                 if ek == "WINEDLLOVERRIDES":
-                    for part in ev.split(";"):
-                        if "=" in part:
-                            k, v = part.split("=", 1)
-                            if k.strip():
-                                overrides[k.strip().lower().removesuffix(".dll")] = v.strip()
+                    overrides.update(parse_winedlloverrides(ev))
                 else:
                     env[ek] = ev
 
@@ -261,27 +335,54 @@ class ProtonExecutionService:
         domain_name: str,
         header_lines: list[str] | None = None,
     ) -> tuple[Path, io.BufferedWriter]:
-        """Rotates existing session launch log to .log.old and opens a fresh log file."""
+        """Safely rotates existing session launch log to .log.old and opens a fresh log file.
+
+        Validates domain_name as a single safe segment inside logs_dir / "launch",
+        rejects symlinks and non-regular files on both active and rotated slots,
+        and serializes concurrent rotation with an advisory lock.
+        """
         launch_dir = config.logs_dir / "launch"
+        safe_domain = _sanitize_launch_log_domain(domain_name, launch_dir)
         launch_dir.mkdir(parents=True, exist_ok=True)
-        log_path = launch_dir / f"{domain_name}.log"
+        log_path = launch_dir / f"{safe_domain}.log"
+        old_path = launch_dir / f"{safe_domain}.log.old"
+        lock_path = launch_dir / f".{safe_domain}.log.lock"
 
-        if log_path.exists() and log_path.is_file():
+        thread_lock = _get_launch_log_lock(log_path.resolve(strict=False))
+        with thread_lock:
+            lock_fd = os.open(
+                lock_path,
+                os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
             try:
-                if log_path.stat().st_size > 0:
-                    old_path = launch_dir / f"{domain_name}.log.old"
-                    log_path.replace(old_path)
-            except OSError as e:
-                logger.debug("Failed rotating log %s: %s", log_path, e)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                log_st = _reject_symlink_or_non_regular(log_path)
+                _reject_symlink_or_non_regular(old_path)
 
-        if header_lines:
-            header_text = "".join(header_lines)
-            log_path.write_text(header_text, encoding="utf-8")
-            handle = open(log_path, "ab")
-        else:
-            handle = open(log_path, "wb")
+                if log_st is not None and log_st.st_size > 0:
+                    os.replace(log_path, old_path)
 
-        return log_path, handle
+                open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(log_path, open_flags, 0o600)
+                try:
+                    handle = os.fdopen(fd, "wb")
+                except Exception:
+                    os.close(fd)
+                    raise
+                if header_lines:
+                    handle.write("".join(header_lines).encode("utf-8"))
+                    handle.flush()
+                return log_path, handle
+            finally:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError as err:
+                    logger.debug("Failed unlocking launch log lock fd: %s", err)
+                try:
+                    os.close(lock_fd)
+                except OSError as err:
+                    logger.debug("Failed closing launch log lock fd: %s", err)
 
     def launch_proton_executable(
         self,
@@ -304,9 +405,12 @@ class ProtonExecutionService:
             plugin = copy(plugin)
             plugin.steam_app_id = str(steam_app_id)
         if require_initialized_prefix:
-            prefix_dir = (
-                find_proton_prefix(plugin, vdf_service=self.vdf_service) if plugin else None
+            lookup_plugin: Any = (
+                plugin
+                if plugin is not None
+                else SimpleNamespace(steam_app_id=str(steam_app_id), deployment_root=working_dir)
             )
+            prefix_dir = find_proton_prefix(lookup_plugin, vdf_service=self.vdf_service)
             if env_overrides is not None and "STEAM_COMPAT_DATA_PATH" in env_overrides:
                 override = Path(env_overrides["STEAM_COMPAT_DATA_PATH"])
                 prefix_dir = override / "pfx" if override.is_absolute() else None
@@ -316,13 +420,14 @@ class ProtonExecutionService:
                     "Please launch the vanilla game once via Steam to initialize its Proton prefix."
                 )
 
+        env = self.build_launch_environment(plugin, steam_app_id, env_overrides=env_overrides)
         cmd = self.build_proton_command(
             steam_app_id=steam_app_id,
             executable_path=executable_path,
             args=args,
             executable_display_name=plugin.display_name if plugin else None,
+            env_vars=env,
         )
-        env = self.build_launch_environment(plugin, steam_app_id, env_overrides=env_overrides)
         cwd = str(working_dir) if working_dir else str(executable_path.parent)
         domain = plugin.domain_name if plugin else str(steam_app_id)
         now_str = datetime.now().isoformat()

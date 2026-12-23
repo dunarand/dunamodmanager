@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -167,14 +169,17 @@ class GameHookService:
                         plugin=context,
                         on_state_callback=on_state,
                     )
-                self._wait(tool, proc, cancel_event, timeout, completion, results)
+                    self._wait(tool, proc, cancel_event, timeout, completion, results)
                 completed.append(tool.name)
             except CancelledError:
                 raise
             except Exception as error:
                 if tool.tool_id in required_tool_ids or tool.tool_id not in optional_tool_ids:
+                    partial = (
+                        f" (completed before failure: {', '.join(completed)})" if completed else ""
+                    )
                     raise HookExecutionError(
-                        f"Required hook '{tool.name}' failed: {error}"
+                        f"Required hook '{tool.name}' failed: {error}{partial}"
                     ) from error
                 logger.warning("Optional hook '%s' failed: %s", tool.name, error)
         self._check_cancelled(cancel_event)
@@ -236,11 +241,45 @@ class GameHookService:
                     raise HookExecutionError(result.error or f"Hook exited {result.returncode}")
                 return
         except CancelledError, TimeoutError:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-            except ProcessLookupError:
-                logger.debug("Cancelled hook '%s' already exited before termination", tool.name)
-            except OSError as error:
-                logger.warning("Could not terminate cancelled hook '%s': %s", tool.name, error)
+            self._terminate_hook_process(tool, proc)
             raise
+
+    @staticmethod
+    def _terminate_hook_process(
+        tool: Tool, proc: subprocess.Popen[bytes], *, grace_seconds: float = 0.25
+    ) -> None:
+        """Terminate a hook process group with bounded SIGTERM -> SIGKILL escalation."""
+        pid = getattr(proc, "pid", None)
+        use_pg = isinstance(pid, int) and pid > 0 and pid != os.getpid()
+
+        def _send(sig: signal.Signals) -> None:
+            if use_pg and isinstance(pid, int):
+                try:
+                    os.killpg(pid, sig)
+                    return
+                except ProcessLookupError:
+                    return
+                except OSError as err:
+                    logger.debug("Process-group signal %s failed for pid %s: %s", sig, pid, err)
+            if sig == signal.SIGKILL:
+                proc.kill()
+            else:
+                proc.terminate()
+
+        try:
+            if proc.poll() is None:
+                _send(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=grace_seconds)
+                except subprocess.TimeoutExpired:
+                    _send(signal.SIGKILL)
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        logger.warning(
+                            "Hook '%s' (PID %s) did not exit after SIGKILL", tool.name, pid
+                        )
+        except ProcessLookupError:
+            logger.debug("Cancelled hook '%s' already exited before termination", tool.name)
+        except OSError as error:
+            logger.warning("Could not terminate cancelled hook '%s': %s", tool.name, error)

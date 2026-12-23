@@ -16,7 +16,7 @@ from dunamodmanager.core.models.tool_config import (
 
 
 def _deep_merge_tools_dict(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """Deep merges two tools.yaml dictionaries."""
+    """Deep merges two tools.yaml dictionaries, normalizing tool IDs before merging."""
     result = dict(base)
 
     # Merge ignored section
@@ -33,27 +33,120 @@ def _deep_merge_tools_dict(base: dict[str, Any], override: dict[str, Any]) -> di
         "exe_names": list(dict.fromkeys(merged_exe_names)),
     }
 
-    # Merge tools section (keyed by tool id)
+    # Merge tools section (keyed by stripped tool id)
     tools_by_id: dict[str, dict[str, Any]] = {}
     for t in base.get("tools", []):
-        if isinstance(t, dict) and t.get("id"):
-            tools_by_id[str(t["id"])] = dict(t)
+        if isinstance(t, dict) and t.get("id") is not None:
+            tid = str(t["id"]).strip()
+            if tid:
+                entry = dict(t)
+                entry["id"] = tid
+                tools_by_id[tid] = entry
 
     for t in override.get("tools", []):
-        if isinstance(t, dict) and t.get("id"):
-            tid = str(t["id"])
+        if isinstance(t, dict) and t.get("id") is not None:
+            tid = str(t["id"]).strip()
+            if not tid:
+                continue
             if tid in tools_by_id:
                 existing = tools_by_id[tid]
                 nested = {
                     key: {**existing.get(key, {}), **t.get(key, {})} for key in ("config", "match")
                 }
                 existing.update(t)
+                existing["id"] = tid
                 existing.update(nested)
             else:
-                tools_by_id[tid] = dict(t)
+                entry = dict(t)
+                entry["id"] = tid
+                tools_by_id[tid] = entry
 
     result["tools"] = list(tools_by_id.values())
     return result
+
+
+def _is_safe_segment(cid: str) -> bool:
+    """Return True if cid is a single directory segment without path traversal."""
+    return (
+        bool(cid)
+        and cid not in (".", "..")
+        and "/" not in cid
+        and "\\" not in cid
+        and "\x00" not in cid
+    )
+
+
+def _safe_tools_yaml(base_dir: Path, cid: str) -> Path | None:
+    """Return base_dir / cid / tools.yaml only when strictly contained within base_dir."""
+    if not _is_safe_segment(cid):
+        return None
+    candidate = base_dir / cid / "tools.yaml"
+    try:
+        base_resolved = base_dir.resolve(strict=False)
+        cand_resolved = candidate.resolve(strict=False)
+    except OSError, ValueError:
+        return None
+    if not cand_resolved.is_relative_to(base_resolved):
+        return None
+    if cand_resolved.parent.parent != base_resolved:
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _find_game_tools_yaml(base_dir: Path, game_id: str, domain: str) -> Path | None:
+    """Resolve a game's tools.yaml deterministically across normalized aliases."""
+    explicit_candidates = [
+        cid
+        for cid in (
+            domain,
+            game_id,
+            game_id.lower().replace(" ", ""),
+            domain.replace("_", ""),
+        )
+        if cid
+    ]
+    seen: set[str] = set()
+    for cid in explicit_candidates:
+        if cid in seen:
+            continue
+        seen.add(cid)
+        found = _safe_tools_yaml(base_dir, cid)
+        if found is not None:
+            return found
+
+    if not base_dir.is_dir():
+        return None
+
+    from dunamodmanager.core.parser import get_game_domain
+
+    norm_compact = (domain or game_id.lower().strip()).replace("_", "").replace(" ", "")
+    if not norm_compact:
+        return None
+    try:
+        children = sorted(base_dir.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return None
+    for child in children:
+        if not child.is_dir() or not _is_safe_segment(child.name):
+            continue
+        child_domain = get_game_domain(child.name)
+        child_compact = child.name.lower().replace("_", "").replace(" ", "")
+        if (domain and child_domain == domain) or child_compact == norm_compact:
+            found = _safe_tools_yaml(base_dir, child.name)
+            if found is not None:
+                return found
+    return None
+
+
+def _file_signature(path: Path | None) -> tuple[str, int, int] | None:
+    """Return (path_str, mtime_ns, size) for cache validation, or None if missing."""
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 class ToolConfigLoader:
@@ -70,12 +163,14 @@ class ToolConfigLoader:
             self.bundled_dir = bundled_dir
 
         if user_dir is None:
-            self.user_dir = Path.home() / ".config" / "dunamodmanager" / "plugins"
+            from dunamodmanager.core.config import config
+
+            self.user_dir = config.config_dir / "plugins"
         else:
             self.user_dir = user_dir
 
         self._lock = threading.RLock()
-        self._cache: dict[str, ToolConfig] = {}
+        self._cache: dict[str, tuple[tuple[tuple[str, int, int] | None, ...], ToolConfig]] = {}
 
     def clear_cache(self) -> None:
         """Clears the in-memory tool config cache."""
@@ -87,13 +182,10 @@ class ToolConfigLoader:
         from dunamodmanager.core.parser import get_game_domain
 
         domain = get_game_domain(game_id)
-        candidates = [cid for cid in (game_id, domain, game_id.lower().replace(" ", "")) if cid]
-
-        for cid in candidates:
-            if (self.bundled_dir / cid / "tools.yaml").is_file():
-                return True
-            if (self.user_dir / cid / "tools.yaml").is_file():
-                return True
+        if _find_game_tools_yaml(self.bundled_dir, game_id, domain) is not None:
+            return True
+        if _find_game_tools_yaml(self.user_dir, game_id, domain) is not None:
+            return True
         return False
 
     def is_configured_for_game(self, game_id: str) -> bool:
@@ -114,32 +206,23 @@ class ToolConfigLoader:
         from dunamodmanager.core.parser import get_game_domain
 
         domain = get_game_domain(game_id)
-        cache_key = domain or game_id.lower().strip()
+        cache_key = (domain or game_id.lower().strip()).replace(" ", "")
+
+        # 1. Resolve bundled, generic, and user override files deterministically
+        bundled_game_yaml = _find_game_tools_yaml(self.bundled_dir, game_id, domain)
+        generic_yaml = _safe_tools_yaml(self.bundled_dir, "generic")
+        user_yaml = _find_game_tools_yaml(self.user_dir, game_id, domain)
+
+        signature = (
+            _file_signature(generic_yaml),
+            _file_signature(bundled_game_yaml),
+            _file_signature(user_yaml),
+        )
 
         with self._lock:
-            if cache_key in self._cache:
-                return self._cache[cache_key]
-
-        candidates = [cid for cid in (game_id, domain, game_id.lower().replace(" ", "")) if cid]
-
-        # 1. Bundled game tools.yaml
-        bundled_game_yaml: Path | None = None
-        for cid in candidates:
-            cand_path = self.bundled_dir / cid / "tools.yaml"
-            if cand_path.is_file():
-                bundled_game_yaml = cand_path
-                break
-
-        # 2. Bundled generic tools.yaml
-        generic_yaml = self.bundled_dir / "generic" / "tools.yaml"
-
-        # 3. User override tools.yaml
-        user_yaml: Path | None = None
-        for cid in candidates:
-            cand_user = self.user_dir / cid / "tools.yaml"
-            if cand_user.is_file():
-                user_yaml = cand_user
-                break
+            cached = self._cache.get(cache_key)
+            if cached is not None and cached[0] == signature:
+                return cached[1]
 
         base_data: dict[str, Any] = {}
 
@@ -174,13 +257,13 @@ class ToolConfigLoader:
             if isinstance(t, dict) and t.get("name"):
                 parsed_tools.append(PreconfiguredTool.from_dict(t))
 
-        config = ToolConfig(
+        tool_config = ToolConfig(
             ignored_nexus_mod_ids=ignored_nexus_mod_ids,
             ignored_exe_names=ignored_exe_names,
             tools=parsed_tools,
         )
 
         with self._lock:
-            self._cache[cache_key] = config
+            self._cache[cache_key] = (signature, tool_config)
 
-        return config
+        return tool_config

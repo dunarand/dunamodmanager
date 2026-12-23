@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import selectors
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -18,6 +20,44 @@ from dunamodmanager.core.models.process_execution import ProcessSnapshot, Proces
 
 logger = logging.getLogger(__name__)
 ProcessCallback = Callable[[ProcessSnapshot], None]
+
+
+def _reject_unsafe_log_path(path: Path) -> None:
+    """Reject symlinks and non-regular files at a process log path."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"Refusing to follow symlink for process log: {path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise IsADirectoryError(f"Process log path is not a regular file: {path}")
+
+
+def _write_log_snapshot_atomic(log_path: Path, header: bytes, tail: bytes | bytearray) -> None:
+    """Atomically replace log_path with header+tail so errors never corrupt prior bytes."""
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=log_path.parent,
+            prefix=f".{log_path.name}.tmp.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(header)
+            tmp_file.write(tail)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, log_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError as err:
+                logger.debug("Failed removing temporary log file '%s': %s", tmp_path, err)
 
 
 @dataclass
@@ -140,21 +180,61 @@ class ProcessExecutionService:
                     self._notify(run, run.snapshot)
                     selector = selectors.DefaultSelector()
                     log_path.parent.mkdir(parents=True, exist_ok=True)
-                    for index in range(self.retained_logs, 0, -1):
-                        source = log_path if index == 1 else Path(f"{log_path}.{index - 1}")
-                        if source.exists():
-                            source.replace(Path(f"{log_path}.{index}"))
-                    handle = log_path.open("w+b")
-                    header_bytes = header.encode("utf-8")[: self.max_log_bytes // 4]
-                    handle.write(header_bytes)
-                    handle.flush()
-                    proc = subprocess.Popen(
-                        command,
-                        cwd=str(working_dir),
-                        env=environment,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                    )
+                    _reject_unsafe_log_path(log_path)
+                    for index in range(1, self.retained_logs + 1):
+                        _reject_unsafe_log_path(Path(f"{log_path}.{index}"))
+
+                    rotated_moves: list[tuple[Path, Path]] = []
+                    new_log_created = False
+                    try:
+                        for index in range(self.retained_logs, 0, -1):
+                            source = log_path if index == 1 else Path(f"{log_path}.{index - 1}")
+                            dest = Path(f"{log_path}.{index}")
+                            if source.exists():
+                                source.replace(dest)
+                                rotated_moves.append((source, dest))
+                        open_flags = (
+                            os.O_RDWR | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                        )
+                        fd = os.open(log_path, open_flags, 0o600)
+                        new_log_created = True
+                        try:
+                            handle = os.fdopen(fd, "w+b")
+                        except Exception:
+                            os.close(fd)
+                            raise
+                        header_bytes = header.encode("utf-8")[: self.max_log_bytes // 4]
+                        handle.write(header_bytes)
+                        handle.flush()
+                        proc = subprocess.Popen(
+                            command,
+                            cwd=str(working_dir),
+                            env=environment,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            start_new_session=True,
+                        )
+                    except Exception:
+                        if handle is not None:
+                            try:
+                                handle.close()
+                            except OSError:
+                                logger.exception(
+                                    "Failed closing process log after dispatch failure"
+                                )
+                            handle = None
+                        if new_log_created:
+                            try:
+                                log_path.unlink(missing_ok=True)
+                            except OSError:
+                                logger.debug("Failed removing unstarted log %s", log_path)
+                        for source, dest in reversed(rotated_moves):
+                            try:
+                                if dest.exists():
+                                    dest.replace(source)
+                            except OSError:
+                                logger.debug("Failed restoring rotated log %s -> %s", dest, source)
+                        raise
                     assert proc.stdout is not None
                     selector.register(proc.stdout, selectors.EVENT_READ)
                     run.process = proc
@@ -236,10 +316,7 @@ class ProcessExecutionService:
                 limit = self.max_log_bytes - len(header)
                 del tail[: max(0, len(tail) - limit)]
                 try:
-                    handle.seek(len(header))
-                    handle.write(tail)
-                    handle.truncate()
-                    handle.flush()
+                    _write_log_snapshot_atomic(run.snapshot.log_path, header, tail)
                 except OSError as capture_error:
                     error = str(capture_error)
                     logger.warning(
@@ -259,10 +336,7 @@ class ProcessExecutionService:
                     tail.extend(f"\nProcess exit code: {returncode}\n".encode())
                     limit = self.max_log_bytes - len(header)
                     del tail[: max(0, len(tail) - limit)]
-                    handle.seek(len(header))
-                    handle.write(tail)
-                    handle.truncate()
-                    handle.flush()
+                    _write_log_snapshot_atomic(run.snapshot.log_path, header, tail)
                 handle.close()
             except OSError as close_error:
                 error = str(close_error)

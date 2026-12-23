@@ -40,8 +40,12 @@ def _windows_path(plugin: BaseGamePlugin, root: Path) -> str:
     prefix = find_proton_prefix(plugin, allow_simulation=False)
     if prefix is None:
         raise FileNotFoundError("Tool game-root conversion requires a Proton prefix")
+    dosdevices = prefix / "dosdevices"
+    if not dosdevices.is_dir():
+        raise ValueError(f"Proton prefix at {prefix} is missing its dosdevices directory")
     candidates: list[tuple[int, str]] = []
-    for drive in sorted((prefix / "dosdevices").iterdir()):
+    root_resolved = root.resolve()
+    for drive in sorted(dosdevices.iterdir()):
         if (
             len(drive.name) != 2
             or drive.name[1] != ":"
@@ -50,11 +54,14 @@ def _windows_path(plugin: BaseGamePlugin, root: Path) -> str:
             continue
         if not drive.is_symlink():
             continue
-        mapped = drive.resolve()
+        try:
+            mapped = drive.resolve()
+        except OSError:
+            continue
         if not mapped.is_dir():
             continue
-        if root.resolve().is_relative_to(mapped):
-            relative = root.resolve().relative_to(mapped)
+        if root_resolved.is_relative_to(mapped):
+            relative = root_resolved.relative_to(mapped)
             suffix = "\\".join(relative.parts)
             candidates.append((len(mapped.parts), drive.name.upper() + "\\" + suffix))
     if not candidates:

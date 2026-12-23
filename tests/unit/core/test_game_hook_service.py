@@ -248,3 +248,87 @@ def test_windows_game_root_uses_actual_longest_drive_mapping(hooks, tmp_path, mo
     with pytest.raises(HookExecutionError):
         GameHookService(service.db, runner).run(plugin, [windows], threading.Event())
     runner.launch_tool.assert_not_called()
+
+
+def test_deployment_lock_held_across_hook_lifetime(hooks, tmp_path):
+    service, plugin, tool = hooks
+    fifo = tmp_path / "gate"
+    os.mkfifo(fifo)
+    started = tmp_path / "started"
+    script = (
+        "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('ok'); open(sys.argv[2]).read()"
+    )
+    blocked = replace(tool, command_args=shlex.join(["-c", script, str(started), str(fifo)]))
+    lock_free = []
+    done = threading.Event()
+
+    def run_hook():
+        try:
+            service.run(plugin, [blocked], threading.Event(), timeout=5)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=run_hook, daemon=True)
+    worker.start()
+    while not started.exists():
+        if done.wait(0.01):
+            break
+    lock = service.db.get_deployment_lock(plugin.game_id)
+    acquired = lock.acquire(blocking=False)
+    if acquired:
+        lock.release()
+    lock_free.append(acquired)
+    with fifo.open("w") as writer:
+        writer.write("release")
+    assert done.wait(5)
+    worker.join(timeout=5)
+    assert lock_free == [False]
+
+
+def test_stubborn_hook_escalates_to_sigkill_and_reports_completed_hooks(hooks, tmp_path):
+    service, plugin, tool = hooks
+    marker1 = tmp_path / "hook1.txt"
+    marker2 = tmp_path / "hook2_late.txt"
+    hook1 = replace(
+        tool,
+        tool_id="hook1",
+        name="Hook One",
+        command_args=shlex.join(
+            ["-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('1')", str(marker1)]
+        ),
+    )
+    stubborn = replace(
+        tool,
+        tool_id="hook2",
+        name="Hook Two",
+        command_args=shlex.join(
+            [
+                "-c",
+                "import pathlib, signal, sys, time; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "time.sleep(0.5); "
+                "pathlib.Path(sys.argv[1]).write_text('LATE')",
+                str(marker2),
+            ]
+        ),
+    )
+    with pytest.raises(HookExecutionError, match="Hook One"):
+        service.run(plugin, [hook1, stubborn], threading.Event(), timeout=0.08)
+    assert marker1.read_text(encoding="utf-8") == "1"
+    assert not marker2.exists()
+
+
+def test_windows_game_root_missing_dosdevices_raises_value_error(hooks, tmp_path, monkeypatch):
+    from dunamodmanager.core.services.tool_arguments import expand_tool_arguments
+
+    _, plugin, tool = hooks
+    prefix = tmp_path / "empty_prefix"
+    prefix.mkdir()
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.tool_arguments.find_proton_prefix", lambda *a, **k: prefix
+    )
+    windows = replace(
+        tool, runner_type=ToolRunnerType.PROTON, command_args='--root "{game_dir_windows}"'
+    )
+    with pytest.raises(ValueError, match="dosdevices"):
+        expand_tool_arguments(plugin, windows)

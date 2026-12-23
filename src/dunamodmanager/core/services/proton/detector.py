@@ -14,14 +14,31 @@ from dunamodmanager.core.plugins.models import (
 logger = logging.getLogger(__name__)
 
 
+def _iter_case_insensitive_glob(root: Path, norm_pat: str) -> list[Path]:
+    """Return regular files (or live symlinks to files) matching norm_pat case-insensitively."""
+    pat_lower = norm_pat.lower()
+    hits: list[Path] = []
+    for candidate in root.rglob("*"):
+        if not candidate.is_file():
+            continue
+        try:
+            rel_str = candidate.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if match_glob_pattern(rel_str.lower(), pat_lower):
+            hits.append(candidate)
+    return hits
+
+
 def _resolve_case_insensitive_rel(root: Path, rel_pattern: str) -> Path | None:
     """
     Resolve a non-glob relative path under root, falling back to case-insensitive
     component matching on POSIX filesystems if the exact path does not exist.
+    Ignores broken symlinks whose target does not exist.
     """
     exact = root / rel_pattern
     try:
-        if exact.exists() or exact.is_symlink():
+        if exact.exists():
             return exact
     except OSError as e:
         logger.debug(
@@ -35,7 +52,7 @@ def _resolve_case_insensitive_rel(root: Path, rel_pattern: str) -> Path | None:
     for part in parts:
         candidate = current / part
         try:
-            if candidate.exists() or candidate.is_symlink():
+            if candidate.exists():
                 current = candidate
                 continue
             if not current.is_dir():
@@ -43,7 +60,7 @@ def _resolve_case_insensitive_rel(root: Path, rel_pattern: str) -> Path | None:
             part_lower = part.lower()
             matched_child: Path | None = None
             for child in current.iterdir():
-                if child.name.lower() == part_lower:
+                if child.name.lower() == part_lower and child.exists():
                     matched_child = child
                     break
             if matched_child is None:
@@ -128,11 +145,10 @@ class ProxyDllDetector:
                             matched.append(rel_str)
                 else:
                     try:
-                        for hit in deployment_root.glob(norm_pat):
-                            if hit.is_file() or hit.is_symlink():
-                                rel_str = hit.relative_to(deployment_root).as_posix()
-                                if rel_str not in matched:
-                                    matched.append(rel_str)
+                        for hit in _iter_case_insensitive_glob(deployment_root, norm_pat):
+                            rel_str = hit.relative_to(deployment_root).as_posix()
+                            if rel_str not in matched:
+                                matched.append(rel_str)
                     except OSError as e:
                         logger.debug(
                             "Error globbing pattern %s in %s: %s", norm_pat, deployment_root, e
@@ -191,9 +207,7 @@ class ProxyDllDetector:
                     return False
             else:
                 try:
-                    if not any(
-                        p.is_file() or p.is_symlink() for p in deployment_root.glob(norm_pat)
-                    ):
+                    if not _iter_case_insensitive_glob(deployment_root, norm_pat):
                         return False
                 except OSError as e:
                     logger.debug(
