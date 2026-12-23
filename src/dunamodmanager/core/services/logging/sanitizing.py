@@ -5,15 +5,23 @@ import re
 import traceback
 from typing import Any
 
-_SECRET_NAME = (
-    r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|code[_-]?verifier|token|password|"
-    r"passwd|secret|authorization|proxy-authorization|cookie|set-cookie|code|state|key)"
+_COMPOUND_SECRET_NAME = (
+    r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|code[_-]?verifier|"
+    r"oauth[_-]?code|oauth[_-]?state|token|password|passwd|secret|"
+    r"authorization|proxy-authorization|cookie|set-cookie)"
 )
+_EXACT_SECRET_NAME = r"(?:code|state|key)"
+_SECRET_NAME = rf"(?:(?:[a-z0-9_-]*[_-])?{_COMPOUND_SECRET_NAME}|{_EXACT_SECRET_NAME})"
 _HEADER = re.compile(
     r"(?im)(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*)[^\r\n]+"
 )
 _ASSIGNMENT = re.compile(
-    rf"""(?i)(["']?\b{_SECRET_NAME}["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;\}}]+)"""
+    rf"""(?i)(["']?(?<![A-Za-z0-9_-]){_SECRET_NAME}["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;\}}]+)"""
+)
+_BEARER = re.compile(r"""(?i)(?<![A-Za-z0-9_])(bearer\s+)(?!\[REDACTED\])[^\s,;"'\]\}]+""")
+_GITHUB_PAT = re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)")
+_JWT = re.compile(
+    r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])"
 )
 _URL = re.compile(r"(?i)\b(?:https?|nxm|ror2mm)://[^\s<>\"']+")
 _RELATIVE_URL = re.compile(r"(?<![\w/])/(?!/)[^\s<>\"'?]*\?[^\s<>\"']+")
@@ -35,6 +43,13 @@ def sanitize_text(value: str) -> str:
         value = _RELATIVE_URL.sub(url, value)
         value = _HEADER.sub(r"\1[REDACTED]", value)
         value = _ASSIGNMENT.sub(r"\1[REDACTED]", value)
+
+    if "_" in value:
+        value = _GITHUB_PAT.sub("[REDACTED]", value)
+    if "eyJ" in value:
+        value = _JWT.sub("[REDACTED]", value)
+    if "bearer" in value.lower():
+        value = _BEARER.sub(r"\1[REDACTED]", value)
 
     if _HAS_CONTROL.search(value):
         value = _HAS_CONTROL.sub(lambda m: f"\\u{ord(m.group()):04x}", value)

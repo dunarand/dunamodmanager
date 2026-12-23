@@ -84,8 +84,14 @@ def test_log_export_util_anonymize_text(monkeypatch) -> None:
 
 
 def test_log_exports_and_clipboard_redact_untrusted_messages(monkeypatch) -> None:
+    jwt_token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.sig_JWT_GUI_MARKER"
     raw = (
-        "GET /callback?code=CALLBACK_MARKER HTTP 400 https://assets.example/file?sig=EXPORT_MARKER"
+        "GET /callback?code=CALLBACK_MARKER HTTP 400 "
+        "https://assets.example/file?sig=EXPORT_MARKER "
+        'github_token="ghp_GUI_MARKER_1" oauth_access_token=OAT_GUI_MARKER '
+        "oauth_refresh_token: ORT_GUI_MARKER nexus_api_key=NAK_GUI_MARKER "
+        f"github_pat_GUI_MARKER {jwt_token} Bearer BEARER_GUI_MARKER "
+        "status_code=400"
     )
     report = LogExportUtil.format_app_logs_report([raw])
     clipboard = MagicMock()
@@ -96,8 +102,20 @@ def test_log_exports_and_clipboard_redact_untrusted_messages(monkeypatch) -> Non
     )
     assert LogExportUtil.copy_to_clipboard(raw)
     for output in (report, clipboard.set.call_args.args[0]):
-        assert "CALLBACK_MARKER" not in output and "EXPORT_MARKER" not in output
+        for marker in (
+            "CALLBACK_MARKER",
+            "EXPORT_MARKER",
+            "ghp_GUI_MARKER_1",
+            "OAT_GUI_MARKER",
+            "ORT_GUI_MARKER",
+            "NAK_GUI_MARKER",
+            "github_pat_GUI_MARKER",
+            "sig_JWT_GUI_MARKER",
+            "BEARER_GUI_MARKER",
+        ):
+            assert marker not in output
         assert "assets.example" in output and "400" in output
+        assert "status_code=400" in output
 
 
 def test_log_export_util_format_game_diagnostic_report() -> None:

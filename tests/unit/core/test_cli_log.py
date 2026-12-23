@@ -424,3 +424,85 @@ def test_log_export_refuses_plugin_staging_path(diagnostic_home):
     )
     assert status == 3, payload
     assert payload["error"]["code"] == "unsafe_export_path"
+
+
+def test_redaction_covers_compound_credential_names_and_bare_tokens(diagnostic_home):
+    from dunamodmanager.core.services.logging.sanitizing import sanitize, sanitize_text
+
+    jwt_token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzQ1NiJ9.sig_JWT_LEAK_789"
+    structured = {
+        "nexus_api_key": "NEXUS_DICT_LEAK",
+        "github_token": "ghp_DICT_LEAK_123",
+        "oauth_access_token": "OAUTH_ACCESS_DICT_LEAK",
+        "oauth_refresh_token": "OAUTH_REFRESH_DICT_LEAK",
+        "oauth_state": "OAUTH_STATE_DICT_LEAK",
+        "status_code": 404,
+        "exit_code": 1,
+        "window_state": "maximized",
+        "sort_key": "name",
+    }
+    cleaned = sanitize(structured)
+    for field in (
+        "nexus_api_key",
+        "github_token",
+        "oauth_access_token",
+        "oauth_refresh_token",
+        "oauth_state",
+    ):
+        assert cleaned[field] == "[REDACTED]"
+    assert cleaned["status_code"] == 404
+    assert cleaned["exit_code"] == 1
+    assert cleaned["window_state"] == "maximized"
+    assert cleaned["sort_key"] == "name"
+
+    raw_line = (
+        f"ghp_BARE_123 github_pat_BARE_456 {jwt_token} Bearer BARE_BEARER_789 "
+        "status_code=404 exit_code=0"
+    )
+    cleaned_line = sanitize_text(raw_line)
+    for secret in ("ghp_BARE_123", "github_pat_BARE_456", "sig_JWT_LEAK_789", "BARE_BEARER_789"):
+        assert secret not in cleaned_line
+    assert "status_code=404" in cleaned_line
+    assert "exit_code=0" in cleaned_line
+
+    app_log(
+        diagnostic_home,
+        (
+            '[ERROR] github_token="ghp_EXPORT_LEAK_123" '
+            "oauth_access_token=eyJ_EXPORT_LEAK_456 "
+            "oauth_refresh_token: ref_EXPORT_LEAK_789 "
+            "nexus_api_key=NEXUS_EXPORT_LEAK_012 "
+            f"bare_jwt {jwt_token} Bearer BEARER_EXPORT_345\n"
+        ),
+    )
+    export_path = diagnostic_home.parent / "diag_export.json"
+    status, payload = invoke(
+        diagnostic_home, "log", "export", "--out", str(export_path), "--overwrite"
+    )
+    assert status == 0, payload
+    exported_text = export_path.read_text(encoding="utf-8")
+    for secret in (
+        "ghp_EXPORT_LEAK_123",
+        "eyJ_EXPORT_LEAK_456",
+        "ref_EXPORT_LEAK_789",
+        "NEXUS_EXPORT_LEAK_012",
+        "sig_JWT_LEAK_789",
+        "BEARER_EXPORT_345",
+    ):
+        assert secret not in exported_text
+
+
+def test_read_logs_handles_zero_and_negative_tail(diagnostic_home):
+    from dunamodmanager.core.services.logging.observation import read_logs
+
+    log_path = app_log(
+        diagnostic_home,
+        "[ERROR] line one\n[ERROR] line two\n[ERROR] line three\n",
+    )
+    zero_result = read_logs(log_path.parent, tail=0)
+    assert zero_result["entries"] == []
+    assert zero_result["tail_truncated"] is True
+    assert zero_result["truncated"] is True
+
+    with pytest.raises(ValueError, match="non-negative"):
+        read_logs(log_path.parent, tail=-1)
