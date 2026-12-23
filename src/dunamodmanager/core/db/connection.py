@@ -2,6 +2,7 @@
 
 import logging
 import sqlite3
+import stat
 import threading
 import time
 import weakref
@@ -15,8 +16,57 @@ from dunamodmanager.core.constants.database import (
     SQLITE_CONNECTION_TIMEOUT_SEC,
 )
 from dunamodmanager.core.db.timing import TimedConnection
+from dunamodmanager.core.observation import ObservationError
 
 logger = logging.getLogger(__name__)
+
+_RECOVERY_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def _is_memory_db_path(db_path: Path) -> bool:
+    """Return whether ``db_path`` identifies an in-memory SQLite database."""
+    raw = str(db_path)
+    return raw == ":memory:" or (
+        raw.startswith("file:") and (":memory:" in raw or "mode=memory" in raw)
+    )
+
+
+def check_database_recovery_sidecars(db_path: Path) -> None:
+    """Abort before opening a missing or empty database alongside recovery sidecars."""
+    if _is_memory_db_path(db_path):
+        return
+    try:
+        info = db_path.stat()
+    except FileNotFoundError:
+        db_state = "missing"
+    else:
+        if not (stat.S_ISREG(info.st_mode) and info.st_size == 0):
+            return
+        db_state = "empty"
+
+    sidecars: list[Path] = []
+    for suffix in _RECOVERY_SIDECAR_SUFFIXES:
+        sidecar = Path(f"{db_path}{suffix}")
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        sidecars.append(sidecar)
+
+    if not sidecars:
+        return
+
+    sidecar_names = ", ".join(path.name for path in sidecars)
+    raise ObservationError(
+        "database_recovery_required",
+        f"Database file is {db_state} but recovery sidecar(s) exist ({sidecar_names}): "
+        f"{db_path}. Refusing to open or initialize so recovery artifacts remain untouched.",
+        {
+            "path": str(db_path),
+            "state": db_state,
+            "sidecars": [str(path) for path in sidecars],
+        },
+    )
 
 
 class _ThreadConnection:
@@ -61,11 +111,7 @@ def connection_cache_scope(connection_mgr: ConnectionSource) -> Path | int:
     """Identify the shared database scope for connection-backed repository caches."""
     db_path = getattr(connection_mgr, "db_path", None)
     if isinstance(db_path, Path):
-        raw = str(db_path)
-        is_memory_uri = raw == ":memory:" or (
-            raw.startswith("file:") and (":memory:" in raw or "mode=memory" in raw)
-        )
-        if not is_memory_uri:
+        if not _is_memory_db_path(db_path):
             cached = getattr(connection_mgr, "_resolved_db_path_cache", None)
             if (
                 isinstance(cached, tuple)
@@ -165,6 +211,7 @@ class ConnectionManager:
                 self._connections.add(state)
         with state.lock:
             if state.connection is None:
+                check_database_recovery_sidecars(self.db_path)
                 # Queries stay on the owning thread. Disabling SQLite's thread
                 # check permits serialized close_all() during application teardown.
                 conn = sqlite3.connect(
