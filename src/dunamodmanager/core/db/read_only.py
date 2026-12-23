@@ -68,11 +68,12 @@ def validate_foreign_keys(conn: sqlite3.Connection) -> None:
     """Reject a database when existing rows violate declared foreign-key constraints."""
     cursor = conn.execute("PRAGMA foreign_key_check")
     try:
-        violations = cursor.fetchmany(10)
+        violations = cursor.fetchmany(11)
     finally:
         cursor.close()
     if not violations:
         return
+    truncated = len(violations) > 10
     sample = [
         {
             "table": str(row[0]),
@@ -80,14 +81,14 @@ def validate_foreign_keys(conn: sqlite3.Connection) -> None:
             "parent": str(row[2]),
             "fkid": row[3],
         }
-        for row in violations
+        for row in violations[:10]
     ]
     tables = ", ".join(sorted({entry["table"] for entry in sample}))
     raise ObservationError(
         "integrity_error",
         f"Database foreign-key integrity check failed for table(s): {tables}. "
         "No upgrade or deletion was performed.",
-        {"violations": sample, "truncated": len(violations) == 10},
+        {"violations": sample, "truncated": truncated},
     )
 
 

@@ -223,16 +223,19 @@ def test_restart_preserves_recent_partials_and_sweeps_stale_sidecars(installatio
     stale = downloads / "old.part"
     for path in (fresh, stale):
         path.write_bytes(b"partial")
-        path.with_suffix(".part.json").write_text("{}")
+        path.with_suffix(".part.json").write_text(
+            '{"url_sha256": "abc123", "partial_id": "id1", "owner": {"game": "test_game"}}'
+        )
     old = time.time() - 2 * 86400
     os.utime(stale, (old, old))
-    fresh_tmp = downloads / "new.tmp"
-    fresh_tmp.touch()
+    unrecognized_tmp = downloads / "new.tmp"
+    unrecognized_tmp.touch()
     cleanup.run_deferred_cleanup_pipeline(manager.db)
-    assert fresh.exists() and fresh.with_suffix(".part.json").exists() and fresh_tmp.exists()
+    assert fresh.exists() and fresh.with_suffix(".part.json").exists() and unrecognized_tmp.exists()
     assert not stale.exists() and not stale.with_suffix(".part.json").exists()
-    assert cleanup.cleanup_partial_downloads(downloads, max_age_seconds=0) == 2
-    assert not fresh.with_suffix(".part.json").exists()
+    assert cleanup.cleanup_partial_downloads(downloads, max_age_seconds=0) == 1
+    assert not fresh.exists() and not fresh.with_suffix(".part.json").exists()
+    assert unrecognized_tmp.exists()
 
 
 @pytest.mark.parametrize("same_name", [False, True])

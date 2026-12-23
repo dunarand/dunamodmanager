@@ -55,6 +55,57 @@ def _reject_mounted_tree(path: Path) -> None:
                 raise OSError(f"Game removal cannot move or erase mounted contents: {path}")
 
 
+def _snapshot_tree(root: Path) -> dict[str, list[int]]:
+    """Record every descendant's relative path and lstat identity without following symlinks."""
+    entries: dict[str, list[int]] = {}
+    for current, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        for name in (*dirnames, *filenames):
+            item = current_path / name
+            identity = _identity(item)
+            if identity is None:
+                continue
+            entries[item.relative_to(root).as_posix()] = identity
+    return entries
+
+
+def _remove_verified_tree(backup: Path, recorded: dict[str, list[int]]) -> None:
+    """Erase only recorded original entries inside a committed backup directory."""
+    # Check for unexpected additions or replaced entries before removing anything.
+    observed_dirs: list[tuple[str, Path]] = []
+    observed_leaves: list[tuple[str, Path]] = []
+    for current, dirnames, filenames in os.walk(backup, topdown=False, followlinks=False):
+        current_path = Path(current)
+        for name in filenames:
+            item = current_path / name
+            rel = item.relative_to(backup).as_posix()
+            expected = recorded.get(rel)
+            if expected is None or _identity(item) != expected:
+                raise OSError(f"Game removal backup contents changed: {item}")
+            observed_leaves.append((rel, item))
+        for name in dirnames:
+            item = current_path / name
+            rel = item.relative_to(backup).as_posix()
+            expected = recorded.get(rel)
+            current_id = _identity(item)
+            if expected is None or current_id is None or current_id != expected:
+                raise OSError(f"Game removal backup contents changed: {item}")
+            if current_id[2] == stat.S_IFLNK:
+                observed_leaves.append((rel, item))
+            else:
+                observed_dirs.append((rel, item))
+
+    for rel, item in sorted(observed_leaves):
+        if _identity(item) != recorded[rel]:
+            raise OSError(f"Game removal backup entry changed: {item}")
+        item.unlink()
+    for rel, item in sorted(observed_dirs, reverse=True):
+        if _identity(item) != recorded[rel]:
+            raise OSError(f"Game removal backup entry changed: {item}")
+        item.rmdir()
+    backup.rmdir()
+
+
 @dataclass
 class _Move:
     path: str
@@ -64,6 +115,7 @@ class _Move:
     copy_planned: bool = False
     workspace: list[int] | None = None
     copy_sha256: str | None = None
+    entries: dict[str, list[int]] | None = None
 
     def verify_parents(self) -> None:
         for parent, expected in self.parents.items():
@@ -87,7 +139,10 @@ class _Move:
             if saved is not None:
                 if saved[2] == stat.S_IFDIR:
                     _reject_mounted_tree(backup)
-                    shutil.rmtree(backup)
+                    if self.entries is not None:
+                        _remove_verified_tree(backup, self.entries)
+                    else:
+                        shutil.rmtree(backup)
                 else:
                     backup.unlink()
         else:
@@ -131,10 +186,13 @@ class GameRemovalJournal:
         self.parents: dict[Path, list[int]] = {}
 
     def begin(self, aliases: tuple[str, ...]) -> None:
-        self._write(0, {"aliases": aliases, "committed": False})
+        self._write(0, {"aliases": aliases, "committed": False, "selection_done": False})
 
-    def mark_committed(self, aliases: tuple[str, ...]) -> None:
-        self._write(0, {"aliases": aliases, "committed": True})
+    def mark_committed(self, aliases: tuple[str, ...], *, selection_done: bool = False) -> None:
+        self._write(0, {"aliases": aliases, "committed": True, "selection_done": selection_done})
+
+    def mark_selection_done(self, aliases: tuple[str, ...]) -> None:
+        self._write(0, {"aliases": aliases, "committed": True, "selection_done": True})
 
     def _write(self, position: int, payload: object) -> None:
         with self.db.get_connection() as conn:
@@ -150,8 +208,10 @@ class GameRemovalJournal:
         original = _identity(path)
         if original is None:
             raise FileNotFoundError(path)
+        entries: dict[str, list[int]] | None = None
         if original[2] == stat.S_IFDIR:
             _reject_mounted_tree(path)
+            entries = _snapshot_tree(path)
         parents = {}
         for parent in reversed(path.parents):
             if parent not in self.parents:
@@ -162,7 +222,12 @@ class GameRemovalJournal:
             parents[str(parent)] = self.parents[parent]
         backup = path.with_name(f".dmm_rollback_{uuid.uuid4().hex}")
         move = _Move(
-            str(path), str(backup), original, parents, copy_planned=copy_source is not None
+            str(path),
+            str(backup),
+            original,
+            parents,
+            copy_planned=copy_source is not None,
+            entries=entries,
         )
         if move.copy_planned and _identity(move.copy_directory) is not None:
             raise FileExistsError(move.copy_directory)
@@ -197,7 +262,7 @@ class GameRemovalJournal:
         if copy_source is not None:
             os.link(move.copy_directory / path.name, path)
 
-    def pending(self) -> tuple[bool, tuple[str, ...]] | None:
+    def pending(self) -> tuple[bool, tuple[str, ...], bool] | None:
         with self.db.get_connection() as conn:
             row = conn.execute(
                 "SELECT payload FROM game_removal_journal WHERE position = 0"
@@ -205,7 +270,7 @@ class GameRemovalJournal:
         if row is None:
             return None
         data = json.loads(row["payload"])
-        return data["committed"], tuple(data["aliases"])
+        return bool(data["committed"]), tuple(data["aliases"]), bool(data.get("selection_done"))
 
     def finish(self, *, committed: bool) -> bool:
         with self.db.get_connection() as conn:

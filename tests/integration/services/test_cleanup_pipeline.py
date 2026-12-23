@@ -195,17 +195,6 @@ def test_process_cleanup_queue_file_deletion(
     archive = downloads / "extra_file.zip"
     archive.write_text("dummy")
 
-    with db.get_connection() as conn:
-        conn.execute(
-            "INSERT INTO local_files (game_id, mod_uid, file_name, status) VALUES (?, ?, ?, ?)",
-            (game_id, parent_1, "extra_file.zip", "Downloaded"),
-        )
-        conn.execute(
-            "INSERT INTO downloaded_archives "
-            "(game_id, mod_uid, file_id, file_name, file_size) VALUES (?, ?, ?, ?, ?)",
-            (game_id, parent_1, 999, "extra_file.zip", 100),
-        )
-
     db.enqueue_cleanup(
         game_id=game_id,
         item_type="file_deletion",
@@ -219,14 +208,6 @@ def test_process_cleanup_queue_file_deletion(
     stats = process_cleanup_queue(db)
     assert stats["processed"] == 1
     assert not archive.exists()
-
-    with db.get_connection() as conn:
-        cur = conn.execute("SELECT COUNT(*) FROM local_files WHERE file_name = 'extra_file.zip'")
-        assert cur.fetchone()[0] == 0
-        cur = conn.execute(
-            "SELECT COUNT(*) FROM downloaded_archives WHERE file_name = 'extra_file.zip'"
-        )
-        assert cur.fetchone()[0] == 0
 
 
 def test_cleanup_orphaned_image_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
@@ -265,6 +246,18 @@ def test_cleanup_orphaned_image_cache(tmp_path: Path, monkeypatch: pytest.Monkey
     assert not orphan_img.exists()
 
 
+def _write_owned_part(
+    directory: Path, name: str, *, content: bytes = b"partial", partial_id: str = "pid-1"
+) -> tuple[Path, Path]:
+    import json
+
+    part = directory / name
+    part.write_bytes(content)
+    meta = directory / f"{name}.json"
+    meta.write_text(json.dumps({"partial_id": partial_id, "url_sha256": "abc"}), encoding="utf-8")
+    return part, meta
+
+
 def test_cleanup_partial_downloads_preserves_fresh_files_and_archives(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -275,14 +268,12 @@ def test_cleanup_partial_downloads_preserves_fresh_files_and_archives(
     monkeypatch.setattr(config, "staging_root", tmp_path / "staging")
     monkeypatch.setattr(config, "image_cache_dir", tmp_path / "images")
 
-    old_tmp = downloads / "stale.part"
-    old_tmp.write_text("partial")
+    old_tmp, old_meta = _write_owned_part(downloads, "stale.part")
     # Simulate mtime 2 days ago
     two_days_ago = time.time() - (86400 * 2)
     os.utime(old_tmp, (two_days_ago, two_days_ago))
 
-    fresh_tmp = downloads / "active.tmp"
-    fresh_tmp.write_text("active")
+    fresh_tmp, fresh_meta = _write_owned_part(downloads, "active.part", partial_id="pid-2")
 
     valid_archive = downloads / "mod.zip"
     valid_archive.write_text("valid archive")
@@ -290,7 +281,9 @@ def test_cleanup_partial_downloads_preserves_fresh_files_and_archives(
     removed = cleanup_partial_downloads(max_age_seconds=86400)
     assert removed == 1
     assert not old_tmp.exists()
+    assert not old_meta.exists()
     assert fresh_tmp.exists()
+    assert fresh_meta.exists()
     assert valid_archive.exists()
 
 
@@ -329,9 +322,11 @@ def test_start_deferred_cleanup_pipeline_async(
     assert not thread.is_alive()
 
 
-def test_cleanup_partial_downloads_unlinks_orphaned_files(
+def test_cleanup_partial_downloads_unlinks_only_owned_temp_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    import json
+
     downloads = tmp_path / "downloads"
     downloads.mkdir()
     monkeypatch.setattr(config, "downloads_dir", downloads)
@@ -339,17 +334,28 @@ def test_cleanup_partial_downloads_unlinks_orphaned_files(
     monkeypatch.setattr(config, "staging_root", tmp_path / "staging")
     monkeypatch.setattr(config, "image_cache_dir", tmp_path / "images")
 
-    # Create various partial/temporary download files
-    part_file = downloads / "archive.zip.part"
-    part_file.write_text("partial data")
-    tmp_file = downloads / "mod.7z.tmp"
-    tmp_file.write_text("tmp data")
+    # DMM-owned partial and temporary import files
+    part_file, part_meta = _write_owned_part(downloads, "archive.zip.part")
+    private_part = downloads / ".dmm-download-0123456789abcdef01234567.part"
+    private_part.write_bytes(b"private partial")
+    import_temp = downloads / ".import_temp123"
+    import_temp.write_bytes(b"temp import")
+    orphan_meta = downloads / "gone.zip.part.json"
+    orphan_meta.write_text(json.dumps({"url_sha256": "deadbeef"}), encoding="utf-8")
+
+    # Unrecognized files and legitimate archives must NOT be removed
+    personal_dir = downloads / "personal"
+    personal_dir.mkdir()
+    personal_tmp = personal_dir / "work.tmp"
+    personal_tmp.write_text("personal work")
+    unknown_part = downloads / "manual.part"
+    unknown_part.write_text("unrecognized partial")
+    unknown_tmp = downloads / "mod.7z.tmp"
+    unknown_tmp.write_text("tmp data")
     cr_file = downloads / "file.crdownload"
     cr_file.write_text("chrome download")
     dl_file = downloads / "package.download"
-    dl_file.write_text("downloading")
-
-    # Create legitimate files that must NOT be removed
+    dl_file.write_text("browser file")
     legit_archive = downloads / "mod.zip"
     legit_archive.write_text("valid zip")
     part_in_title = downloads / "vehicle_parts_pack.zip"
@@ -358,11 +364,65 @@ def test_cleanup_partial_downloads_unlinks_orphaned_files(
     removed = cleanup_partial_downloads(downloads)
     assert removed == 4
     assert not part_file.exists()
-    assert not tmp_file.exists()
-    assert not cr_file.exists()
-    assert not dl_file.exists()
+    assert not part_meta.exists()
+    assert not private_part.exists()
+    assert not import_temp.exists()
+    assert not orphan_meta.exists()
+    assert personal_tmp.exists()
+    assert unknown_part.exists()
+    assert unknown_tmp.exists()
+    assert cr_file.exists()
+    assert dl_file.exists()
     assert legit_archive.exists()
     assert part_in_title.exists()
+
+
+def test_cleanup_partial_downloads_skips_registered_archive_and_locked_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request
+):
+    from dunamodmanager.core.download_resume import lock_partial
+
+    db = DatabaseManager(tmp_path / "test.sqlite")
+    request.addfinalizer(db.close)
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    monkeypatch.setattr(config, "downloads_dir", downloads)
+    monkeypatch.setattr(config, "downloaded_mods_root", downloads)
+    monkeypatch.setattr(config, "cache_dir", tmp_path / "cache")
+    monkeypatch.setattr(config, "staging_root", tmp_path / "staging")
+    monkeypatch.setattr(config, "image_cache_dir", tmp_path / "images")
+
+    game_dl = downloads / "test_game"
+    game_dl.mkdir()
+    uid = _mod_identity(db, "test_game", "501")
+    registered_dl = game_dl / "valid.download"
+    registered_dl.write_bytes(b"real archive")
+    db.save_local_file("test_game", uid, "valid.download", "Downloaded")
+    db.save_downloaded_archive("test_game", uid, "501", "valid.download", 12, "")
+
+    shared_personal = downloads / "personal"
+    shared_personal.mkdir()
+    personal_file = shared_personal / "work.tmp"
+    personal_file.write_bytes(b"user file")
+
+    expired_part, expired_meta = _write_owned_part(game_dl, "expired.zip.part", partial_id="exp")
+    locked_part, locked_meta = _write_owned_part(game_dl, "locked.zip.part", partial_id="lck")
+
+    old_mtime = time.time() - (2 * 86400)
+    for item in (registered_dl, personal_file, expired_part, locked_part):
+        os.utime(item, (old_mtime, old_mtime))
+
+    with lock_partial(locked_part) as acquired:
+        assert acquired is True
+        summary = run_deferred_cleanup_pipeline(db, full_sweep=True)
+
+    assert summary["partial_downloads_removed"] == 1
+    assert not expired_part.exists()
+    assert not expired_meta.exists()
+    assert locked_part.exists()
+    assert locked_meta.exists()
+    assert registered_dl.read_bytes() == b"real archive"
+    assert personal_file.read_bytes() == b"user file"
 
 
 def test_cleanup_partial_downloads_skips_active_jobs(
@@ -379,10 +439,10 @@ def test_cleanup_partial_downloads_skips_active_jobs(
     monkeypatch.setattr(config, "staging_root", tmp_path / "staging")
     monkeypatch.setattr(config, "image_cache_dir", tmp_path / "images")
 
-    active_part = downloads / "in_flight.zip.part"
-    active_part.write_text("in-flight download data")
-    orphaned_part = downloads / "abandoned.zip.part"
-    orphaned_part.write_text("abandoned download data")
+    active_part, active_meta = _write_owned_part(downloads, "in_flight.zip.part", partial_id="act")
+    orphaned_part, orphaned_meta = _write_owned_part(
+        downloads, "abandoned.zip.part", partial_id="abn"
+    )
 
     active_job = MagicMock(spec=DownloadJob)
     active_job.part_file_path = active_part
@@ -392,7 +452,9 @@ def test_cleanup_partial_downloads_skips_active_jobs(
     removed = cleanup_partial_downloads(downloads)
     assert removed == 1
     assert not orphaned_part.exists()
+    assert not orphaned_meta.exists()
     assert active_part.exists()
+    assert active_meta.exists()
 
 
 def test_register_post_launch_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
@@ -405,8 +467,7 @@ def test_register_post_launch_cleanup(tmp_path: Path, monkeypatch: pytest.Monkey
     (tmp_path / "downloads").mkdir()
     (tmp_path / "images").mkdir()
 
-    stale = config.downloads_dir / "old.zip.part"
-    stale.write_bytes(b"partial content")
+    stale, stale_meta = _write_owned_part(config.downloads_dir, "old.zip.part")
     expired = time.time() - 2 * 86400
     os.utime(stale, (expired, expired))
 
@@ -414,6 +475,7 @@ def test_register_post_launch_cleanup(tmp_path: Path, monkeypatch: pytest.Monkey
     thread.join(timeout=5.0)
     assert not thread.is_alive()
     assert not stale.exists()
+    assert not stale_meta.exists()
 
 
 def test_manager_delete_local_mod_enqueues_cleanup(
@@ -570,12 +632,19 @@ def test_deferred_cleanup_refreshes_peer_cached_loadouts_for_file_and_mod_deleti
     assert primary.get_game_loadout_metrics(game_id)["total_files"] == 2
     assert len(primary.get_installed_mod_summaries(game_id)) == 2
 
-    # 1. Deferred file_deletion processed on a peer DatabaseManager refreshes primary's caches.
+    # 1. Deferred file_deletion with paths_removed=True processed after row removal
+    #    refreshes primary's warmed caches on a peer DatabaseManager.
+    with closing(DatabaseManager(db_path)) as worker_db:
+        with worker_db.get_connection() as conn:
+            conn.execute(
+                "DELETE FROM local_files WHERE game_id = ? AND mod_uid = ?",
+                (game_id, mod_file_del),
+            )
     primary.enqueue_cleanup(
         game_id=game_id,
         item_type="file_deletion",
         mod_uid=mod_file_del,
-        payload={"file_name": "partial.zip", "archive_paths": []},
+        payload={"file_name": "partial.zip", "archive_paths": [], "paths_removed": True},
     )
     with closing(DatabaseManager(db_path)) as worker_db:
         stats = process_cleanup_queue(worker_db)
@@ -626,3 +695,74 @@ def _mod_identity(database, game_domain, provider_id):
         .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
         .mod_uid
     )
+
+
+@pytest.mark.parametrize("initial_status", ["pending", "processing"])
+def test_legacy_cleanup_entries_preserve_reimported_archives_and_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request, initial_status: str
+):
+    db = DatabaseManager(tmp_path / "test.sqlite")
+    request.addfinalizer(db.close)
+    game_id = "test_game"
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    monkeypatch.setattr(config, "downloads_dir", downloads)
+    monkeypatch.setattr(config, "staging_root", tmp_path / "staging")
+    monkeypatch.setattr(config, "image_cache_dir", tmp_path / "images")
+    monkeypatch.setattr(config, "cache_dir", tmp_path / "cache")
+
+    old_uid = _mod_identity(db, game_id, "801")
+    new_uid = _mod_identity(db, game_id, "802")
+
+    # 1. Legacy mod_deletion with old UUID and no paths_removed marker must preserve
+    #    a reimported archive registered under a different UUID.
+    reimported_other = downloads / "reimported_other.zip"
+    reimported_other.write_bytes(b"new owner zip")
+    db.save_local_file(game_id, new_uid, reimported_other.name, "Downloaded")
+    db.save_downloaded_archive(game_id, new_uid, "9001", reimported_other.name, 13, "")
+    mod_item = db.enqueue_cleanup(
+        game_id=game_id,
+        item_type="mod_deletion",
+        mod_uid=old_uid,
+        payload={"archive_paths": [str(reimported_other)], "staging_dirs": []},
+    )
+    if initial_status == "processing":
+        db.mark_cleanup_status(mod_item, "processing")
+
+    # 2. Legacy file_deletion without paths_removed must preserve a same-UUID reimport
+    #    and its database rows.
+    reimported_same = downloads / "reimported_same.zip"
+    reimported_same.write_bytes(b"same owner reimport")
+    db.save_local_file(game_id, old_uid, reimported_same.name, "Downloaded")
+    db.save_downloaded_archive(game_id, old_uid, "9002", reimported_same.name, 19, "")
+    file_item = db.enqueue_cleanup(
+        game_id=game_id,
+        item_type="file_deletion",
+        mod_uid=old_uid,
+        payload={"archive_paths": [str(reimported_same)], "file_name": reimported_same.name},
+    )
+    if initial_status == "processing":
+        db.mark_cleanup_status(file_item, "processing")
+
+    # 3. Current-format entries with paths_removed=True also preserve reimports.
+    current_item = db.enqueue_cleanup(
+        game_id=game_id,
+        item_type="file_deletion",
+        mod_uid=old_uid,
+        payload={
+            "archive_paths": [str(reimported_same)],
+            "file_name": reimported_same.name,
+            "paths_removed": True,
+        },
+    )
+    if initial_status == "processing":
+        db.mark_cleanup_status(current_item, "processing")
+
+    stats = process_cleanup_queue(db)
+    assert stats["processed"] == 3 and stats["failed"] == 0
+    assert reimported_other.read_bytes() == b"new owner zip"
+    assert reimported_same.read_bytes() == b"same owner reimport"
+    assert db.get_local_file_status(game_id, reimported_other.name) == "Downloaded"
+    assert db.get_local_file_status(game_id, reimported_same.name) == "Downloaded"
+    assert db.is_archive_downloaded(game_id, new_uid, "9001")
+    assert db.is_archive_downloaded(game_id, old_uid, "9002")

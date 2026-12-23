@@ -1,7 +1,9 @@
 """Repository for database maintenance, cleanup of orphaned records, and repair ignore flags."""
 
 import logging
+import stat
 from collections import defaultdict
+from collections.abc import Iterable
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.connection import ConnectionManager
@@ -11,6 +13,79 @@ from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.core.models.mod_identity import normalize_game_domain
 
 logger = logging.getLogger(__name__)
+
+_ACTIVE_INSTALLATION_STATUSES: frozenset[str] = frozenset(
+    {
+        str(ModStatus.ENABLED),
+        str(ModStatus.ACTIVE_TOOL),
+        str(ModStatus.STAGED),
+        str(ModStatus.DISABLED),
+        str(ModStatus.NEEDS_REPAIR),
+        str(ModStatus.INSTALLED),
+    }
+)
+
+
+def _staged_archive_names(game_id: str) -> tuple[set[str], bool]:
+    """Return archive filenames evidenced by staging markers or manifests for a game.
+
+    The boolean indicates whether staging could not be reliably inspected and
+    callers should conservatively keep records.
+    """
+    import json
+
+    evidenced: set[str] = set()
+    try:
+        staging_dir = config.get_game_staging_dir(game_id, create=False)
+    except OSError as exc:
+        logger.debug("Skipping staging evidence check for %s: %s", game_id, exc)
+        return evidenced, True
+
+    try:
+        dir_stat = staging_dir.stat()
+    except FileNotFoundError:
+        return evidenced, False
+    except OSError as exc:
+        logger.debug("Skipping unavailable staging directory for %s: %s", game_id, exc)
+        return evidenced, True
+
+    if not stat.S_ISDIR(dir_stat.st_mode):
+        return evidenced, True
+
+    try:
+        children = list(staging_dir.iterdir())
+    except OSError as exc:
+        logger.debug("Failed listing staging directory for %s: %s", game_id, exc)
+        return evidenced, True
+
+    for child in children:
+        try:
+            child_stat = child.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISDIR(child_stat.st_mode):
+            continue
+        marker = child / ".dmm_staged"
+        try:
+            if stat.S_ISREG(marker.lstat().st_mode):
+                name = marker.read_text(encoding="utf-8").strip()
+                if name:
+                    evidenced.add(name)
+        except OSError as err:
+            logger.debug("Skipping unreadable staging marker '%s': %s", marker, err)
+        manifest_path = child / ".dmm_manifest.json"
+        try:
+            if stat.S_ISREG(manifest_path.lstat().st_mode):
+                raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    file_name = raw.get("file_name")
+                    if isinstance(file_name, str) and file_name.strip():
+                        evidenced.add(file_name.strip())
+        except OSError, ValueError, TypeError:
+            # Unreadable or corrupt manifest should not cause live records to be dropped.
+            return evidenced, True
+
+    return evidenced, False
 
 
 class ModMaintenanceRepo:
@@ -24,14 +99,21 @@ class ModMaintenanceRepo:
         deleted_counts: dict[str, int] = {}
         with self.conn_mgr.get_connection() as conn:
             revision = conn.execute("PRAGMA data_version").fetchone()[0]
-            local_rows = conn.execute("SELECT game_id, file_name FROM local_files").fetchall()
+            local_rows = conn.execute(
+                "SELECT game_id, file_name, status FROM local_files"
+            ).fetchall()
             download_rows = conn.execute(
                 "SELECT game_id, file_name FROM downloaded_archives"
             ).fetchall()
         # Filesystem probes may be slow on removable storage. Complete them before
         # taking SQLite's single-writer lock for the cleanup transaction.
         tracked: dict[str, set[str]] = defaultdict(set)
-        for row in (*local_rows, *download_rows):
+        protected_by_status: set[tuple[str, str]] = set()
+        for row in local_rows:
+            tracked[row["game_id"]].add(row["file_name"])
+            if str(row["status"]) in _ACTIVE_INSTALLATION_STATUSES:
+                protected_by_status.add((row["game_id"], row["file_name"]))
+        for row in download_rows:
             tracked[row["game_id"]].add(row["file_name"])
         missing: set[tuple[str, str]] = set()
         # Use the running configuration's roots without creating fallback directories.
@@ -57,11 +139,25 @@ class ModMaintenanceRepo:
                     after.st_ino,
                     after.st_mtime_ns,
                 ):
-                    missing.update(absent)
+                    candidates = {pair for pair in absent if pair not in protected_by_status}
+                    if candidates:
+                        evidenced_names, staging_uncertain = _staged_archive_names(game_id)
+                        if staging_uncertain:
+                            continue
+                        candidates = {pair for pair in candidates if pair[1] not in evidenced_names}
+                    missing.update(candidates)
             except OSError as exc:
                 logger.debug("Skipping unavailable download directory for %s: %s", game_id, exc)
-        stale_local = [tuple(row) for row in local_rows if tuple(row) in missing]
-        stale_dl = [tuple(row) for row in download_rows if tuple(row) in missing]
+        stale_local = [
+            (row["game_id"], row["file_name"])
+            for row in local_rows
+            if (row["game_id"], row["file_name"]) in missing
+        ]
+        stale_dl = [
+            (row["game_id"], row["file_name"])
+            for row in download_rows
+            if (row["game_id"], row["file_name"]) in missing
+        ]
         with self.conn_mgr.get_connection() as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
@@ -462,6 +558,68 @@ class ModMaintenanceRepo:
                     str(ModStatus.ACTIVE_TOOL),
                 ),
             )
+        LocalFilesRepo.invalidate_for_connection(self.conn_mgr, normalized_game)
+
+    def reconcile_removed_game_statuses(
+        self,
+        game_id: str,
+        *,
+        staging_removed: bool,
+        deployed_removed: bool,
+        removed_archives: Iterable[str] = (),
+    ) -> None:
+        """Reconcile live local_files statuses to surviving material without altering profiles."""
+        normalized_game = normalize_game_domain(game_id)
+        removed_set = set(removed_archives)
+        if not staging_removed and not deployed_removed and not removed_set:
+            return
+        with self.conn_mgr.get_connection() as conn:
+            if deployed_removed and staging_removed:
+                eligible = (
+                    str(ModStatus.ENABLED),
+                    str(ModStatus.ACTIVE_TOOL),
+                    str(ModStatus.DISABLED),
+                    str(ModStatus.STAGED),
+                )
+                conn.execute(
+                    "UPDATE local_files SET status = ? "
+                    "WHERE game_id = ? AND status IN (?, ?, ?, ?)",
+                    (str(ModStatus.DOWNLOADED), normalized_game, *eligible),
+                )
+            elif deployed_removed:
+                conn.execute(
+                    "UPDATE local_files SET status = ? WHERE game_id = ? AND status IN (?, ?)",
+                    (
+                        str(ModStatus.DISABLED),
+                        normalized_game,
+                        str(ModStatus.ENABLED),
+                        str(ModStatus.ACTIVE_TOOL),
+                    ),
+                )
+            elif staging_removed:
+                conn.execute(
+                    "UPDATE local_files SET status = ? WHERE game_id = ? AND status IN (?, ?)",
+                    (
+                        str(ModStatus.DOWNLOADED),
+                        normalized_game,
+                        str(ModStatus.DISABLED),
+                        str(ModStatus.STAGED),
+                    ),
+                )
+            if removed_set:
+                conn.executemany(
+                    "UPDATE local_files SET status = ? "
+                    "WHERE game_id = ? AND file_name = ? AND status = ?",
+                    [
+                        (
+                            str(ModStatus.UNINSTALLED),
+                            normalized_game,
+                            name,
+                            str(ModStatus.DOWNLOADED),
+                        )
+                        for name in sorted(removed_set)
+                    ],
+                )
         LocalFilesRepo.invalidate_for_connection(self.conn_mgr, normalized_game)
 
     def delete_game_records(self, game_id: str | None) -> None:

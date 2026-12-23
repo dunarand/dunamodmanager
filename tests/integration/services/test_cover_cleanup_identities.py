@@ -33,6 +33,18 @@ def image(label: str) -> bytes:
     )
 
 
+def jpeg_image(label: str) -> bytes:
+    from gi.repository import GdkPixbuf
+
+    pixel = sum(label.encode()) % 256
+    pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 1, 1)
+    assert pixbuf is not None
+    pixbuf.fill((pixel << 24) | 0xFF)
+    ok, data = pixbuf.save_to_bufferv("jpeg", ["quality"], ["90"])
+    assert ok
+    return bytes(data)
+
+
 def parent(db, game="test_game", source=ModSourceType.NEXUS, raw="100"):
     uid = db.identities.get_or_create(ProviderModReference(game, source, raw)).mod_uid
     db.save_mod_metadata(game, uid, {"name": "Test Mod"})
@@ -104,7 +116,9 @@ def test_all_entry_points_reject_non_uuid(uid, tmp_path):
 
 def test_format_replacement_removes_stale_cover_and_reads_canonical_uuid(tmp_path):
     uid = str(uuid4())
-    old = image_cache.save_cover_image_bytes(uid, image("old"), ".jpg")
+    old_bytes = jpeg_image("old")
+    old = image_cache.save_cover_image_bytes(uid, old_bytes, ".jpg")
+    assert old.suffix == ".jpg"
     source = tmp_path / "chosen.png"
     source.write_bytes(image("new"))
     path = image_cache.save_local_cover_image(uid.upper(), source)
@@ -311,8 +325,14 @@ def test_file_cleanup_does_not_purge_parent_or_another_parents_row(isolated_db):
     assert result["processed"] == 2 and result["failed"] == 0
     assert path.read_bytes() == image("cover")
     with db.get_connection() as conn:
-        rows = conn.execute("SELECT mod_uid, file_name FROM local_files").fetchall()
-    assert [(row["mod_uid"], row["file_name"]) for row in rows] == [(other, "other.zip")]
+        rows = conn.execute(
+            "SELECT mod_uid, file_name FROM local_files ORDER BY file_name"
+        ).fetchall()
+    # Legacy file_deletion without paths_removed or generation proof preserves live rows.
+    assert [(row["mod_uid"], row["file_name"]) for row in rows] == [
+        (uid, "first.zip"),
+        (other, "other.zip"),
+    ]
 
 
 def test_cover_delete_failure_keeps_queue_failed_and_records(isolated_db, monkeypatch):
@@ -349,7 +369,9 @@ def test_wrong_game_dynamic_queue_record_cannot_delete_cover(isolated_db):
 
 def test_failed_format_cleanup_rolls_back_new_cover(monkeypatch):
     uid = str(uuid4())
-    previous = image_cache.save_cover_image_bytes(uid, image("old"), ".jpg")
+    old_bytes = jpeg_image("old")
+    previous = image_cache.save_cover_image_bytes(uid, old_bytes, ".jpg")
+    assert previous.suffix == ".jpg"
     unlink = Path.unlink
 
     def fail(path, *args, **kwargs):
@@ -361,7 +383,7 @@ def test_failed_format_cleanup_rolls_back_new_cover(monkeypatch):
     with pytest.raises(PermissionError):
         image_cache.save_cover_image_bytes(uid, image("new"), ".png")
     assert image_cache.get_cached_cover_path(uid) == previous
-    assert previous.read_bytes() == image("old")
+    assert previous.read_bytes() == old_bytes
     assert list(config.image_cache_dir.iterdir()) == [previous]
 
 
