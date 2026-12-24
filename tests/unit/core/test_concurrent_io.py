@@ -390,6 +390,8 @@ def test_disable_mod_coalesces_parent_rmdir(tmp_path: Path) -> None:
     f1.write_text("a")
     f2.write_text("b")
 
+    from dunamodmanager.core.utils.fs import compute_file_sha256
+
     manifest = DeploymentManifest(
         mod_uid="a43cdf6a-33d0-569d-99b6-776ca885e1cf",
         file_name="mod.zip",
@@ -397,10 +399,12 @@ def test_disable_mod_coalesces_parent_rmdir(tmp_path: Path) -> None:
             DeploymentRecord(
                 rel_path="r6/scripts/mymod/a.reds",
                 strategy="copy",
+                sha256=compute_file_sha256(f1),
             ),
             DeploymentRecord(
                 rel_path="r6/scripts/mymod/b.reds",
                 strategy="copy",
+                sha256=compute_file_sha256(f2),
             ),
         ],
     )

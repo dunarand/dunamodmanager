@@ -727,6 +727,9 @@ def run_deferred_cleanup_pipeline(
     active_db = DatabaseManager(config.db_path) if db is None else db
     try:
         start_time = time.perf_counter()
+        from dunamodmanager.core.staging import recover_all_lifecycle_journals
+
+        recovered_lifecycle_journals = recover_all_lifecycle_journals(active_db)
         recovered_journals = recover_interrupted_relink_journals(active_db)
         queue_stats = process_cleanup_queue(active_db)
 
@@ -743,6 +746,7 @@ def run_deferred_cleanup_pipeline(
         elapsed = time.perf_counter() - start_time
         summary = {
             "elapsed_seconds": round(elapsed, 3),
+            "lifecycle_journals_recovered": recovered_lifecycle_journals,
             "relink_journals_recovered": recovered_journals,
             "queue_stats": queue_stats,
             "orphaned_images_removed": orphaned_images,

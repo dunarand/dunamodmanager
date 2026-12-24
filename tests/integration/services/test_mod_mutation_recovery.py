@@ -39,8 +39,10 @@ def installation(tmp_path, monkeypatch, request):
     game = "test_game"
     monkeypatch.setattr(config, "downloads_dir", downloads)
     monkeypatch.setattr(config, "staging_root", tmp_path / "staging")
-    monkeypatch.setattr(config, "get_game_download_dir", lambda _: downloads)
-    monkeypatch.setattr(config, "get_game_staging_dir", lambda _: config.staging_root / game)
+    monkeypatch.setattr(config, "get_game_download_dir", lambda _, create=True: downloads)
+    monkeypatch.setattr(
+        config, "get_game_staging_dir", lambda _, create=True: config.staging_root / game
+    )
     monkeypatch.setattr(config, "db_path", tmp_path / "library.sqlite")
     plugin = BaseGamePlugin(
         game_id=game,
@@ -68,7 +70,7 @@ def test_repair_reapplies_variant_recipe_and_rolls_back_status_failure(installat
     db = manager.db
     name = "package.zip"
     write_package(downloads / name, {"wrapper/asset.bin": "recipe content", "extra.bin": "unused"})
-    db.save_local_file(game, uid, name, ModStatus.DISABLED)
+    db.save_local_file(game, uid, name, ModStatus.ENABLED)
     db.save_staging_recipe(
         StagingRecipe(
             game_id=game,
@@ -89,7 +91,7 @@ def test_repair_reapplies_variant_recipe_and_rolls_back_status_failure(installat
         assert not repair_mod_deployment(game, uid, "Package", name, manager.conflict_service)
     assert (root / "asset.bin").read_text() == "original"
     assert not stage.exists()
-    assert db.get_local_file_status(game, name) == ModStatus.DISABLED
+    assert db.get_local_file_status(game, name) == ModStatus.ENABLED
 
     assert repair_mod_deployment(game, uid, "Package", name, manager.conflict_service)
     assert (root / "asset.bin").read_text() == "recipe content"

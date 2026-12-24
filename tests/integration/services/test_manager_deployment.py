@@ -41,6 +41,7 @@ def test_batch_operations(tmp_path: Path, request) -> None:
     mock_config.db_path = tmp_path / "test.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
@@ -112,6 +113,7 @@ def test_batch_stage_partial_failure(tmp_path: Path, request) -> None:
     mock_config.db_path = tmp_path / "test.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
@@ -161,6 +163,7 @@ def test_safe_state_pipeline_enabled_to_delete(tmp_path: Path, request) -> None:
     mock_config.db_path = tmp_path / "test.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
@@ -237,6 +240,7 @@ def test_multiversion_mod_state_operations_and_transitions(
     mock_config.db_path = tmp_path / "test.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
     mock_config.unstage_previous_version_on_change = False
     mock_config.preserve_status_on_version_change = False
 
@@ -331,6 +335,7 @@ def test_batch_operations_with_multiversion_replacement(
     mock_config.db_path = tmp_path / "test.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
@@ -418,6 +423,7 @@ def test_multifile_mod_separate_staging_and_enable(tmp_path: Path, request) -> N
     mock_config.db_path = tmp_path / "multifile.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
@@ -493,6 +499,7 @@ def test_multifile_mod_optional_enabled_first_then_main(tmp_path: Path, request)
     mock_config.db_path = tmp_path / "multifile28627.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
@@ -580,6 +587,7 @@ def test_multifile_mod_simulating_27787_unspaced_preset(tmp_path: Path, request)
     mock_config.db_path = tmp_path / "multifile27787.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
@@ -652,6 +660,7 @@ def test_multifile_multiple_main_and_multiple_optional_files(tmp_path: Path, req
     mock_config.db_path = tmp_path / "multi4.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
@@ -716,6 +725,7 @@ def test_multifile_upgrade_replaces_only_target_component(tmp_path: Path, reques
     mock_config.db_path = tmp_path / "upgrade.db"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
+    mock_config.data_dir = tmp_path / "data"
 
     with (
         patch("dunamodmanager.core.manager.config", mock_config),
