@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -17,6 +18,47 @@ from dunamodmanager.core.models.recipe import RecipeType, StagingRecipe
 from dunamodmanager.core.utils.fs import is_manager_metadata_path
 
 logger = logging.getLogger(__name__)
+
+LITERAL_EXCLUSION_PREFIX = "literal:"
+
+
+def encode_literal_exclusion(rel_path: str) -> str:
+    """Encode an exact relative file path so it never behaves as a glob or basename rule."""
+    if rel_path.startswith(LITERAL_EXCLUSION_PREFIX):
+        inner = rel_path[len(LITERAL_EXCLUSION_PREFIX) :].replace("\\", "/").strip("/")
+        return f"{LITERAL_EXCLUSION_PREFIX}{inner}"
+    norm = rel_path.replace("\\", "/").strip("/")
+    return f"{LITERAL_EXCLUSION_PREFIX}{norm}"
+
+
+def decode_literal_exclusion(pattern: str) -> str | None:
+    """Return the normalized literal relative path if pattern is literal-encoded, else None."""
+    if not pattern.startswith(LITERAL_EXCLUSION_PREFIX):
+        return None
+    return pattern[len(LITERAL_EXCLUSION_PREFIX) :].replace("\\", "/").strip("/")
+
+
+def matches_exclusion_pattern(rel_posix: str, pattern: str) -> bool:
+    """Return True if a normalized relative POSIX path matches a literal or glob exclusion."""
+    rel_norm = rel_posix.replace("\\", "/").strip("/")
+    rel_lower = rel_norm.lower()
+    literal_path = decode_literal_exclusion(pattern)
+    if literal_path is not None:
+        return rel_lower == literal_path.lower()
+    pat_lower = pattern.replace("\\", "/").strip("/").lower()
+    if not pat_lower:
+        return False
+    f_name = PurePosixPath(rel_norm).name.lower()
+    return (
+        fnmatch.fnmatch(rel_lower, pat_lower)
+        or fnmatch.fnmatch(f_name, pat_lower)
+        or rel_lower.startswith(f"{pat_lower}/")
+    )
+
+
+def matches_any_exclusion_pattern(rel_posix: str, patterns: Iterable[str]) -> bool:
+    """Return True if rel_posix matches any exclusion entry."""
+    return any(matches_exclusion_pattern(rel_posix, pattern) for pattern in patterns)
 
 
 class RecipeValidationError(ValueError):
@@ -171,6 +213,7 @@ def _resolve_mapped_file_dest(
     mappings: dict[str, str],
     *,
     dir_prefixes: list[tuple[str, int, str]] | None = None,
+    existing_dirs: set[str] | None = None,
 ) -> str:
     """Resolve destination relative POSIX path for a single file according to mappings."""
     # 1. Exact file match
@@ -178,9 +221,10 @@ def _resolve_mapped_file_dest(
         tgt = mappings[file_norm]
         if tgt in ("", "."):
             return PurePosixPath(file_norm).name
+        tgt_is_dir = existing_dirs is not None and tgt.lower() in existing_dirs
         tgt_suffix = PurePosixPath(tgt).suffix
-        # If target has a file extension, treat as explicit rename target
-        if tgt_suffix:
+        # If target has a file extension and is not an existing directory, treat as rename target
+        if tgt_suffix and not tgt_is_dir:
             return tgt
         return f"{tgt}/{PurePosixPath(file_norm).name}"
 
@@ -276,9 +320,8 @@ def build_transformation_plan(
         active_files = mapped_active
 
     # Step 3: FOMOD Installation (if applicable)
-    if (
-        recipe.recipe_type in (RecipeType.FOMOD, RecipeType.HYBRID)
-        and recipe.fomod_selections is not None
+    if recipe.recipe_type in (RecipeType.FOMOD, RecipeType.HYBRID) and (
+        recipe.fomod_selections is not None or recipe.fomod_group_selections is not None
     ):
         try:
             if fomod_installs is None and staging_dir is not None:
@@ -286,9 +329,10 @@ def build_transformation_plan(
                 if fomod_config:
                     fomod_installs = get_fomod_recipe_installs(
                         fomod_config,
-                        recipe.fomod_selections,
+                        recipe.fomod_selections or {},
                         recipe.fomod_flags,
                         read_fomod_file_states(fomod_config, recipe.game_id),
+                        group_selections=recipe.fomod_group_selections,
                     )
             if fomod_installs is not None:
                 fomod_output_files: list[str] = []
@@ -309,21 +353,8 @@ def build_transformation_plan(
     # Step 4: Exclusions
     final_files: list[str] = []
     if recipe.excluded_patterns:
-        norm_patterns = [p.replace("\\", "/").lower() for p in recipe.excluded_patterns]
         for f in active_files:
-            f_lower = f.lower()
-            f_name = PurePosixPath(f).name.lower()
-            matched = False
-            for pat in norm_patterns:
-                pat_dir = f"{pat}/"
-                if (
-                    fnmatch.fnmatch(f_lower, pat)
-                    or fnmatch.fnmatch(f_name, pat)
-                    or f_lower.startswith(pat_dir)
-                ):
-                    matched = True
-                    break
-            if matched:
+            if matches_any_exclusion_pattern(f, recipe.excluded_patterns):
                 dropped_files.append(f)
             else:
                 final_files.append(f)

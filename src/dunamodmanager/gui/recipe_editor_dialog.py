@@ -35,6 +35,7 @@ from dunamodmanager.core.services.staging_recipe_service import (
     build_effective_mappings,
 )
 from dunamodmanager.core.staging import get_mod_staging_dir
+from dunamodmanager.core.utils.fs import compute_file_sha256
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.controllers.base import run_in_background
 from dunamodmanager.gui.file_icons import get_file_icon_name
@@ -115,6 +116,7 @@ class RecipeEditorDialog(Adw.Window):
             game_name, mod_item.mod_uid, mod_item.title, file_name=act_file
         )
         self._existing_recipe: StagingRecipe | None = None
+        self._source_archive_hash: str | None = None
         self._fomod_installs: list[FOMODFileInstall] | None = None
         self._folder_mappings: dict[str, str] = {}
         self._clean_unselected: bool = False
@@ -192,6 +194,7 @@ class RecipeEditorDialog(Adw.Window):
         self.active_profile_id = result.active_profile_id
         self.active_profile_name = result.active_profile_name
         self._existing_recipe = result.existing_recipe
+        self._source_archive_hash = result.source_archive_hash
         self._fomod_installs = result.fomod_installs
         self._folder_mappings = dict(result.folder_mappings)
         self._clean_unselected = result.clean_unselected
@@ -504,6 +507,26 @@ class RecipeEditorDialog(Adw.Window):
         self._source_list_scroll.set_min_content_height(target_height)
         self._source_list_scroll.set_max_content_height(_SOURCE_LIST_MAX_HEIGHT)
 
+    def _is_mod_currently_enabled(self) -> bool:
+        """Return True if the active mod variant is currently deployed or active as a tool."""
+        item = getattr(self, "mod_item", None)
+        if item is None:
+            return False
+        status = getattr(item, "active_status", None)
+        if status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL):
+            return True
+        act_file = getattr(item, "active_file_name", None) or getattr(item, "file_name", "") or ""
+        if act_file and hasattr(item, "get_file_status"):
+            return item.get_file_status(act_file) in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+        return False
+
+    def _sync_save_button_labels(self) -> None:
+        """Align save button text with whether saving will refresh an enabled deployment."""
+        if self._is_mod_currently_enabled():
+            self._btn_save_recipe.set_label(translate("ui.recipe_editor.save_and_refresh_button"))
+        else:
+            self._btn_save_recipe.set_label(translate("ui.recipe_editor.save_recipe_button"))
+
     def _build_ui(self) -> None:
         """Construct the split-layout UI with left configuration, right preview, and footer bar."""
         # Top Header Bar (clean title + window close button)
@@ -537,7 +560,11 @@ class RecipeEditorDialog(Adw.Window):
         action_bar.pack_end(self._btn_save_and_deploy)
 
         self._btn_save_recipe = Gtk.Button(
-            label=translate("ui.recipe_editor.save_recipe_button", default="Save Recipe Only")
+            label=translate(
+                "ui.recipe_editor.save_and_refresh_button"
+                if self._is_mod_currently_enabled()
+                else "ui.recipe_editor.save_recipe_button"
+            )
         )
         self._btn_save_recipe.set_sensitive(False)
         self._btn_save_recipe.connect("clicked", lambda _b: self._on_apply(deploy=False))
@@ -1376,6 +1403,8 @@ class RecipeEditorDialog(Adw.Window):
         ignored_count = len(simulated_files) - dep_count
 
         # Update Deployability Status Banner
+        self._sync_save_button_labels()
+        is_enabled = self._is_mod_currently_enabled()
         if is_ready:
             self._status_icon.set_from_icon_name(icons.BADGE_CHECK)
             self._status_icon.remove_css_class("warning")
@@ -1384,7 +1413,13 @@ class RecipeEditorDialog(Adw.Window):
                 safe_markup_escape(translate("ui.recipe_editor.status_ready", count=dep_count))
             )
             self._status_row.set_subtitle(
-                safe_markup_escape(translate("ui.recipe_editor.status_ready_desc"))
+                safe_markup_escape(
+                    translate(
+                        "ui.recipe_editor.status_ready_enabled_desc"
+                        if is_enabled
+                        else "ui.recipe_editor.status_ready_desc"
+                    )
+                )
             )
             self._btn_save_and_deploy.set_sensitive(True)
         else:
@@ -1399,14 +1434,18 @@ class RecipeEditorDialog(Adw.Window):
             )
             self._btn_save_and_deploy.set_sensitive(False)
 
-        # Save Recipe Only is enabled when valid and dirty (or promoting an auto-transform)
+        # Save action is enabled when valid and dirty (or promoting an auto-transform)
         can_save_recipe = self._is_dirty() or bool(
             self._existing_recipe and self._existing_recipe.is_auto_transformed
         )
         self._btn_save_recipe.set_sensitive(can_save_recipe)
-        self._btn_save_recipe.set_tooltip_text(
-            None if can_save_recipe else translate("ui.recipe_editor.save_no_changes_tooltip")
-        )
+        if not can_save_recipe:
+            save_tooltip = translate("ui.recipe_editor.save_no_changes_tooltip")
+        elif is_enabled:
+            save_tooltip = translate("ui.recipe_editor.save_and_refresh_tooltip")
+        else:
+            save_tooltip = translate("ui.recipe_editor.save_recipe_only_tooltip")
+        self._btn_save_recipe.set_tooltip_text(save_tooltip)
         has_transform_content = bool(self._collect_effective_mappings()) or bool(
             self._selected_root_variant
         )
@@ -1798,6 +1837,11 @@ class RecipeEditorDialog(Adw.Window):
             if (self._existing_recipe and self._existing_recipe.fomod_flags is not None)
             else {}
         )
+        fomod_group_selections = (
+            [dict(entry) for entry in self._existing_recipe.fomod_group_selections]
+            if (self._existing_recipe and self._existing_recipe.fomod_group_selections is not None)
+            else None
+        )
         custom_managed = (
             list(self._existing_recipe.custom_managed_files) if self._existing_recipe else []
         )
@@ -1822,6 +1866,8 @@ class RecipeEditorDialog(Adw.Window):
         recipe_mod_uid = str(self.mod_item.mod_uid)
         variant_key = StagingRecipe.make_variant_key(self.mod_item.title, act_file)
 
+        expected_archive_hash = getattr(self, "_source_archive_hash", None)
+
         recipe = StagingRecipe(
             game_id=self.game_domain,
             mod_uid=recipe_mod_uid,
@@ -1833,7 +1879,9 @@ class RecipeEditorDialog(Adw.Window):
             excluded_patterns=merged_exclusions,
             fomod_selections=fomod_selections,
             fomod_flags=fomod_flags,
+            fomod_group_selections=fomod_group_selections,
             custom_managed_files=custom_managed,
+            archive_hash=expected_archive_hash,
             source_archive_name=act_file
             or (self._existing_recipe.source_archive_name if self._existing_recipe else None),
             auto_transform_id=None,
@@ -1850,6 +1898,19 @@ class RecipeEditorDialog(Adw.Window):
             archive_path = (
                 candidate_archive if (candidate_archive and candidate_archive.exists()) else None
             )
+
+            if expected_archive_hash is not None:
+                if archive_path is None or not archive_path.is_file():
+                    raise FileNotFoundError(
+                        "The source archive is no longer available. "
+                        "Restore the archive or reopen the recipe editor to rescan."
+                    )
+                current_hash = compute_file_sha256(archive_path)
+                if current_hash != expected_archive_hash:
+                    raise ValueError(
+                        "The source archive changed since the preview was loaded. "
+                        "Please reopen the recipe editor to rescan."
+                    )
 
             self.manager.apply_and_save_recipe(
                 recipe,

@@ -785,7 +785,7 @@ def test_repair_rebuilds_metadata_only_fomod_staging(
         def fail_extract(*args, **kwargs):
             raise OSError(failure, "Extraction failed")
 
-        monkeypatch.setattr("dunamodmanager.core.staging.extract_archive", fail_extract)
+        monkeypatch.setattr("dunamodmanager.core.archive.extract_archive", fail_extract)
 
     with ModManager(db=isolated_db) as manager:
         manager.save_staging_recipe(

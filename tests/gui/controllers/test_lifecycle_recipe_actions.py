@@ -139,7 +139,7 @@ def test_apply_file_filter_selection(tmp_path: Path) -> None:
             args, kwargs = mock_manager.apply_and_save_recipe.call_args
             recipe = args[0]
             assert recipe.recipe_type == RecipeType.FILE_FILTER
-            assert recipe.excluded_patterns == ["right_arm.archive"]
+            assert recipe.excluded_patterns == ["literal:right_arm.archive"]
             assert recipe.profile_id == ""
             assert args[2] == archive
             assert kwargs["deploy"] is False
@@ -187,15 +187,20 @@ def test_toggle_recipe_profile_scope() -> None:
         mock_manager.save_staging_recipe.assert_not_called()
         task, on_success, _ = queued.pop()
         on_success(task())
-        assert existing_recipe.profile_id == "prof_abc"
+        saved_on = mock_manager.save_staging_recipe.call_args.args[0]
+        assert saved_on.profile_id == "prof_abc"
+        assert existing_recipe.profile_id == ""
         mock_manager.save_staging_recipe.assert_called_once()
 
         # Turn OFF profile-specific
+        mock_manager.resolve_staging_recipe.return_value = saved_on
         controller.toggle_recipe_profile_scope("test_game", item, is_profile_specific=False)
         mock_manager.delete_staging_recipe.assert_not_called()
         task, on_success, _ = queued.pop()
         on_success(task())
-        assert existing_recipe.profile_id == ""
+        saved_off = mock_manager.save_staging_recipe.call_args.args[0]
+        assert saved_off.profile_id == ""
+        assert saved_on.profile_id == "prof_abc"
         mock_manager.delete_staging_recipe.assert_called_once_with(
             "test_game",
             "e32a3b1d-c5d0-5925-a1bc-9efd69185af7",

@@ -378,7 +378,7 @@ def test_lifecycle_actions_succeed_when_existing_fomod_selections_is_none(
             ctrl, TEST_GAME, mod_item, ["new_excl.txt"]
         )
         filter_saved = manager.apply_and_save_recipe.call_args.args[0]
-        assert filter_saved.excluded_patterns == ["new_excl.txt"]
+        assert filter_saved.excluded_patterns == ["literal:new_excl.txt"]
         assert filter_saved.root_subfolder == "InitialVariant"
         assert filter_saved.fomod_selections is None
         assert filter_saved.recipe_type == RecipeType.FILE_FILTER
