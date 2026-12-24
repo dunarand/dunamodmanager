@@ -1,5 +1,6 @@
 import errno
 import hashlib
+import json
 import logging
 import os
 import re
@@ -11,7 +12,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -122,6 +123,14 @@ def _originals_store_dir() -> Path:
     return config.data_dir / "originals"
 
 
+def _has_original_backups_for_root(target_root_resolved: Path) -> bool:
+    originals_root = _originals_store_dir()
+    if not originals_root.is_dir():
+        return False
+    root_hash = hashlib.sha256(str(target_root_resolved).encode("utf-8")).hexdigest()
+    return (originals_root / root_hash).is_dir()
+
+
 def _original_entry_paths(target_root_resolved: Path, rel_path: str) -> tuple[Path, Path]:
     norm_rel = PurePosixPath(rel_path).as_posix()
     root_hash = hashlib.sha256(str(target_root_resolved).encode("utf-8")).hexdigest()
@@ -208,6 +217,29 @@ def _has_other_manifest_provider(
         exclude_resolved = exclude_mod_dir.resolve()
     except OSError:
         exclude_resolved = exclude_mod_dir
+
+    if conflict_service is not None and hasattr(
+        conflict_service, "get_manifest_providers_for_path"
+    ):
+        try:
+            candidates = conflict_service.get_manifest_providers_for_path(staging_parent, rel_path)
+        except Exception as err:
+            logger.debug("Indexed manifest provider lookup failed for %s: %s", rel_path, err)
+        else:
+            for sibling, sibling_resolved, rec_phys, rec in candidates:
+                if sibling_resolved == exclude_resolved:
+                    continue
+                if rec_phys is not None and rec_phys != target_root_resolved:
+                    continue
+                if require_live_ownership:
+                    if rec.strategy == "superseded" or destination is None:
+                        continue
+                    sib_src = sibling / (rec.source_rel_path or rec.rel_path)
+                    if _owns_deployed_file(rec, destination, sib_src):
+                        return True
+                else:
+                    return True
+            return False
 
     try:
         siblings = list(staging_parent.iterdir())
@@ -454,8 +486,157 @@ def _restore_original_entry(
     raise ValueError(f"Unknown original backup kind {kind!r} in {meta_path}")
 
 
+def _encode_journal_record(record: dict[str, Any]) -> bytes:
+    return json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+
+
+def _write_all_fsync(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    total = len(view)
+    while written < total:
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError(errno.EIO, "Short write while appending lifecycle journal")
+        written += n
+    os.fsync(fd)
+
+
+def _append_lifecycle_journal_record(jpath: Path, record: dict[str, Any]) -> None:
+    flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    data = _encode_journal_record(record)
+    fd = os.open(jpath, flags)
+    try:
+        _write_all_fsync(fd, data)
+    finally:
+        os.close(fd)
+
+
+def _iter_lifecycle_journal_paths(jdir: Path) -> list[Path]:
+    return sorted(
+        {
+            *jdir.glob(f"{_LIFECYCLE_JOURNAL_PREFIX}*.json"),
+            *jdir.glob(f"{_LIFECYCLE_JOURNAL_PREFIX}*.jsonl"),
+        }
+    )
+
+
+def _load_lifecycle_journal(jpath: Path) -> dict[str, Any] | None:
+    if jpath.suffix == ".json":
+        try:
+            data = json.loads(jpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as err:
+            logger.warning("Skipping unreadable lifecycle journal %s: %s", jpath, err)
+            return None
+        if not isinstance(data, dict) or data.get("version") != _LIFECYCLE_JOURNAL_VERSION:
+            logger.warning("Skipping invalid lifecycle journal %s", jpath)
+            return None
+        return data
+
+    if jpath.suffix != ".jsonl":
+        return None
+    try:
+        raw_bytes = jpath.read_bytes()
+    except OSError as err:
+        logger.warning("Skipping unreadable lifecycle journal %s: %s", jpath, err)
+        return None
+    lines = raw_bytes.splitlines(keepends=True)
+    if not lines or not lines[0].endswith(b"\n"):
+        logger.warning("Skipping invalid lifecycle journal header %s", jpath)
+        return None
+    try:
+        header = json.loads(lines[0].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError) as err:
+        logger.warning("Skipping corrupt lifecycle journal header %s: %s", jpath, err)
+        return None
+    if (
+        not isinstance(header, dict)
+        or header.get("op") != "header"
+        or header.get("version") != _LIFECYCLE_JOURNAL_VERSION
+    ):
+        logger.warning("Skipping invalid lifecycle journal %s", jpath)
+        return None
+
+    data: dict[str, Any] = {
+        "version": header["version"],
+        "txn_id": header.get("txn_id"),
+        "game_domain": header.get("game_domain"),
+        "mod_uid": header.get("mod_uid"),
+        "operation": header.get("operation"),
+        "phase": header.get("phase", "prepared"),
+        "db_path": header.get("db_path"),
+        "db_rows": header.get("db_rows") if isinstance(header.get("db_rows"), dict) else {},
+        "entries": [],
+        "new_parents": [],
+        "created_originals": [],
+        "pending_original_removals": [],
+        "retained_backups": [],
+        "updated_at": header.get("updated_at"),
+    }
+    seen_parents: set[str] = set()
+    last_idx = len(lines) - 1
+    for idx, raw_line in enumerate(lines[1:], start=1):
+        is_last = idx == last_idx
+        if is_last and not raw_line.endswith(b"\n"):
+            logger.warning("Ignoring incomplete trailing record in lifecycle journal %s", jpath)
+            break
+        try:
+            rec = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, TypeError) as err:
+            if is_last:
+                logger.warning(
+                    "Ignoring corrupt trailing record in lifecycle journal %s: %s", jpath, err
+                )
+                break
+            logger.warning(
+                "Skipping corrupt lifecycle journal %s at line %d: %s", jpath, idx + 1, err
+            )
+            return None
+        if not isinstance(rec, dict):
+            if is_last:
+                logger.warning("Ignoring invalid trailing record in lifecycle journal %s", jpath)
+                break
+            logger.warning("Skipping invalid lifecycle journal %s at line %d", jpath, idx + 1)
+            return None
+        if "updated_at" in rec:
+            data["updated_at"] = rec["updated_at"]
+        op = rec.get("op")
+        if op == "entry" and isinstance(rec.get("entry"), dict):
+            data["entries"].append(rec["entry"])
+        elif op == "update_content_backup" and isinstance(rec.get("path"), str):
+            target_path = rec["path"]
+            for item in data["entries"]:
+                if isinstance(item, dict) and item.get("path") == target_path:
+                    item["content_backup"] = rec.get("content_backup")
+                    item["content_backup_inode"] = rec.get("content_backup_inode")
+                    break
+        elif op == "new_parent" and isinstance(rec.get("parent"), dict):
+            parent_item = rec["parent"]
+            parent_path = parent_item.get("path")
+            if isinstance(parent_path, str) and parent_path not in seen_parents:
+                seen_parents.add(parent_path)
+                data["new_parents"].append(parent_item)
+        elif op == "created_original" and isinstance(rec.get("original"), dict):
+            data["created_originals"].append(rec["original"])
+        elif op == "pending_original_removal" and isinstance(rec.get("removal"), dict):
+            data["pending_original_removals"].append(rec["removal"])
+        elif (
+            op == "db_rows"
+            and data.get("phase") == "prepared"
+            and isinstance(rec.get("db_rows"), dict)
+        ):
+            data["db_rows"] = rec["db_rows"]
+        elif op == "phase" and isinstance(rec.get("phase"), str):
+            data["phase"] = rec["phase"]
+        elif op == "cleanup_pending":
+            data["phase"] = "cleanup_pending"
+            retained = rec.get("retained_backups")
+            data["retained_backups"] = list(retained) if isinstance(retained, list) else []
+    return data
+
+
 class DurableLifecycleJournal:
-    """Crash-resilient journal persisted before destructive lifecycle mutations."""
+    """Crash-resilient append-only journal persisted before destructive lifecycle mutations."""
 
     def __init__(
         self,
@@ -478,7 +659,8 @@ class DurableLifecycleJournal:
         txn_id = uuid.uuid4().hex
         jdir = _lifecycle_journal_dir(game_domain)
         jdir.mkdir(parents=True, exist_ok=True)
-        jpath = jdir / f"{_LIFECYCLE_JOURNAL_PREFIX}{txn_id}.json"
+        jpath = jdir / f"{_LIFECYCLE_JOURNAL_PREFIX}{txn_id}.jsonl"
+        now = time.time()
         payload: dict[str, Any] = {
             "version": _LIFECYCLE_JOURNAL_VERSION,
             "txn_id": txn_id,
@@ -493,14 +675,44 @@ class DurableLifecycleJournal:
             "created_originals": [],
             "pending_original_removals": [],
             "retained_backups": [],
-            "updated_at": time.time(),
+            "updated_at": now,
         }
         journal = cls(jpath, payload)
         with _ACTIVE_JOURNAL_PATHS_LOCK:
             _ACTIVE_JOURNAL_PATHS.add(jpath.resolve())
+        tmp_path: Path | None = None
         try:
-            journal._flush()
+            header = {
+                "op": "header",
+                "version": payload["version"],
+                "txn_id": payload["txn_id"],
+                "game_domain": payload["game_domain"],
+                "mod_uid": payload["mod_uid"],
+                "operation": payload["operation"],
+                "phase": payload["phase"],
+                "db_path": payload["db_path"],
+                "db_rows": payload["db_rows"],
+                "updated_at": now,
+            }
+            encoded = _encode_journal_record(header)
+            fd, tmp_name = tempfile.mkstemp(dir=jdir, prefix=".dmm_journal_", suffix=".tmp")
+            tmp_path = Path(tmp_name)
+            try:
+                os.fchmod(fd, 0o600)
+                _write_all_fsync(fd, encoded)
+            finally:
+                os.close(fd)
+            os.replace(tmp_path, jpath)
+            tmp_path = None
+            fsync_directory(jdir)
         except Exception:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError as cleanup_err:
+                    logger.debug(
+                        "Failed removing temp lifecycle journal %s: %s", tmp_path, cleanup_err
+                    )
             with _ACTIVE_JOURNAL_PATHS_LOCK:
                 _ACTIVE_JOURNAL_PATHS.discard(jpath.resolve())
             raise
@@ -509,6 +721,15 @@ class DurableLifecycleJournal:
     def _flush(self) -> None:
         self.payload["updated_at"] = time.time()
         atomic_write_json(self.journal_path, self.payload, fsync=True)
+
+    def _append(self, record: dict[str, Any]) -> None:
+        now = time.time()
+        self.payload["updated_at"] = now
+        if self.journal_path.suffix != ".jsonl":
+            self._flush()
+            return
+        record_with_ts = {**record, "updated_at": now}
+        _append_lifecycle_journal_record(self.journal_path, record_with_ts)
 
     def record_entry(
         self,
@@ -523,22 +744,21 @@ class DurableLifecycleJournal:
         renamed_dir_backup: bool,
         dest_root: Path | None,
     ) -> None:
-        self.payload["entries"].append(
-            {
-                "path": str(path),
-                "backup": str(backup) if backup is not None else None,
-                "backup_inode": list(backup_inode) if backup_inode is not None else None,
-                "backup_mode_type": backup_mode_type,
-                "content_backup": str(content_backup) if content_backup is not None else None,
-                "content_backup_inode": (
-                    list(content_backup_inode) if content_backup_inode is not None else None
-                ),
-                "directory": directory,
-                "renamed_dir_backup": renamed_dir_backup,
-                "dest_root": str(dest_root) if dest_root is not None else None,
-            }
-        )
-        self._flush()
+        entry = {
+            "path": str(path),
+            "backup": str(backup) if backup is not None else None,
+            "backup_inode": list(backup_inode) if backup_inode is not None else None,
+            "backup_mode_type": backup_mode_type,
+            "content_backup": str(content_backup) if content_backup is not None else None,
+            "content_backup_inode": (
+                list(content_backup_inode) if content_backup_inode is not None else None
+            ),
+            "directory": directory,
+            "renamed_dir_backup": renamed_dir_backup,
+            "dest_root": str(dest_root) if dest_root is not None else None,
+        }
+        self.payload["entries"].append(entry)
+        self._append({"op": "entry", "entry": entry})
 
     def update_entry_content_backup(
         self,
@@ -547,56 +767,67 @@ class DurableLifecycleJournal:
         content_backup_inode: tuple[int, int] | None,
     ) -> None:
         path_str = str(path)
+        cb_str = str(content_backup)
+        cb_inode = list(content_backup_inode) if content_backup_inode is not None else None
         for item in self.payload["entries"]:
             if item.get("path") == path_str:
-                item["content_backup"] = str(content_backup)
-                item["content_backup_inode"] = (
-                    list(content_backup_inode) if content_backup_inode is not None else None
-                )
+                item["content_backup"] = cb_str
+                item["content_backup_inode"] = cb_inode
                 break
-        self._flush()
+        self._append(
+            {
+                "op": "update_content_backup",
+                "path": path_str,
+                "content_backup": cb_str,
+                "content_backup_inode": cb_inode,
+            }
+        )
 
     def record_new_parent(self, parent: Path, root: Path | None = None) -> None:
         parent_str = str(parent)
         existing = {item["path"] for item in self.payload["new_parents"] if isinstance(item, dict)}
         if parent_str not in existing:
-            self.payload["new_parents"].append(
-                {"path": parent_str, "root": str(root) if root is not None else None}
-            )
-            self._flush()
+            item = {"path": parent_str, "root": str(root) if root is not None else None}
+            self.payload["new_parents"].append(item)
+            self._append({"op": "new_parent", "parent": item})
 
     def record_created_original(self, meta_path: Path, payload_path: Path | None) -> None:
-        self.payload["created_originals"].append(
-            {
-                "meta": str(meta_path),
-                "payload": str(payload_path) if payload_path is not None else None,
-            }
-        )
-        self._flush()
+        item = {
+            "meta": str(meta_path),
+            "payload": str(payload_path) if payload_path is not None else None,
+        }
+        self.payload["created_originals"].append(item)
+        self._append({"op": "created_original", "original": item})
 
     def record_pending_original_removal(self, meta_path: Path, payload_path: Path | None) -> None:
-        self.payload["pending_original_removals"].append(
-            {
-                "meta": str(meta_path),
-                "payload": str(payload_path) if payload_path is not None else None,
-            }
-        )
-        self._flush()
+        item = {
+            "meta": str(meta_path),
+            "payload": str(payload_path) if payload_path is not None else None,
+        }
+        self.payload["pending_original_removals"].append(item)
+        self._append({"op": "pending_original_removal", "removal": item})
 
     def update_db_rows(self, db_rows: dict[str, list[dict[str, Any]]]) -> None:
         if self.payload.get("phase") != "prepared":
             return
         self.payload["db_rows"] = db_rows
-        self._flush()
+        self._append({"op": "db_rows", "db_rows": db_rows})
 
     def mark_committed(self) -> None:
         self.payload["phase"] = "committed"
-        self._flush()
+        self._append({"op": "phase", "phase": "committed"})
 
     def mark_cleanup_pending(self, retained_backups: list[str]) -> None:
+        retained = list(retained_backups)
         self.payload["phase"] = "cleanup_pending"
-        self.payload["retained_backups"] = list(retained_backups)
-        self._flush()
+        self.payload["retained_backups"] = retained
+        self._append(
+            {
+                "op": "cleanup_pending",
+                "phase": "cleanup_pending",
+                "retained_backups": retained,
+            }
+        )
         self.release_active()
 
     def release_active(self) -> None:
@@ -703,13 +934,11 @@ def recover_interrupted_lifecycle_journals(
     Callers must hold the game deployment lock before invoking this function.
     Returns the number of journals fully settled and removed.
     """
-    import json
-
     jdir = _lifecycle_journal_dir(game_domain)
     if not jdir.is_dir() or jdir.is_symlink():
         return 0
     try:
-        journal_paths = sorted(jdir.glob(f"{_LIFECYCLE_JOURNAL_PREFIX}*.json"))
+        journal_paths = _iter_lifecycle_journal_paths(jdir)
     except OSError as err:
         logger.debug("Failed listing lifecycle journals in %s: %s", jdir, err)
         return 0
@@ -721,13 +950,8 @@ def recover_interrupted_lifecycle_journals(
         with _ACTIVE_JOURNAL_PATHS_LOCK:
             if jpath.resolve() in _ACTIVE_JOURNAL_PATHS:
                 continue
-        try:
-            data = json.loads(jpath.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError) as err:
-            logger.warning("Skipping unreadable lifecycle journal %s: %s", jpath, err)
-            continue
-        if not isinstance(data, dict) or data.get("version") != _LIFECYCLE_JOURNAL_VERSION:
-            logger.warning("Skipping invalid lifecycle journal %s", jpath)
+        data = _load_lifecycle_journal(jpath)
+        if data is None:
             continue
 
         phase = data.get("phase")
@@ -787,7 +1011,18 @@ def recover_interrupted_lifecycle_journals(
                 data["retained_backups"] = errors
                 data["updated_at"] = time.time()
                 try:
-                    atomic_write_json(jpath, data, fsync=True)
+                    if jpath.suffix == ".jsonl":
+                        _append_lifecycle_journal_record(
+                            jpath,
+                            {
+                                "op": "cleanup_pending",
+                                "phase": "cleanup_pending",
+                                "retained_backups": errors,
+                                "updated_at": data["updated_at"],
+                            },
+                        )
+                    else:
+                        atomic_write_json(jpath, data, fsync=True)
                 except OSError as err:
                     logger.warning("Failed updating cleanup-pending journal %s: %s", jpath, err)
             continue
@@ -939,7 +1174,7 @@ def recover_all_lifecycle_journals(db: Any) -> int:
         logger.debug("Failed scanning lifecycle journals root %s: %s", base, err)
         return 0
     for gdir in game_dirs:
-        if not any(gdir.glob(f"{_LIFECYCLE_JOURNAL_PREFIX}*.json")):
+        if not _iter_lifecycle_journal_paths(gdir):
             continue
         domain = gdir.name
         try:
@@ -3034,7 +3269,10 @@ def _undeploy_record(
 
     if not fell_back:
         restored_original = False
-        if restore_originals and not _has_other_manifest_provider(
+        has_original_backup = restore_originals and os.path.lexists(
+            _original_entry_paths(target_root_resolved, record.rel_path)[0]
+        )
+        if has_original_backup and not _has_other_manifest_provider(
             target_root_resolved,
             record.rel_path,
             mod_dir,
@@ -3058,7 +3296,17 @@ def _undeploy_record(
                 strategy = HardlinkStrategy()
             else:
                 strategy = sym_strat
-            strategy.undeploy(destination, target_root_dir, cleanup_parents=False)
+            if isinstance(
+                strategy, (SymlinkStrategy, CopyStrategy, HardlinkStrategy, IgnoreStrategy)
+            ):
+                strategy.undeploy(
+                    destination,
+                    target_root_dir,
+                    cleanup_parents=False,
+                    deployment_root_resolved=target_root_resolved,
+                )
+            else:
+                strategy.undeploy(destination, target_root_dir, cleanup_parents=False)
             if os.path.lexists(destination):
                 raise OSError(f"Deployment destination could not be removed: {destination}")
             if parents_to_clean is not None:
@@ -4000,10 +4248,8 @@ def disable_mod(
     }
 
     manifest_path = mod_dir / ".dmm_manifest.json"
-    preserve_deployment_path(manifest_path, mod_dir, unlink_only=True)
-    journal = _deployment_transaction.get()
-    if journal is not None and conflict_service is not None:
-        journal._conflict_services.append(conflict_service)
+    # Read manifest before creating the rollback hardlink so os.link() bumping
+    # st_ctime_ns does not needlessly invalidate conflict_service's warm cache.
     manifest = (
         conflict_service.get_manifest(manifest_path)
         if conflict_service and hasattr(conflict_service, "get_manifest")
@@ -4012,6 +4258,10 @@ def disable_mod(
     if manifest is None and os.path.lexists(manifest_path):
         # Do not let a caching helper swallow unreadable or malformed manifests.
         manifest = DeploymentManifest.load_strict(manifest_path)
+    preserve_deployment_path(manifest_path, mod_dir, unlink_only=True)
+    journal = _deployment_transaction.get()
+    if journal is not None and conflict_service is not None:
+        journal._conflict_services.append(conflict_service)
     removed_count = 0
     parents_to_clean: set[tuple[Path, Path]] = set()
     deployment_root_resolved = resolved_target_root_paths["game_root"]
@@ -4020,64 +4270,93 @@ def disable_mod(
     if manifest is not None:
         mod_uid = manifest.mod_uid
         ownership_conflicts: list[Path] = []
-        for record in manifest.deployed_files:
-            if record.strategy == "superseded":
-                continue
-            target_root_id = getattr(record, "target_root", None) or "game_root"
-            target_root_dir = resolved_target_roots.get(target_root_id)
-            if target_root_dir is None:
-                continue
-            destination = target_root_dir / record.rel_path
-            if os.path.lexists(destination):
-                target_root_resolved = resolved_target_root_paths.get(
-                    target_root_id, target_root_dir.resolve()
-                )
-                if not destination.parent.resolve().is_relative_to(target_root_resolved):
-                    raise ValueError(
-                        f"Destination path '{destination}' escapes target root "
-                        f"'{target_root_resolved}'"
+        manifest_index_ctx = (
+            conflict_service.manifest_provider_index_scope()
+            if conflict_service is not None
+            and hasattr(conflict_service, "manifest_provider_index_scope")
+            else nullcontext()
+        )
+        with manifest_index_ctx:
+            root_has_originals: dict[str, bool] = {}
+            seen_rel_keys: set[tuple[str, str]] = set()
+            skip_record_indices: set[int] = set()
+            has_duplicate_rel_keys = False
+            for idx, record in enumerate(manifest.deployed_files):
+                if record.strategy == "superseded":
+                    continue
+                target_root_id = getattr(record, "target_root", None) or "game_root"
+                rel_key = (target_root_id, record.rel_path.casefold())
+                if rel_key in seen_rel_keys:
+                    has_duplicate_rel_keys = True
+                else:
+                    seen_rel_keys.add(rel_key)
+                target_root_dir = resolved_target_roots.get(target_root_id)
+                if target_root_dir is None:
+                    continue
+                destination = target_root_dir / record.rel_path
+                if os.path.lexists(destination):
+                    target_root_resolved = resolved_target_root_paths.get(
+                        target_root_id, target_root_dir.resolve()
                     )
-                source = mod_dir / (record.source_rel_path or record.rel_path)
-                if not _owns_deployed_file(record, destination, source):
-                    if _has_other_manifest_provider(
-                        target_root_resolved,
+                    if not destination.parent.resolve().is_relative_to(target_root_resolved):
+                        raise ValueError(
+                            f"Destination path '{destination}' escapes target root "
+                            f"'{target_root_resolved}'"
+                        )
+                    source = mod_dir / (record.source_rel_path or record.rel_path)
+                    if not _owns_deployed_file(record, destination, source):
+                        if _has_other_manifest_provider(
+                            target_root_resolved,
+                            record.rel_path,
+                            mod_dir,
+                            conflict_service=conflict_service,
+                            game_id=game_id,
+                            profile_id=resolved_profile_id,
+                            target_root_id=target_root_id,
+                            mod_uid=mod_uid,
+                            destination=destination,
+                            require_live_ownership=True,
+                        ):
+                            skip_record_indices.add(idx)
+                            continue
+                        ownership_conflicts.append(destination)
+            if ownership_conflicts:
+                conflict_list = ", ".join(str(p) for p in ownership_conflicts)
+                raise DeploymentOwnershipError(
+                    f"Cannot disable '{mod_dir.name}': modified or replaced files require repair: "
+                    f"{conflict_list}",
+                    conflicts=ownership_conflicts,
+                )
+            for root_id, root_resolved in resolved_target_root_paths.items():
+                root_has_originals[root_id] = _has_original_backups_for_root(root_resolved)
+            for idx, record in enumerate(manifest.deployed_files):
+                if idx in skip_record_indices:
+                    logger.debug(
+                        "Skipping %s during disable of %s: live entry is owned by another mod",
                         record.rel_path,
-                        mod_dir,
-                        conflict_service=conflict_service,
-                        game_id=game_id,
-                        profile_id=resolved_profile_id,
-                        target_root_id=target_root_id,
-                        mod_uid=mod_uid,
-                        destination=destination,
-                        require_live_ownership=True,
-                    ):
-                        continue
-                    ownership_conflicts.append(destination)
-        if ownership_conflicts:
-            conflict_list = ", ".join(str(p) for p in ownership_conflicts)
-            raise DeploymentOwnershipError(
-                f"Cannot disable '{mod_dir.name}': modified or replaced files require repair: "
-                f"{conflict_list}",
-                conflicts=ownership_conflicts,
-            )
-        for record in manifest.deployed_files:
-            if _undeploy_record(
-                record,
-                mod_uid=mod_uid,
-                mod_dir_name=mod_dir.name,
-                resolved_target_roots=resolved_target_roots,
-                plugin=plugin,
-                conflict_service=conflict_service,
-                game_id=game_id,
-                resolved_profile_id=resolved_profile_id,
-                redeploy_fallbacks=redeploy_fallbacks,
-                parents_to_clean=parents_to_clean,
-                sym_strat=sym_strat,
-                resolved_target_root_paths=resolved_target_root_paths,
-                staging_index=staging_index,
-                mod_dir=mod_dir,
-            ):
-                removed_count += 1
+                        mod_dir.name,
+                    )
+                    continue
+                target_root_id = getattr(record, "target_root", None) or "game_root"
+                if _undeploy_record(
+                    record,
+                    mod_uid=mod_uid,
+                    mod_dir_name=mod_dir.name,
+                    resolved_target_roots=resolved_target_roots,
+                    plugin=plugin,
+                    conflict_service=conflict_service,
+                    game_id=game_id,
+                    resolved_profile_id=resolved_profile_id,
+                    redeploy_fallbacks=redeploy_fallbacks,
+                    parents_to_clean=parents_to_clean,
+                    sym_strat=sym_strat,
+                    resolved_target_root_paths=resolved_target_root_paths,
+                    staging_index=staging_index,
+                    mod_dir=mod_dir,
+                    restore_originals=root_has_originals.get(target_root_id, True),
+                    check_ownership=has_duplicate_rel_keys,
+                ):
+                    removed_count += 1
         manifest_path.unlink(missing_ok=True)
         if conflict_service and hasattr(conflict_service, "invalidate_manifest"):
             try:

@@ -1447,18 +1447,26 @@ class ModService:
         target_status = ModStatus.ACTIVE_TOOL if is_tool else ModStatus.ENABLED
         if not is_isolated_tool:
             logger.debug("Enabling mod: %s (%s) - %s", title, mod_uid, file_name)
-            staging_enable_mod(
-                mod_dir,
-                deployment_root,
-                plugin=plugin,
-                order_index=order_index,
-                tier=tier_val,
-                verified_dirs=verified_dirs,
-                game_id=game_domain,
-                profile_id=prof_id,
-                conflict_service=getattr(self._manager, "conflict_service", None),
-                clear_conflict_cache=clear_conflict_cache,
+            conflict_svc = getattr(self._manager, "conflict_service", None)
+            manifest_index_ctx = (
+                conflict_svc.manifest_provider_index_scope()
+                if conflict_svc is not None
+                and hasattr(conflict_svc, "manifest_provider_index_scope")
+                else nullcontext()
             )
+            with manifest_index_ctx:
+                staging_enable_mod(
+                    mod_dir,
+                    deployment_root,
+                    plugin=plugin,
+                    order_index=order_index,
+                    tier=tier_val,
+                    verified_dirs=verified_dirs,
+                    game_id=game_domain,
+                    profile_id=prof_id,
+                    conflict_service=conflict_svc,
+                    clear_conflict_cache=clear_conflict_cache,
+                )
             for tool in registered_tools:
                 ToolRunnerService().resolve_executable_path(tool, deployment_root, mod_dir)
             if not skip_db and file_name:

@@ -979,8 +979,14 @@ class BatchModService:
             deploy_order_map,
         )
         conflict_service = getattr(mgr_ref, "conflict_service", None)
+        manifest_index_ctx = (
+            conflict_service.manifest_provider_index_scope()
+            if conflict_service is not None
+            and hasattr(conflict_service, "manifest_provider_index_scope")
+            else nullcontext()
+        )
         try:
-            with ExitStack() as pending:
+            with manifest_index_ctx, ExitStack() as pending:
                 completed, failed = self._run_deployment_groups(
                     groups,
                     _worker,
@@ -1325,8 +1331,14 @@ class BatchModService:
             if isinstance(conflict_service, ConflictService)
             else nullcontext()
         )
+        manifest_index_ctx = (
+            conflict_service.manifest_provider_index_scope()
+            if conflict_service is not None
+            and hasattr(conflict_service, "manifest_provider_index_scope")
+            else nullcontext()
+        )
         try:
-            with retirement_ctx, ExitStack() as pending:
+            with retirement_ctx, manifest_index_ctx, ExitStack() as pending:
                 groups = ([parallel_items] if parallel_items else []) + [
                     [item] for item in sequential_items
                 ]

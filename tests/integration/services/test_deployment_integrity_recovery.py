@@ -5,6 +5,7 @@ fresh-subprocess crash recovery, and legacy game-removal verification.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -32,10 +33,13 @@ from dunamodmanager.core.plugins.models import (
     DeploymentRule,
 )
 from dunamodmanager.core.plugins.registry import plugin_registry
+from dunamodmanager.core.services.conflict_service import ConflictService
 from dunamodmanager.core.staging import (
     DeploymentCleanupPendingError,
     DeploymentOwnershipError,
     DeploymentTransaction,
+    DurableLifecycleJournal,
+    _has_other_manifest_provider,
     _original_entry_paths,
     disable_mod,
     recover_interrupted_lifecycle_journals,
@@ -867,3 +871,276 @@ def test_game_removal_refuses_legacy_unconfigured_game_root_with_recorded_manife
             GameRemovalOptions(staging=True, deployed=True),
         )
     assert mod_dir.is_dir() and (mod_dir / ".dmm_manifest.json").is_file()
+
+
+def test_append_only_jsonl_journal_replays_with_truncated_tail_and_skips_corrupt_interior(
+    lifecycle_env: dict[str, Any],
+) -> None:
+    """Append-only journals tolerate a truncated tail line and refuse corrupt interior lines."""
+    db: DatabaseManager = lifecycle_env["db"]
+    game_dir: Path = lifecycle_env["game_dir"]
+
+    # 1. Valid journal with a truncated trailing append line replays prior complete entries.
+    target = game_dir / "item.dat"
+    backup = game_dir / ".dmm_rollback_item"
+    backup.write_text("original", encoding="utf-8")
+    target.write_text("new", encoding="utf-8")
+    b_st = backup.lstat()
+
+    journal = DurableLifecycleJournal.create("test_game", "uid-1", "enable", db_path=db.db_path)
+    assert journal.journal_path.suffix == ".jsonl"
+    journal.record_entry(
+        path=target,
+        backup=backup,
+        backup_inode=(b_st.st_dev, b_st.st_ino),
+        backup_mode_type=stat.S_IFMT(b_st.st_mode),
+        content_backup=None,
+        content_backup_inode=None,
+        directory=False,
+        renamed_dir_backup=False,
+        dest_root=game_dir.resolve(),
+    )
+    # Simulate abrupt termination mid-append on a subsequent record.
+    with journal.journal_path.open("ab") as fh:
+        fh.write(b'{"op":"entry","entry":{"path":"trun')
+    journal.release_active()
+
+    assert recover_interrupted_lifecycle_journals("test_game", db=db) == 1
+    assert target.read_text(encoding="utf-8") == "original"
+    assert not backup.exists()
+    assert not journal.journal_path.exists()
+
+    # 2. Corrupt interior line prevents unsafe partial replay and retains the journal.
+    target2 = game_dir / "item2.dat"
+    target2.write_text("keep_until_safe", encoding="utf-8")
+    journal2 = DurableLifecycleJournal.create("test_game", "uid-2", "enable", db_path=db.db_path)
+    with journal2.journal_path.open("ab") as fh:
+        fh.write(b"{corrupt interior line\n")
+        fh.write(
+            json.dumps(
+                {
+                    "op": "entry",
+                    "entry": {
+                        "path": str(target2),
+                        "backup": None,
+                        "backup_inode": None,
+                        "backup_mode_type": None,
+                        "content_backup": None,
+                        "content_backup_inode": None,
+                        "directory": False,
+                        "renamed_dir_backup": False,
+                        "dest_root": str(game_dir.resolve()),
+                    },
+                }
+            ).encode("utf-8")
+            + b"\n"
+        )
+    journal2.release_active()
+
+    assert recover_interrupted_lifecycle_journals("test_game", db=db) == 0
+    assert target2.read_text(encoding="utf-8") == "keep_until_safe"
+    assert journal2.journal_path.exists()
+
+
+def test_legacy_json_lifecycle_journal_remains_recoverable(
+    lifecycle_env: dict[str, Any],
+) -> None:
+    """Pre-existing single-object .json lifecycle journals still recover cleanly."""
+    db: DatabaseManager = lifecycle_env["db"]
+    data_dir: Path = lifecycle_env["data_dir"]
+    game_dir: Path = lifecycle_env["game_dir"]
+
+    target = game_dir / "legacy.dat"
+    backup = game_dir / ".dmm_rollback_legacy"
+    backup.write_text("before", encoding="utf-8")
+    target.write_text("after", encoding="utf-8")
+    b_st = backup.lstat()
+
+    jdir = data_dir / "lifecycle_journals" / "test_game"
+    jdir.mkdir(parents=True, exist_ok=True)
+    jpath = jdir / ".dmm_lifecycle_txn_legacytest.json"
+    jpath.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "txn_id": "legacytest",
+                "game_domain": "test_game",
+                "mod_uid": "uid-legacy",
+                "operation": "enable",
+                "phase": "prepared",
+                "db_path": str(db.db_path.resolve()),
+                "db_rows": {},
+                "entries": [
+                    {
+                        "path": str(target),
+                        "backup": str(backup),
+                        "backup_inode": [b_st.st_dev, b_st.st_ino],
+                        "backup_mode_type": stat.S_IFMT(b_st.st_mode),
+                        "content_backup": None,
+                        "content_backup_inode": None,
+                        "directory": False,
+                        "renamed_dir_backup": False,
+                        "dest_root": str(game_dir.resolve()),
+                    }
+                ],
+                "new_parents": [],
+                "created_originals": [],
+                "pending_original_removals": [],
+                "retained_backups": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert recover_interrupted_lifecycle_journals("test_game", db=db) == 1
+    assert target.read_text(encoding="utf-8") == "before"
+    assert not jpath.exists()
+
+
+def test_indexed_manifest_provider_lookup_tracks_non_active_manifests_and_updates(
+    lifecycle_env: dict[str, Any],
+) -> None:
+    """Indexed sibling lookup still catches non-active on-disk manifests and honors updates."""
+    db: DatabaseManager = lifecycle_env["db"]
+    game_dir: Path = lifecycle_env["game_dir"]
+    staging_root: Path = lifecycle_env["staging_root"]
+    plugin_registry.register(_make_plugin(game_dir, strategy="copy"))
+
+    uid_a, mod_a = _create_staged_mod(
+        db,
+        staging_root,
+        provider_id="801",
+        title="ModA",
+        file_name="a.zip",
+        files={"shared.dat": "payload_a"},
+        status=ModStatus.NEEDS_REPAIR,
+    )
+    uid_b, mod_b = _create_staged_mod(
+        db,
+        staging_root,
+        provider_id="802",
+        title="ModB",
+        file_name="b.zip",
+        files={"shared.dat": "payload_b"},
+        status=ModStatus.ENABLED,
+    )
+    dest = game_dir / "shared.dat"
+    dest.write_text("payload_a", encoding="utf-8")
+    from dunamodmanager.core.utils.fs import compute_file_sha256
+
+    sha_a = compute_file_sha256(dest)
+    manifest_a_path = mod_a / ".dmm_manifest.json"
+    manifest_a = DeploymentManifest(
+        uid_a,
+        "a.zip",
+        [
+            DeploymentRecord(
+                "shared.dat",
+                "copy",
+                source_rel_path="shared.dat",
+                sha256=sha_a,
+                target_root="game_root",
+                physical_root=str(game_dir.resolve()),
+            )
+        ],
+        deployment_root=str(game_dir.resolve()),
+    )
+    manifest_a.save(manifest_a_path)
+
+    with ConflictService(db) as conflict_service, conflict_service.manifest_provider_index_scope():
+        # Detected even though ModA is NEEDS_REPAIR (not active in DB).
+        assert _has_other_manifest_provider(
+            game_dir.resolve(),
+            "shared.dat",
+            mod_b,
+            conflict_service=conflict_service,
+            game_id="test_game",
+            profile_id="default",
+            target_root_id="game_root",
+            mod_uid=uid_b,
+            destination=dest,
+            require_live_ownership=True,
+        )
+        # Edited destination fails live-ownership verification even when indexed.
+        dest.write_text("user_edit", encoding="utf-8")
+        assert not _has_other_manifest_provider(
+            game_dir.resolve(),
+            "shared.dat",
+            mod_b,
+            conflict_service=conflict_service,
+            game_id="test_game",
+            profile_id="default",
+            target_root_id="game_root",
+            mod_uid=uid_b,
+            destination=dest,
+            require_live_ownership=True,
+        )
+        # Updating the manifest on disk and invalidating updates the index immediately.
+        manifest_a_path.unlink()
+        conflict_service.invalidate_manifest(manifest_a_path)
+        assert not _has_other_manifest_provider(
+            game_dir.resolve(),
+            "shared.dat",
+            mod_b,
+            conflict_service=conflict_service,
+            game_id="test_game",
+            profile_id="default",
+            target_root_id="game_root",
+            mod_uid=uid_b,
+            destination=dest,
+            require_live_ownership=False,
+        )
+
+
+def test_disable_without_original_backup_avoids_sibling_manifest_scans(
+    lifecycle_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Disabling unique files without preserved originals does not scan sibling manifests."""
+    db: DatabaseManager = lifecycle_env["db"]
+    game_dir: Path = lifecycle_env["game_dir"]
+    staging_root: Path = lifecycle_env["staging_root"]
+    plugin_registry.register(_make_plugin(game_dir, strategy="symlink"))
+
+    uid_a, _ = _create_staged_mod(
+        db,
+        staging_root,
+        provider_id="811",
+        title="UniqueA",
+        file_name="ua.zip",
+        files={f"unique_{i}.dat": f"data_{i}" for i in range(5)},
+    )
+    uid_b, _ = _create_staged_mod(
+        db,
+        staging_root,
+        provider_id="812",
+        title="UniqueB",
+        file_name="ub.zip",
+        files={"other.dat": "other"},
+    )
+    manager = ModManager(db=db)
+    request.addfinalizer(manager.close)
+    manager.enable_mods_batch(
+        "test_game",
+        [(uid_a, "UniqueA", "ua.zip"), (uid_b, "UniqueB", "ub.zip")],
+    )
+
+    from dunamodmanager.core import staging as staging_mod
+
+    orig_check = staging_mod._has_other_manifest_provider
+    calls = 0
+
+    def counting_check(*args: Any, **kwargs: Any) -> bool:
+        nonlocal calls
+        calls += 1
+        return orig_check(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(staging_mod, "_has_other_manifest_provider", counting_check)
+        manager.disable_mods_batch(
+            "test_game",
+            [(uid_a, "UniqueA", "ua.zip"), (uid_b, "UniqueB", "ub.zip")],
+        )
+
+    assert calls == 0

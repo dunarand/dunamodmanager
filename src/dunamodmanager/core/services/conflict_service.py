@@ -16,7 +16,7 @@ from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import Any, Self
 
@@ -153,6 +153,15 @@ class _ProviderIndex:
 
 
 @dataclass(slots=True)
+class _SiblingManifestIndex:
+    staging_parent: Path
+    parent_version: tuple[int, int, int, int] | None
+    by_rel: dict[str, list[tuple[Path, Path, Path | None, Any]]]
+    dir_rels: dict[Path, set[str]] = field(default_factory=dict)
+    dirty_dirs: dict[Path, Path] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class _ProviderRecord:
     mod_uid: str
     title: str
@@ -183,6 +192,8 @@ class ConflictService:
         self._active_profile_cache: dict[str, str] = {}
         self._retired_scope_counts: dict[str, int] = {}
         self._active_retired_staging_dirs: dict[str, set[Path]] = {}
+        self._manifest_index_scope_depth: int = 0
+        self._sibling_manifest_indices: dict[Path, _SiblingManifestIndex] = {}
         self._unsub_profile: Callable[[], None] | None = None
         bus = event_bus
 
@@ -268,17 +279,176 @@ class ConflictService:
             logger.debug("Failed reading manifest in %s: %s", manifest_path, e)
             return None
 
+    def _remove_sibling_from_manifest_index_locked(
+        self, index: _SiblingManifestIndex, sibling_resolved: Path
+    ) -> None:
+        rels = index.dir_rels.pop(sibling_resolved, None)
+        if not rels:
+            return
+        for rel_fold in rels:
+            entries = index.by_rel.get(rel_fold)
+            if not entries:
+                continue
+            filtered = [entry for entry in entries if entry[1] != sibling_resolved]
+            if filtered:
+                index.by_rel[rel_fold] = filtered
+            else:
+                index.by_rel.pop(rel_fold, None)
+
+    def _insert_sibling_manifest_locked(
+        self,
+        index: _SiblingManifestIndex,
+        sibling: Path,
+        sibling_resolved: Path,
+        manifest: DeploymentManifest,
+        resolved_roots: dict[str, Path | None],
+    ) -> None:
+        rels: set[str] = set()
+        for rec in manifest.deployed_files:
+            rel_fold = PurePosixPath(rec.rel_path).as_posix().casefold()
+            raw_root: str | None = None
+            if rec.physical_root:
+                raw_root = rec.physical_root
+            elif (rec.target_root or "game_root") == "game_root" and manifest.deployment_root:
+                raw_root = manifest.deployment_root
+            rec_phys: Path | None = None
+            if raw_root is not None:
+                if raw_root in resolved_roots:
+                    rec_phys = resolved_roots[raw_root]
+                else:
+                    try:
+                        rec_phys = Path(raw_root).resolve()
+                    except OSError:
+                        rec_phys = None
+                    resolved_roots[raw_root] = rec_phys
+            index.by_rel.setdefault(rel_fold, []).append((sibling, sibling_resolved, rec_phys, rec))
+            rels.add(rel_fold)
+        if rels:
+            index.dir_rels[sibling_resolved] = rels
+
+    def _build_sibling_manifest_index_locked(self, staging_parent: Path) -> _SiblingManifestIndex:
+        parent_version = self._provider_path_version(staging_parent)
+        index = _SiblingManifestIndex(
+            staging_parent=staging_parent,
+            parent_version=parent_version,
+            by_rel={},
+        )
+        try:
+            siblings = list(staging_parent.iterdir())
+        except OSError as err:
+            logger.debug("Failed scanning sibling staging dirs in %s: %s", staging_parent, err)
+            return index
+
+        resolved_roots: dict[str, Path | None] = {}
+        for sibling in siblings:
+            if sibling.is_symlink() or not sibling.is_dir():
+                continue
+            try:
+                sibling_resolved = sibling.resolve()
+            except OSError:
+                continue
+            sib_manifest_path = sibling / ".dmm_manifest.json"
+            if not os.path.lexists(sib_manifest_path):
+                continue
+            sib_manifest = self.get_manifest(sib_manifest_path)
+            if sib_manifest is None:
+                continue
+            self._insert_sibling_manifest_locked(
+                index, sibling, sibling_resolved, sib_manifest, resolved_roots
+            )
+        return index
+
+    @contextmanager
+    def manifest_provider_index_scope(self) -> Generator[None, None, None]:
+        """Cache on-disk sibling manifest lookups for the duration of a locked operation."""
+        with self._cache_lock:
+            self._manifest_index_scope_depth += 1
+        try:
+            yield
+        finally:
+            with self._cache_lock:
+                self._manifest_index_scope_depth = max(0, self._manifest_index_scope_depth - 1)
+                if self._manifest_index_scope_depth == 0:
+                    self._sibling_manifest_indices.clear()
+
+    def get_manifest_providers_for_path(
+        self, staging_parent: Path, rel_path: str
+    ) -> list[tuple[Path, Path, Path | None, Any]]:
+        """Return indexed on-disk manifest records matching rel_path under staging_parent."""
+        rel_fold = PurePosixPath(rel_path).as_posix().casefold()
+        try:
+            parent_key = staging_parent.resolve()
+        except OSError:
+            parent_key = staging_parent
+
+        with self._cache_lock:
+            index = self._sibling_manifest_indices.get(parent_key)
+            current_parent_version = self._provider_path_version(staging_parent)
+            if index is None or index.parent_version != current_parent_version:
+                index = self._build_sibling_manifest_index_locked(staging_parent)
+                if self._manifest_index_scope_depth > 0:
+                    self._sibling_manifest_indices[parent_key] = index
+            elif index.dirty_dirs:
+                dirty_items = list(index.dirty_dirs.items())
+                index.dirty_dirs.clear()
+                resolved_roots: dict[str, Path | None] = {}
+                for sibling_resolved, sibling_dir in dirty_items:
+                    self._remove_sibling_from_manifest_index_locked(index, sibling_resolved)
+                    if sibling_dir.is_symlink() or not sibling_dir.is_dir():
+                        continue
+                    sib_manifest_path = sibling_dir / ".dmm_manifest.json"
+                    if not os.path.lexists(sib_manifest_path):
+                        continue
+                    sib_manifest = self.get_manifest(sib_manifest_path)
+                    if sib_manifest is None:
+                        continue
+                    self._insert_sibling_manifest_locked(
+                        index, sibling_dir, sibling_resolved, sib_manifest, resolved_roots
+                    )
+            return list(index.by_rel.get(rel_fold, ()))
+
     def cache_manifest(self, manifest_path: Path, manifest: DeploymentManifest) -> None:
         """Explicitly register a manifest in the cache (e.g. immediately after staging)."""
         version = self._provider_path_version(manifest_path)
         if version is not None:
             with self._cache_lock:
                 self._manifest_cache[manifest_path] = (version, manifest)
+                if self._sibling_manifest_indices:
+                    sibling = manifest_path.parent
+                    try:
+                        parent_key = sibling.parent.resolve()
+                    except OSError:
+                        parent_key = sibling.parent
+                    index = self._sibling_manifest_indices.get(parent_key)
+                    if index is not None:
+                        try:
+                            sibling_resolved = sibling.resolve()
+                        except OSError:
+                            sibling_resolved = sibling
+                        self._remove_sibling_from_manifest_index_locked(index, sibling_resolved)
+                        index.dirty_dirs.pop(sibling_resolved, None)
+                        self._insert_sibling_manifest_locked(
+                            index, sibling, sibling_resolved, manifest, {}
+                        )
 
     def invalidate_manifest(self, manifest_path: Path) -> None:
         """Evict a manifest from the cache."""
         with self._cache_lock:
             self._manifest_cache.pop(manifest_path, None)
+            if self._sibling_manifest_indices:
+                sibling = manifest_path.parent
+                try:
+                    parent_key = sibling.parent.resolve()
+                except OSError:
+                    parent_key = sibling.parent
+                index = self._sibling_manifest_indices.get(parent_key)
+                if index is not None:
+                    try:
+                        sibling_resolved = sibling.resolve()
+                    except OSError:
+                        sibling_resolved = sibling
+                    self._remove_sibling_from_manifest_index_locked(index, sibling_resolved)
+                    index.dirty_dirs[sibling_resolved] = sibling
 
     def clear_cache(self, clear_manifests: bool = False) -> None:
         """Clear cached provider indexes, and optionally cached manifests."""
@@ -287,6 +457,7 @@ class ConflictService:
             self._active_profile_cache.clear()
             if clear_manifests:
                 self._manifest_cache.clear()
+                self._sibling_manifest_indices.clear()
 
     @contextmanager
     def provider_retirement_scope(self, game_name: str) -> Generator[None, None, None]:
@@ -357,6 +528,19 @@ class ConflictService:
                         if not path.is_relative_to(staging_dir)
                     }
             self._manifest_cache.pop(staging_dir / ".dmm_manifest.json", None)
+            if self._sibling_manifest_indices:
+                try:
+                    parent_key = staging_dir.parent.resolve()
+                except OSError:
+                    parent_key = staging_dir.parent
+                index = self._sibling_manifest_indices.get(parent_key)
+                if index is not None:
+                    try:
+                        sibling_resolved = staging_dir.resolve()
+                    except OSError:
+                        sibling_resolved = staging_dir
+                    self._remove_sibling_from_manifest_index_locked(index, sibling_resolved)
+                    index.dirty_dirs[sibling_resolved] = staging_dir
 
     @staticmethod
     def _provider_path_version(path: Path) -> tuple[int, int, int, int] | None:

@@ -3,7 +3,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 from dunamodmanager.core.utils.atomic_io import atomic_write_json
@@ -577,23 +577,19 @@ def validate_manifest_rel_path(rel_path: str, field_name: str = "rel_path") -> s
         raise ValueError(
             f"Deployment manifest {field_name} '{rel_path}' must be a normalized relative path"
         )
-    win_path = PureWindowsPath(rel_path)
-    if win_path.is_absolute() or win_path.drive:
-        raise ValueError(f"Deployment manifest {field_name} '{rel_path}' must not be absolute")
-    posix_path = PurePosixPath(rel_path)
-    if posix_path.is_absolute():
-        raise ValueError(f"Deployment manifest {field_name} '{rel_path}' must not be absolute")
-    raw_segments = rel_path.split("/")
-    parts = posix_path.parts
     if (
-        not parts
-        or any(seg in ("", ".", "..") for seg in raw_segments)
-        or any(part in ("", ".", "..") for part in parts)
+        len(rel_path) >= 2
+        and rel_path[1] == ":"
+        and rel_path[0].isascii()
+        and rel_path[0].isalpha()
     ):
-        raise ValueError(
-            f"Deployment manifest {field_name} '{rel_path}' contains path traversal segments"
-        )
-    return posix_path.as_posix()
+        raise ValueError(f"Deployment manifest {field_name} '{rel_path}' must not be absolute")
+    for seg in rel_path.split("/"):
+        if seg in ("", ".", ".."):
+            raise ValueError(
+                f"Deployment manifest {field_name} '{rel_path}' contains path traversal segments"
+            )
+    return rel_path
 
 
 @dataclass(slots=True)
@@ -685,11 +681,15 @@ class DeploymentManifest:
                 raise ValueError("Deployment manifest record is missing required fields")
             rel_p = validate_manifest_rel_path(str(r["rel_path"]), "rel_path")
             raw_src_rel = r.get("source_rel_path")
-            src_rel_p = (
-                validate_manifest_rel_path(str(raw_src_rel), "source_rel_path")
-                if raw_src_rel is not None
-                else rel_p
-            )
+            if raw_src_rel is None:
+                src_rel_p = rel_p
+            else:
+                src_rel_str = str(raw_src_rel)
+                src_rel_p = (
+                    rel_p
+                    if src_rel_str == rel_p
+                    else validate_manifest_rel_path(src_rel_str, "source_rel_path")
+                )
             raw_phys = r.get("physical_root")
             phys_root = raw_phys.strip() if isinstance(raw_phys, str) and raw_phys.strip() else None
 

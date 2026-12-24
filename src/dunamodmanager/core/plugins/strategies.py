@@ -87,7 +87,11 @@ class DeploymentStrategy(ABC):
 
     @abstractmethod
     def undeploy(
-        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+        self,
+        destination: Path,
+        deployment_root: Path,
+        cleanup_parents: bool = True,
+        deployment_root_resolved: Path | None = None,
     ) -> None:
         """Undeploy/remove destination file from deployment_root."""
         pass
@@ -101,20 +105,43 @@ class DeploymentStrategy(ABC):
     @staticmethod
     def _validate_parent(parent: Path, root: Path, root_resolved: Path | None = None) -> None:
         """Reject escaping, traversing, or symlinked directories below the configured root."""
-        if not parent.is_relative_to(root) or ".." in parent.relative_to(root).parts:
+        parent_str = os.fspath(parent)
+        root_str = os.fspath(root)
+        sep = os.sep
+        if parent_str == root_str:
+            rel_parts: list[str] = []
+        else:
+            prefix = root_str if root_str.endswith(sep) else root_str + sep
+            if parent_str.startswith(prefix):
+                raw_parts = parent_str[len(prefix) :].split(sep)
+                rel_parts = [p for p in raw_parts if p and p != "."]
+            else:
+                if not parent.is_relative_to(root):
+                    raise ValueError(f"Destination parent {parent} is outside root {root}")
+                rel_parts = list(parent.relative_to(root).parts)
+        if ".." in rel_parts:
             raise ValueError(f"Destination parent {parent} is outside root {root}")
         try:
-            if root.is_symlink():
+            try:
+                root_st = os.lstat(root_str)
+            except FileNotFoundError:
+                root_st = None
+            if root_st is not None and stat.S_ISLNK(root_st.st_mode):
                 raise ValueError(f"Symlinked deployment root {root}")
-            if root_resolved is None:
-                root_resolved = root.resolve()
-            current = root
-            for part in parent.relative_to(root).parts:
-                current /= part
-                if current.is_symlink():
+            current = root_str.rstrip(sep) or sep
+            for part in rel_parts:
+                current = f"{current}{sep}{part}" if current != sep else f"{sep}{part}"
+                try:
+                    cur_st = os.lstat(current)
+                except FileNotFoundError:
+                    break
+                if stat.S_ISLNK(cur_st.st_mode):
                     raise ValueError(f"Symlinked destination parent {current} below root {root}")
-            if not parent.resolve().is_relative_to(root_resolved):
-                raise ValueError(f"Destination parent {parent} is outside root {root}")
+            if root_resolved is None:
+                root_resolved = Path(os.path.realpath(root_str))
+            if rel_parts and not (os.path.isabs(root_str) and os.path.isabs(parent_str)):
+                if not parent.resolve().is_relative_to(root_resolved):
+                    raise ValueError(f"Destination parent {parent} is outside root {root}")
         except RuntimeError as err:
             raise ValueError(f"Cannot resolve destination parent {parent}") from err
 
@@ -220,11 +247,15 @@ class SymlinkStrategy(DeploymentStrategy):
 
     @timed("fs")
     def undeploy(
-        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+        self,
+        destination: Path,
+        deployment_root: Path,
+        cleanup_parents: bool = True,
+        deployment_root_resolved: Path | None = None,
     ) -> None:
         with _path_locks.lock(destination):
             try:
-                self._validate_parent(destination.parent, deployment_root)
+                self._validate_parent(destination.parent, deployment_root, deployment_root_resolved)
                 try:
                     os.unlink(destination)
                 except (IsADirectoryError, PermissionError) as e:
@@ -237,7 +268,9 @@ class SymlinkStrategy(DeploymentStrategy):
                         "Symlink destination '%s' was already unlinked or missing", destination
                     )
                 if cleanup_parents:
-                    self._cleanup_empty_parents(destination.parent, deployment_root)
+                    self._cleanup_empty_parents(
+                        destination.parent, deployment_root, deployment_root_resolved
+                    )
             except OSError as e:
                 logger.debug("Undeploy symlink '%s' handled: %s", destination, e)
 
@@ -327,18 +360,24 @@ class CopyStrategy(DeploymentStrategy):
 
     @timed("fs")
     def undeploy(
-        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+        self,
+        destination: Path,
+        deployment_root: Path,
+        cleanup_parents: bool = True,
+        deployment_root_resolved: Path | None = None,
     ) -> None:
         with _path_locks.lock(destination):
             try:
-                self._validate_parent(destination.parent, deployment_root)
+                self._validate_parent(destination.parent, deployment_root, deployment_root_resolved)
                 if destination.is_dir() and not destination.is_symlink():
                     return
                 if destination.is_symlink():
                     return
                 destination.unlink(missing_ok=True)
                 if cleanup_parents:
-                    self._cleanup_empty_parents(destination.parent, deployment_root)
+                    self._cleanup_empty_parents(
+                        destination.parent, deployment_root, deployment_root_resolved
+                    )
             except (FileNotFoundError, OSError) as e:
                 logger.debug("Undeploy copy '%s' handled: %s", destination, e)
 
@@ -362,7 +401,11 @@ class IgnoreStrategy(DeploymentStrategy):
         logger.debug("Ignoring non-deployable file: %s", source)
 
     def undeploy(
-        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+        self,
+        destination: Path,
+        deployment_root: Path,
+        cleanup_parents: bool = True,
+        deployment_root_resolved: Path | None = None,
     ) -> None:
         pass
 
@@ -428,11 +471,15 @@ class HardlinkStrategy(DeploymentStrategy):
 
     @timed("fs")
     def undeploy(
-        self, destination: Path, deployment_root: Path, cleanup_parents: bool = True
+        self,
+        destination: Path,
+        deployment_root: Path,
+        cleanup_parents: bool = True,
+        deployment_root_resolved: Path | None = None,
     ) -> None:
         with _path_locks.lock(destination):
             try:
-                self._validate_parent(destination.parent, deployment_root)
+                self._validate_parent(destination.parent, deployment_root, deployment_root_resolved)
                 try:
                     os.unlink(destination)
                 except (IsADirectoryError, PermissionError) as e:
@@ -445,6 +492,8 @@ class HardlinkStrategy(DeploymentStrategy):
                         "Hardlink destination '%s' was already unlinked or missing", destination
                     )
                 if cleanup_parents:
-                    self._cleanup_empty_parents(destination.parent, deployment_root)
+                    self._cleanup_empty_parents(
+                        destination.parent, deployment_root, deployment_root_resolved
+                    )
             except (FileNotFoundError, OSError) as e:
                 logger.debug("Undeploy hardlink '%s' handled: %s", destination, e)
