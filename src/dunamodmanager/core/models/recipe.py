@@ -41,6 +41,7 @@ class StagingRecipe:
     # Domain A: FOMOD Choices
     fomod_selections: dict[str, list[str]] | None = None
     fomod_flags: dict[str, str] = field(default_factory=dict)
+    fomod_group_selections: list[dict[str, Any]] | None = None
 
     # Domain B: Structure & Loose File Filtering
     root_subfolder: str | None = None
@@ -98,6 +99,7 @@ class StagingRecipe:
         """
         has_fomod = (
             self.fomod_selections is not None
+            or self.fomod_group_selections is not None
             or self.recipe_type in (RecipeType.FOMOD, RecipeType.HYBRID)
             or bool(self.fomod_flags)
         )
@@ -120,6 +122,17 @@ class StagingRecipe:
         fomod_sel = tuple(
             sorted((k, tuple(sorted(v))) for k, v in (self.fomod_selections or {}).items())
         )
+        fomod_grp = tuple(
+            (
+                entry.get("step_index"),
+                entry.get("step"),
+                entry.get("group_index"),
+                entry.get("group"),
+                entry.get("plugin_index"),
+                entry.get("plugin"),
+            )
+            for entry in (self.fomod_group_selections or ())
+        )
         fomod_flg = tuple(sorted((self.fomod_flags or {}).items()))
         f_mappings = tuple(sorted((self.folder_mappings or {}).items()))
         excl = tuple(sorted(self.excluded_patterns or []))
@@ -127,7 +140,7 @@ class StagingRecipe:
         root = self.root_subfolder or ""
         auto = self.auto_transform_id or ""
         rtype = self.recipe_type.value
-        return (root, f_mappings, excl, fomod_sel, fomod_flg, custom, auto, rtype)
+        return (root, f_mappings, excl, fomod_sel, fomod_grp, fomod_flg, custom, auto, rtype)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert recipe to a serializable dictionary."""
@@ -157,6 +170,12 @@ class StagingRecipe:
         fomod_selections = (
             dict(raw_fomod_selections) if isinstance(raw_fomod_selections, dict) else None
         )
+        raw_group_selections = data.get("fomod_group_selections")
+        fomod_group_selections = (
+            [dict(item) for item in raw_group_selections if isinstance(item, dict)]
+            if isinstance(raw_group_selections, list)
+            else None
+        )
 
         return cls(
             game_id=str(data.get("game_id", "")),
@@ -166,6 +185,7 @@ class StagingRecipe:
             recipe_type=recipe_type,
             fomod_selections=fomod_selections,
             fomod_flags=dict(data.get("fomod_flags") or {}),
+            fomod_group_selections=fomod_group_selections,
             root_subfolder=data.get("root_subfolder"),
             excluded_patterns=list(data.get("excluded_patterns") or []),
             custom_managed_files=list(data.get("custom_managed_files") or []),

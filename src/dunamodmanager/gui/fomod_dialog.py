@@ -15,12 +15,16 @@ from gi.repository import Adw, GLib, Gtk
 
 from dunamodmanager.core.fomod import (
     FOMODConfig,
+    FOMODEvaluationResult,
     FOMODFileState,
     FOMODGroup,
     FOMODPlugin,
-    evaluate_dependencies,
-    is_step_visible,
+    collect_unresolved_game_dependencies,
+    evaluate_fomod_configuration,
+    find_ambiguous_legacy_fomod_selections,
+    make_fomod_selection_entry,
     resolve_case_insensitive_path,
+    resolve_group_selection_entry,
 )
 from dunamodmanager.core.i18n import translate, translate_markup
 from dunamodmanager.core.image_normalizer import normalize_image_from_file
@@ -56,6 +60,7 @@ class FOMODInstallerDialog(Adw.Window):
         saved_recipe: StagingRecipe | None = None,
         *,
         file_states: Mapping[str, FOMODFileState] | None = None,
+        game_version: str | None = None,
     ) -> None:
         super().__init__(transient_for=parent, modal=True)
         self.fomod_config = fomod_config
@@ -63,6 +68,7 @@ class FOMODInstallerDialog(Adw.Window):
         self.on_install_callback = on_install_callback
         self.on_cancel_callback = on_cancel_callback
         self.file_states = file_states if file_states is not None else {}
+        self.game_version = game_version
         self._finished = False
         self._preview_request = 0
         self._current_preview_plugin: FOMODPlugin | None = None
@@ -77,24 +83,120 @@ class FOMODInstallerDialog(Adw.Window):
         self.current_step_idx = 0
         self.group_pref_widgets: dict[str, Adw.PreferencesGroup] = {}
         self._group_checkbuttons: dict[str, list[Gtk.CheckButton]] = {}
+        self._group_pref_widgets_by_idx: dict[int, Adw.PreferencesGroup] = {}
+        self._group_checkbuttons_by_idx: dict[int, list[Gtk.CheckButton]] = {}
         self._syncing_radio_group = False
         self.current_preview_image_path: Path | None = None
+        self.unresolved_game_versions = collect_unresolved_game_dependencies(
+            fomod_config, game_version
+        )
+        self.ambiguous_selections: list[str] = []
 
         self._build_ui()
-        saved_selections = (saved_recipe.fomod_selections or {}) if saved_recipe else {}
-        self.selections: dict[int, dict[str, list[FOMODPlugin]]] = {
-            idx: {
-                group.name: group.initial_selection(
-                    saved_selections.get(step.name, []), default_select_all=True
-                )
-                for group in step.groups
-            }
-            for idx, step in enumerate(fomod_config.steps)
-        }
+        self._init_selections(saved_recipe)
         visible = self._get_visible_step_indices()
         if visible:
             self.current_step_idx = visible[0]
             self._render_step(self.current_step_idx)
+
+    def _init_selections(self, saved_recipe: StagingRecipe | None) -> None:
+        """Initialize per-group selections and deterministic click order from saved recipe."""
+        saved_group_entries = saved_recipe.fomod_group_selections if saved_recipe else None
+        saved_selections = (saved_recipe.fomod_selections or {}) if saved_recipe else {}
+
+        self._group_selections: dict[int, dict[int, list[FOMODPlugin]]] = {
+            s_idx: {g_idx: [] for g_idx in range(len(step.groups))}
+            for s_idx, step in enumerate(self.fomod_config.steps)
+        }
+        self._selection_order: list[tuple[int, int, int]] = []
+
+        if saved_group_entries is not None:
+            for entry in saved_group_entries:
+                resolved = resolve_group_selection_entry(self.fomod_config, entry)
+                if resolved is None:
+                    continue
+                s_idx, g_idx, p_idx = resolved
+                group = self.fomod_config.steps[s_idx].groups[g_idx]
+                plugin = group.plugins[p_idx]
+                curr = self._group_selections[s_idx][g_idx]
+                if group.is_single_choice:
+                    if curr:
+                        continue
+                    curr.append(plugin)
+                    self._selection_order.append((s_idx, g_idx, p_idx))
+                elif plugin not in curr:
+                    curr.append(plugin)
+                    self._selection_order.append((s_idx, g_idx, p_idx))
+            # Always include required plugins in every group.
+            for s_idx, step in enumerate(self.fomod_config.steps):
+                for g_idx, group in enumerate(step.groups):
+                    required = [
+                        (p_idx, plugin)
+                        for p_idx, plugin in enumerate(group.plugins)
+                        if plugin.type_name.lower() == "required"
+                    ]
+                    if not required:
+                        continue
+                    curr = self._group_selections[s_idx][g_idx]
+                    if group.is_single_choice:
+                        req_idx, req_plugin = required[0]
+                        curr[:] = [req_plugin]
+                        self._selection_order = [
+                            t for t in self._selection_order if t[:2] != (s_idx, g_idx)
+                        ]
+                        self._selection_order.append((s_idx, g_idx, req_idx))
+                    else:
+                        for req_idx, req_plugin in required:
+                            if req_plugin not in curr:
+                                curr.append(req_plugin)
+                                self._selection_order.append((s_idx, g_idx, req_idx))
+        else:
+            self.ambiguous_selections = find_ambiguous_legacy_fomod_selections(
+                self.fomod_config, saved_selections
+            )
+            if self.ambiguous_selections:
+                logger.warning(
+                    "Legacy FOMOD recipe has ambiguous option names across groups: %s",
+                    ", ".join(self.ambiguous_selections),
+                )
+            for s_idx, step in enumerate(self.fomod_config.steps):
+                saved_names = list(saved_selections.get(step.name, []))
+                name_positions = {name: pos for pos, name in enumerate(saved_names)}
+                step_order_pairs: list[tuple[int, int, int, int]] = []
+                for g_idx, group in enumerate(step.groups):
+                    selected_plugins = group.initial_selection(saved_names, default_select_all=True)
+                    self._group_selections[s_idx][g_idx] = list(selected_plugins)
+                    for plugin in selected_plugins:
+                        p_idx = next(
+                            (idx for idx, cand in enumerate(group.plugins) if cand is plugin),
+                            None,
+                        )
+                        if p_idx is None:
+                            continue
+                        pos = name_positions.get(plugin.name, len(saved_names) + p_idx)
+                        step_order_pairs.append((pos, g_idx, p_idx, p_idx))
+                step_order_pairs.sort(key=lambda item: (item[0], item[1], item[2]))
+                for _, g_idx, p_idx, _ in step_order_pairs:
+                    self._selection_order.append((s_idx, g_idx, p_idx))
+
+        self.selections: dict[int, dict[str, list[FOMODPlugin]]] = {
+            s_idx: {
+                group.name: list(self._group_selections[s_idx][g_idx])
+                for g_idx, group in enumerate(step.groups)
+            }
+            for s_idx, step in enumerate(self.fomod_config.steps)
+        }
+        self._group_name_counts: dict[int, dict[str, int]] = {}
+        for s_idx, step in enumerate(self.fomod_config.steps):
+            counts: dict[str, int] = {}
+            for group in step.groups:
+                counts[group.name] = counts.get(group.name, 0) + 1
+            self._group_name_counts[s_idx] = counts
+        self._last_synced_selections: dict[tuple[int, int], list[int]] = {
+            (s_idx, g_idx): [id(p) for p in plugins]
+            for s_idx, groups in self._group_selections.items()
+            for g_idx, plugins in groups.items()
+        }
 
     def present(self) -> None:
         if self._finished:
@@ -253,27 +355,67 @@ class FOMODInstallerDialog(Adw.Window):
         if n_press == 2 and self.current_preview_image_path:
             open_path(self.current_preview_image_path)
 
+    def _sync_external_selections(self) -> None:
+        """Reconcile direct external edits to self.selections into ordered group tracking."""
+        for s_idx, step in enumerate(self.fomod_config.steps):
+            step_dict = self.selections.get(s_idx)
+            if step_dict is None:
+                continue
+            counts = self._group_name_counts.get(s_idx, {})
+            for g_idx, group in enumerate(step.groups):
+                if counts.get(group.name, 0) != 1:
+                    continue
+                if group.name not in step_dict:
+                    continue
+                external = list(step_dict[group.name])
+                external_ids = [id(p) for p in external]
+                last_ids = self._last_synced_selections.get((s_idx, g_idx))
+                if external_ids == last_ids:
+                    continue
+                self._group_selections[s_idx][g_idx] = external
+                self._selection_order = [
+                    t for t in self._selection_order if t[:2] != (s_idx, g_idx)
+                ]
+                for plugin in external:
+                    p_idx = next(
+                        (idx for idx, cand in enumerate(group.plugins) if cand is plugin),
+                        None,
+                    )
+                    if p_idx is not None:
+                        self._selection_order.append((s_idx, g_idx, p_idx))
+                self._last_synced_selections[(s_idx, g_idx)] = external_ids
+
+    def _current_group_selection_entries(self) -> list[dict[str, object]]:
+        """Return ordered group-qualified selection records matching current wizard state."""
+        self._sync_external_selections()
+        entries: list[dict[str, object]] = []
+        for s_idx, g_idx, p_idx in self._selection_order:
+            step = self.fomod_config.steps[s_idx]
+            group = step.groups[g_idx]
+            plugin = group.plugins[p_idx]
+            entries.append(
+                make_fomod_selection_entry(s_idx, step.name, g_idx, group.name, p_idx, plugin.name)
+            )
+        return entries
+
+    def _evaluate_current_configuration(self) -> FOMODEvaluationResult:
+        """Evaluate visible steps, flags, and installs via the shared canonical evaluator."""
+        return evaluate_fomod_configuration(
+            self.fomod_config,
+            group_selections=self._current_group_selection_entries(),
+            file_states=self.file_states,
+            game_version=self.game_version,
+        )
+
     def _get_visible_step_indices(self) -> list[int]:
         """Calculates visible step indices sequentially propagating flags."""
-        temp_flags: dict[str, str] = {}
-        visible: list[int] = []
-        for idx, step in enumerate(self.fomod_config.steps):
-            if is_step_visible(step, temp_flags, self.file_states):
-                visible.append(idx)
-                if idx in self.selections:
-                    for plugins in self.selections[idx].values():
-                        for p in plugins:
-                            temp_flags.update(p.condition_flags)
-        return visible
+        return self._evaluate_current_configuration().visible_step_indices
 
     def _recalculate_flags(self) -> None:
+        result = self._evaluate_current_configuration()
         self.flags.clear()
-        for idx, step in enumerate(self.fomod_config.steps):
-            if is_step_visible(step, self.flags, self.file_states):
-                if idx in self.selections:
-                    for plugins in self.selections[idx].values():
-                        for p in plugins:
-                            self.flags.update(p.condition_flags)
+        self.flags.update(result.flags)
+        self.unresolved_game_versions = list(result.unresolved_game_versions)
 
     def _scroll_to_top(self) -> bool:
         if self._finished:
@@ -315,20 +457,24 @@ class FOMODInstallerDialog(Adw.Window):
 
         self.group_pref_widgets.clear()
         self._group_checkbuttons.clear()
+        self._group_pref_widgets_by_idx.clear()
+        self._group_checkbuttons_by_idx.clear()
 
         # Reset preview to default
         self._update_preview(None)
 
         first_rendered_plugin: FOMODPlugin | None = None
 
-        for group in step.groups:
+        for group_idx, group in enumerate(step.groups):
             pref_group = Adw.PreferencesGroup()
             pref_group.set_title(safe_markup_escape(group.name))
             self.group_pref_widgets[group.name] = pref_group
+            self._group_pref_widgets_by_idx[group_idx] = pref_group
             group_buttons: list[Gtk.CheckButton] = []
             self._group_checkbuttons[group.name] = group_buttons
+            self._group_checkbuttons_by_idx[group_idx] = group_buttons
 
-            current_group_sel = self.selections[step_idx].get(group.name, [])
+            current_group_sel = self._group_selections[step_idx][group_idx]
 
             is_fulfilled = self._is_group_fulfilled(group.group_type, len(current_group_sel))
             hint = self._get_group_hint(group.group_type, is_fulfilled)
@@ -340,7 +486,7 @@ class FOMODInstallerDialog(Adw.Window):
                 plugin.type_name.lower() == "required" for plugin in current_group_sel
             )
 
-            for plugin in group.plugins:
+            for plugin_idx, plugin in enumerate(group.plugins):
                 if first_rendered_plugin is None:
                     first_rendered_plugin = plugin
 
@@ -379,7 +525,9 @@ class FOMODInstallerDialog(Adw.Window):
                     "toggled",
                     self._on_option_toggled,
                     step_idx,
+                    group_idx,
                     group,
+                    plugin_idx,
                     plugin,
                 )
 
@@ -410,7 +558,7 @@ class FOMODInstallerDialog(Adw.Window):
 
         # Show preview for the currently selected or first plugin
         selected_plugins: list[FOMODPlugin] = []
-        for g_sel in self.selections[step_idx].values():
+        for g_sel in self._group_selections[step_idx].values():
             selected_plugins.extend(g_sel)
         if selected_plugins:
             self._update_preview(selected_plugins[0])
@@ -451,39 +599,53 @@ class FOMODInstallerDialog(Adw.Window):
         self,
         chk: Gtk.CheckButton,
         step_idx: int,
+        group_idx: int,
         group: FOMODGroup,
+        plugin_idx: int,
         plugin: FOMODPlugin,
     ) -> None:
         if self._syncing_radio_group:
             return
+        curr = self._group_selections[step_idx][group_idx]
+        entry_key = (step_idx, group_idx, plugin_idx)
         if group.is_single_choice:
             if chk.get_active():
-                self.selections[step_idx][group.name] = [plugin]
+                curr[:] = [plugin]
+                self._selection_order = [
+                    t for t in self._selection_order if t[:2] != (step_idx, group_idx)
+                ]
+                self._selection_order.append(entry_key)
                 if group.group_type == "SelectAtMostOne":
                     self._syncing_radio_group = True
                     try:
-                        for sibling in self._group_checkbuttons.get(group.name, ()):
+                        for sibling in self._group_checkbuttons_by_idx.get(group_idx, ()):
                             if sibling is not chk and sibling.get_active():
                                 sibling.set_active(False)
                     finally:
                         self._syncing_radio_group = False
                 self._update_preview(plugin)
             else:
-                curr = self.selections[step_idx].get(group.name, [])
                 if plugin in curr:
                     curr.remove(plugin)
+                self._selection_order = [t for t in self._selection_order if t != entry_key]
         else:
-            curr = self.selections[step_idx].setdefault(group.name, [])
             if chk.get_active() and plugin not in curr:
                 curr.append(plugin)
+                self._selection_order = [t for t in self._selection_order if t != entry_key]
+                self._selection_order.append(entry_key)
                 self._update_preview(plugin)
             elif not chk.get_active() and plugin in curr:
                 curr.remove(plugin)
+                self._selection_order = [t for t in self._selection_order if t != entry_key]
+
+        if self._group_name_counts.get(step_idx, {}).get(group.name, 0) == 1:
+            self.selections[step_idx][group.name] = list(curr)
+            self._last_synced_selections[(step_idx, group_idx)] = [id(p) for p in curr]
 
         # Update description on the group widget
-        pref_group = self.group_pref_widgets.get(group.name)
+        pref_group = self._group_pref_widgets_by_idx.get(group_idx)
         if pref_group:
-            sel_count = len(self.selections[step_idx].get(group.name, []))
+            sel_count = len(curr)
             is_fulfilled = self._is_group_fulfilled(group.group_type, sel_count)
             hint = self._get_group_hint(group.group_type, is_fulfilled)
             pref_group.set_description(safe_markup_escape(hint) if hint else "")
@@ -566,11 +728,11 @@ class FOMODInstallerDialog(Adw.Window):
         # Validate step requirements
         step = self.fomod_config.steps[step_idx]
         is_valid = True
-        step_sel = self.selections.get(step_idx, {})
+        step_sel = self._group_selections.get(step_idx, {})
         missing_groups: list[str] = []
 
-        for group in step.groups:
-            sel_count = len(step_sel.get(group.name, []))
+        for g_idx, group in enumerate(step.groups):
+            sel_count = len(step_sel.get(g_idx, []))
             if not self._is_group_fulfilled(group.group_type, sel_count):
                 is_valid = False
                 missing_groups.append(group.name)
@@ -614,37 +776,43 @@ class FOMODInstallerDialog(Adw.Window):
         if self._finished:
             return
         self._finished = True
-        self._recalculate_flags()
-        all_installs = list(self.fomod_config.required_files)
-
-        visible = self._get_visible_step_indices()
-        fomod_selections: dict[str, list[str]] = {}
-        for s_idx in visible:
-            step = self.fomod_config.steps[s_idx]
-            step_plugins: list[str] = []
-            for plugins in self.selections[s_idx].values():
-                for p in plugins:
-                    all_installs.extend(p.files)
-                    step_plugins.append(p.name)
-            if step_plugins:
-                fomod_selections[step.name] = step_plugins
-
-        # Check conditional file installs
-        for cond in self.fomod_config.conditional_patterns:
-            if evaluate_dependencies(cond.dependencies, self.flags, file_states=self.file_states):
-                all_installs.extend(cond.files)
+        result = self._evaluate_current_configuration()
+        self.flags.clear()
+        self.flags.update(result.flags)
+        self.unresolved_game_versions = list(result.unresolved_game_versions)
+        if self.unresolved_game_versions:
+            logger.warning(
+                "FOMOD installation excluded version-gated entries with unknown/unverified "
+                "game version requirements: %s",
+                ", ".join(self.unresolved_game_versions),
+            )
 
         self.destroy()
         import inspect
 
         call_with_selections = False
+        call_with_group_selections = False
         try:
             sig = inspect.signature(self.on_install_callback)
             has_varargs = any(
                 p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
             )
-            if len(sig.parameters) >= 3 or has_varargs:
+            has_varkw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            positional = [
+                p
+                for p in sig.parameters.values()
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+            if len(positional) >= 3 or has_varargs:
                 call_with_selections = True
+            if has_varkw or "fomod_group_selections" in sig.parameters:
+                call_with_group_selections = True
         except (ValueError, TypeError) as e:
             logger.debug(
                 "Inspecting callback signature failed, falling back to default invocation: %s",
@@ -652,9 +820,17 @@ class FOMODInstallerDialog(Adw.Window):
             )
 
         if call_with_selections:
-            self.on_install_callback(all_installs, fomod_selections, self.flags)
+            if call_with_group_selections:
+                self.on_install_callback(
+                    result.installs,
+                    result.step_selections,
+                    self.flags,
+                    fomod_group_selections=result.group_selections,
+                )
+            else:
+                self.on_install_callback(result.installs, result.step_selections, self.flags)
         else:
-            self.on_install_callback(all_installs)
+            self.on_install_callback(result.installs)
 
     def _on_cancel(self) -> None:
         if self._finished:
