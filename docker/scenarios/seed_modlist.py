@@ -549,7 +549,7 @@ def _seed_catalog(args: argparse.Namespace, cat_path: Path) -> int:
                     if hasattr(manager, "save_staging_recipe"):
                         manager.save_staging_recipe(recipe)
 
-                # Stage mod
+                # Stage mod (applies any saved staging recipe during staging)
                 manager.stage_mod(
                     game_name=catalog.game_domain,
                     mod_uid=mod_uid,
@@ -557,8 +557,12 @@ def _seed_catalog(args: argparse.Namespace, cat_path: Path) -> int:
                     file_name=target_f.file_name,
                 )
 
-                # Apply recipe customization if defined
-                if mod_recipe_dict and recipe is not None:
+                # Apply recipe customization only if the manager did not save it before staging
+                if (
+                    mod_recipe_dict
+                    and recipe is not None
+                    and not hasattr(manager, "save_staging_recipe")
+                ):
                     staging_dir = get_mod_staging_dir(
                         catalog.game_domain, mod_uid, mod.name, file_name=target_f.file_name
                     )

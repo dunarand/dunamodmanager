@@ -26,11 +26,13 @@ jobs:
       - name: Lint Markdown
         uses: rvben/rumdl@v0
         with:
+          version: "0.4.3"
           command: check
           report-type: annotations
 
       - name: Check Markdown formatting
         uses: rvben/rumdl@v0
         with:
+          version: "0.4.3"
           command: fmt-check
           report-type: annotations
