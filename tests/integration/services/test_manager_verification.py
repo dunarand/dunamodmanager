@@ -151,6 +151,7 @@ def test_manager_verify_and_repair_methods(tmp_path: Path, request) -> None:
             "Mod 100",
             "m100.zip",
             conflict_service=manager.conflict_service,
+            require_enabled=True,
         )
 
 

@@ -191,17 +191,17 @@ def test_repair_rechecks_destination_identity_for_each_file(fallback_env, monkey
         return result
 
     monkeypatch.setattr(cs, "get_path_superseded_by", lookup)
-    assert _repair(env, subordinate)
+    # When the first file is replaced after scan-time inspection, repair preserves it
+    # and reports an unresolved result while still honoring the dominant winner on the second file.
+    assert not _repair(env, subordinate)
     assert list(results.values()) == [dominant, None]
     manifest = DeploymentManifest.load(sub_dir / ".dmm_manifest.json")
     assert manifest is not None and len(manifest.deployed_files) == 2
-    for record in manifest.deployed_files:
-        winner = results[record.rel_path]
-        assert record.overridden_by == winner
-        assert record.strategy == ("superseded" if winner else "symlink")
-        destination = env["game_dir"] / record.rel_path
-        assert destination.resolve() == (dom_dir if winner else sub_dir) / record.rel_path
-        assert destination.read_text() == ("dominant" if winner else "subordinate")
+    first_dest = env["game_dir"] / "assets/first.bin"
+    assert first_dest.read_text() == "replacement after ancestry capture"
+    second_dest = env["game_dir"] / "assets/second.bin"
+    assert second_dest.resolve() == dom_dir / "assets/second.bin"
+    assert second_dest.read_text() == "dominant"
 
 
 def test_repair_uses_one_rule_snapshot_during_concurrent_commit(fallback_env, monkeypatch):

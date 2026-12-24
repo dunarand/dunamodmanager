@@ -15,6 +15,7 @@ from dunamodmanager.core.models.enums import (
 )
 from dunamodmanager.core.models.tool import Tool
 from dunamodmanager.core.models.tool_config import PreconfiguredTool
+from dunamodmanager.core.plugins.models import validate_manifest_rel_path
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.components.search_picker import SearchPickerRow
 from dunamodmanager.gui.components.tools.tool_operations import ToolData, ToolLaunchFeedback
@@ -340,6 +341,15 @@ class ToolConfigView(Gtk.Box):
         is_mod = self.source_combo.get_selected() == 0
         self.mod_picker_row.set_visible(is_mod)
         self.standalone_folder_row.set_visible(not is_mod)
+        exe_text = self.exe_row.get_text().strip()
+        if exe_text:
+            exe_is_abs = Path(exe_text).is_absolute()
+            if (is_mod and exe_is_abs) or (not is_mod and not exe_is_abs):
+                self.exe_row.set_text("")
+        if is_mod:
+            self.selected_folder_path = None
+        else:
+            self.selected_mod_uid = None
         self._scan_source()
 
     def _on_mod_selected(self, item: dict[str, Any]) -> None:
@@ -471,6 +481,48 @@ class ToolConfigView(Gtk.Box):
         except Exception as e:
             logger.debug("Failed opening file dialog: %s", e)
 
+    def _resolve_mod_relative_path(self, selected_path: str) -> str | None:
+        """Convert an absolute file chooser path into a relative path for a mod-backed tool."""
+        raw = Path(selected_path)
+        if not raw.is_absolute():
+            return validate_manifest_rel_path(selected_path, "executable_path")
+        if not self.selected_mod_uid:
+            return None
+        from dunamodmanager.core.plugins.registry import plugin_registry
+        from dunamodmanager.core.staging import get_mod_staging_dir
+
+        mod_entry = next(
+            (
+                m
+                for m in self.installed_mods
+                if str(m.get("mod_uid") or m.get("id")) == self.selected_mod_uid
+            ),
+            {},
+        )
+        mod_title = str(mod_entry.get("title") or mod_entry.get("name") or self.selected_mod_uid)
+        file_name = str(mod_entry.get("active_file_name") or "") or None
+        roots: list[Path] = []
+        try:
+            staging_dir = get_mod_staging_dir(
+                self.current_game, self.selected_mod_uid, mod_title, file_name=file_name
+            )
+            roots.append(staging_dir.resolve())
+        except OSError as err:
+            logger.debug("Could not resolve staging directory for mod tool path: %s", err)
+        if self.strategy_combo.get_selected() == 1:
+            try:
+                plugin = plugin_registry.find_plugin(self.current_game)
+                if plugin is not None and plugin.deployment_root:
+                    roots.append(Path(plugin.deployment_root).resolve())
+            except OSError as err:
+                logger.debug("Could not resolve deployment root for mod tool path: %s", err)
+        resolved = raw.resolve()
+        for root in roots:
+            if resolved.is_relative_to(root):
+                rel = resolved.relative_to(root).as_posix()
+                return validate_manifest_rel_path(rel, "executable_path")
+        return None
+
     def _on_file_selected(
         self,
         source: Any,
@@ -489,6 +541,19 @@ class ToolConfigView(Gtk.Box):
             if file:
                 path = file.get_path()
                 if path:
+                    is_mod = self.source_combo.get_selected() == 0
+                    if is_mod:
+                        rel_path = self._resolve_mod_relative_path(path)
+                        if rel_path is None:
+                            self._show_feedback(translate("ui.tool_config.error_mod_empty"))
+                            return
+                        self.banner.set_revealed(False)
+                        self.exe_row.set_text(rel_path)
+                        p = Path(rel_path)
+                        if not self.name_row.get_text().strip():
+                            self.name_row.set_text(p.stem)
+                        self.runner_combo.set_selected(0 if p.suffix.lower() == ".exe" else 1)
+                        return
                     self.exe_row.set_text(path)
                     p = Path(path)
                     if not self.name_row.get_text().strip():
@@ -624,6 +689,23 @@ class ToolConfigView(Gtk.Box):
             self.banner.set_revealed(True)
             return None
 
+        if is_mod:
+            if Path(exe_path).is_absolute():
+                rel_path = self._resolve_mod_relative_path(exe_path)
+                if rel_path is None:
+                    self.banner.set_title(translate("ui.tool_config.error_exe_empty"))
+                    self.banner.set_revealed(True)
+                    return None
+                exe_path = rel_path
+            else:
+                try:
+                    exe_path = validate_manifest_rel_path(exe_path, "executable_path")
+                except ValueError as err:
+                    logger.debug("Rejected invalid mod-backed executable path: %s", err)
+                    self.banner.set_title(translate("ui.tool_config.error_exe_empty"))
+                    self.banner.set_revealed(True)
+                    return None
+
         strategy = (
             ToolDeploymentStrategy.GAME_DIRECTORY
             if self.strategy_combo.get_selected() == 1
@@ -645,6 +727,7 @@ class ToolConfigView(Gtk.Box):
 
         return replace(
             base,
+            tool_id=base.tool_id,
             game_id=self.current_game,
             mod_uid=self.selected_mod_uid if is_mod else None,
             name=name,

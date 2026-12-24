@@ -144,7 +144,9 @@ def test_edit_tool_picker_keeps_prefill_closed_and_selects_overflow_by_keyboard(
     searches = []
     picker.search_entry.connect("search-changed", lambda entry: searches.append(entry.get_text()))
     try:
-        view.setup_edit_tool(replace(tool, mod_uid=mods[-2]["mod_uid"]), mods)
+        view.setup_edit_tool(
+            replace(tool, mod_uid=mods[-2]["mod_uid"], executable_path="editor"), mods
+        )
         queued.complete()
         Gtk.Widget.set_visible(window, True)
         wait_until(lambda: mods[-2]["title"] in searches)
@@ -663,3 +665,57 @@ def test_tool_config_dialog_group_markup_and_empty_executable_save_feedback():
         assert dialog.feedback_row.get_title() == translate("ui.tool_config.error_no_exe")
     finally:
         dialog.destroy()
+
+
+def test_mod_backed_file_chooser_converts_path_and_preserves_tool_id_across_source_switch(
+    queued, tmp_path, monkeypatch
+):
+    from dunamodmanager.core.config import config
+
+    staging_root = tmp_path / "staging"
+    monkeypatch.setattr(config, "staging_root", staging_root)
+    mod_uid = "00000000-0000-0000-0000-000000000099"
+    mod_dir = staging_root / "test_game" / f"ToolMod_{mod_uid}"
+    exe_file = mod_dir / "bin" / "helper.exe"
+    exe_file.parent.mkdir(parents=True)
+    exe_file.write_bytes(b"bin")
+    outside_file = tmp_path / "outside.exe"
+    outside_file.write_bytes(b"ext")
+
+    saved_tool = Tool(
+        tool_id="stable_tool_id",
+        game_id="test_game",
+        name="Mod Tool",
+        executable_path="bin/old.exe",
+        mod_uid=mod_uid,
+    )
+    mods = [{"mod_uid": mod_uid, "title": "ToolMod"}]
+    view = ToolConfigView(SimpleNamespace(discover_candidate_tools_for_mod=lambda *_: []))
+    try:
+        view.setup_edit_tool(saved_tool, mods)
+        # Picking a file inside staging stores a relative path without overwriting working_dir.
+        inside_source = SimpleNamespace(
+            open_finish=lambda _result: SimpleNamespace(get_path=lambda: str(exe_file))
+        )
+        view._on_file_selected(inside_source, object())
+        assert view.exe_row.get_text() == "bin/helper.exe"
+        assert view.working_dir_row.get_text() == ""
+
+        # Picking a file outside staging rejects it and leaves exe_row unchanged.
+        outside_source = SimpleNamespace(
+            open_finish=lambda _result: SimpleNamespace(get_path=lambda: str(outside_file))
+        )
+        view._on_file_selected(outside_source, object())
+        assert view.exe_row.get_text() == "bin/helper.exe"
+        assert view.banner.get_revealed()
+
+        # Switching source type clears incompatible relative path and preserves tool_id.
+        view.source_combo.set_selected(1)
+        assert view.exe_row.get_text() == ""
+        view.exe_row.set_text(str(outside_file))
+        collected = view._collect_tool()
+        assert collected is not None
+        assert collected.tool_id == "stable_tool_id"
+        assert collected.mod_uid is None
+    finally:
+        view.dispose()
