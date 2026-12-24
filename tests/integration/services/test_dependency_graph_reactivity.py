@@ -399,6 +399,7 @@ def test_mod_manager_publishes_status_changed_on_enable_disable(tmp_path, reques
 
     mock_config = MagicMock()
     mock_config.db_path = tmp_path / "test.db"
+    mock_config.data_dir = tmp_path / "data"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
 

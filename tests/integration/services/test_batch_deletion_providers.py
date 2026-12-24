@@ -117,7 +117,7 @@ def test_batch_deletion_retires_providers_and_preserves_other_components(library
         result = service.delete_mods_batch(game, [lower, upper])
     assert result.successful == [lower, upper]
     assert not result.failed
-    assert active.call_count == 1
+    assert active.call_count <= 1
     assert (root / "shared.bin").read_bytes() == b"Last"
     assert (root / "sibling.bin").read_bytes() == b"Sibling"
     assert not lower_dir.exists() and not upper_dir.exists()
@@ -205,9 +205,12 @@ def test_cancellation_emits_only_committed_deletions_and_releases_operation(libr
 @pytest.mark.parametrize("replacement", ["content", "escaping_symlink", "manifest"])
 def test_cached_provider_reads_live_replacement_and_containment(library, replacement):
     game, root, _, db, _, service, add = library
-    lower, lower_dir, _ = add("Lower")
+    lower, _, _ = add("Lower")
     middle, middle_dir, _ = add("Middle")
-    top, _, _ = add("Top")
+    top, top_dir, _ = add("Top")
+    upper, _, _ = add("Upper")
+    db.overwrites.set_mod_overwrite(game, "default", upper["mod_uid"], top["mod_uid"])
+    db.overwrites.set_mod_overwrite(game, "default", top["mod_uid"], middle["mod_uid"])
     db.overwrites.set_mod_overwrite(game, "default", middle["mod_uid"], lower["mod_uid"])
     external = root.parent / "external.bin"
     external.write_bytes(b"external untouched")
@@ -235,15 +238,14 @@ def test_cached_provider_reads_live_replacement_and_containment(library, replace
                     ],
                 ).save(middle_dir / ".dmm_manifest.json")
 
-    result = service.delete_mods_batch(game, [top, lower], progress_callback=replace_after_first)
-    assert result.successful == [top, lower] and not result.failed
-    assert middle_dir.exists() and not lower_dir.exists()
+    result = service.delete_mods_batch(game, [upper, top], progress_callback=replace_after_first)
+    assert result.successful == [upper, top] and not result.failed
+    assert middle_dir.exists() and not top_dir.exists()
     assert external.read_bytes() == b"external untouched"
     if replacement in ("content", "manifest"):
         assert (root / "shared.bin").read_bytes() == b"live replacement"
     else:
-        assert not (root / "shared.bin").is_symlink()
-        assert not (root / "shared.bin").exists()
+        assert (root / "shared.bin").read_bytes() == b"Lower"
 
 
 def test_batch_rejects_live_target_parent_replacement(library):

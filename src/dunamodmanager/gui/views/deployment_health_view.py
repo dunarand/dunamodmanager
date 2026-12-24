@@ -34,6 +34,7 @@ from dunamodmanager.core.services.conflict_service import (
     DeploymentHealthReport,
     FileCollision,
 )
+from dunamodmanager.core.services.repair_service import RepairService
 from dunamodmanager.core.staging import build_staging_index, get_mod_staging_dir
 from dunamodmanager.core.verifier import (
     GameScanReport,
@@ -583,13 +584,17 @@ class DeploymentHealthPane(Gtk.Box):
             return
         request_game = self.current_game
         generation = self._scan_generation
-        if not self._current_scan_report or not self._current_scan_report.issues_by_mod:
+        report = self._current_scan_report
+        if not report or not report.issues_by_mod:
             return
 
         active_game = self.current_game
-        repair_ids = list(self._current_scan_report.issues_by_mod.keys())
+        repair_ids = list(report.issues_by_mod.keys())
 
         def _task() -> list[str]:
+            repair_service = getattr(self.manager, "repair_service", None)
+            if isinstance(repair_service, RepairService):
+                return repair_service.repair_mods_batch(str(active_game), repair_ids, report=report)
             return self.manager.repair_mods_batch(str(active_game), repair_ids)
 
         def _on_success(repaired: list[str]) -> None:
@@ -602,14 +607,21 @@ class DeploymentHealthPane(Gtk.Box):
             self._show_toast(
                 translate("ui.deployment_health.mod_repaired_all_toast", count=len(repaired))
             )
-            for mid in repaired:
-                to_remove = [r for r in self._repair_rows if getattr(r, "_mod_uid", None) == mid]
+            for key in repaired:
+                to_remove = [
+                    r
+                    for r in self._repair_rows
+                    if getattr(r, "_report_key", getattr(r, "_mod_uid", None)) == key
+                ]
                 for r in to_remove:
                     self._repairs_group.remove(r)
                     self._repair_rows.remove(r)
-                if self._current_scan_report and mid in self._current_scan_report.issues_by_mod:
-                    del self._current_scan_report.issues_by_mod[mid]
-                self._mark_mod_repaired_in_library(mid)
+                raw_uid = key
+                if self._current_scan_report:
+                    raw_uid = self._current_scan_report.mod_uids.get(key, key)
+                    if key in self._current_scan_report.issues_by_mod:
+                        del self._current_scan_report.issues_by_mod[key]
+                self._mark_mod_repaired_in_library(raw_uid)
             self._update_counts_and_visibility()
 
         def _on_error(err: Exception) -> None:
@@ -772,9 +784,14 @@ class DeploymentHealthPane(Gtk.Box):
         self._variant_group_row_map[competing_keys] = row
 
     def _add_repair_issue_row(
-        self, mid: str, mod_title: str, file_name: str, issue: ModVerificationIssue
+        self,
+        mid: str,
+        mod_title: str,
+        file_name: str,
+        issue: ModVerificationIssue,
+        report_key: str | None = None,
     ) -> None:
-        row = self._create_repair_row(mid, mod_title, file_name, issue)
+        row = self._create_repair_row(mid, mod_title, file_name, issue, report_key=report_key)
         row.set_visible(self._repairs_expanded)
         self._repairs_group.add(row)
         self._repair_rows.append(row)
@@ -866,15 +883,16 @@ class DeploymentHealthPane(Gtk.Box):
         for mid, mod_variants in variants_by_mod.items():
             render_tasks.append(lambda m=mid, mv=mod_variants: self._add_variant_mod_row(m, mv))
 
-        for mid, issues in self._current_scan_report.issues_by_mod.items():
-            mod_title = self._current_scan_report.mod_titles.get(mid) or self._resolve_mod_title(
-                mid
+        for key, issues in self._current_scan_report.issues_by_mod.items():
+            raw_uid = self._current_scan_report.mod_uids.get(key, key)
+            mod_title = self._current_scan_report.mod_titles.get(key) or self._resolve_mod_title(
+                raw_uid
             )
-            file_name = self._current_scan_report.mod_files.get(mid, "")
+            file_name = self._current_scan_report.mod_files.get(key, "")
             for issue in issues:
                 render_tasks.append(
-                    lambda m=mid, mt=mod_title, fn=file_name, iss=issue: self._add_repair_issue_row(
-                        m, mt, fn, iss
+                    lambda m=raw_uid, mt=mod_title, fn=file_name, iss=issue, rk=key: (
+                        self._add_repair_issue_row(m, mt, fn, iss, report_key=rk)
                     )
                 )
 
@@ -1419,10 +1437,17 @@ class DeploymentHealthPane(Gtk.Box):
                 slot.append(set_win_btn)
 
     def _create_repair_row(
-        self, mod_uid: str, title: str, file_name: str, issue: Any
+        self,
+        mod_uid: str,
+        title: str,
+        file_name: str,
+        issue: Any,
+        report_key: str | None = None,
     ) -> AdaptiveActionRow:
         row = AdaptiveActionRow()
         row._mod_uid = mod_uid  # type: ignore[attr-defined]
+        row._report_key = report_key or mod_uid  # type: ignore[attr-defined]
+        row._file_name = file_name  # type: ignore[attr-defined]
         row.set_use_markup(True)
         row.set_title(
             f"<tt>{safe_markup_escape(issue.rel_path)}</tt>"
@@ -1453,7 +1478,10 @@ class DeploymentHealthPane(Gtk.Box):
             icons.IGNORED_DEPENDENCY,
             tooltip_text=translate("ui.deployment_health.ignore_tooltip"),
         )
-        ignore_btn.connect("clicked", lambda _: self._on_ignore_item(mod_uid))
+        ignore_btn.connect(
+            "clicked",
+            lambda _, m=mod_uid, rk=report_key or mod_uid: self._on_ignore_item(m, report_key=rk),
+        )
         self._repair_ignore_size_group.add_widget(ignore_btn)
         btn_box.append(ignore_btn)
 
@@ -1464,7 +1492,12 @@ class DeploymentHealthPane(Gtk.Box):
         )
         repair_btn.add_css_class("suggested-action")
         repair_btn.set_tooltip_text(translate("ui.deployment_health.repair_tooltip"))
-        repair_btn.connect("clicked", lambda _: self._on_repair_item(mod_uid, title, file_name))
+        repair_btn.connect(
+            "clicked",
+            lambda _, m=mod_uid, t=title, fn=file_name, rk=report_key or mod_uid: (
+                self._on_repair_item(m, t, fn, report_key=rk)
+            ),
+        )
         self._repair_btn_size_group.add_widget(repair_btn)
         btn_box.append(repair_btn)
 
@@ -1562,13 +1595,18 @@ class DeploymentHealthPane(Gtk.Box):
         self._update_counts_and_visibility()
         self._update_mod_conflict_status_in_library(self._current_report.unresolved_mods_map)
 
-    def _remove_repair_rows_for_mod(self, mod_uid: str) -> None:
-        to_remove = [r for r in self._repair_rows if getattr(r, "_mod_uid", None) == mod_uid]
+    def _remove_repair_rows_for_mod(self, mod_uid: str, report_key: str | None = None) -> None:
+        target_key = report_key or mod_uid
+        to_remove = [
+            r
+            for r in self._repair_rows
+            if getattr(r, "_report_key", getattr(r, "_mod_uid", None)) == target_key
+        ]
         for r in to_remove:
             self._repairs_group.remove(r)
             self._repair_rows.remove(r)
-        if self._current_scan_report and mod_uid in self._current_scan_report.issues_by_mod:
-            del self._current_scan_report.issues_by_mod[mod_uid]
+        if self._current_scan_report and target_key in self._current_scan_report.issues_by_mod:
+            del self._current_scan_report.issues_by_mod[target_key]
         self._update_counts_and_visibility()
 
     def _update_mod_repair_status_in_library(
@@ -1583,11 +1621,19 @@ class DeploymentHealthPane(Gtk.Box):
             if issues_map is not None
             else (self._current_scan_report.issues_by_mod if self._current_scan_report else {})
         )
+        issue_uids = set()
+        mod_uids_map = self._current_scan_report.mod_uids if self._current_scan_report else {}
+        for key in issues:
+            issue_uids.add(str(key))
+            if key in mod_uids_map:
+                issue_uids.add(str(mod_uids_map[key]))
         refresh_fn = getattr(self.window, "_refresh_item_inplace", None)
         for i in range(list_store.get_n_items()):
             item = list_store.get_item(i)
             if isinstance(item, ModItem):
-                needs_rep = str(item.mod_uid) in issues or getattr(item, "group_id", "") in issues
+                needs_rep = (
+                    str(item.mod_uid) in issue_uids or getattr(item, "group_id", "") in issue_uids
+                )
                 if item.needs_repair != needs_rep:
                     item.needs_repair = needs_rep
                     if refresh_fn:
@@ -1623,7 +1669,12 @@ class DeploymentHealthPane(Gtk.Box):
                 item.has_conflict = False
 
     def _mark_mod_repaired_in_library(self, mod_uid: str) -> None:
-        """Clear needs_repair flag for a specific mod in MainWindow list_store."""
+        """Clear needs_repair flag for a specific mod when no component issues remain."""
+        if self._current_scan_report:
+            for remaining_key in self._current_scan_report.issues_by_mod:
+                remaining_uid = self._current_scan_report.mod_uids.get(remaining_key, remaining_key)
+                if str(remaining_uid) == str(mod_uid) or remaining_key == str(mod_uid):
+                    return
         list_store = getattr(self.window, "list_store", None)
         if not list_store:
             return
@@ -1781,14 +1832,40 @@ class DeploymentHealthPane(Gtk.Box):
 
         run_in_background(_task, _on_success, _on_error)
 
-    def _on_repair_item(self, mod_uid: str, title: str, file_name: str) -> None:
+    def _on_repair_item(
+        self,
+        mod_uid: str,
+        title: str,
+        file_name: str,
+        *,
+        report_key: str | None = None,
+    ) -> None:
         if self._destroyed:
             return
         request_game = self.current_game
         generation = self._scan_generation
         active_game = self.current_game
+        target_key = report_key or mod_uid
+        report = self._current_scan_report
+        target_issues = (
+            list(report.issues_by_mod.get(target_key, ()))
+            if report is not None and target_key in report.issues_by_mod
+            else None
+        )
+        expected_profile_id = report.profile_id if report is not None else None
 
         def _task() -> bool:
+            repair_service = getattr(self.manager, "repair_service", None)
+            if isinstance(repair_service, RepairService):
+                return repair_service.repair_mod(
+                    str(active_game),
+                    mod_uid,
+                    title,
+                    file_name=file_name or None,
+                    issues=target_issues,
+                    expected_profile_id=expected_profile_id,
+                    require_enabled=True,
+                )
             return self.manager.repair_mod(str(active_game), mod_uid, title)
 
         def _on_success(success: bool) -> None:
@@ -1800,7 +1877,7 @@ class DeploymentHealthPane(Gtk.Box):
                 return
             if success:
                 self._show_toast(translate("ui.deployment_health.mod_repaired_toast", mod=title))
-                self._remove_repair_rows_for_mod(mod_uid)
+                self._remove_repair_rows_for_mod(mod_uid, report_key=target_key)
                 self._mark_mod_repaired_in_library(mod_uid)
             else:
                 self._show_toast(
@@ -1819,11 +1896,11 @@ class DeploymentHealthPane(Gtk.Box):
 
         run_in_background(_task, _on_success, _on_error)
 
-    def _on_ignore_item(self, mod_uid: str) -> None:
+    def _on_ignore_item(self, mod_uid: str, *, report_key: str | None = None) -> None:
         active_game = self.current_game
         game_domain = get_game_domain(str(active_game))
         self.manager.ignore_mod_repair(game_domain, mod_uid, ignored=True)
-        self._remove_repair_rows_for_mod(mod_uid)
+        self._remove_repair_rows_for_mod(mod_uid, report_key=report_key)
         self._mark_mod_repaired_in_library(mod_uid)
 
     def _on_jump_to_mod(self, mod_uid: str, tab: str = "list") -> None:

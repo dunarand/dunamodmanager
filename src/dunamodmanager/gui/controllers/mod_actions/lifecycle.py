@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import uuid
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -31,7 +32,9 @@ from dunamodmanager.core.models.recipe import RecipeType, StagingRecipe
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.batch_mod_service import BatchResult
 from dunamodmanager.core.services.mod_service import ModService
+from dunamodmanager.core.services.recipe_plan import encode_literal_exclusion
 from dunamodmanager.core.staging import get_mod_staging_dir
+from dunamodmanager.core.utils.atomic_io import atomic_write_text
 from dunamodmanager.core.utils.fs import safe_rmtree
 from dunamodmanager.gui.controllers.base import (
     ControllerAccessMixin,
@@ -156,6 +159,11 @@ def _build_staging_recipe(
             )
             if fomod_flags is _UNSET
             else (fomod_flags or {})
+        ),
+        fomod_group_selections=(
+            [dict(entry) for entry in base_recipe.fomod_group_selections]
+            if (base_recipe and base_recipe.fomod_group_selections is not None)
+            else None
         ),
         custom_managed_files=list(base_recipe.custom_managed_files) if base_recipe else [],
         source_archive_name=file_name or (base_recipe.source_archive_name if base_recipe else ""),
@@ -1189,6 +1197,8 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             selected_installs: list[FOMODFileInstall],
             fomod_selections: dict[str, list[str]] | None = None,
             fomod_flags: dict[str, str] | None = None,
+            *,
+            fomod_group_selections: list[dict[str, Any]] | None = None,
         ) -> None:
             if not self._lifecycle_context_current(game_name):
                 return
@@ -1206,6 +1216,7 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                     saved_recipe=saved_recipe,
                     fomod_selections=fomod_selections,
                     fomod_flags=fomod_flags,
+                    fomod_group_selections=fomod_group_selections,
                 )
 
             def _apply_success(replaced):
@@ -1307,6 +1318,7 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             temp_staging.mkdir(parents=True)
             try:
                 extract_archive(archive_path, temp_staging)
+                atomic_write_text(temp_staging / ".dmm_staged", archive_path.name)
                 fomod_config = parse_fomod(temp_staging)
                 if not fomod_config:
                     raise ValueError(
@@ -1340,6 +1352,8 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 selected_installs: list[FOMODFileInstall],
                 fomod_selections: dict[str, list[str]] | None = None,
                 fomod_flags: dict[str, str] | None = None,
+                *,
+                fomod_group_selections: list[dict[str, Any]] | None = None,
             ) -> None:
                 if not self._lifecycle_context_current(game_name):
                     run_in_background(cleanup_temp, heavy=True)
@@ -1359,6 +1373,7 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                         saved_recipe=saved_recipe,
                         fomod_selections=fomod_selections,
                         fomod_flags=fomod_flags,
+                        fomod_group_selections=fomod_group_selections,
                     )
 
                 def _apply_success(replaced):
@@ -1638,7 +1653,11 @@ class LifecycleActionsMixin(ControllerAccessMixin):
         item_uid = str(item.mod_uid)
         item_title = getattr(item, "title", "")
         act_file = getattr(item, "active_file_name", "")
-        patterns = list(excluded_patterns)
+        patterns = [
+            encode_literal_exclusion(p)
+            for p in excluded_patterns
+            if p and p.replace("\\", "/").strip("/")
+        ]
 
         def _task():
             domain = get_game_domain(game_name)
@@ -1767,18 +1786,23 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 return False
 
             if is_profile_specific:
-                recipe.profile_id = active_prof_id
-                manager.save_staging_recipe(recipe)
+                updated_recipe = replace(recipe, profile_id=active_prof_id)
+                manager.save_staging_recipe(updated_recipe)
             else:
-                if recipe.profile_id:
-                    manager.delete_staging_recipe(
-                        domain,
-                        item_uid,
-                        profile_id=recipe.profile_id,
-                        variant_key=recipe.variant_key,
-                    )
-                recipe.profile_id = ""
-                manager.save_staging_recipe(recipe)
+                old_profile_id = recipe.profile_id
+                old_variant_key = recipe.variant_key
+                updated_recipe = replace(recipe, profile_id="")
+                if old_profile_id:
+                    with manager.staging_recipe_service.db.recipes.connection_mgr.get_connection():
+                        manager.delete_staging_recipe(
+                            domain,
+                            item_uid,
+                            profile_id=old_profile_id,
+                            variant_key=old_variant_key,
+                        )
+                        manager.save_staging_recipe(updated_recipe)
+                else:
+                    manager.save_staging_recipe(updated_recipe)
             return True
 
         def _success(changed: bool) -> None:
@@ -1812,8 +1836,14 @@ class LifecycleActionsMixin(ControllerAccessMixin):
         game_name: str,
         item: ModItem,
         on_finished: Callable[[], None] | None = None,
+        *,
+        scope: str = "all",
     ) -> None:
-        """Reset mod recipe and re-extract pristine archive contents."""
+        """Reset mod recipe and re-extract pristine archive contents.
+
+        When ``scope`` is ``"profile_only"``, only the active profile's override is
+        removed and staging rebuilds from the global default recipe if present.
+        """
         manager = self.manager
         item_uid = str(item.mod_uid)
         item_title = getattr(item, "title", "")
@@ -1827,6 +1857,16 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 return None
 
             staging_dir = get_mod_staging_dir(game_name, item_uid, item_title, file_name=act_file)
+            if scope == "profile_only":
+                return manager.staging_recipe_service.reset_mod_configuration(
+                    game_name,
+                    item_uid,
+                    staging_dir,
+                    archive_path,
+                    title=item_title,
+                    file_name=act_file,
+                    scope="profile_only",
+                )
             return manager.reset_mod_configuration(
                 game_name,
                 item_uid,

@@ -1,9 +1,12 @@
 """Mod lifecycle service for staging, deployment, batch processing, and deletion."""
 
+import hashlib
 import inspect
+import json
 import logging
 import os
 import stat
+import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager, nullcontext
@@ -21,7 +24,10 @@ from dunamodmanager.core.events import (
     ModStatusChanged,
     event_bus,
 )
-from dunamodmanager.core.fomod import apply_fomod_installation
+from dunamodmanager.core.fomod import (
+    RELINK_JOURNAL_PREFIXES,
+    apply_fomod_installation,
+)
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.models.enums import DeployOrderTier, ModStatus
 from dunamodmanager.core.models.mod_identity import normalize_mod_uid
@@ -42,12 +48,17 @@ from dunamodmanager.core.services.mod_inspector_service import ModInspectorServi
 from dunamodmanager.core.services.recipe_plan import build_transformation_plan
 from dunamodmanager.core.services.tool_runner_service import ToolRunnerService
 from dunamodmanager.core.staging import (
+    DeploymentCleanupPendingError,
+    DeploymentOwnershipError,
+    DurableLifecycleJournal,
     StagingIndex,
+    _deployment_transaction,
     deployment_transaction,
     extract_mod_to_staging,
     get_mod_staging_dir,
     get_staged_file_name,
     preserve_deployment_path,
+    recover_interrupted_lifecycle_journals,
 )
 from dunamodmanager.core.staging import (
     disable_mod as staging_disable_mod,
@@ -58,7 +69,8 @@ from dunamodmanager.core.staging import (
 from dunamodmanager.core.staging import (
     unstage_mod as staging_unstage_mod,
 )
-from dunamodmanager.core.utils.fs import safe_rmtree
+from dunamodmanager.core.utils.atomic_io import atomic_write_json, atomic_write_text
+from dunamodmanager.core.utils.fs import is_manager_metadata_path, safe_rmtree
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +98,7 @@ class _LifecycleSnapshot:
         self.game_domain = game_domain
         self.mod_uid = mod_uid
         self.snapshots: dict[str, list[Any]] = {}
+        self.durable_journal: DurableLifecycleJournal | None = None
 
     def ensure_tables(self, tables: Sequence[str]) -> None:
         missing = [table for table in tables if table not in self.snapshots]
@@ -97,6 +110,19 @@ class _LifecycleSnapshot:
                     f"SELECT * FROM {table} WHERE game_id = ? AND mod_uid = ?",
                     (self.game_domain, self.mod_uid),
                 ).fetchall()
+        if self.durable_journal is not None:
+            self.durable_journal.update_db_rows(self.to_json_rows())
+
+    def to_json_rows(self) -> dict[str, list[dict[str, Any]]]:
+        serialized: dict[str, list[dict[str, Any]]] = {}
+        for table, rows in self.snapshots.items():
+            table_rows: list[dict[str, Any]] = []
+            for row in rows:
+                row_dict = dict(row)
+                if all(not isinstance(v, (bytes, bytearray)) for v in row_dict.values()):
+                    table_rows.append(row_dict)
+            serialized[table] = table_rows
+        return serialized
 
     def restore(self) -> None:
         if not self.snapshots:
@@ -114,6 +140,18 @@ class _LifecycleSnapshot:
                         f"INSERT INTO {table} ({columns}) VALUES ({placeholders})",
                         [tuple(row) for row in rows],
                     )
+
+
+_INACTIVE_STATUSES: frozenset[str] = frozenset(
+    {ModStatus.DISABLED, ModStatus.DOWNLOADED, ModStatus.UNINSTALLED}
+)
+_ACTIVE_STATUSES: frozenset[str] = frozenset(
+    {ModStatus.ENABLED, ModStatus.ACTIVE_TOOL, ModStatus.NEEDS_REPAIR}
+)
+
+
+class _UnavailableRootError(FileNotFoundError):
+    """Internal signal that an active mod's staging or deployment root is unavailable."""
 
 
 _active_lifecycle_snapshots: ContextVar[dict[tuple[str, str], _LifecycleSnapshot] | None] = (
@@ -230,9 +268,10 @@ class ModService:
     ) -> Iterator[None]:
         """Keep mod records and filesystem recovery under one deployment owner.
 
-        Repository calls use separate connections, so retain exact scoped rows
-        until filesystem and registration work both succeed. This restores caught
-        failures and interruptions; it is not a durable crash-recovery journal.
+        Persists a durable lifecycle journal before destructive mutations so
+        interrupted operations recover idempotently under the game lock.
+        Committed operations whose late backup cleanup fails remain committed
+        in SQLite and leave cleanup-pending journal state for retry.
         """
         tables = _LIFECYCLE_SNAPSHOT_TABLES if snapshot_tables is None else tuple(snapshot_tables)
         key = (game_domain, str(mod_uid))
@@ -245,8 +284,26 @@ class ModService:
                     yield
                 return
 
+            has_outer_deployment_tx = _deployment_transaction.get() is not None
+            in_batch_worker = is_batch_deployment_worker(
+                game_domain, manager=self._manager, db=self.db
+            )
+            if not has_outer_deployment_tx and not in_batch_worker:
+                recover_interrupted_lifecycle_journals(game_domain, db=self.db)
             snapshot = _LifecycleSnapshot(self.db, game_domain, str(mod_uid))
             snapshot.ensure_tables(tables)
+            durable_journal = (
+                DurableLifecycleJournal.create(
+                    game_domain,
+                    str(mod_uid),
+                    "lifecycle",
+                    db_path=self.db.db_path,
+                    db_rows=snapshot.to_json_rows(),
+                )
+                if not has_outer_deployment_tx
+                else None
+            )
+            snapshot.durable_journal = durable_journal
             updated_active = {**(active or {}), key: snapshot}
             snap_token = _active_lifecycle_snapshots.set(updated_active)
 
@@ -256,13 +313,18 @@ class ModService:
                 pending = []
                 event_token = _pending_status_events.set(pending)
             succeeded = False
+            cleanup_pending = False
+            pending_error: DeploymentCleanupPendingError | None = None
             try:
-                with deployment_transaction():
+                with deployment_transaction(durable_journal=durable_journal):
                     yield
                 succeeded = True
+            except DeploymentCleanupPendingError as err:
+                cleanup_pending = True
+                pending_error = err
             finally:
                 try:
-                    if not succeeded:
+                    if not succeeded and not cleanup_pending:
                         snapshot.restore()
                         self.db.mods.local_files.invalidate_game_cache(game_domain)
                         conflict_service = getattr(self._manager, "conflict_service", None)
@@ -272,9 +334,11 @@ class ModService:
                     _active_lifecycle_snapshots.reset(snap_token)
                     if event_token is not None:
                         _pending_status_events.reset(event_token)
-            if event_token is not None:
+            if event_token is not None and (succeeded or cleanup_pending):
                 for event in pending:
                     event_bus.publish(event)
+            if pending_error is not None:
+                raise pending_error
 
     _lifecycle_transaction = lifecycle_transaction
 
@@ -720,6 +784,30 @@ class ModService:
                         staged_file,
                     )
             replaced.append(staged_file)
+        elif not staged_file or staged_file == file_name:
+            existing_mod_dir = get_mod_staging_dir(
+                game_name, mod_uid, title, staging_index=staging_index, file_name=file_name
+            )
+            same_status = self._get_local_file_status_safe(game_domain, file_name)
+            same_has_manifest = existing_mod_dir.exists() and os.path.lexists(
+                existing_mod_dir / ".dmm_manifest.json"
+            )
+            if same_status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL) or same_has_manifest:
+                if not deployment_root or not deployment_root.is_dir():
+                    raise _UnavailableRootError(
+                        f"Deployment root is unavailable for active mod '{title}': "
+                        f"{deployment_root}"
+                    )
+                if existing_mod_dir.exists():
+                    staging_disable_mod(
+                        existing_mod_dir,
+                        deployment_root,
+                        plugin=plugin,
+                        conflict_service=getattr(self._manager, "conflict_service", None),
+                        game_id=game_domain,
+                        profile_id=profile_id,
+                        staging_index=staging_index,
+                    )
 
         user_opts = self.db.get_mod_user_options(game_domain, mod_uid=mod_uid)
         opt_key = f"{mod_uid}_{title}"
@@ -860,6 +948,43 @@ class ModService:
 
         DeployOrderService(self.db, self._manager).recover_game_interrupted_relinks(game_name)
 
+    def _flag_needs_repair(
+        self,
+        game_domain: str,
+        mod_uid: str,
+        file_name: str,
+        *,
+        skip_db: bool,
+        sync_profile_states: bool,
+        emit_status_event: bool = True,
+    ) -> None:
+        if skip_db or not file_name or not self._has_local_file_record(game_domain, file_name):
+            return
+        self._update_local_file_status(
+            game_domain,
+            file_name,
+            ModStatus.NEEDS_REPAIR,
+            sync_profile_states=sync_profile_states,
+        )
+        if emit_status_event:
+            self._publish_status_change(
+                ModStatusChanged(
+                    game_id=game_domain,
+                    mod_uid=mod_uid,
+                    old_status=None,
+                    new_status=ModStatus.NEEDS_REPAIR,
+                )
+            )
+
+    def _get_local_file_status_safe(self, game_domain: str, file_name: str) -> str | None:
+        if not file_name or not self.db:
+            return None
+        try:
+            return self.db.get_local_file_status(game_domain, file_name)
+        except Exception as err:
+            logger.debug("Local file status check failed for %s: %s", file_name, err)
+            return None
+
     def unstage_mod(
         self,
         game_name: str,
@@ -879,94 +1004,112 @@ class ModService:
         """
         game_domain = get_game_domain(game_name)
         mod_dir: Path | None = None
-        with self.lifecycle_transaction(
-            game_domain,
-            mod_uid,
-            snapshot_tables=self._batch_deferred_snapshot_tables(game_domain, skip_db=skip_db),
-        ):
-            self._validate_archive_owner(game_domain, mod_uid, file_name or "")
-            plugin = plugin_registry.get_plugin(game_name)
-            deployment_root = plugin.deployment_root
+        repair_file_name: str | None = None
+        try:
+            with self.lifecycle_transaction(
+                game_domain,
+                mod_uid,
+                snapshot_tables=self._batch_deferred_snapshot_tables(game_domain, skip_db=skip_db),
+            ):
+                self._validate_archive_owner(game_domain, mod_uid, file_name or "")
+                plugin = plugin_registry.get_plugin(game_name)
+                deployment_root = plugin.deployment_root
 
-            self._recover_interrupted_relinks_if_needed(game_name)
+                self._recover_interrupted_relinks_if_needed(game_name)
 
-            mod_dir = get_mod_staging_dir(
-                game_name, mod_uid, title, staging_index=staging_index, file_name=file_name
-            )
-            if mod_dir.exists() and deployment_root and deployment_root.exists():
-                manifest_path = mod_dir / ".dmm_manifest.json"
-                # Fast-path: determine if the mod is actually deployed / enabled.
-                # If already disabled/downloaded, skip staging_disable_mod to eliminate
-                # redundant unlinking, fallback scans, and conflict cache thrashing.
-                needs_disable = True
-                if is_disabled is True:
-                    needs_disable = False
-                elif not manifest_path.exists():
-                    status = None
-                    if file_name and self.db:
-                        try:
-                            status = self.db.get_local_file_status(game_domain, file_name)
-                        except Exception as e:
-                            logger.debug(
-                                "Local file status check failed for %s: %s",
-                                file_name,
-                                e,
-                            )
-                    if status in (ModStatus.DISABLED, ModStatus.DOWNLOADED):
-                        needs_disable = False
+                mod_dir = get_mod_staging_dir(
+                    game_name, mod_uid, title, staging_index=staging_index, file_name=file_name
+                )
+                status = self._get_local_file_status_safe(game_domain, file_name)
+                has_manifest = mod_dir.exists() and os.path.lexists(mod_dir / ".dmm_manifest.json")
+                is_active = has_manifest or (is_disabled is not True and status in _ACTIVE_STATUSES)
+                deployment_root_available = bool(deployment_root and deployment_root.is_dir())
 
-                if needs_disable:
-                    resolved_profile_id = profile_id or "default"
-                    if not profile_id and self.db and hasattr(self.db, "profiles"):
-                        try:
-                            prof = self.db.profiles.get_active_profile(game_domain)
-                            if prof is not None:
-                                if isinstance(prof, dict):
-                                    resolved_profile_id = str(
-                                        prof.get("profile_id") or prof.get("id") or "default"
-                                    )
-                                else:
-                                    try:
-                                        resolved_profile_id = str(prof["profile_id"])
-                                    except IndexError, KeyError:
-                                        resolved_profile_id = str(prof["id"])
-                        except Exception as e:
-                            logger.debug(
-                                "Active profile lookup failed, falling back to default profile: %s",
-                                e,
-                            )
-                    staging_disable_mod(
-                        mod_dir,
-                        deployment_root,
-                        plugin=plugin,
-                        conflict_service=getattr(self._manager, "conflict_service", None),
-                        game_id=game_domain,
-                        profile_id=resolved_profile_id,
-                        clear_conflict_cache=clear_conflict_cache,
-                        staging_index=staging_index,
+                if is_active and not deployment_root_available:
+                    repair_file_name = file_name
+                    raise _UnavailableRootError(
+                        f"Deployment root is unavailable for active mod '{title}': "
+                        f"{deployment_root}"
                     )
 
-            logger.debug("Unstaging mod: %s (%s) - %s", title, mod_uid, file_name)
-            if staging_index is not None:
-                staging_unstage_mod(
-                    game_name,
-                    mod_uid,
-                    title,
-                    file_name=file_name,
-                    staging_dir=mod_dir,
-                    staging_index=staging_index,
-                )
-            else:
-                staging_unstage_mod(
-                    game_name, mod_uid, title, file_name=file_name, staging_dir=mod_dir
-                )
-            if not skip_db and self._has_local_file_record(game_domain, file_name):
-                self._update_local_file_status(
-                    game_domain,
-                    file_name,
-                    ModStatus.DOWNLOADED,
-                    sync_profile_states=sync_profile_states,
-                )
+                if not mod_dir.exists() and is_disabled is not True and status in _ACTIVE_STATUSES:
+                    repair_file_name = file_name
+                    raise _UnavailableRootError(
+                        f"Staging directory is unavailable for active mod '{title}': {mod_dir}"
+                    )
+
+                if mod_dir.exists() and deployment_root and deployment_root_available:
+                    # Fast-path: determine if the mod is actually deployed / enabled.
+                    # If already disabled/downloaded, skip staging_disable_mod to eliminate
+                    # redundant unlinking, fallback scans, and conflict cache thrashing.
+                    needs_disable = True
+                    if is_disabled is True and not has_manifest:
+                        needs_disable = False
+                    elif not has_manifest and status in _INACTIVE_STATUSES:
+                        needs_disable = False
+
+                    if needs_disable:
+                        resolved_profile_id = profile_id or "default"
+                        if not profile_id and self.db and hasattr(self.db, "profiles"):
+                            try:
+                                prof = self.db.profiles.get_active_profile(game_domain)
+                                if prof is not None:
+                                    if isinstance(prof, dict):
+                                        resolved_profile_id = str(
+                                            prof.get("profile_id") or prof.get("id") or "default"
+                                        )
+                                    else:
+                                        try:
+                                            resolved_profile_id = str(prof["profile_id"])
+                                        except IndexError, KeyError:
+                                            resolved_profile_id = str(prof["id"])
+                            except Exception as e:
+                                logger.debug(
+                                    "Active profile lookup failed, falling back to default "
+                                    "profile: %s",
+                                    e,
+                                )
+                        staging_disable_mod(
+                            mod_dir,
+                            deployment_root,
+                            plugin=plugin,
+                            conflict_service=getattr(self._manager, "conflict_service", None),
+                            game_id=game_domain,
+                            profile_id=resolved_profile_id,
+                            clear_conflict_cache=clear_conflict_cache,
+                            staging_index=staging_index,
+                        )
+
+                logger.debug("Unstaging mod: %s (%s) - %s", title, mod_uid, file_name)
+                if staging_index is not None:
+                    staging_unstage_mod(
+                        game_name,
+                        mod_uid,
+                        title,
+                        file_name=file_name,
+                        staging_dir=mod_dir,
+                        staging_index=staging_index,
+                    )
+                else:
+                    staging_unstage_mod(
+                        game_name, mod_uid, title, file_name=file_name, staging_dir=mod_dir
+                    )
+                if not skip_db and self._has_local_file_record(game_domain, file_name):
+                    self._update_local_file_status(
+                        game_domain,
+                        file_name,
+                        ModStatus.DOWNLOADED,
+                        sync_profile_states=sync_profile_states,
+                    )
+        except _UnavailableRootError, DeploymentOwnershipError:
+            self._flag_needs_repair(
+                game_domain,
+                mod_uid,
+                repair_file_name or file_name,
+                skip_db=skip_db,
+                sync_profile_states=sync_profile_states,
+            )
+            raise
 
         if not clear_conflict_cache and mod_dir is not None:
             conflict_service = getattr(self._manager, "conflict_service", None)
@@ -1381,25 +1524,38 @@ class ModService:
         For isolated tools, unstages them back to 'Downloaded' (2-state lifecycle).
         """
         game_domain = get_game_domain(game_name)
-        with self.lifecycle_transaction(
-            game_domain,
-            mod_uid,
-            snapshot_tables=self._batch_deferred_snapshot_tables(game_domain, skip_db=skip_db),
-        ):
-            disabled_dir = self._disable_mod_locked(
-                game_name,
+        resolved_file_name = [file_name]
+        try:
+            with self.lifecycle_transaction(
+                game_domain,
                 mod_uid,
-                title,
-                file_name,
-                game_domain=game_domain,
-                staging_index=staging_index,
+                snapshot_tables=self._batch_deferred_snapshot_tables(game_domain, skip_db=skip_db),
+            ):
+                disabled_dir = self._disable_mod_locked(
+                    game_name,
+                    mod_uid,
+                    title,
+                    file_name,
+                    game_domain=game_domain,
+                    staging_index=staging_index,
+                    skip_db=skip_db,
+                    profile_id=profile_id,
+                    clear_conflict_cache=clear_conflict_cache,
+                    tools_map=tools_map,
+                    emit_status_event=emit_status_event,
+                    sync_profile_states=sync_profile_states,
+                    resolved_file_name_out=resolved_file_name,
+                )
+        except _UnavailableRootError, DeploymentOwnershipError:
+            self._flag_needs_repair(
+                game_domain,
+                mod_uid,
+                resolved_file_name[0] or file_name,
                 skip_db=skip_db,
-                profile_id=profile_id,
-                clear_conflict_cache=clear_conflict_cache,
-                tools_map=tools_map,
-                emit_status_event=emit_status_event,
                 sync_profile_states=sync_profile_states,
+                emit_status_event=emit_status_event,
             )
+            raise
         if retire_provider and disabled_dir is not None:
             conflict_service = getattr(self._manager, "conflict_service", None)
             if conflict_service is not None and hasattr(
@@ -1422,6 +1578,7 @@ class ModService:
         tools_map: dict[str, list[Any]] | None = None,
         emit_status_event: bool = True,
         sync_profile_states: bool = True,
+        resolved_file_name_out: list[str] | None = None,
     ) -> Path | None:
         self._validate_archive_owner(game_domain, mod_uid, file_name or "")
         plugin = plugin_registry.get_plugin(game_name)
@@ -1437,6 +1594,8 @@ class ModService:
             )
             if staged_file:
                 file_name = staged_file
+                if resolved_file_name_out is not None:
+                    resolved_file_name_out[0] = file_name
 
         # Isolated tools keep their staging directory intact on disable/profile switch
         # so tool-created configs, presets, and archive-less copies are never destroyed.
@@ -1444,6 +1603,24 @@ class ModService:
         mod_dir = get_mod_staging_dir(
             game_name, mod_uid, title, staging_index=staging_index, file_name=file_name
         )
+        status = self._get_local_file_status_safe(game_domain, file_name)
+        has_manifest = mod_dir.exists() and os.path.lexists(mod_dir / ".dmm_manifest.json")
+
+        # Repeat disable of a confirmed inactive record with no manifest is a no-op.
+        if not has_manifest and status in _INACTIVE_STATUSES:
+            logger.debug(
+                "Skipping disable for confirmed inactive mod: %s (%s) - %s",
+                title,
+                mod_uid,
+                file_name,
+            )
+            return mod_dir
+
+        if (has_manifest or status in _ACTIVE_STATUSES) and not deployment_root.is_dir():
+            raise _UnavailableRootError(
+                f"Deployment root is unavailable for active mod '{title}': {deployment_root}"
+            )
+
         logger.debug("Disabling mod: %s (%s) - %s", title, mod_uid, file_name)
         if mod_dir.exists():
             resolved_profile_id = profile_id or "default"
@@ -1486,6 +1663,10 @@ class ModService:
                 sync_deployment_load_order(
                     plugin, game_domain, self.db, self._manager, resolved_profile_id
                 )
+        elif status in _ACTIVE_STATUSES or not mod_dir.parent.is_dir():
+            raise _UnavailableRootError(
+                f"Staging directory is unavailable for active mod '{title}': {mod_dir}"
+            )
         elif not skip_db and file_name and self._has_local_file_record(game_domain, file_name):
             self._update_local_file_status(
                 game_domain,
@@ -1762,8 +1943,28 @@ class ModService:
 
         new_status = self.db.get_local_file_status(game_domain, file_name) or ModStatus.DOWNLOADED
         replaced: list[str] = []
+        preserved_user_files: list[str] = []
+        user_files_backup_dir: Path | None = None
 
         if prev_active_file and prev_active_file != file_name:
+            will_replace_staging = (
+                is_preserve
+                and prev_status
+                in (
+                    ModStatus.ENABLED,
+                    ModStatus.ACTIVE_TOOL,
+                    ModStatus.DISABLED,
+                    ModStatus.STAGED,
+                )
+            ) or (unstage_on_change and bool(prev_staged_file) and prev_staged_file != file_name)
+            if will_replace_staging:
+                user_files_backup_dir, preserved_user_files = self._preserve_version_user_files(
+                    game_name,
+                    game_domain,
+                    mod_uid,
+                    title,
+                    prev_active_file,
+                )
             if is_preserve and prev_status in (
                 ModStatus.ENABLED,
                 ModStatus.ACTIVE_TOOL,
@@ -1818,7 +2019,7 @@ class ModService:
 
         self.db.set_active_file(game_domain, mod_uid, title, file_name)
 
-        return {
+        result: dict[str, Any] = {
             "active_file": file_name,
             "status": new_status,
             "previous_file": prev_active_file,
@@ -1829,6 +2030,197 @@ class ModService:
             ),
             "replaced_files": replaced,
         }
+        if preserved_user_files and user_files_backup_dir is not None:
+            result["preserved_user_files"] = preserved_user_files
+            result["user_files_backup_dir"] = str(user_files_backup_dir)
+        target_backup = self.get_version_user_files_backup(game_name, mod_uid, file_name)
+        if target_backup is not None:
+            result["recoverable_user_files"] = target_backup["files"]
+            result["recoverable_user_files_dir"] = target_backup["backup_dir"]
+        return result
+
+    def _version_user_files_backup_dir(
+        self, game_domain: str, mod_uid: str, file_name: str
+    ) -> Path:
+        data_dir = Path(self.config.data_dir)
+        uid_hash = hashlib.sha256(str(mod_uid).encode("utf-8")).hexdigest()[:16]
+        file_hash = hashlib.sha256(file_name.encode("utf-8")).hexdigest()[:16]
+        return data_dir / "version_user_files" / game_domain / uid_hash / file_hash
+
+    def _preserve_version_user_files(
+        self,
+        game_name: str,
+        game_domain: str,
+        mod_uid: str,
+        title: str,
+        outgoing_file: str,
+    ) -> tuple[Path | None, list[str]]:
+        """Back up user additions and edits from an outgoing staged version."""
+        from dunamodmanager.core import archive
+        from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
+
+        prev_dir = get_mod_staging_dir(game_name, mod_uid, title, file_name=outgoing_file)
+        if not prev_dir.is_dir():
+            return None, []
+        prev_archive = self.config.get_game_download_dir(game_domain) / outgoing_file
+        if not prev_archive.is_file():
+            logger.debug(
+                "Skipping version user-file preservation for %s (%s): outgoing archive missing",
+                mod_uid,
+                outgoing_file,
+            )
+            return None, []
+
+        recipe_service = StagingRecipeService(self.db, self._manager)
+        archive_members = archive.get_archive_file_list(prev_archive)
+        if not archive_members:
+            logger.debug(
+                "Skipping version user-file preservation for %s (%s): archive listing empty",
+                mod_uid,
+                outgoing_file,
+            )
+            return None, []
+
+        outgoing_recipe = None
+        if hasattr(self.db, "recipes") and hasattr(self.db.recipes, "resolve_active_recipe"):
+            profile_id = ""
+            if hasattr(self.db, "profiles"):
+                try:
+                    active_prof = self.db.profiles.get_active_profile(game_domain)
+                    if active_prof:
+                        profile_id = str(active_prof["profile_id"])
+                except Exception as err:
+                    logger.debug("Failed resolving active profile for version backup: %s", err)
+            outgoing_recipe = self.db.recipes.resolve_active_recipe(
+                game_domain,
+                str(mod_uid),
+                profile_id=profile_id,
+                title=title,
+                file_name=outgoing_file,
+            )
+
+        unmanaged = recipe_service.scan_unmanaged_files(
+            prev_dir,
+            archive_members,
+            recipe=outgoing_recipe,
+            archive_path=prev_archive,
+        )
+        if not unmanaged:
+            return None, []
+
+        backup_dir = self._version_user_files_backup_dir(game_domain, mod_uid, outgoing_file)
+        backup_dir.parent.mkdir(parents=True, exist_ok=True)
+        temp_backup = Path(tempfile.mkdtemp(prefix=".dmm_vbackup.", dir=backup_dir.parent))
+        try:
+            expected_rels = sorted(p.relative_to(prev_dir).as_posix() for p in unmanaged)
+            files_root = temp_backup / "files"
+            backed_up = recipe_service.backup_unmanaged_files(
+                prev_dir, unmanaged, files_root, allow_hardlink=False
+            )
+            backed_up_rels = sorted(src.relative_to(prev_dir).as_posix() for src, _ in backed_up)
+            if backed_up_rels != expected_rels:
+                missing = sorted(set(expected_rels) - set(backed_up_rels))
+                raise RuntimeError(
+                    "Incomplete version user-file backup before switching versions: "
+                    f"{', '.join(missing)}"
+                )
+            atomic_write_json(
+                temp_backup / "meta.json",
+                {
+                    "game_domain": game_domain,
+                    "mod_uid": str(mod_uid),
+                    "file_name": outgoing_file,
+                    "files": expected_rels,
+                },
+            )
+            journal = _deployment_transaction.get()
+            moved = (
+                journal.preserve_replace_dir(backup_dir, root=backup_dir.parent)
+                if journal is not None
+                else False
+            )
+            if not moved and backup_dir.exists():
+                safe_rmtree(backup_dir)
+            temp_backup.rename(backup_dir)
+            return backup_dir, expected_rels
+        finally:
+            if temp_backup.exists():
+                safe_rmtree(temp_backup, ignore_errors=True)
+
+    def get_version_user_files_backup(
+        self, game_name: str, mod_uid: str, file_name: str
+    ) -> dict[str, Any] | None:
+        """Return metadata for a saved version-specific user-file backup, if present."""
+        game_domain = get_game_domain(game_name)
+        backup_dir = self._version_user_files_backup_dir(game_domain, mod_uid, file_name)
+        meta_path = backup_dir / "meta.json"
+        if not meta_path.is_file():
+            return None
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            logger.debug("Failed reading version backup metadata %s: %s", meta_path, err)
+            return None
+        files = meta.get("files")
+        if (
+            meta.get("game_domain") != game_domain
+            or str(meta.get("mod_uid")) != str(mod_uid)
+            or meta.get("file_name") != file_name
+            or not isinstance(files, list)
+        ):
+            return None
+        valid_files: list[str] = []
+        for entry in files:
+            if not isinstance(entry, str) or not entry:
+                continue
+            parts = entry.replace("\\", "/").split("/")
+            if ".." in parts or entry.startswith(("/", "\\")) or is_manager_metadata_path(entry):
+                continue
+            valid_files.append(entry)
+        if not valid_files:
+            return None
+        return {
+            "backup_dir": str(backup_dir),
+            "files_dir": str(backup_dir / "files"),
+            "file_name": file_name,
+            "files": valid_files,
+        }
+
+    def restore_version_user_files(
+        self,
+        game_name: str,
+        mod_uid: str,
+        title: str,
+        file_name: str,
+        *,
+        source_file_name: str | None = None,
+        selected_files: Sequence[str] | None = None,
+    ) -> list[Path]:
+        """Explicitly restore saved user additions and edits into a staged version."""
+        from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
+
+        backup_source = source_file_name or file_name
+        backup = self.get_version_user_files_backup(game_name, mod_uid, backup_source)
+        if backup is None:
+            return []
+        target_dir = get_mod_staging_dir(game_name, mod_uid, title, file_name=file_name)
+        if not target_dir.is_dir():
+            raise FileNotFoundError(f"Target staging directory does not exist: {target_dir}")
+        files_dir = Path(backup["files_dir"])
+        allowed = set(backup["files"])
+        chosen = (
+            [f for f in selected_files if f in allowed]
+            if selected_files is not None
+            else list(backup["files"])
+        )
+        sources = [files_dir / rel for rel in chosen if (files_dir / rel).is_file()]
+        if not sources:
+            return []
+        recipe_service = StagingRecipeService(self.db, self._manager)
+        pairs = recipe_service.backup_unmanaged_files(
+            files_dir, sources, target_dir, allow_hardlink=False
+        )
+        return [dest for _, dest in pairs]
 
     def get_unrecognized_items(self, game_name: str, mod_uid: str, title: str) -> list[str]:
         """
@@ -1980,13 +2372,16 @@ class ModService:
             if staged_file == file_name:
                 mod_dir = get_mod_staging_dir(game_name, mod_uid, staged_title, file_name=file_name)
                 if mod_dir.exists() and deployment_root and deployment_root.exists():
-                    staging_disable_mod(
-                        mod_dir,
-                        deployment_root,
-                        plugin=plugin,
-                        conflict_service=conflicts,
-                        game_id=game_domain,
-                    )
+                    has_manifest = os.path.lexists(mod_dir / ".dmm_manifest.json")
+                    file_status = self._get_local_file_status_safe(game_domain, file_name)
+                    if has_manifest or file_status not in _INACTIVE_STATUSES:
+                        staging_disable_mod(
+                            mod_dir,
+                            deployment_root,
+                            plugin=plugin,
+                            conflict_service=conflicts,
+                            game_id=game_domain,
+                        )
                 staging_unstage_mod(
                     game_name, mod_uid, staged_title, file_name=file_name, staging_dir=mod_dir
                 )
@@ -2210,14 +2605,35 @@ class ModService:
             active_file = mod_item.get("active_file_name")
             mod_dir = get_mod_staging_dir(game_name, target_mod_uid, m_title, file_name=active_file)
             if mod_dir.exists() and deployment_root and deployment_root.exists():
-                staging_disable_mod(
-                    mod_dir,
-                    deployment_root,
-                    plugin=plugin,
-                    conflict_service=conflict_service,
-                    game_id=game_domain,
-                    clear_conflict_cache=False,
+                has_manifest = os.path.lexists(mod_dir / ".dmm_manifest.json")
+                item_statuses = [
+                    str(f.get("status")) for f in mod_item.get("files", []) if f.get("status")
+                ]
+                active_status = (
+                    self._get_local_file_status_safe(game_domain, active_file)
+                    if active_file
+                    else None
                 )
+                confirmed_inactive = (
+                    not has_manifest
+                    and active_status not in _ACTIVE_STATUSES
+                    and (
+                        (active_status in _INACTIVE_STATUSES)
+                        or (
+                            bool(item_statuses)
+                            and all(s in _INACTIVE_STATUSES for s in item_statuses)
+                        )
+                    )
+                )
+                if not confirmed_inactive:
+                    staging_disable_mod(
+                        mod_dir,
+                        deployment_root,
+                        plugin=plugin,
+                        conflict_service=conflict_service,
+                        game_id=game_domain,
+                        clear_conflict_cache=False,
+                    )
             if mod_dir.exists():
                 staging_unstage_mod(game_name, target_mod_uid, m_title, staging_dir=mod_dir)
                 staging_dirs_to_clean.append(str(mod_dir))
@@ -2348,8 +2764,11 @@ class ModService:
         saved_recipe: StagingRecipe | None = None,
         fomod_selections: dict[str, list[str]] | None = None,
         fomod_flags: dict[str, str] | None = None,
+        fomod_group_selections: list[dict[str, Any]] | None = None,
     ) -> Any:
-        """Apply a FOMOD installation, optionally swap temp staging, enable, and save recipe."""
+        """Apply a FOMOD installation, optionally swap temp staging, save recipe, and enable."""
+        import shutil
+
         from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
 
         domain = get_game_domain(game_name)
@@ -2360,77 +2779,201 @@ class ModService:
             if isinstance(mod_service, ModService)
             else deployment_transaction()
         )
-        with hold_deployment_lock(domain, manager=manager, db=db), transaction:
-            # Installation can replace staging files already linked into Data/.
-            # Capture the published state before those links see the new payload.
-            plugin = plugin_registry.get_plugin(game_name)
-            bethesda_state = None
-            if plugin.deploy_order.enabled and plugin.deploy_order.is_bethesda_strategy:
-                from dunamodmanager.core.services.bethesda.plugins_txt_service import (
-                    PluginsTxtSyncService,
-                )
+        recipe_service = StagingRecipeService(db, manager) if db is not None else None
+        user_files_dir: Path | None = None
+        preserved_user_rels: set[Path] = set()
+        try:
+            with hold_deployment_lock(domain, manager=manager, db=db), transaction:
+                # Installation can replace staging files already linked into Data/.
+                # Capture the published state before those links see the new payload.
+                plugin = plugin_registry.get_plugin(game_name)
+                bethesda_state = None
+                if plugin.deploy_order.enabled and plugin.deploy_order.is_bethesda_strategy:
+                    from dunamodmanager.core.services.bethesda.plugins_txt_service import (
+                        PluginsTxtSyncService,
+                    )
 
-                bethesda_state = PluginsTxtSyncService(
-                    db, deploy_order_service=getattr(manager, "deploy_order_service", None)
-                ).capture_deployment_state(plugin, frozenset({str(mod_uid)}))
-            target_dir = temp_staging if temp_staging is not None else staging_dir
-            apply_fomod_installation(
-                target_dir,
-                list(selected_installs),
-                game_id=domain,
-                manager=manager,
-                db=db,
-            )
-            if db is not None:
-                StagingRecipeService(db, manager).normalize_fomod_output(
-                    target_dir, domain, mod_uid, title, active_file_name
-                )
+                    bethesda_state = PluginsTxtSyncService(
+                        db, deploy_order_service=getattr(manager, "deploy_order_service", None)
+                    ).capture_deployment_state(plugin, frozenset({str(mod_uid)}))
 
-            if temp_staging is not None:
-                # Publish temp_staging into staging_dir under the enclosing transaction
-                # so downstream enable/recipe failures restore the original staging tree.
-                with deployment_transaction() as publish_tx:
-                    moved = publish_tx.preserve_replace_dir(staging_dir, root=staging_dir.parent)
-                    if not moved and staging_dir.exists():
-                        safe_rmtree(staging_dir)
-                    temp_staging.rename(staging_dir)
-
-            recipe: StagingRecipe | None = None
-            if fomod_selections is not None:
-                recipe = StagingRecipe(
-                    game_id=domain,
-                    mod_uid=str(mod_uid),
-                    variant_key=StagingRecipe.make_variant_key(title, active_file_name),
-                    profile_id=(
-                        saved_recipe.profile_id
-                        if (saved_recipe and saved_recipe.is_profile_specific)
-                        else ""
-                    ),
-                    recipe_type=RecipeType.FOMOD,
-                    fomod_selections=fomod_selections,
-                    fomod_flags=fomod_flags or {},
-                    root_subfolder=(saved_recipe.root_subfolder if saved_recipe else None),
-                    folder_mappings=(dict(saved_recipe.folder_mappings) if saved_recipe else {}),
-                    excluded_patterns=(
-                        list(saved_recipe.excluded_patterns) if saved_recipe else []
-                    ),
-                    custom_managed_files=(
-                        list(saved_recipe.custom_managed_files) if saved_recipe else []
-                    ),
-                    source_archive_name=(
+                target_dir = temp_staging if temp_staging is not None else staging_dir
+                if temp_staging is not None:
+                    # Ensure verified archive identity on the prepared tree before swapping.
+                    if (
                         active_file_name
-                        or (saved_recipe.source_archive_name if saved_recipe else "")
-                    ),
-                    auto_transform_id=None,
-                )
-                recipe.recipe_type = recipe.derive_recipe_type()
+                        and Path(active_file_name).name == active_file_name
+                        and "\\" not in active_file_name
+                        and active_file_name not in (".", "..")
+                    ):
+                        atomic_write_text(temp_staging / ".dmm_staged", active_file_name)
 
-            enable_options: dict[str, Any] = {}
-            if bethesda_state is not None:
-                enable_options["bethesda_state"] = bethesda_state
-            replaced = manager.enable_mod(
-                game_name, mod_uid, title, active_file_name, **enable_options
-            )
-            if recipe is not None:
-                manager.save_staging_recipe(recipe)
-            return replaced
+                    if staging_dir.is_dir():
+                        # Carry forward deployment manifest and relink journals so enable_mod
+                        # cleanly reconciles and removes obsolete deployed files.
+                        for item in staging_dir.iterdir():
+                            if item.name == ".dmm_manifest.json" or (
+                                item.name.startswith(RELINK_JOURNAL_PREFIXES)
+                                and item.suffix == ".json"
+                            ):
+                                if item.is_symlink() or not item.is_file():
+                                    raise ValueError(
+                                        f"Staging metadata must be a regular file: {item}"
+                                    )
+                                shutil.copy2(item, temp_staging / item.name)
+
+                        if recipe_service is not None:
+                            archive_members = [
+                                path.as_posix()
+                                for path in recipe_service._staged_paths(temp_staging)
+                            ]
+                            unmanaged = recipe_service.scan_unmanaged_files(
+                                staging_dir,
+                                archive_members,
+                                recipe=saved_recipe,
+                                pristine_dir=temp_staging,
+                            )
+                            if unmanaged:
+                                user_files_dir = Path(
+                                    tempfile.mkdtemp(
+                                        prefix=".dmm_fomod_user.", dir=staging_dir.parent
+                                    )
+                                )
+                                backup_dir = user_files_dir / "files"
+                                expected_rels = {
+                                    src_file.relative_to(staging_dir) for src_file in unmanaged
+                                }
+                                backed_up = recipe_service.backup_unmanaged_files(
+                                    staging_dir, unmanaged, backup_dir, allow_hardlink=True
+                                )
+                                backed_up_rels = {
+                                    src_file.relative_to(staging_dir) for src_file, _ in backed_up
+                                }
+                                missing_backup = sorted(
+                                    p.as_posix() for p in expected_rels - backed_up_rels
+                                )
+                                if missing_backup:
+                                    raise RuntimeError(
+                                        "Incomplete backup of user files before FOMOD rerun: "
+                                        f"{', '.join(missing_backup)}"
+                                    )
+                                preserved_user_rels = expected_rels
+
+                apply_fomod_installation(
+                    target_dir,
+                    list(selected_installs),
+                    game_id=domain,
+                    manager=manager,
+                    db=db,
+                    use_transaction=(temp_staging is None),
+                )
+                if recipe_service is not None:
+                    recipe_service.normalize_fomod_output(
+                        target_dir,
+                        domain,
+                        mod_uid,
+                        title,
+                        active_file_name,
+                        use_transaction=(temp_staging is None),
+                    )
+
+                if (
+                    recipe_service is not None
+                    and user_files_dir is not None
+                    and preserved_user_rels
+                ):
+                    backup_dir = user_files_dir / "files"
+                    restored = recipe_service.restore_unmanaged_files(
+                        backup_dir, target_dir, allow_hardlink=True
+                    )
+                    restored_rels = {dest_file.relative_to(target_dir) for dest_file in restored}
+                    missing_restore = sorted(
+                        p.as_posix() for p in preserved_user_rels - restored_rels
+                    )
+                    if missing_restore:
+                        raise RuntimeError(
+                            "Incomplete restore of user files after FOMOD rerun: "
+                            f"{', '.join(missing_restore)}"
+                        )
+                    missing_output = sorted(
+                        p.as_posix() for p in preserved_user_rels if not (target_dir / p).is_file()
+                    )
+                    if missing_output:
+                        raise RuntimeError(
+                            "FOMOD rerun output is missing preserved user files: "
+                            f"{', '.join(missing_output)}"
+                        )
+
+                if temp_staging is not None:
+                    # Publish temp_staging into staging_dir under the enclosing transaction
+                    # so downstream recipe/enable failures restore the original staging tree.
+                    with deployment_transaction() as publish_tx:
+                        moved = publish_tx.preserve_replace_dir(
+                            staging_dir, root=staging_dir.parent
+                        )
+                        if not moved and staging_dir.exists():
+                            safe_rmtree(staging_dir)
+                        temp_staging.rename(staging_dir)
+
+                recipe: StagingRecipe | None = None
+                if fomod_selections is not None or fomod_group_selections is not None:
+                    recipe = StagingRecipe(
+                        game_id=domain,
+                        mod_uid=str(mod_uid),
+                        variant_key=StagingRecipe.make_variant_key(title, active_file_name),
+                        profile_id=(
+                            saved_recipe.profile_id
+                            if (saved_recipe and saved_recipe.is_profile_specific)
+                            else ""
+                        ),
+                        recipe_type=RecipeType.FOMOD,
+                        fomod_selections=(
+                            dict(fomod_selections) if fomod_selections is not None else {}
+                        ),
+                        fomod_flags=fomod_flags or {},
+                        fomod_group_selections=(
+                            [dict(entry) for entry in fomod_group_selections]
+                            if fomod_group_selections is not None
+                            else None
+                        ),
+                        root_subfolder=(saved_recipe.root_subfolder if saved_recipe else None),
+                        folder_mappings=(
+                            dict(saved_recipe.folder_mappings) if saved_recipe else {}
+                        ),
+                        excluded_patterns=(
+                            list(saved_recipe.excluded_patterns) if saved_recipe else []
+                        ),
+                        custom_managed_files=(
+                            list(saved_recipe.custom_managed_files) if saved_recipe else []
+                        ),
+                        source_archive_name=(
+                            active_file_name
+                            or (saved_recipe.source_archive_name if saved_recipe else "")
+                        ),
+                        auto_transform_id=None,
+                    )
+                    recipe.recipe_type = recipe.derive_recipe_type()
+
+                enable_options: dict[str, Any] = {}
+                if bethesda_state is not None:
+                    enable_options["bethesda_state"] = bethesda_state
+                if recipe is not None and isinstance(mod_service, ModService):
+                    # Under a real lifecycle transaction, mod_staging_recipes is snapshotted
+                    # for rollback; persist the pending recipe before enable_mod so every
+                    # downstream step sees the new choice and any failure rolls back both.
+                    manager.save_staging_recipe(recipe)
+                    replaced = manager.enable_mod(
+                        game_name, mod_uid, title, active_file_name, **enable_options
+                    )
+                else:
+                    replaced = manager.enable_mod(
+                        game_name, mod_uid, title, active_file_name, **enable_options
+                    )
+                    if recipe is not None:
+                        manager.save_staging_recipe(recipe)
+                return replaced
+        finally:
+            if user_files_dir is not None:
+                safe_rmtree(user_files_dir, ignore_errors=True)
+            if temp_staging is not None and temp_staging.exists():
+                safe_rmtree(temp_staging, ignore_errors=True)

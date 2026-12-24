@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import fnmatch
 import logging
 import os
 import shutil
 import tempfile
+import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -16,15 +16,23 @@ from dunamodmanager.core.constants.archive import ARCHIVE_EXTENSIONS
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.deployment_lock import hold_deployment_lock
 from dunamodmanager.core.fomod import (
+    FOMOD_OUTPUTS_MANIFEST,
     FOMODConfig,
     FOMODFileInstall,
     apply_fomod_installation,
+    build_fomod_source_map,
+    collect_unresolved_game_dependencies,
     copy_staging_metadata,
+    evaluate_fomod_configuration,
+    find_ambiguous_legacy_fomod_selections,
     find_module_config,
     get_fomod_recipe_installs,
-    is_step_visible,
+    is_installed_fomod_staging,
+    load_fomod_outputs_manifest,
     parse_fomod,
     read_fomod_file_states,
+    record_fomod_outputs_manifest,
+    resolve_group_selection_entry,
     staging_game_id,
 )
 from dunamodmanager.core.game_domain import get_game_domain
@@ -41,7 +49,11 @@ from dunamodmanager.core.services.recipe_plan import (
     FolderMappingCollisionError,
     InvalidFolderMappingError,
     RecipeValidationError,
+    _compile_dir_prefixes,
+    _resolve_mapped_file_dest,
     build_transformation_plan,
+    matches_any_exclusion_pattern,
+    normalize_rel_path,
     validate_folder_mappings,
 )
 from dunamodmanager.core.staging import deployment_transaction
@@ -57,6 +69,9 @@ if TYPE_CHECKING:
     from dunamodmanager.core.services.mod_service import ModService
 
 logger = logging.getLogger(__name__)
+
+# Reserved staging directory retaining excluded user-edited files outside active output.
+EXCLUDED_USER_BACKUP_DIR = ".dmm_excluded_backup"
 
 # Common game mod payload file extensions across supported games
 COMMON_MOD_EXTENSIONS: tuple[str, ...] = (
@@ -109,6 +124,18 @@ class RecipeChangeResult:
     staged_files: list[Path]
     replaced_files: list[str]
     status: str
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def _is_file_strict(path: Path) -> bool:
+    """Return True if path is a regular file; propagate access and I/O errors."""
+    try:
+        return path.is_file()
+    except FileNotFoundError:
+        return False
 
 
 class StagingRecipeService:
@@ -196,7 +223,37 @@ class StagingRecipeService:
                 game_id, mod_uid, self._active_profile_id(game_id), title, file_name
             )
             if archive_path is None:
-                staged_files = self.apply_recipe_to_staging(staging_dir, recipe)
+                is_fomod_recipe = recipe.recipe_type in (RecipeType.FOMOD, RecipeType.HYBRID) or (
+                    recipe.fomod_selections is not None or recipe.fomod_group_selections is not None
+                )
+                if is_fomod_recipe and is_installed_fomod_staging(staging_dir):
+                    if not self._is_additive_exclusion_only(previous, recipe):
+                        raise FileNotFoundError(
+                            "Source archive is required to reconstruct a FOMOD installation."
+                        )
+                    staged_files = self.apply_recipe_to_staging(
+                        staging_dir, recipe, _allow_fomod_rebuild=False, _backup_excluded=True
+                    )
+                elif self._is_layout_unchanged(previous, recipe):
+                    staged_files = [staging_dir / path for path in self._staged_paths(staging_dir)]
+                elif recipe.root_subfolder or (
+                    previous is not None
+                    and (
+                        previous.root_subfolder != recipe.root_subfolder
+                        or previous.folder_mappings != recipe.folder_mappings
+                        or not set(previous.excluded_patterns).issubset(
+                            set(recipe.excluded_patterns)
+                        )
+                    )
+                ):
+                    raise FileNotFoundError(
+                        "Source archive is required to reconstruct the staging layout "
+                        "without losing files."
+                    )
+                else:
+                    staged_files = self.apply_recipe_to_staging(
+                        staging_dir, recipe, _backup_excluded=True
+                    )
             else:
                 staged_files = self._reextract_and_apply_recipe(
                     staging_dir, archive_path, recipe, previous
@@ -210,8 +267,11 @@ class StagingRecipeService:
                 and previous
                 and previous.profile_id
             ):
-                self.delete_recipe(game_id, mod_uid, previous.profile_id, previous.variant_key)
-            self.save_recipe(recipe)
+                with self.db.recipes.connection_mgr.get_connection():
+                    self.delete_recipe(game_id, mod_uid, previous.profile_id, previous.variant_key)
+                    self.save_recipe(recipe)
+            else:
+                self.save_recipe(recipe)
             return result
 
     def reset_mod_configuration(
@@ -223,9 +283,17 @@ class StagingRecipeService:
         *,
         title: str,
         file_name: str,
+        scope: str = "all",
     ) -> RecipeChangeResult:
-        """Reset the active variant and restore or opt out of automatic transforms."""
+        """Reset the active variant and restore or opt out of automatic transforms.
+
+        When ``scope`` is ``"profile_only"``, only the active profile's override is
+        removed and staging is rebuilt from the global default recipe if one exists.
+        """
         from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+
+        if scope not in ("all", "profile_only"):
+            raise ValueError(f"Unsupported recipe reset scope: {scope!r}")
 
         game_id = get_game_domain(game_name)
         mod_service = self._mod_service()
@@ -235,39 +303,50 @@ class StagingRecipeService:
         ):
             profile_id = self._active_profile_id(game_id)
             previous = self.resolve_recipe(game_id, mod_uid, profile_id, title, file_name)
+            fallback_recipe: StagingRecipe | None = None
+            if scope == "profile_only" and profile_id:
+                candidate_fallback = self.resolve_recipe(game_id, mod_uid, "", title, file_name)
+                if candidate_fallback is not None and not candidate_fallback.profile_id:
+                    fallback_recipe = candidate_fallback
+
             staged_files = self._reextract_and_apply_recipe(
-                staging_dir, archive_path, None, previous
+                staging_dir, archive_path, fallback_recipe, previous
             )
 
             replacement = None
-            if previous and previous.is_auto_transformed:
-                replacement = StagingRecipe(
-                    game_id=game_id,
-                    mod_uid=mod_uid,
-                    variant_key=previous.variant_key,
-                    profile_id=profile_id,
-                    auto_transform_id=StagingRecipe.AUTO_TRANSFORM_DISABLED,
-                    source_archive_name=file_name or None,
-                )
-            elif previous and previous.is_auto_transform_disabled:
-                plugin = plugin_registry.find_plugin(game_id)
-                if plugin:
-                    transform_service = getattr(self.manager, "archive_transform_service", None)
-                    if transform_service is None:
-                        transform_service = ArchiveTransformEngine(self.db)
-                    replacement = transform_service.evaluate_transforms(
-                        staging_dir, plugin, mod_uid, title, file_name=file_name
+            if scope == "all" or (scope == "profile_only" and fallback_recipe is None):
+                if previous and previous.is_auto_transformed:
+                    replacement = StagingRecipe(
+                        game_id=game_id,
+                        mod_uid=mod_uid,
+                        variant_key=previous.variant_key,
+                        profile_id=profile_id,
+                        auto_transform_id=StagingRecipe.AUTO_TRANSFORM_DISABLED,
+                        source_archive_name=file_name or None,
                     )
-                    if replacement:
-                        staged_files = self.apply_recipe_to_staging(staging_dir, replacement)
+                elif previous and previous.is_auto_transform_disabled:
+                    plugin = plugin_registry.find_plugin(game_id)
+                    if plugin:
+                        transform_service = getattr(self.manager, "archive_transform_service", None)
+                        if transform_service is None:
+                            transform_service = ArchiveTransformEngine(self.db)
+                        replacement = transform_service.evaluate_transforms(
+                            staging_dir, plugin, mod_uid, title, file_name=file_name
+                        )
+                        if replacement:
+                            staged_files = self.apply_recipe_to_staging(staging_dir, replacement)
 
             result = self._finish_recipe_deployment(
                 mod_service, game_id, mod_uid, title, file_name, staged_files, False
             )
-            if not (previous and previous.is_auto_transformed):
-                self._delete_variant_recipes(game_id, mod_uid, title, file_name, profile_id)
-            if replacement:
-                self.save_recipe(replacement)
+            with self.db.recipes.connection_mgr.get_connection():
+                if not (previous and previous.is_auto_transformed):
+                    scope_only = profile_id if scope == "profile_only" else None
+                    self._delete_variant_recipes(
+                        game_id, mod_uid, title, file_name, profile_id, scope_only=scope_only
+                    )
+                if replacement:
+                    self.save_recipe(replacement)
             return result
 
     def list_staged_mods_for_transform_preview(
@@ -573,10 +652,18 @@ class StagingRecipeService:
         return RecipeChangeResult(staged_files, replaced, status)
 
     def _delete_variant_recipes(
-        self, game_id: str, mod_uid: str, title: str, file_name: str, profile_id: str
+        self,
+        game_id: str,
+        mod_uid: str,
+        title: str,
+        file_name: str,
+        profile_id: str,
+        *,
+        scope_only: str | None = None,
     ) -> None:
         variant_key = StagingRecipe.make_variant_key(title, file_name)
-        for scope in dict.fromkeys((profile_id, "")):
+        scopes = (scope_only,) if scope_only is not None else dict.fromkeys((profile_id, ""))
+        for scope in scopes:
             resolved = self.resolve_recipe(game_id, mod_uid, scope, title, file_name)
             self.delete_recipe(game_id, mod_uid, scope, variant_key)
             if resolved and resolved.profile_id == scope and resolved.variant_key != variant_key:
@@ -585,6 +672,39 @@ class StagingRecipeService:
     # -------------------------------------------------------------------------
     # Custom / Unmanaged User File Preservation
     # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _is_layout_unchanged(previous: StagingRecipe | None, new_recipe: StagingRecipe) -> bool:
+        """Return True if two recipes define the exact same staging layout and filters."""
+        if previous is None:
+            return False
+        return (
+            previous.root_subfolder == new_recipe.root_subfolder
+            and previous.folder_mappings == new_recipe.folder_mappings
+            and previous.excluded_patterns == new_recipe.excluded_patterns
+            and previous.fomod_selections == new_recipe.fomod_selections
+            and previous.fomod_group_selections == new_recipe.fomod_group_selections
+            and previous.fomod_flags == new_recipe.fomod_flags
+        )
+
+    @staticmethod
+    def _is_additive_exclusion_only(
+        previous: StagingRecipe | None, new_recipe: StagingRecipe
+    ) -> bool:
+        """Return True if new_recipe only adds exclusions without changing FOMOD/layout state."""
+        if previous is None:
+            return False
+        if previous.root_subfolder != new_recipe.root_subfolder:
+            return False
+        if previous.folder_mappings != new_recipe.folder_mappings:
+            return False
+        if previous.fomod_selections != new_recipe.fomod_selections:
+            return False
+        if previous.fomod_group_selections != new_recipe.fomod_group_selections:
+            return False
+        if previous.fomod_flags != new_recipe.fomod_flags:
+            return False
+        return set(previous.excluded_patterns).issubset(set(new_recipe.excluded_patterns))
 
     @staticmethod
     def _read_member_from_archive(archive_path: Path, member_name: str) -> bytes | None:
@@ -619,6 +739,20 @@ class StagingRecipeService:
             clean_m = m.replace("\\", "/").lstrip("/")
             norm_archive_map[clean_m.lower()] = clean_m
 
+        # Build exact transformation provenance map so elevated/mapped files are always
+        # compared against their real archive origin instead of same-named outside members.
+        planned_dest_to_src: dict[str, str] = {}
+        if recipe is not None and (recipe.root_subfolder or recipe.folder_mappings):
+            try:
+                prev_plan = build_transformation_plan(list(norm_archive_map.values()), recipe)
+                for orig_src, mapped_dest in prev_plan.source_to_dest.items():
+                    if orig_src.lower() in norm_archive_map:
+                        planned_dest_to_src[mapped_dest.lower()] = norm_archive_map[
+                            orig_src.lower()
+                        ]
+            except RecipeValidationError as exc:
+                logger.debug("Could not derive transformation provenance map: %s", exc)
+
         # Build reverse mapping lookup if a recipe was active
         root_sub = (
             recipe.root_subfolder.strip().strip("/") if (recipe and recipe.root_subfolder) else ""
@@ -637,8 +771,46 @@ class StagingRecipeService:
             else set()
         )
 
+        # Prefer exact FOMOD output provenance when available so obsolete generated files
+        # are never misclassified as user additions while genuine edits survive refresh.
+        fomod_outputs = load_fomod_outputs_manifest(staging_dir)
+        fomod_outputs_lower: dict[str, dict[str, Any]] | None = (
+            {k.lower(): v for k, v in fomod_outputs.items()} if fomod_outputs is not None else None
+        )
+        fomod_source_map: dict[str, Path] | None = None
+        if (
+            fomod_outputs_lower is None
+            and recipe is not None
+            and (recipe.fomod_selections is not None or recipe.fomod_group_selections is not None)
+            and pristine_dir is not None
+            and pristine_dir.exists()
+        ):
+            fomod_root = pristine_dir
+            if root_sub:
+                elevated_root = (pristine_dir / root_sub).resolve()
+                if elevated_root.is_relative_to(pristine_dir.resolve()) and elevated_root.is_dir():
+                    fomod_root = elevated_root
+            if find_module_config(fomod_root) is not None:
+                try:
+                    fomod_config = parse_fomod(fomod_root)
+                    if fomod_config is not None:
+                        expected_installs = get_fomod_recipe_installs(
+                            fomod_config,
+                            recipe.fomod_selections or {},
+                            recipe.fomod_flags,
+                            read_fomod_file_states(fomod_config, recipe.game_id),
+                            group_selections=recipe.fomod_group_selections,
+                        )
+                        fomod_source_map = build_fomod_source_map(fomod_root, expected_installs)
+                except MetadataLimitError:
+                    raise
+                except (OSError, ValueError) as exc:
+                    logger.debug(
+                        "Could not compute legacy FOMOD output map in %s: %s", fomod_root, exc
+                    )
+
         unmanaged: list[Path] = []
-        for root, _, files in os.walk(staging_dir):
+        for root, _, files in os.walk(staging_dir, onerror=_raise_walk_error):
             for file_name in files:
                 file_path = Path(root) / file_name
                 rel_posix = file_path.relative_to(staging_dir).as_posix()
@@ -654,18 +826,47 @@ class StagingRecipeService:
                     unmanaged.append(file_path)
                     continue
 
+                if fomod_outputs_lower is not None:
+                    expected_meta = fomod_outputs_lower.get(rel_lower)
+                    if expected_meta is None:
+                        unmanaged.append(file_path)
+                        continue
+                    stat_result = file_path.stat()
+                    if (
+                        stat_result.st_size != expected_meta["size"]
+                        or compute_file_sha256(file_path) != expected_meta["sha256"]
+                    ):
+                        logger.debug("Preserving user-edited FOMOD output file: %s", rel_posix)
+                        unmanaged.append(file_path)
+                    continue
+
+                if fomod_source_map is not None:
+                    expected_src = fomod_source_map.get(rel_lower)
+                    if expected_src is None:
+                        unmanaged.append(file_path)
+                        continue
+                    if _is_file_strict(expected_src):
+                        if file_path.stat().st_size != expected_src.stat().st_size or (
+                            compute_file_sha256(file_path) != compute_file_sha256(expected_src)
+                        ):
+                            logger.debug("Preserving user-edited FOMOD output file: %s", rel_posix)
+                            unmanaged.append(file_path)
+                    continue
+
                 # Locate corresponding pristine archive member via recipe-aware provenance
                 candidate_member: str | None = None
 
-                # Direct archive match
-                if rel_lower in norm_archive_map:
-                    candidate_member = norm_archive_map[rel_lower]
+                # Exact transformation provenance takes priority over direct path guessing
+                if rel_lower in planned_dest_to_src:
+                    candidate_member = planned_dest_to_src[rel_lower]
 
                 # Root subfolder elevation match
-                elif root_sub:
-                    candidate_path = f"{root_sub}/{rel_posix}".lower()
-                    if candidate_path in norm_archive_map:
-                        candidate_member = norm_archive_map[candidate_path]
+                elif root_sub and f"{root_sub}/{rel_posix}".lower() in norm_archive_map:
+                    candidate_member = norm_archive_map[f"{root_sub}/{rel_posix}".lower()]
+
+                # Direct archive match
+                elif rel_lower in norm_archive_map:
+                    candidate_member = norm_archive_map[rel_lower]
 
                 # Folder mapping match
                 if not candidate_member:
@@ -741,20 +942,16 @@ class StagingRecipeService:
                     unmanaged.append(file_path)
                     continue
 
-                # Candidate member found; check if user modified its content
+                # Candidate member found; check if user modified its content.
+                # Indeterminate comparisons must abort rather than overwrite edits.
                 is_edited = False
                 if pristine_dir and pristine_dir.exists():
                     pristine_file = pristine_dir / candidate_member
-                    if pristine_file.exists() and pristine_file.is_file():
-                        try:
-                            if file_path.stat().st_size != pristine_file.stat().st_size:
-                                is_edited = True
-                            elif compute_file_sha256(file_path) != compute_file_sha256(
-                                pristine_file
-                            ):
-                                is_edited = True
-                        except OSError:
-                            is_edited = False
+                    if _is_file_strict(pristine_file):
+                        if file_path.stat().st_size != pristine_file.stat().st_size:
+                            is_edited = True
+                        elif compute_file_sha256(file_path) != compute_file_sha256(pristine_file):
+                            is_edited = True
                 elif archive_path and archive_path.exists():
                     try:
                         pristine_data = self._read_member_from_archive(
@@ -764,7 +961,13 @@ class StagingRecipeService:
                             with file_path.open("rb") as stream:
                                 is_edited = stream.read(len(pristine_data) + 1) != pristine_data
                     except Exception as e:
-                        logger.debug("Failed reading archive member %s: %s", candidate_member, e)
+                        logger.warning(
+                            "Failed comparing %s against archive member %s: %s",
+                            rel_posix,
+                            candidate_member,
+                            e,
+                        )
+                        raise
 
                 if is_edited:
                     logger.debug("Preserving user-edited archive file: %s", rel_posix)
@@ -815,22 +1018,41 @@ class StagingRecipeService:
         target_dir: Path,
         *,
         allow_hardlink: bool = False,
+        excluded_patterns: Sequence[str] = (),
+        quarantine_dir: Path | None = None,
     ) -> list[Path]:
         """
         Restore backed-up unmanaged user files into target_dir.
-        Returns a list of restored file paths.
+        Files matching excluded_patterns are placed into quarantine_dir instead of target_dir
+        when provided so user edits stay recoverable outside active output.
+        Returns a list of restored file paths in target_dir.
         """
         restored: list[Path] = []
         if not backup_dir.exists():
             return restored
 
         target_root = target_dir.resolve()
+        quarantine_root = quarantine_dir.resolve() if quarantine_dir is not None else None
         clone_file = contained_file_cloner(backup_dir, target_dir) if allow_hardlink else None
 
-        for root, _, files in os.walk(backup_dir):
+        for root, _, files in os.walk(backup_dir, onerror=_raise_walk_error):
             for file_name in files:
                 backup_file = Path(root) / file_name
                 rel_path = backup_file.relative_to(backup_dir)
+                if excluded_patterns and matches_any_exclusion_pattern(
+                    rel_path.as_posix(), excluded_patterns
+                ):
+                    if quarantine_dir is not None and quarantine_root is not None:
+                        dest_q = (quarantine_dir / rel_path).resolve()
+                        if not dest_q.is_relative_to(quarantine_root):
+                            logger.warning(
+                                "Unsafe path traversal in excluded backup restore: %s", rel_path
+                            )
+                            continue
+                        dest_q.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(backup_file, dest_q)
+                    continue
+
                 dest_file = (target_dir / rel_path).resolve()
 
                 if not dest_file.is_relative_to(target_root):
@@ -992,10 +1214,79 @@ class StagingRecipeService:
             else:
                 output = pristine_dir
 
-            if unmanaged:
+            if unmanaged or (staging_dir / EXCLUDED_USER_BACKUP_DIR).is_dir():
                 backup_dir = operation_dir / "unmanaged"
-                self.backup_unmanaged_files(staging_dir, unmanaged, backup_dir, allow_hardlink=True)
-                self.restore_unmanaged_files(backup_dir, output, allow_hardlink=True)
+                excluded_carry_dir = operation_dir / "excluded_backup"
+                expected_rels = {src_file.relative_to(staging_dir) for src_file in unmanaged}
+                active_restored_rels: set[Path] = set()
+                active_exclusions = (
+                    list(recipe.excluded_patterns) if (recipe and recipe.excluded_patterns) else []
+                )
+
+                if unmanaged:
+                    backed_up = self.backup_unmanaged_files(
+                        staging_dir, unmanaged, backup_dir, allow_hardlink=True
+                    )
+                    backed_up_rels = {
+                        src_file.relative_to(staging_dir) for src_file, _ in backed_up
+                    }
+                    missing_backup = sorted(p.as_posix() for p in expected_rels - backed_up_rels)
+                    if missing_backup:
+                        raise RuntimeError(
+                            "Incomplete backup of user files before restaging: "
+                            f"{', '.join(missing_backup)}"
+                        )
+                    restored = self.restore_unmanaged_files(
+                        backup_dir,
+                        output,
+                        allow_hardlink=True,
+                        excluded_patterns=active_exclusions,
+                        quarantine_dir=excluded_carry_dir,
+                    )
+                    active_restored_rels = {dest_file.relative_to(output) for dest_file in restored}
+
+                # Carry forward or restore previously quarantined excluded user files.
+                prior_excluded = staging_dir / EXCLUDED_USER_BACKUP_DIR
+                if prior_excluded.is_dir() and not prior_excluded.is_symlink():
+                    prior_root = prior_excluded.resolve()
+                    output_root = output.resolve()
+                    carry_root = excluded_carry_dir.resolve()
+                    for root_p, _, files_p in os.walk(prior_excluded, onerror=_raise_walk_error):
+                        for f_name in files_p:
+                            src_q = (Path(root_p) / f_name).resolve()
+                            if not src_q.is_relative_to(prior_root):
+                                continue
+                            rel_path = src_q.relative_to(prior_root)
+                            rel_posix = rel_path.as_posix()
+                            if active_exclusions and matches_any_exclusion_pattern(
+                                rel_posix, active_exclusions
+                            ):
+                                dest_q = (excluded_carry_dir / rel_path).resolve()
+                                if dest_q.is_relative_to(carry_root) and not dest_q.exists():
+                                    dest_q.parent.mkdir(parents=True, exist_ok=True)
+                                    shutil.copy2(src_q, dest_q)
+                            elif rel_path not in active_restored_rels:
+                                dest_r = (output / rel_path).resolve()
+                                if dest_r.is_relative_to(output_root):
+                                    dest_r.parent.mkdir(parents=True, exist_ok=True)
+                                    shutil.copy2(src_q, dest_r)
+                                    active_restored_rels.add(rel_path)
+
+                if excluded_carry_dir.is_dir():
+                    out_excluded = output / EXCLUDED_USER_BACKUP_DIR
+                    out_excluded.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(excluded_carry_dir, out_excluded, dirs_exist_ok=True)
+
+                accounted_rels: set[Path] = set(active_restored_rels)
+                for p in expected_rels:
+                    if (output / p).is_file() or (output / EXCLUDED_USER_BACKUP_DIR / p).is_file():
+                        accounted_rels.add(p)
+                missing_restore = sorted(p.as_posix() for p in expected_rels - accounted_rels)
+                if missing_restore:
+                    raise RuntimeError(
+                        "Incomplete restore of user files after restaging: "
+                        f"{', '.join(missing_restore)}"
+                    )
 
             remaining = self._staged_paths(output)
             self._publish_staging(output, staging_dir)
@@ -1006,7 +1297,7 @@ class StagingRecipeService:
     @staticmethod
     def _staged_paths(staging_dir: Path) -> list[Path]:
         paths = []
-        for root, _, files in os.walk(staging_dir):
+        for root, _, files in os.walk(staging_dir, onerror=_raise_walk_error):
             for name in files:
                 path = (Path(root) / name).relative_to(staging_dir)
                 if not is_manager_metadata_path(path):
@@ -1026,14 +1317,58 @@ class StagingRecipeService:
             candidate.rename(staging_dir)
 
     @timed("fs")
-    def apply_recipe_to_staging(self, staging_dir: Path, recipe: StagingRecipe) -> list[Path]:
+    def apply_recipe_to_staging(
+        self,
+        staging_dir: Path,
+        recipe: StagingRecipe,
+        *,
+        use_transaction: bool = True,
+        _allow_fomod_rebuild: bool = True,
+        _backup_excluded: bool = False,
+    ) -> list[Path]:
         """Build the recipe layout privately, then replace the live staging tree."""
+        if not use_transaction:
+            if not staging_dir.is_dir():
+                raise FileNotFoundError(f"Staging directory does not exist: {staging_dir}")
+            candidate = Path(tempfile.mkdtemp(prefix=".dmm_recipe.", dir=staging_dir.parent))
+            try:
+                if self._build_recipe_candidate(
+                    staging_dir,
+                    candidate,
+                    recipe,
+                    allow_fomod_rebuild=_allow_fomod_rebuild,
+                    backup_excluded=_backup_excluded,
+                ):
+                    remaining = self._staged_paths(candidate)
+                    trash_dir = staging_dir.with_name(
+                        f"{staging_dir.name}.trash.{uuid.uuid4().hex[:8]}"
+                    )
+                    staging_dir.rename(trash_dir)
+                    try:
+                        candidate.rename(staging_dir)
+                    except OSError:
+                        if trash_dir.exists() and not staging_dir.exists():
+                            trash_dir.rename(staging_dir)
+                        raise
+                    safe_rmtree(trash_dir, ignore_errors=True)
+                else:
+                    remaining = self._staged_paths(staging_dir)
+                return [staging_dir / path for path in remaining]
+            finally:
+                safe_rmtree(candidate, ignore_errors=True)
+
         with hold_deployment_lock(recipe.game_id, manager=self.manager, db=self.db):
             if not staging_dir.is_dir():
                 raise FileNotFoundError(f"Staging directory does not exist: {staging_dir}")
             candidate = Path(tempfile.mkdtemp(prefix=".dmm_recipe.", dir=staging_dir.parent))
             try:
-                if self._build_recipe_candidate(staging_dir, candidate, recipe):
+                if self._build_recipe_candidate(
+                    staging_dir,
+                    candidate,
+                    recipe,
+                    allow_fomod_rebuild=_allow_fomod_rebuild,
+                    backup_excluded=_backup_excluded,
+                ):
                     remaining = self._staged_paths(candidate)
                     self._publish_staging(candidate, staging_dir)
                 else:
@@ -1043,7 +1378,13 @@ class StagingRecipeService:
                 safe_rmtree(candidate, ignore_errors=True)
 
     def _build_recipe_candidate(
-        self, staging_dir: Path, candidate: Path, recipe: StagingRecipe
+        self,
+        staging_dir: Path,
+        candidate: Path,
+        recipe: StagingRecipe,
+        *,
+        allow_fomod_rebuild: bool = True,
+        backup_excluded: bool = False,
     ) -> bool:
         staged_files = [path.as_posix() for path in self._staged_paths(staging_dir)]
         build_transformation_plan(staged_files, recipe, staging_dir=staging_dir)
@@ -1058,16 +1399,20 @@ class StagingRecipeService:
             if subfolder.is_dir():
                 source = subfolder
             else:
-                logger.warning(
-                    "Root subfolder '%s' not found in %s; skipping elevation.",
-                    recipe.root_subfolder,
-                    staging_dir,
+                raise FileNotFoundError(
+                    f"Selected root subfolder '{recipe.root_subfolder}' does not exist in source."
                 )
 
         fomod_requested = (
-            recipe.recipe_type in (RecipeType.FOMOD, RecipeType.HYBRID)
-            and recipe.fomod_selections is not None
+            allow_fomod_rebuild
+            and recipe.recipe_type in (RecipeType.FOMOD, RecipeType.HYBRID)
+            and (recipe.fomod_selections is not None or recipe.fomod_group_selections is not None)
         )
+        if fomod_requested and is_installed_fomod_staging(staging_dir):
+            raise ValueError(
+                "Cannot re-run FOMOD installer on an already-installed staging directory "
+                "without the source archive."
+            )
         elevated = source != staging_dir
         if not (
             elevated
@@ -1080,7 +1425,7 @@ class StagingRecipeService:
         clone_file = contained_file_cloner(staging_dir, candidate)
         if elevated:
             # Preserve root metadata even when the selected variant has its own markers.
-            for root, dirs, files in os.walk(source):
+            for root, dirs, files in os.walk(source, onerror=_raise_walk_error):
                 relative = Path(root).relative_to(source)
                 destination = candidate / relative
                 destination.mkdir(parents=True, exist_ok=True)
@@ -1104,83 +1449,134 @@ class StagingRecipeService:
         if recipe.folder_mappings:
             self._apply_folder_mappings(candidate, recipe.folder_mappings)
         if fomod_requested and find_module_config(candidate) is not None:
-            self._apply_fomod_preset(candidate, recipe)
+            self._apply_fomod_preset(candidate, recipe, use_transaction=False)
         if recipe.excluded_patterns:
-            self._apply_exclusion_patterns(candidate, recipe.excluded_patterns)
+            backup_dir = (candidate / EXCLUDED_USER_BACKUP_DIR) if backup_excluded else None
+            self._apply_exclusion_patterns(
+                candidate, recipe.excluded_patterns, backup_dir=backup_dir
+            )
         return True
 
     def _apply_folder_mappings(self, staging_dir: Path, folder_mappings: dict[str, str]) -> None:
+        """Materialize validated folder and file mappings simultaneously from an immutable snapshot.
+
+        Every original file is mapped at most once, matching preview semantics regardless
+        of mapping insertion order. Collisions abort before any file is moved.
         """
-        Move or merge staged subdirectories/files according to custom folder mappings.
-        Maps source relative path to target relative path inside staging_dir.
-        Guarded against path traversal attacks, descendant targets, and collisions.
-        """
-        # Validate mappings upfront
         validate_folder_mappings(folder_mappings)
 
         staging_root = staging_dir.resolve()
-        for src_rel, tgt_rel in folder_mappings.items():
-            if not src_rel or not src_rel.strip():
-                continue
-            src_clean = src_rel.strip().strip("/")
-            src_path = (staging_dir / src_clean).resolve()
-            if not src_path.is_relative_to(staging_root):
-                logger.warning("Path traversal detected in folder_mappings source: %s", src_rel)
-                continue
-            if not src_path.exists():
-                logger.debug("Source path '%s' not found in staging; skipping.", src_rel)
-                continue
-
-            tgt_clean = tgt_rel.strip().strip("/")
-            tgt_path = (staging_dir / tgt_clean).resolve() if tgt_clean else staging_root
-            if not tgt_path.is_relative_to(staging_root):
-                logger.warning("Path traversal detected in folder_mappings target: %s", tgt_rel)
-                continue
-
-            if src_path == tgt_path:
-                continue
-
-            # Guard: verify target is not inside source
-            if tgt_path == src_path or tgt_path.is_relative_to(src_path):
-                raise InvalidFolderMappingError(
-                    f"Invalid folder mapping: destination '{tgt_rel}' is inside source '{src_rel}'"
+        normalized_mappings: dict[str, str] = {}
+        trailing_slash_targets: set[str] = set()
+        for src_raw, tgt_raw in folder_mappings.items():
+            try:
+                src_clean = normalize_rel_path(src_raw, strict=True)
+                tgt_clean = normalize_rel_path(tgt_raw, strict=True)
+            except InvalidFolderMappingError as err:
+                logger.warning(
+                    "Skipping invalid folder mapping (%s): '%s' -> '%s'", err, src_raw, tgt_raw
                 )
+                continue
+            if not src_clean or src_clean == tgt_clean:
+                continue
+            src_resolved = (staging_dir / src_clean).resolve()
+            if not src_resolved.is_relative_to(staging_root):
+                logger.warning("Path traversal detected in folder_mappings source: %s", src_raw)
+                continue
+            tgt_resolved = (staging_dir / tgt_clean).resolve() if tgt_clean else staging_root
+            if not tgt_resolved.is_relative_to(staging_root):
+                logger.warning("Path traversal detected in folder_mappings target: %s", tgt_raw)
+                continue
+            if tgt_resolved.is_relative_to(src_resolved) and tgt_resolved != src_resolved:
+                raise InvalidFolderMappingError(
+                    f"Invalid folder mapping: destination '{tgt_raw}' is inside source '{src_raw}'"
+                )
+            normalized_mappings[src_clean] = tgt_clean
+            if tgt_raw.strip().endswith("/"):
+                trailing_slash_targets.add(src_clean)
 
-            if src_path.is_dir():
-                moves: list[tuple[Path, Path]] = []
-                for root, _, files in os.walk(src_path):
-                    rel = Path(root).relative_to(src_path)
-                    dest_dir = tgt_path / rel
-                    for file_name in files:
-                        src_f = Path(root) / file_name
-                        dst_f = dest_dir / file_name
-                        if dst_f.exists() and not dst_f.is_relative_to(src_path):
-                            coll_rel = dst_f.relative_to(staging_root).as_posix()
-                            raise FolderMappingCollisionError(
-                                f"Destination collision detected: '{coll_rel}' already exists"
-                            )
-                        moves.append((src_f, dst_f))
+        if not normalized_mappings:
+            return
 
-                for src_f, dst_f in moves:
-                    dst_f.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(src_f), str(dst_f))
-                safe_rmtree(src_path, ignore_errors=True)
-            elif src_path.is_file():
-                tgt_last_suffix = Path(tgt_clean).suffix if tgt_clean else ""
-                if tgt_rel.strip().endswith("/") or tgt_path.is_dir() or not tgt_last_suffix:
-                    tgt_path.mkdir(parents=True, exist_ok=True)
-                    dst_f = tgt_path / src_path.name
-                else:
-                    tgt_path.parent.mkdir(parents=True, exist_ok=True)
-                    dst_f = tgt_path
-                if dst_f.exists() and dst_f != src_path:
-                    coll_rel = dst_f.relative_to(staging_root).as_posix()
-                    raise FolderMappingCollisionError(
-                        f"Destination collision detected: '{coll_rel}' already exists"
-                    )
-                shutil.move(str(src_path), str(dst_f))
+        # Snapshot existing directories and non-metadata files before mutating anything.
+        existing_dirs: set[str] = set()
+        source_files: list[tuple[Path, str]] = []
+        for root, dirs, files in os.walk(staging_dir, onerror=_raise_walk_error):
+            root_path = Path(root)
+            for d_name in dirs:
+                d_rel = (root_path / d_name).relative_to(staging_dir).as_posix()
+                if not is_manager_metadata_path(d_rel):
+                    existing_dirs.add(d_rel.lower())
+            for f_name in files:
+                f_path = root_path / f_name
+                f_rel = f_path.relative_to(staging_dir).as_posix()
+                if not is_manager_metadata_path(f_rel):
+                    source_files.append((f_path, f_rel))
 
-    def _apply_fomod_preset(self, staging_dir: Path, recipe: StagingRecipe) -> None:
+        # Phase 1: Resolve every destination once and check for collisions.
+        dir_prefixes = _compile_dir_prefixes(normalized_mappings)
+        dest_owners: dict[str, str] = {}
+        planned_moves: list[tuple[Path, Path]] = []
+        for src_path, src_rel in source_files:
+            if src_rel in trailing_slash_targets:
+                tgt_dir = normalized_mappings[src_rel]
+                file_name = PurePath(src_rel).name
+                dest_rel = f"{tgt_dir}/{file_name}" if tgt_dir else file_name
+            else:
+                dest_rel = _resolve_mapped_file_dest(
+                    src_rel,
+                    normalized_mappings,
+                    dir_prefixes=dir_prefixes,
+                    existing_dirs=existing_dirs,
+                )
+            dest_key = dest_rel.lower()
+            if dest_key in dest_owners and dest_owners[dest_key] != src_rel:
+                raise FolderMappingCollisionError(
+                    f"Destination collision detected: '{dest_rel}' is targeted by "
+                    f"both '{dest_owners[dest_key]}' and '{src_rel}'"
+                )
+            dest_owners[dest_key] = src_rel
+            dest_path = (staging_dir / dest_rel).resolve()
+            if not dest_path.is_relative_to(staging_root):
+                logger.warning("Path traversal detected in resolved mapping target: %s", dest_rel)
+                continue
+            if dest_path != src_path.resolve():
+                planned_moves.append((src_path, dest_path))
+
+        if not planned_moves:
+            return
+
+        # Phase 2: Move all relocating files via an isolated temporary directory so chained
+        # or swapped mappings never move the same file twice or overwrite in-flight sources.
+        transit_dir = Path(tempfile.mkdtemp(prefix=".dmm_map.", dir=staging_dir.parent))
+        try:
+            staged_transit: list[tuple[Path, Path]] = []
+            for idx, (src_path, dest_path) in enumerate(planned_moves):
+                transit_path = transit_dir / str(idx)
+                shutil.move(str(src_path), str(transit_path))
+                staged_transit.append((transit_path, dest_path))
+            for transit_path, dest_path in staged_transit:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(transit_path), str(dest_path))
+        finally:
+            safe_rmtree(transit_dir, ignore_errors=True)
+
+        # Remove now-empty non-metadata directories bottom-up.
+        for root, _dirs, _files in os.walk(staging_dir, topdown=False):
+            if root == str(staging_dir):
+                continue
+            rel_dir = Path(root).relative_to(staging_dir).as_posix()
+            if is_manager_metadata_path(rel_dir):
+                continue
+            try:
+                if not os.listdir(root):
+                    os.rmdir(root)
+            except OSError as exc:
+                logger.debug("Could not remove empty directory %s after mapping: %s", root, exc)
+
+    def _apply_fomod_preset(
+        self, staging_dir: Path, recipe: StagingRecipe, *, use_transaction: bool = True
+    ) -> None:
         """Evaluate and apply stored FOMOD selections to staging_dir."""
         fomod_config = parse_fomod(staging_dir)
         if not fomod_config:
@@ -1192,12 +1588,22 @@ class StagingRecipeService:
             recipe.fomod_selections or {},
             recipe.fomod_flags,
             read_fomod_file_states(fomod_config, recipe.game_id),
+            group_selections=recipe.fomod_group_selections,
         )
         apply_fomod_installation(
-            staging_dir, selected_installs, game_id=recipe.game_id, manager=self.manager, db=self.db
+            staging_dir,
+            selected_installs,
+            game_id=recipe.game_id,
+            manager=self.manager,
+            db=self.db,
+            use_transaction=use_transaction,
         )
         self.normalize_fomod_output(
-            staging_dir, recipe.game_id, recipe.mod_uid, file_name=recipe.source_archive_name or ""
+            staging_dir,
+            recipe.game_id,
+            recipe.mod_uid,
+            file_name=recipe.source_archive_name or "",
+            use_transaction=use_transaction,
         )
 
     def normalize_fomod_output(
@@ -1207,6 +1613,8 @@ class StagingRecipeService:
         mod_uid: str,
         title: str = "",
         file_name: str = "",
+        *,
+        use_transaction: bool = True,
     ) -> None:
         """Route installed payloads using the game's declarative archive transforms."""
         from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
@@ -1218,11 +1626,19 @@ class StagingRecipeService:
             staging_dir, plugin, mod_uid, title, file_name=file_name, installed_fomod=True
         )
         if transform:
-            self.apply_recipe_to_staging(staging_dir, transform)
+            self.apply_recipe_to_staging(staging_dir, transform, use_transaction=use_transaction)
+            if (staging_dir / FOMOD_OUTPUTS_MANIFEST).is_file():
+                record_fomod_outputs_manifest(staging_dir)
 
-    def _apply_exclusion_patterns(self, staging_dir: Path, patterns: list[str]) -> None:
-        """Remove files matching any of the exclusion glob patterns."""
-        norm_patterns = [p.replace("\\", "/").lower() for p in patterns]
+    def _apply_exclusion_patterns(
+        self,
+        staging_dir: Path,
+        patterns: list[str],
+        *,
+        backup_dir: Path | None = None,
+    ) -> None:
+        """Remove files matching any of the exclusion literal or glob patterns."""
+        backup_root = backup_dir.resolve() if backup_dir is not None else None
 
         for root, _, files in os.walk(staging_dir, topdown=False):
             for file_name in files:
@@ -1233,22 +1649,20 @@ class StagingRecipeService:
                 if is_manager_metadata_path(rel_path):
                     continue
 
-                rel_posix = rel_path.as_posix().lower()
+                rel_posix = rel_path.as_posix()
 
-                for pat in norm_patterns:
-                    pat_dir = f"{pat}/"
-                    if (
-                        fnmatch.fnmatch(rel_posix, pat)
-                        or fnmatch.fnmatch(file_name.lower(), pat)
-                        or rel_posix.startswith(pat_dir)
-                    ):
-                        try:
-                            file_path.unlink()
-                            logger.debug("Excluded file: %s (matched pattern: %s)", rel_posix, pat)
-                        except OSError as e:
-                            logger.error("Failed unlinking excluded file %s: %s", file_path, e)
-                            raise
-                        break
+                if matches_any_exclusion_pattern(rel_posix, patterns):
+                    try:
+                        if backup_dir is not None and backup_root is not None:
+                            dest_backup = (backup_dir / rel_path).resolve()
+                            if dest_backup.is_relative_to(backup_root):
+                                dest_backup.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(file_path, dest_backup)
+                        file_path.unlink()
+                        logger.debug("Excluded file: %s", rel_posix)
+                    except OSError as e:
+                        logger.error("Failed unlinking excluded file %s: %s", file_path, e)
+                        raise
 
             # Clean up empty parent directories
             try:
@@ -1314,6 +1728,7 @@ class StagingRecipeService:
         if (
             recipe.recipe_type in (RecipeType.FOMOD, RecipeType.HYBRID)
             or recipe.fomod_selections is not None
+            or recipe.fomod_group_selections is not None
         ):
             fomod_sels = recipe.fomod_selections or {}
             if not new_fomod_config:
@@ -1324,36 +1739,70 @@ class StagingRecipeService:
                 if not missing_fomod_options:
                     missing_fomod_options.append("FOMOD ModuleConfig")
             else:
-                available_steps = {s.name: s for s in new_fomod_config.steps}
-                for step_name, chosen_plugins in fomod_sels.items():
-                    step = available_steps.get(step_name)
-                    if not step:
-                        missing_fomod_options.extend(chosen_plugins)
-                        notes.append(f"FOMOD step '{step_name}' was removed or renamed.")
-                        continue
-
-                    available_plugins = {p.name for g in step.groups for p in g.plugins}
-                    for plugin_name in chosen_plugins:
-                        if plugin_name not in available_plugins:
-                            missing_fomod_options.append(plugin_name)
-                            notes.append(
-                                f"FOMOD option '{plugin_name}' in step '{step_name}' was removed."
+                if recipe.fomod_group_selections is not None:
+                    for entry in recipe.fomod_group_selections:
+                        if resolve_group_selection_entry(new_fomod_config, entry) is None:
+                            plugin_label = str(entry.get("plugin") or "")
+                            step_label = str(entry.get("step") or "")
+                            group_label = str(entry.get("group") or "")
+                            missing_fomod_options.append(
+                                plugin_label or f"{step_label}/{group_label}"
                             )
+                            notes.append(
+                                f"FOMOD option '{plugin_label}' in '{step_label}/{group_label}' "
+                                "was removed or moved."
+                            )
+                else:
+                    available_steps = {s.name: s for s in new_fomod_config.steps}
+                    for step_name, chosen_plugins in fomod_sels.items():
+                        step = available_steps.get(step_name)
+                        if not step:
+                            missing_fomod_options.extend(chosen_plugins)
+                            notes.append(f"FOMOD step '{step_name}' was removed or renamed.")
+                            continue
+
+                        available_plugins = {p.name for g in step.groups for p in g.plugins}
+                        for plugin_name in chosen_plugins:
+                            if plugin_name not in available_plugins:
+                                missing_fomod_options.append(plugin_name)
+                                notes.append(
+                                    f"FOMOD option '{plugin_name}' in step '{step_name}' "
+                                    "was removed."
+                                )
+
+                    ambiguous = find_ambiguous_legacy_fomod_selections(new_fomod_config, fomod_sels)
+                    for item in ambiguous:
+                        missing_fomod_options.append(item)
+                        notes.append(
+                            f"Legacy FOMOD selection '{item}' matches multiple groups and "
+                            "requires review."
+                        )
+
+                unresolved_versions = collect_unresolved_game_dependencies(new_fomod_config)
+                for req_version in unresolved_versions:
+                    notes.append(
+                        f"FOMOD game version requirement '{req_version}' could not be verified."
+                    )
 
                 # Validate required FOMOD group constraints (e.g. SelectExactlyOne)
-                active_flags = dict(recipe.fomod_flags or {})
                 file_states = read_fomod_file_states(new_fomod_config, recipe.game_id)
-                for step in new_fomod_config.steps:
-                    if not is_step_visible(step, active_flags, file_states):
-                        continue
-                    chosen_in_step = set(fomod_sels.get(step.name, []))
-                    for group in step.groups:
-                        selection = group.initial_selection(chosen_in_step)
-                        for plugin in selection:
-                            active_flags.update(plugin.condition_flags)
+                eval_result = evaluate_fomod_configuration(
+                    new_fomod_config,
+                    group_selections=recipe.fomod_group_selections,
+                    legacy_selections=fomod_sels,
+                    saved_flags=recipe.fomod_flags or {},
+                    file_states=file_states,
+                )
+                chosen_by_step_group: dict[tuple[int, int], int] = {}
+                for entry in eval_result.group_selections:
+                    key = (entry["step_index"], entry["group_index"])
+                    chosen_by_step_group[key] = chosen_by_step_group.get(key, 0) + 1
+                for s_idx in eval_result.visible_step_indices:
+                    step = new_fomod_config.steps[s_idx]
+                    for g_idx, group in enumerate(step.groups):
                         g_type = group.group_type
                         if g_type in ("SelectExactlyOne", "SelectAtLeastOne"):
-                            if not selection:
+                            if chosen_by_step_group.get((s_idx, g_idx), 0) == 0:
                                 violation_msg = (
                                     f"Required FOMOD group '{group.name}' in step '{step.name}' "
                                     f"({g_type}) has no option selected in recipe."
@@ -1498,6 +1947,7 @@ class StagingRecipeService:
             (download_dir / active_file_name) if (download_dir and active_file_name) else None
         )
         archive_members: list[str] = []
+        source_archive_hash: str | None = None
         if archive_path and archive_path.exists():
             try:
                 archive_members = archive.get_archive_file_list(archive_path)
@@ -1505,6 +1955,11 @@ class StagingRecipeService:
                 raise
             except Exception as e:
                 logger.debug("Could not read archive file list for %s: %s", active_file_name, e)
+            try:
+                if archive_path.is_file():
+                    source_archive_hash = compute_file_sha256(archive_path)
+            except OSError as e:
+                logger.debug("Could not hash archive %s: %s", active_file_name, e)
 
         all_staged_dirs: list[str] = []
         all_staged_files: list[str] = []
@@ -1571,13 +2026,15 @@ class StagingRecipeService:
             }
             all_top_level_subdirs.update(archive_top_subdirs)
 
-            if selected_root_variant or (existing_recipe and existing_recipe.folder_mappings):
+            if selected_root_variant or (
+                existing_recipe
+                and (existing_recipe.folder_mappings or existing_recipe.excluded_patterns)
+            ):
                 all_staged_files = sorted(
-                    [
-                        Path(m).as_posix().lstrip("/")
-                        for m in archive_members
-                        if not any(Path(m).name.startswith(p) for p in (".dmm_", "."))
-                    ]
+                    norm_m
+                    for m in archive_members
+                    if (norm_m := m.replace("\\", "/").lstrip("/"))
+                    and not is_manager_metadata_path(norm_m)
                 )
                 dir_set: set[str] = set()
                 for f in all_staged_files:
@@ -1668,15 +2125,19 @@ class StagingRecipeService:
             clean_unselected = True
 
         fomod_installs = None
-        if existing_recipe and existing_recipe.fomod_selections is not None:
+        if existing_recipe and (
+            existing_recipe.fomod_selections is not None
+            or existing_recipe.fomod_group_selections is not None
+        ):
             try:
                 fomod_config = parse_fomod(staging_dir)
                 if fomod_config:
                     fomod_installs = get_fomod_recipe_installs(
                         fomod_config,
-                        existing_recipe.fomod_selections,
+                        existing_recipe.fomod_selections or {},
                         existing_recipe.fomod_flags,
                         read_fomod_file_states(fomod_config, game_domain),
+                        group_selections=existing_recipe.fomod_group_selections,
                     )
             except MetadataLimitError:
                 raise
@@ -1703,6 +2164,7 @@ class StagingRecipeService:
             suggested_targets=suggested_targets,
             subfolder_preferred_targets=frozenset(subfolder_preferred),
             fomod_installs=fomod_installs,
+            source_archive_hash=source_archive_hash,
         )
 
     @staticmethod
@@ -1778,6 +2240,11 @@ class StagingRecipeService:
                 dict(existing_recipe.fomod_flags)
                 if (existing_recipe and existing_recipe.fomod_flags is not None)
                 else {}
+            ),
+            fomod_group_selections=(
+                [dict(item) for item in existing_recipe.fomod_group_selections]
+                if (existing_recipe and existing_recipe.fomod_group_selections is not None)
+                else None
             ),
         )
 
@@ -1869,6 +2336,7 @@ class RecipeEditorScanResult:
     suggested_targets: list[str]
     subfolder_preferred_targets: frozenset[str] = frozenset()
     fomod_installs: list[FOMODFileInstall] | None = None
+    source_archive_hash: str | None = None
 
 
 @dataclass(frozen=True)

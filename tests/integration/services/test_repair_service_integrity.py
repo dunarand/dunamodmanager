@@ -49,7 +49,9 @@ def test_verify_game_deployment_reuses_callers_manager(repair_env):
 
     assert report.game_name == repair_env["game_name"]
     assert report.total_enabled == 0
-    manager.get_local_mods.assert_called_once_with(repair_env["game_name"])
+    manager.deploy_order_service.recover_game_interrupted_relinks.assert_called_once_with(
+        repair_env["game_name"]
+    )
     construct_manager.assert_not_called()
     manager.close.assert_not_called()
 

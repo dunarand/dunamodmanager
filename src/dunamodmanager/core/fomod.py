@@ -1,10 +1,13 @@
+import json
 import logging
 import os
+import re
 import shutil
 import stat
 import tempfile
+import uuid
 import xml.etree.ElementTree as ET
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PureWindowsPath
@@ -20,8 +23,11 @@ from dunamodmanager.core.metadata_limits import (
 )
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.staging import deployment_transaction
+from dunamodmanager.core.utils.atomic_io import atomic_write_json
 from dunamodmanager.core.utils.fs import (
+    compute_file_sha256,
     contained_file_cloner,
+    is_manager_metadata_path,
     reject_manager_metadata_path,
     safe_rmtree,
 )
@@ -29,6 +35,7 @@ from dunamodmanager.core.utils.fs import (
 logger = logging.getLogger(__name__)
 
 RELINK_JOURNAL_PREFIXES = (".dmm_relink_txn_", ".dmm_relink_recovery_")
+FOMOD_OUTPUTS_MANIFEST = ".dmm_fomod_outputs.json"
 MAX_FOMOD_MAPPINGS = MAX_ARCHIVE_FILES
 MAX_FOMOD_WORK_ENTRIES = 10 * MAX_ARCHIVE_FILES
 MAX_FOMOD_OUTPUT_ENTRIES = 2 * MAX_ARCHIVE_FILES
@@ -49,13 +56,105 @@ def staging_game_id(staging_dir: Path) -> str:
 
 def _staging_metadata_files(source: Path, include_other_markers: bool = False) -> Iterator[Path]:
     for item in source.iterdir():
-        required = item.name in (".dmm_staged", ".dmm_manifest.json") or (
-            item.name.startswith(RELINK_JOURNAL_PREFIXES) and item.suffix == ".json"
-        )
+        required = item.name in (
+            ".dmm_staged",
+            ".dmm_manifest.json",
+            FOMOD_OUTPUTS_MANIFEST,
+        ) or (item.name.startswith(RELINK_JOURNAL_PREFIXES) and item.suffix == ".json")
         if required or (include_other_markers and item.name.startswith(".dmm_") and item.is_file()):
             if item.is_symlink() or not item.is_file():
                 raise ValueError(f"Staging metadata must be a regular file: {item}")
             yield item
+
+
+def has_raw_fomod_dir(staging_dir: Path) -> bool:
+    """Return True if staging_dir contains an unpacked installer fomod/ directory."""
+    if not staging_dir.is_dir():
+        return False
+    direct = staging_dir / "fomod"
+    if direct.is_dir() and not direct.is_symlink():
+        return True
+    try:
+        for child in staging_dir.iterdir():
+            if child.name.lower() == "fomod" and child.is_dir() and not child.is_symlink():
+                return True
+    except OSError as exc:
+        logger.debug("Failed checking raw FOMOD directory in '%s': %s", staging_dir, exc)
+    return False
+
+
+def is_installed_fomod_staging(staging_dir: Path) -> bool:
+    """Return True if staging_dir holds an installed FOMOD output tree without raw input."""
+    if not staging_dir.is_dir() or has_raw_fomod_dir(staging_dir):
+        return False
+    return (staging_dir / ".dmm_fomod").is_dir() or (staging_dir / FOMOD_OUTPUTS_MANIFEST).is_file()
+
+
+def load_fomod_outputs_manifest(staging_dir: Path) -> dict[str, dict[str, Any]] | None:
+    """Load recorded generated FOMOD payload hashes, or None if unavailable."""
+    manifest_path = staging_dir / FOMOD_OUTPUTS_MANIFEST
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        return None
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.debug("Could not load FOMOD outputs manifest '%s': %s", manifest_path, exc)
+        return None
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return None
+    result: dict[str, dict[str, Any]] = {}
+    for rel_key, meta in files.items():
+        if isinstance(rel_key, str) and isinstance(meta, dict):
+            sha = meta.get("sha256")
+            size = meta.get("size")
+            if isinstance(sha, str) and isinstance(size, int):
+                result[rel_key.replace("\\", "/").lstrip("/")] = {"sha256": sha, "size": size}
+    return result
+
+
+def record_fomod_outputs_manifest(
+    staging_dir: Path, payload_paths: Iterable[Path] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Persist SHA-256 digests and sizes for generated FOMOD payload files."""
+    files: dict[str, dict[str, Any]] = {}
+    if payload_paths is None:
+        for root, dirs, names in os.walk(staging_dir):
+            dirs[:] = [d for d in dirs if not d.casefold().startswith(".dmm_")]
+            for name in names:
+                if name.casefold().startswith(".dmm_"):
+                    continue
+                path = Path(root) / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                rel = path.relative_to(staging_dir).as_posix()
+                files[rel] = {
+                    "sha256": compute_file_sha256(path),
+                    "size": path.stat().st_size,
+                }
+    else:
+        for path in payload_paths:
+            if not path.is_file() or path.is_symlink():
+                continue
+            rel_path = path.relative_to(staging_dir)
+            if is_manager_metadata_path(rel_path):
+                continue
+            rel = rel_path.as_posix()
+            files[rel] = {
+                "sha256": compute_file_sha256(path),
+                "size": path.stat().st_size,
+            }
+    atomic_write_json(staging_dir / FOMOD_OUTPUTS_MANIFEST, {"version": 1, "files": files})
+    return files
+
+
+class MissingFOMODSourceError(FileNotFoundError):
+    """Raised when selected or required FOMOD source entries are absent from staging."""
+
+    def __init__(self, missing_sources: list[str], message: str | None = None) -> None:
+        self.missing_sources = list(missing_sources)
+        detail = ", ".join(self.missing_sources)
+        super().__init__(message or f"Missing FOMOD source files: {detail}")
 
 
 def copy_staging_metadata(
@@ -103,18 +202,33 @@ class FOMODGroup:
     def initial_selection(
         self, saved_names: Collection[str], *, default_select_all: bool = False
     ) -> list[FOMODPlugin]:
-        """Restore compatible choices and include every required option."""
+        """Restore compatible choices in saved order and include every required option."""
         required = [plugin for plugin in self.plugins if plugin.type_name.lower() == "required"]
-        saved = [plugin for plugin in self.plugins if plugin.name in saved_names]
+        plugins_by_name: dict[str, list[FOMODPlugin]] = {}
+        for plugin in self.plugins:
+            plugins_by_name.setdefault(plugin.name, []).append(plugin)
+        saved: list[FOMODPlugin] = []
+        seen_ids: set[int] = set()
+        for name in saved_names:
+            for plugin in plugins_by_name.get(name, ()):
+                if id(plugin) not in seen_ids:
+                    seen_ids.add(id(plugin))
+                    saved.append(plugin)
+                    break
         if self.is_single_choice:
             return required or saved[:1]
         if default_select_all and self.group_type == "SelectAll" and not saved:
             return list(self.plugins)
-        return [
-            plugin
-            for plugin in self.plugins
-            if plugin.type_name.lower() == "required" or plugin.name in saved_names
-        ]
+        ordered: list[FOMODPlugin] = []
+        ordered_ids: set[int] = set()
+        for plugin in saved:
+            ordered.append(plugin)
+            ordered_ids.add(id(plugin))
+        for plugin in required:
+            if id(plugin) not in ordered_ids:
+                ordered.append(plugin)
+                ordered_ids.add(id(plugin))
+        return ordered
 
 
 @dataclass
@@ -289,12 +403,65 @@ def read_xml_with_encoding(xml_path: Path) -> ET.Element:
     raise ValueError(f"Failed to decode XML at {xml_path}: {last_err}") from last_err
 
 
+_VERSION_SEGMENT_RE = re.compile(r"^\d+")
+
+
+def _parse_version_tuple(version_str: str | None) -> tuple[int, ...] | None:
+    """Parse a dotted numeric version string into an integer tuple."""
+    if not version_str:
+        return None
+    cleaned = version_str.strip().lstrip("vV").strip()
+    if not cleaned:
+        return None
+    parts: list[int] = []
+    for raw_part in cleaned.split("."):
+        match = _VERSION_SEGMENT_RE.match(raw_part.strip())
+        if not match:
+            return None
+        parts.append(int(match.group(0)))
+    return tuple(parts) if parts else None
+
+
+def _compare_versions_at_least(current_version: str, required_version: str) -> bool | None:
+    """Return True if current_version >= required_version, False if lower, None if invalid."""
+    current = _parse_version_tuple(current_version)
+    required = _parse_version_tuple(required_version)
+    if current is None or required is None:
+        return None
+    width = max(len(current), len(required))
+    padded_current = current + (0,) * (width - len(current))
+    padded_required = required + (0,) * (width - len(required))
+    return padded_current >= padded_required
+
+
+def collect_unresolved_game_dependencies(
+    config: FOMODConfig, game_version: str | None = None
+) -> list[str]:
+    """Return required <gameDependency> versions that cannot be verified against game_version."""
+    unresolved: list[str] = []
+    trees: list[ET.Element | None] = [step.visible_conditions for step in config.steps]
+    trees.extend(pattern.dependencies for pattern in config.conditional_patterns)
+    for tree in trees:
+        if tree is None:
+            continue
+        for node in tree.iter():
+            if node.tag.lower() == "gamedependency":
+                req = node.get("version", "").strip()
+                if not req:
+                    continue
+                comparison = _compare_versions_at_least(game_version, req) if game_version else None
+                if comparison is None and req not in unresolved:
+                    unresolved.append(req)
+    return unresolved
+
+
 def evaluate_dependencies(
     dependencies_elem: ET.Element | None,
     flags: dict[str, str],
     game_version: str | None = None,
     *,
     file_states: Mapping[str, FOMODFileState] | None = None,
+    unresolved_game_versions: list[str] | None = None,
 ) -> bool:
     """
     Evaluates a <dependencies> or <visible> XML tree against the current flags.
@@ -331,9 +498,33 @@ def evaluate_dependencies(
             file_name = _file_dependency_key(child.get("file", ""))
             results.append(file_states is not None and file_states.get(file_name) == expected_state)
         elif tag == "gamedependency":
-            results.append(True)
+            required_version = child.get("version", "").strip()
+            if not required_version:
+                results.append(True)
+            elif not game_version:
+                if unresolved_game_versions is not None and required_version not in (
+                    unresolved_game_versions
+                ):
+                    unresolved_game_versions.append(required_version)
+                results.append(False)
+            else:
+                comparison = _compare_versions_at_least(game_version, required_version)
+                if comparison is None:
+                    if unresolved_game_versions is not None and required_version not in (
+                        unresolved_game_versions
+                    ):
+                        unresolved_game_versions.append(required_version)
+                    results.append(False)
+                else:
+                    results.append(comparison)
         elif tag == "dependencies":
-            sub_res = evaluate_dependencies(child, flags, game_version, file_states=file_states)
+            sub_res = evaluate_dependencies(
+                child,
+                flags,
+                game_version,
+                file_states=file_states,
+                unresolved_game_versions=unresolved_game_versions,
+            )
             results.append(sub_res)
 
     if not results:
@@ -348,22 +539,138 @@ def is_step_visible(
     step: FOMODStep,
     flags: dict[str, str],
     file_states: Mapping[str, FOMODFileState] | None = None,
+    *,
+    game_version: str | None = None,
+    unresolved_game_versions: list[str] | None = None,
 ) -> bool:
-    """Checks if an install step is visible with the current flags."""
+    """Checks if an install step is visible with the current flags and environment."""
     if step.visible_conditions is None:
         return True
-    return evaluate_dependencies(step.visible_conditions, flags, file_states=file_states)
+    return evaluate_dependencies(
+        step.visible_conditions,
+        flags,
+        game_version,
+        file_states=file_states,
+        unresolved_game_versions=unresolved_game_versions,
+    )
 
 
-def get_fomod_recipe_installs(
+@dataclass(frozen=True)
+class FOMODEvaluationResult:
+    """Deterministic result of evaluating FOMOD steps, flags, and conditional installs."""
+
+    installs: list[FOMODFileInstall]
+    flags: dict[str, str]
+    visible_step_indices: list[int]
+    group_selections: list[dict[str, Any]]
+    step_selections: dict[str, list[str]]
+    ambiguous_selections: list[str] = field(default_factory=list)
+    unresolved_game_versions: list[str] = field(default_factory=list)
+
+
+def make_fomod_selection_entry(
+    step_index: int,
+    step_name: str,
+    group_index: int,
+    group_name: str,
+    plugin_index: int,
+    plugin_name: str,
+) -> dict[str, Any]:
+    """Build a stable group-qualified selection record."""
+    return {
+        "step_index": step_index,
+        "step": step_name,
+        "group_index": group_index,
+        "group": group_name,
+        "plugin_index": plugin_index,
+        "plugin": plugin_name,
+    }
+
+
+def find_ambiguous_legacy_fomod_selections(
+    config: FOMODConfig, selections: Mapping[str, Collection[str]]
+) -> list[str]:
+    """Identify step-flattened legacy selection names matching multiple groups or options."""
+    ambiguous: list[str] = []
+    for step in config.steps:
+        chosen_names = set(selections.get(step.name, ()))
+        if not chosen_names:
+            continue
+        for name in sorted(chosen_names):
+            matches = [
+                (g_idx, group.name, p_idx)
+                for g_idx, group in enumerate(step.groups)
+                for p_idx, plugin in enumerate(group.plugins)
+                if plugin.name == name
+            ]
+            if len(matches) > 1:
+                ambiguous.append(f"{step.name}: {name}")
+    return ambiguous
+
+
+def resolve_group_selection_entry(
     config: FOMODConfig,
-    selections: Mapping[str, list[str]],
-    saved_flags: Mapping[str, str],
-    file_states: Mapping[str, FOMODFileState],
-) -> list[FOMODFileInstall]:
-    """Rebuild a saved recipe against the options and file state available now."""
+    entry: Mapping[str, Any],
+) -> tuple[int, int, int] | None:
+    """Resolve a persisted group-qualified selection entry to (step_idx, group_idx, plugin_idx)."""
+    step_name = entry.get("step")
+    group_name = entry.get("group")
+    plugin_name = entry.get("plugin")
+    s_idx = entry.get("step_index")
+    g_idx = entry.get("group_index")
+    p_idx = entry.get("plugin_index")
+
+    if (
+        isinstance(s_idx, int)
+        and 0 <= s_idx < len(config.steps)
+        and config.steps[s_idx].name == step_name
+    ):
+        step = config.steps[s_idx]
+        if (
+            isinstance(g_idx, int)
+            and 0 <= g_idx < len(step.groups)
+            and step.groups[g_idx].name == group_name
+        ):
+            group = step.groups[g_idx]
+            if (
+                isinstance(p_idx, int)
+                and 0 <= p_idx < len(group.plugins)
+                and group.plugins[p_idx].name == plugin_name
+            ):
+                return (s_idx, g_idx, p_idx)
+            for idx, plugin in enumerate(group.plugins):
+                if plugin.name == plugin_name:
+                    return (s_idx, g_idx, idx)
+
+    if isinstance(step_name, str) and isinstance(group_name, str) and isinstance(plugin_name, str):
+        for step_i, step in enumerate(config.steps):
+            if step.name != step_name:
+                continue
+            for group_i, group in enumerate(step.groups):
+                if group.name != group_name:
+                    continue
+                for plugin_i, plugin in enumerate(group.plugins):
+                    if plugin.name == plugin_name:
+                        return (step_i, group_i, plugin_i)
+    return None
+
+
+def evaluate_fomod_configuration(
+    config: FOMODConfig,
+    *,
+    group_selections: Collection[Mapping[str, Any]] | None = None,
+    legacy_selections: Mapping[str, Collection[str]] | None = None,
+    saved_flags: Mapping[str, str] | None = None,
+    file_states: Mapping[str, FOMODFileState] | None = None,
+    game_version: str | None = None,
+) -> FOMODEvaluationResult:
+    """Evaluate FOMOD choices, flags, visibility, and conditionals with one deterministic order."""
     installs = list(config.required_files)
     flags: dict[str, str] = {}
+    visible_step_indices: list[int] = []
+    unresolved_versions: list[str] = []
+    ambiguous: list[str] = []
+
     option_flags = {
         flag
         for step in config.steps
@@ -371,18 +678,171 @@ def get_fomod_recipe_installs(
         for plugin in group.plugins
         for flag in plugin.condition_flags
     }
-    for step in config.steps:
-        if is_step_visible(step, flags, file_states):
-            for group in step.groups:
-                for plugin in group.initial_selection(selections.get(step.name, ())):
-                    installs.extend(plugin.files)
-                    flags.update(plugin.condition_flags)
+
+    # Build ordered per-step selections as (group_idx, plugin_idx) tuples.
+    ordered_by_step: dict[int, list[tuple[int, int]]] = {}
+    if group_selections is not None:
+        seen_by_group: dict[tuple[int, int], int] = {}
+        for entry in group_selections:
+            resolved = resolve_group_selection_entry(config, entry)
+            if resolved is None:
+                continue
+            s_idx, g_idx, p_idx = resolved
+            group = config.steps[s_idx].groups[g_idx]
+            step_list = ordered_by_step.setdefault(s_idx, [])
+            if group.is_single_choice:
+                if (s_idx, g_idx) in seen_by_group:
+                    continue
+                seen_by_group[(s_idx, g_idx)] = p_idx
+                step_list.append((g_idx, p_idx))
+            elif (g_idx, p_idx) not in step_list:
+                step_list.append((g_idx, p_idx))
+        # Ensure required plugins are always present in each group.
+        for s_idx, step in enumerate(config.steps):
+            step_list = ordered_by_step.setdefault(s_idx, [])
+            present_groups = {g_i for g_i, _ in step_list}
+            for g_idx, group in enumerate(step.groups):
+                required_indices = [
+                    p_idx
+                    for p_idx, plugin in enumerate(group.plugins)
+                    if plugin.type_name.lower() == "required"
+                ]
+                if not required_indices:
+                    continue
+                if group.is_single_choice:
+                    if g_idx in present_groups:
+                        step_list[:] = [pair for pair in step_list if pair[0] != g_idx]
+                    step_list.append((g_idx, required_indices[0]))
+                else:
+                    for p_idx in required_indices:
+                        if (g_idx, p_idx) not in step_list:
+                            step_list.append((g_idx, p_idx))
+    else:
+        raw_legacy = legacy_selections or {}
+        ambiguous = find_ambiguous_legacy_fomod_selections(config, raw_legacy)
+        for s_idx, step in enumerate(config.steps):
+            saved_names = list(raw_legacy.get(step.name, ()))
+            step_list = ordered_by_step.setdefault(s_idx, [])
+            name_positions = {name: pos for pos, name in enumerate(saved_names)}
+            candidate_pairs: list[tuple[int, int, int]] = []
+            fallback_pairs: list[tuple[int, int]] = []
+            for g_idx, group in enumerate(step.groups):
+                selected_plugins = group.initial_selection(saved_names)
+                for plugin in selected_plugins:
+                    p_idx = next(
+                        (idx for idx, cand in enumerate(group.plugins) if cand is plugin),
+                        None,
+                    )
+                    if p_idx is None:
+                        continue
+                    if plugin.name in name_positions:
+                        candidate_pairs.append((name_positions[plugin.name], g_idx, p_idx))
+                    else:
+                        fallback_pairs.append((g_idx, p_idx))
+            candidate_pairs.sort(key=lambda item: (item[0], item[1], item[2]))
+            for _, g_idx, p_idx in candidate_pairs:
+                step_list.append((g_idx, p_idx))
+            step_list.extend(fallback_pairs)
+
+    recorded_group_selections: list[dict[str, Any]] = []
+    recorded_step_selections: dict[str, list[str]] = {}
+
+    for s_idx, step in enumerate(config.steps):
+        if not is_step_visible(
+            step,
+            flags,
+            file_states,
+            game_version=game_version,
+            unresolved_game_versions=unresolved_versions,
+        ):
+            continue
+        visible_step_indices.append(s_idx)
+        step_plugins: list[str] = []
+        for g_idx, p_idx in ordered_by_step.get(s_idx, ()):
+            group = step.groups[g_idx]
+            plugin = group.plugins[p_idx]
+            installs.extend(plugin.files)
+            flags.update(plugin.condition_flags)
+            step_plugins.append(plugin.name)
+            recorded_group_selections.append(
+                make_fomod_selection_entry(s_idx, step.name, g_idx, group.name, p_idx, plugin.name)
+            )
+        if step_plugins:
+            recorded_step_selections[step.name] = step_plugins
+
     # Retain flags from older recipes that are not set by any current option.
-    flags.update({name: value for name, value in saved_flags.items() if name not in option_flags})
+    if saved_flags:
+        flags.update(
+            {name: value for name, value in saved_flags.items() if name not in option_flags}
+        )
+
     for pattern in config.conditional_patterns:
-        if evaluate_dependencies(pattern.dependencies, flags, file_states=file_states):
+        if evaluate_dependencies(
+            pattern.dependencies,
+            flags,
+            game_version,
+            file_states=file_states,
+            unresolved_game_versions=unresolved_versions,
+        ):
             installs.extend(pattern.files)
-    return installs
+
+    return FOMODEvaluationResult(
+        installs=installs,
+        flags=flags,
+        visible_step_indices=visible_step_indices,
+        group_selections=recorded_group_selections,
+        step_selections=recorded_step_selections,
+        ambiguous_selections=ambiguous,
+        unresolved_game_versions=unresolved_versions,
+    )
+
+
+def get_fomod_recipe_installs(
+    config: FOMODConfig,
+    selections: Mapping[str, list[str]],
+    saved_flags: Mapping[str, str],
+    file_states: Mapping[str, FOMODFileState],
+    *,
+    group_selections: Collection[Mapping[str, Any]] | None = None,
+    game_version: str | None = None,
+) -> list[FOMODFileInstall]:
+    """Rebuild a saved recipe against the options, versions, and file state available now."""
+    return evaluate_fomod_configuration(
+        config,
+        group_selections=group_selections,
+        legacy_selections=selections,
+        saved_flags=saved_flags,
+        file_states=file_states,
+        game_version=game_version,
+    ).installs
+
+
+def build_fomod_source_map(
+    pristine_dir: Path, selected_installs: Collection[FOMODFileInstall]
+) -> dict[str, Path]:
+    """Map expected destination relative paths (lowercase posix) to source files in pristine_dir.
+
+    Used to recognize unmodified FOMOD-generated outputs on legacy installations that lack
+    an outputs manifest.
+    """
+    mapping: dict[str, Path] = {}
+    root = pristine_dir.resolve()
+    for item in sorted(selected_installs, key=lambda install: install.priority):
+        source = resolve_case_insensitive_path(root, item.source, directory_boundary=root)
+        if source is None or not source.exists():
+            continue
+        dest_clean = normalize_fomod_path(item.destination)
+        if item.is_folder or source.is_dir():
+            for walk_root, _, files in os.walk(source):
+                for name in files:
+                    src_file = Path(walk_root) / name
+                    rel_sub = src_file.relative_to(source).as_posix()
+                    dest_rel = f"{dest_clean}/{rel_sub}" if dest_clean else rel_sub
+                    mapping[dest_rel.lower()] = src_file
+        else:
+            if dest_clean:
+                mapping[dest_clean.lower()] = source
+    return mapping
 
 
 def parse_fomod(staging_dir: Path) -> FOMODConfig | None:
@@ -566,6 +1026,9 @@ def apply_fomod_installation(
     game_id: str | None = None,
     manager: Any = None,
     db: Any = None,
+    allow_missing_sources: bool = False,
+    use_transaction: bool = True,
+    write_outputs_manifest: bool = True,
 ) -> list[Path]:
     """
     Applies the chosen FOMOD options by copying selected files and folders
@@ -573,9 +1036,24 @@ def apply_fomod_installation(
     unselected options and fomod metadata directory.
     Protects against Zip Slip and path traversal.
     Callers with a deployment context can share its lock by supplying the game and manager or DB.
+    Pass use_transaction=False when operating on a private temporary preparation directory.
     """
+    if not use_transaction:
+        return _apply_fomod_installation(
+            staging_dir,
+            selected_installs,
+            allow_missing_sources=allow_missing_sources,
+            use_transaction=False,
+            write_outputs_manifest=write_outputs_manifest,
+        )
     with hold_deployment_lock(game_id or staging_game_id(staging_dir), manager=manager, db=db):
-        return _apply_fomod_installation(staging_dir, selected_installs)
+        return _apply_fomod_installation(
+            staging_dir,
+            selected_installs,
+            allow_missing_sources=allow_missing_sources,
+            use_transaction=True,
+            write_outputs_manifest=write_outputs_manifest,
+        )
 
 
 @dataclass(frozen=True)
@@ -747,7 +1225,12 @@ def _copy_fomod_file(source: Path, destination: Path, size: int) -> None:
 
 
 def _apply_fomod_installation(
-    staging_dir: Path, selected_installs: list[FOMODFileInstall]
+    staging_dir: Path,
+    selected_installs: list[FOMODFileInstall],
+    *,
+    allow_missing_sources: bool = False,
+    use_transaction: bool = True,
+    write_outputs_manifest: bool = True,
 ) -> list[Path]:
     if staging_dir.is_symlink():
         raise ValueError(f"Expected a regular staging directory: {staging_dir}")
@@ -758,11 +1241,16 @@ def _apply_fomod_installation(
         raise ValueError("FOMOD expansion exceeds mapping count limit")
 
     plan = _FOMODExpansion(staging_dir)
+    missing_sources: list[str] = []
     for item in sorted(selected_installs, key=lambda install: install.priority):
         plan.visit()
         source = plan.find_source(item.source)
         if source is None or not source.exists():
-            logger.warning("FOMOD source item not found: %s in %s", item.source, staging_dir)
+            if allow_missing_sources:
+                logger.warning("FOMOD source item not found: %s in %s", item.source, staging_dir)
+                continue
+            if item.source not in missing_sources:
+                missing_sources.append(item.source)
             continue
         if len(os.fsencode(item.destination)) > _MAX_RELATIVE_PATH_BYTES:
             raise ValueError("FOMOD destination path exceeds size limit")
@@ -774,6 +1262,9 @@ def _apply_fomod_installation(
             plan.add_folder(source, destination)
         else:
             plan.add_file(source, destination)
+
+    if missing_sources:
+        raise MissingFOMODSourceError(missing_sources)
 
     fomod_dir = plan.find_source("fomod")
     for marker in _staging_metadata_files(staging_dir):
@@ -816,13 +1307,34 @@ def _apply_fomod_installation(
         for source, target_dir in reversed(plan.cache_directories):
             shutil.copystat(source, temp_staging / target_dir)
 
-        # Safe atomic replacement of staging_dir with temp_staging, participating in
-        # any enclosing deployment transaction so downstream enable/DB failures roll back.
-        with deployment_transaction() as transaction:
-            moved = transaction.preserve_replace_dir(staging_dir, root=staging_dir.parent)
-            if not moved and staging_dir.exists():
-                safe_rmtree(staging_dir)
-            temp_staging.rename(staging_dir)
+        if write_outputs_manifest:
+            record_fomod_outputs_manifest(temp_staging, deployed)
+
+        if use_transaction:
+            # Safe atomic replacement of staging_dir with temp_staging, participating in
+            # any enclosing deployment transaction so downstream enable/DB failures roll back.
+            with deployment_transaction() as transaction:
+                moved = transaction.preserve_replace_dir(staging_dir, root=staging_dir.parent)
+                if not moved and staging_dir.exists():
+                    safe_rmtree(staging_dir)
+                temp_staging.rename(staging_dir)
+        else:
+            # Private preparation directories stay outside the enclosing transaction journal
+            # so temporary cleanup never invalidates or leaks rollback entries.
+            trash_dir: Path | None = None
+            if staging_dir.exists():
+                trash_dir = staging_dir.with_name(
+                    f"{staging_dir.name}.trash.{uuid.uuid4().hex[:8]}"
+                )
+                staging_dir.rename(trash_dir)
+            try:
+                temp_staging.rename(staging_dir)
+            except OSError:
+                if trash_dir is not None and trash_dir.exists() and not staging_dir.exists():
+                    trash_dir.rename(staging_dir)
+                raise
+            if trash_dir is not None and trash_dir.exists():
+                safe_rmtree(trash_dir, ignore_errors=True)
 
         return [staging_dir / path.relative_to(temp_staging) for path in deployed]
     finally:

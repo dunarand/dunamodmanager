@@ -169,6 +169,7 @@ def test_delete_local_mod_with_title_preserves_other_variants(
 
     mock_config = MagicMock()
     mock_config.db_path = tmp_path / "test.db"
+    mock_config.data_dir = tmp_path / "data"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
 
@@ -287,6 +288,7 @@ def test_delete_other_versions_preserves_other_variants(
 
     mock_config = MagicMock()
     mock_config.db_path = tmp_path / "test.db"
+    mock_config.data_dir = tmp_path / "data"
     mock_config.get_game_download_dir.return_value = dl_dir
     mock_config.get_game_staging_dir.return_value = staging_dir
 

@@ -22,6 +22,7 @@ from dunamodmanager.core.api import (
 )
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db import DatabaseManager
+from dunamodmanager.core.deployment_lock import hold_deployment_lock
 from dunamodmanager.core.events import GamePluginsChanged, event_bus
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models import ModIdentity, ModSourceType, ProviderModReference
@@ -545,21 +546,24 @@ class ModManager:
 
     def reinstall_mod(self, game_name: str, mod_uid: str) -> None:
         """Cleanly re-stages and (if previously enabled) re-enables a mod to repair its files."""
-        mods = self.get_local_mods(game_name)
-        target_mod = next((m for m in mods if str(m.get("mod_uid")) == str(mod_uid)), None)
-        if not target_mod:
-            raise ValueError(f"Mod '{mod_uid}' not found in installed mods for '{game_name}'")
-        title = target_mod.get("title", mod_uid)
-        file_name = target_mod.get("active_file_name") or target_mod.get("file_name", "")
-        if not file_name:
-            raise ValueError(f"Mod '{title}' has no active file to reinstall")
-        was_enabled = is_mod_dict_enabled(target_mod)
-        if was_enabled:
-            self.disable_mod(game_name, mod_uid, title, file_name)
-        self.unstage_mod(game_name, mod_uid, title, file_name)
-        self.stage_mod(game_name, mod_uid, title, file_name)
-        if was_enabled:
-            self.enable_mod(game_name, mod_uid, title, file_name)
+        game_domain = get_game_domain(game_name)
+        with hold_deployment_lock(game_domain, manager=self, db=self.db):
+            mods = self.get_local_mods(game_name)
+            target_mod = next((m for m in mods if str(m.get("mod_uid")) == str(mod_uid)), None)
+            if not target_mod:
+                raise ValueError(f"Mod '{mod_uid}' not found in installed mods for '{game_name}'")
+            title = target_mod.get("title", mod_uid)
+            file_name = target_mod.get("active_file_name") or target_mod.get("file_name", "")
+            if not file_name:
+                raise ValueError(f"Mod '{title}' has no active file to reinstall")
+            was_enabled = is_mod_dict_enabled(target_mod)
+            with self.mod_service.lifecycle_transaction(game_domain, mod_uid):
+                if was_enabled:
+                    self.disable_mod(game_name, mod_uid, title, file_name)
+                self.unstage_mod(game_name, mod_uid, title, file_name)
+                self.stage_mod(game_name, mod_uid, title, file_name)
+                if was_enabled:
+                    self.enable_mod(game_name, mod_uid, title, file_name)
 
     def get_unrecognized_items(self, game_name: str, mod_uid: str, title: str) -> list[str]:
         """Returns unrecognized items or sub-archives in staging."""

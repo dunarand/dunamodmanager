@@ -24,6 +24,7 @@ from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.recipe_plan import (
     RecipeValidationError,
     build_transformation_plan,
+    decode_literal_exclusion,
 )
 from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
 from dunamodmanager.core.staging import get_mod_staging_dir
@@ -46,13 +47,15 @@ def _resolve_excluded_file_paths(
     if recipe is None or not recipe.excluded_patterns:
         return []
 
-    fallback = sorted(
-        {
-            p.replace("\\", "/").strip("/")
-            for p in recipe.excluded_patterns
-            if p and not any(ch in p for ch in ("*", "?", "["))
-        }
-    )
+    fallback_paths: set[str] = set()
+    for pat in recipe.excluded_patterns:
+        literal = decode_literal_exclusion(pat)
+        if literal is not None:
+            if literal:
+                fallback_paths.add(literal)
+        elif pat and not any(ch in pat for ch in ("*", "?", "[")):
+            fallback_paths.add(pat.replace("\\", "/").strip("/"))
+    fallback = sorted(fallback_paths)
 
     config_obj = getattr(manager, "config", None)
     if config_obj is None or not act_file or not hasattr(config_obj, "get_game_download_dir"):
@@ -115,6 +118,8 @@ class ModConfigurationSection(Gtk.Box):
         self._current_item: ModItem | None = None
         self._game_name: str = ""
         self._active_recipe: StagingRecipe | None = None
+        self._has_global_fallback: bool = False
+        self._active_profile_name: str = ""
         self._excluded_file_paths: list[str] = []
         self._detected_variants: list[str] = []
         self._is_fomod: bool = False
@@ -295,6 +300,8 @@ class ModConfigurationSection(Gtk.Box):
     def _clear_state(self) -> None:
         """Release cached recipe and variant references when unbound."""
         self._active_recipe = None
+        self._has_global_fallback = False
+        self._active_profile_name = ""
         self._excluded_file_paths = []
         self._detected_variants = []
         self._is_fomod = False
@@ -339,8 +346,21 @@ class ModConfigurationSection(Gtk.Box):
                 return
             if item.active_file_name != act_file or item.active_status != status:
                 return
-            active_prof, recipe, is_fomod, mod_issues, variants, is_staged, excluded_files = result
+            (
+                active_prof,
+                recipe,
+                is_fomod,
+                mod_issues,
+                variants,
+                is_staged,
+                excluded_files,
+                has_global_fallback,
+            ) = result
             self._active_recipe = recipe
+            self._has_global_fallback = bool(has_global_fallback)
+            self._active_profile_name = (
+                str(active_prof.get("name")) if (active_prof and active_prof.get("name")) else ""
+            )
             self._excluded_file_paths = list(excluded_files)
             self._is_fomod = is_fomod
             self._detected_variants = variants
@@ -403,6 +423,22 @@ class ModConfigurationSection(Gtk.Box):
             except Exception as e:
                 logger.debug("Failed detecting variants for %s: %s", title, e)
 
+        has_global_fallback = False
+        if recipe is not None and recipe.profile_id:
+            try:
+                global_recipe = manager.resolve_staging_recipe(
+                    g_name,
+                    mod_uid,
+                    profile_id="",
+                    title=title,
+                    file_name=act_file,
+                )
+                has_global_fallback = bool(
+                    isinstance(global_recipe, StagingRecipe) and not global_recipe.profile_id
+                )
+            except Exception as err:
+                logger.debug("Failed checking global fallback recipe for %s: %s", title, err)
+
         excluded_files = _resolve_excluded_file_paths(manager, g_name, act_file, recipe)
 
         return (
@@ -413,6 +449,7 @@ class ModConfigurationSection(Gtk.Box):
             variants,
             staging_dir.exists(),
             excluded_files,
+            has_global_fallback,
         )
 
     def _build_recipe_summary_subtitle(self) -> str:
@@ -718,6 +755,11 @@ class ModConfigurationSection(Gtk.Box):
         is_disabled_tx = bool(
             self._active_recipe and self._active_recipe.is_auto_transform_disabled
         )
+        is_profile_override = bool(self._active_recipe and self._active_recipe.profile_id)
+        has_both_scopes = is_profile_override and self._has_global_fallback
+        profile_label = self._active_profile_name or translate(
+            "ui.recipe_editor.default_profile_name"
+        )
 
         if is_auto_tx:
             heading = translate("ui.mod_details.configuration.revert_auto_structure_title")
@@ -727,6 +769,7 @@ class ModConfigurationSection(Gtk.Box):
             )
             action_label = translate("ui.mod_details.configuration.revert_auto_structure_action")
             appearance = Adw.ResponseAppearance.DESTRUCTIVE
+            default_scope = "all"
         elif is_disabled_tx:
             heading = translate("ui.mod_details.configuration.enable_auto_structure_title")
             body = translate(
@@ -735,17 +778,44 @@ class ModConfigurationSection(Gtk.Box):
             )
             action_label = translate("ui.mod_details.configuration.enable_auto_structure_action")
             appearance = Adw.ResponseAppearance.DEFAULT
+            default_scope = "all"
+        elif has_both_scopes:
+            heading = translate("ui.mod_details.configuration.reset_confirm_title")
+            body = translate(
+                "ui.mod_details.configuration.reset_confirm_scoped_body",
+                title=item.title,
+                profile=profile_label,
+            )
+            action_label = translate("ui.mod_details.configuration.reset_both_scopes_action")
+            appearance = Adw.ResponseAppearance.DESTRUCTIVE
+            default_scope = "all"
+        elif is_profile_override:
+            heading = translate("ui.mod_details.configuration.reset_confirm_title")
+            body = translate(
+                "ui.mod_details.configuration.reset_confirm_profile_only_body",
+                title=item.title,
+                profile=profile_label,
+            )
+            action_label = translate("ui.mod_details.configuration.reset_override_only_action")
+            appearance = Adw.ResponseAppearance.DESTRUCTIVE
+            default_scope = "profile_only"
         else:
             heading = translate("ui.mod_details.configuration.reset_confirm_title")
             body = translate(
-                "ui.mod_details.configuration.reset_confirm_body",
+                "ui.mod_details.configuration.reset_confirm_global_body",
                 title=item.title,
             )
             action_label = translate("ui.mod_details.configuration.reset_confirm_action")
             appearance = Adw.ResponseAppearance.DESTRUCTIVE
+            default_scope = "all"
 
         dialog = Adw.AlertDialog.new(heading, body)
         dialog.add_response("cancel", translate("ui.common.cancel"))
+        if has_both_scopes:
+            dialog.add_response(
+                "reset_profile",
+                translate("ui.mod_details.configuration.reset_override_only_action"),
+            )
         dialog.add_response("reset", action_label)
         dialog.set_response_appearance("reset", appearance)
         dialog.set_default_response("cancel")
@@ -755,17 +825,23 @@ class ModConfigurationSection(Gtk.Box):
 
         def _on_response(dlg: Any, response: str) -> None:
             if (
-                response == "reset"
+                response in ("reset", "reset_profile")
                 and self._bind_generation == generation
                 and self._current_item is item
                 and hasattr(win, "mod_actions")
             ):
+                chosen_scope = "profile_only" if response == "reset_profile" else default_scope
 
                 def _on_done():
                     if self._on_recipe_applied:
                         self._on_recipe_applied()
 
-                win.mod_actions.reset_mod_configuration(game_name, item, on_finished=_on_done)
+                if chosen_scope == "profile_only":
+                    win.mod_actions.reset_mod_configuration(
+                        game_name, item, on_finished=_on_done, scope="profile_only"
+                    )
+                else:
+                    win.mod_actions.reset_mod_configuration(game_name, item, on_finished=_on_done)
 
         dialog.connect("response", _on_response)
         dialog.present(win)

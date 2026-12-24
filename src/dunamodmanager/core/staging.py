@@ -1,17 +1,20 @@
 import errno
+import hashlib
 import logging
 import os
 import re
 import shutil
 import stat
+import tempfile
 import threading
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from dunamodmanager.core.archive import extract_archive
@@ -31,8 +34,17 @@ from dunamodmanager.core.plugins.strategies import (
     IgnoreStrategy,
     SymlinkStrategy,
 )
-from dunamodmanager.core.utils.atomic_io import atomic_write_text
-from dunamodmanager.core.utils.fs import compute_file_sha256, is_same_device, safe_rmtree
+from dunamodmanager.core.utils.atomic_io import (
+    atomic_write_json,
+    atomic_write_text,
+    fsync_directory,
+)
+from dunamodmanager.core.utils.fs import (
+    compute_file_sha256,
+    is_manager_metadata_path,
+    is_same_device,
+    safe_rmtree,
+)
 from dunamodmanager.core.utils.strings import extract_mod_uid_from_staging_dir_name
 from dunamodmanager.core.utils.timing import timed
 
@@ -48,6 +60,894 @@ _MAX_PINNED_PARENT_FDS_GLOBAL = 256
 _MAX_BACKUP_SEARCH_ENTRIES = 5000
 _pinned_parent_fds_lock = threading.Lock()
 _global_pinned_parent_fds = 0
+
+_LIFECYCLE_JOURNAL_VERSION = 1
+_LIFECYCLE_JOURNAL_PREFIX = ".dmm_lifecycle_txn_"
+_ORIGINALS_METADATA_VERSION = 1
+_ACTIVE_JOURNAL_PATHS: set[Path] = set()
+_ACTIVE_JOURNAL_PATHS_LOCK = threading.Lock()
+_ALLOWED_JOURNAL_TABLES: frozenset[str] = frozenset(
+    {
+        "local_files",
+        "mod_user_options",
+        "mod_profile_states",
+        "registered_tools",
+        "mod_staging_recipes",
+        "mod_deploy_order",
+    }
+)
+
+
+class DeploymentCleanupPendingError(RuntimeError):
+    """Raised when a deployment committed successfully, but backup cleanup is incomplete."""
+
+    def __init__(self, message: str, retained_backups: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.retained_backups = list(retained_backups or [])
+
+
+class DeploymentOwnershipError(RuntimeError):
+    """Raised when a deployed destination no longer matches managed ownership."""
+
+    def __init__(self, message: str, conflicts: list[Path] | None = None) -> None:
+        super().__init__(message)
+        self.conflicts = list(conflicts or [])
+
+
+def _raise_walk_error(err: OSError) -> None:
+    """Propagate os.walk enumeration errors so incomplete scans abort safely."""
+    raise err
+
+
+def _fsync_file(path: Path) -> None:
+    """Flush file contents to stable storage when supported."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _safe_journal_game_key(game_domain: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", (game_domain or "").strip().lower())
+    return cleaned or "default"
+
+
+def _lifecycle_journal_dir(game_domain: str) -> Path:
+    return config.data_dir / "lifecycle_journals" / _safe_journal_game_key(game_domain)
+
+
+def _originals_store_dir() -> Path:
+    return config.data_dir / "originals"
+
+
+def _original_entry_paths(target_root_resolved: Path, rel_path: str) -> tuple[Path, Path]:
+    norm_rel = PurePosixPath(rel_path).as_posix()
+    root_hash = hashlib.sha256(str(target_root_resolved).encode("utf-8")).hexdigest()
+    path_hash = hashlib.sha256(norm_rel.encode("utf-8")).hexdigest()
+    entry_dir = _originals_store_dir() / root_hash
+    return entry_dir / f"{path_hash}.json", entry_dir / f"{path_hash}.payload"
+
+
+def _load_original_metadata(meta_path: Path) -> dict[str, Any] | None:
+    import json
+
+    try:
+        st = meta_path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as err:
+        raise OSError(f"Original file backup metadata is unreadable at {meta_path}: {err}") from err
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Original file backup metadata must be a regular file: {meta_path}")
+    try:
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as err:
+        raise ValueError(f"Original file backup metadata is invalid at {meta_path}: {err}") from err
+    if not isinstance(payload, dict) or payload.get("version") != _ORIGINALS_METADATA_VERSION:
+        raise ValueError(f"Unsupported original file backup metadata at {meta_path}")
+    return payload
+
+
+def _remove_original_files(meta_path: Path, payload_path: Path | None) -> None:
+    try:
+        if payload_path is not None and not payload_path.is_symlink():
+            payload_path.unlink(missing_ok=True)
+    except OSError as err:
+        logger.warning("Failed removing original backup payload %s: %s", payload_path, err)
+    try:
+        if not meta_path.is_symlink():
+            meta_path.unlink(missing_ok=True)
+    except OSError as err:
+        logger.warning("Failed removing original backup metadata %s: %s", meta_path, err)
+    try:
+        fsync_directory(meta_path.parent)
+    except OSError as err:
+        logger.debug("Failed syncing originals directory %s: %s", meta_path.parent, err)
+
+
+def _has_other_manifest_provider(
+    target_root_resolved: Path,
+    rel_path: str,
+    exclude_mod_dir: Path | None,
+    *,
+    conflict_service: Any | None = None,
+    game_id: str | None = None,
+    profile_id: str | None = None,
+    target_root_id: str | None = None,
+    mod_uid: str | None = None,
+    destination: Path | None = None,
+    require_live_ownership: bool = False,
+) -> bool:
+    """Return True if another active DMM manifest tracks (target_root_resolved, rel_path)."""
+    rel_fold = PurePosixPath(rel_path).as_posix().casefold()
+    root_id = target_root_id or "game_root"
+
+    if conflict_service is not None and game_id and not require_live_ownership:
+        try:
+            active_providers = conflict_service.get_active_providers_for_path(
+                game_id,
+                rel_path,
+                exclude_mod_uid=mod_uid,
+                exclude_source_folder=exclude_mod_dir.name if exclude_mod_dir else None,
+                target_root=root_id,
+                profile_id=profile_id or "default",
+            )
+            if active_providers:
+                return True
+        except Exception as err:
+            logger.debug("Active provider check failed for %s: %s", rel_path, err)
+
+    if exclude_mod_dir is None:
+        return False
+    staging_parent = exclude_mod_dir.parent
+    if not staging_parent.is_dir():
+        return False
+    try:
+        exclude_resolved = exclude_mod_dir.resolve()
+    except OSError:
+        exclude_resolved = exclude_mod_dir
+
+    try:
+        siblings = list(staging_parent.iterdir())
+    except OSError as err:
+        logger.debug("Failed scanning sibling staging dirs in %s: %s", staging_parent, err)
+        return False
+
+    for sibling in siblings:
+        if sibling.is_symlink() or not sibling.is_dir():
+            continue
+        try:
+            if sibling.resolve() == exclude_resolved:
+                continue
+        except OSError:
+            continue
+        sib_manifest_path = sibling / ".dmm_manifest.json"
+        if not os.path.lexists(sib_manifest_path):
+            continue
+        try:
+            sib_manifest = DeploymentManifest.load(sib_manifest_path)
+        except Exception as err:
+            logger.debug("Skipping sibling manifest %s: %s", sib_manifest_path, err)
+            continue
+        if sib_manifest is None:
+            continue
+        for rec in sib_manifest.deployed_files:
+            if rec.rel_path.casefold() != rel_fold:
+                continue
+            rec_phys: Path | None = None
+            if rec.physical_root:
+                try:
+                    rec_phys = Path(rec.physical_root).resolve()
+                except OSError:
+                    rec_phys = None
+            elif (rec.target_root or "game_root") == "game_root" and sib_manifest.deployment_root:
+                try:
+                    rec_phys = Path(sib_manifest.deployment_root).resolve()
+                except OSError:
+                    rec_phys = None
+            if rec_phys is not None and rec_phys != target_root_resolved:
+                continue
+            if require_live_ownership:
+                if rec.strategy == "superseded" or destination is None:
+                    continue
+                sib_src = sibling / (rec.source_rel_path or rec.rel_path)
+                if _owns_deployed_file(rec, destination, sib_src):
+                    return True
+            else:
+                return True
+    return False
+
+
+def _preserve_unmanaged_original(
+    destination: Path,
+    target_root_resolved: Path,
+    rel_path: str,
+    *,
+    transaction: "DeploymentTransaction | None",
+) -> None:
+    """Durably preserve an unmanaged destination file before overriding it."""
+    norm_rel = PurePosixPath(rel_path).as_posix()
+    meta_path, payload_path = _original_entry_paths(target_root_resolved, norm_rel)
+    if os.path.lexists(meta_path):
+        # Keep the first captured original intact across provider changes.
+        return
+    try:
+        st = os.lstat(destination)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        return
+    is_symlink = stat.S_ISLNK(st.st_mode)
+    is_reg = stat.S_ISREG(st.st_mode)
+    if not is_symlink and not is_reg:
+        return
+
+    entry_dir = meta_path.parent
+    entry_dir.mkdir(parents=True, exist_ok=True)
+    saved_payload: Path | None = None
+    tmp_payload: Path | None = None
+    try:
+        if is_symlink:
+            symlink_target = os.readlink(destination)
+            meta: dict[str, Any] = {
+                "version": _ORIGINALS_METADATA_VERSION,
+                "physical_root": str(target_root_resolved),
+                "rel_path": norm_rel,
+                "kind": "symlink",
+                "mode": 0,
+                "size": 0,
+                "sha256": None,
+                "mtime_ns": st.st_mtime_ns,
+                "symlink_target": symlink_target,
+            }
+        else:
+            hasher = hashlib.sha256()
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=entry_dir,
+                prefix=".dmm_orig_",
+                suffix=".tmp",
+                delete=False,
+            ) as out_f:
+                tmp_payload = Path(out_f.name)
+                with destination.open("rb") as in_f:
+                    while True:
+                        chunk = in_f.read(65536)
+                        if not chunk:
+                            break
+                        hasher.update(chunk)
+                        out_f.write(chunk)
+                out_f.flush()
+                os.fsync(out_f.fileno())
+            os.replace(tmp_payload, payload_path)
+            tmp_payload = None
+            saved_payload = payload_path
+            fsync_directory(entry_dir)
+            meta = {
+                "version": _ORIGINALS_METADATA_VERSION,
+                "physical_root": str(target_root_resolved),
+                "rel_path": norm_rel,
+                "kind": "file",
+                "mode": stat.S_IMODE(st.st_mode),
+                "size": st.st_size,
+                "sha256": hasher.hexdigest(),
+                "mtime_ns": st.st_mtime_ns,
+                "symlink_target": None,
+            }
+        atomic_write_json(meta_path, meta, fsync=True)
+        if transaction is not None:
+            transaction.record_created_original(meta_path, saved_payload)
+    except Exception:
+        if tmp_payload is not None:
+            try:
+                tmp_payload.unlink(missing_ok=True)
+            except OSError as cleanup_err:
+                logger.debug(
+                    "Failed removing temp original payload %s: %s", tmp_payload, cleanup_err
+                )
+        if saved_payload is not None:
+            try:
+                saved_payload.unlink(missing_ok=True)
+            except OSError as cleanup_err:
+                logger.debug("Failed removing original payload %s: %s", saved_payload, cleanup_err)
+        raise
+
+
+def _restore_original_entry(
+    destination: Path,
+    target_root_dir: Path,
+    target_root_resolved: Path,
+    rel_path: str,
+    *,
+    transaction: "DeploymentTransaction | None",
+) -> bool:
+    """Atomically restore a preserved unmanaged original file if one exists."""
+    norm_rel = PurePosixPath(rel_path).as_posix()
+    meta_path, payload_path = _original_entry_paths(target_root_resolved, norm_rel)
+    meta = _load_original_metadata(meta_path)
+    if meta is None:
+        return False
+
+    DeploymentStrategy._validate_parent(destination.parent, target_root_dir, target_root_resolved)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    kind = meta.get("kind")
+    if kind == "symlink":
+        symlink_target = meta.get("symlink_target")
+        if not isinstance(symlink_target, str):
+            raise ValueError(f"Invalid symlink target in original backup {meta_path}")
+        tmp_link = destination.with_name(f".dmm_restore_{uuid.uuid4().hex}")
+        replaced = False
+        try:
+            os.symlink(symlink_target, tmp_link)
+            os.replace(tmp_link, destination)
+            replaced = True
+            fsync_directory(destination.parent)
+        finally:
+            if not replaced:
+                try:
+                    tmp_link.unlink(missing_ok=True)
+                except OSError as err:
+                    logger.debug("Failed removing temp restore symlink %s: %s", tmp_link, err)
+        if transaction is not None:
+            transaction.defer_original_removal(meta_path, None)
+        else:
+            _remove_original_files(meta_path, None)
+        return True
+
+    if kind == "file":
+        expected_sha = meta.get("sha256")
+        try:
+            pay_st = payload_path.lstat()
+        except OSError as err:
+            raise OSError(
+                f"Original file backup payload is unavailable at {payload_path}: {err}"
+            ) from err
+        if stat.S_ISLNK(pay_st.st_mode) or not stat.S_ISREG(pay_st.st_mode):
+            raise ValueError(f"Original file backup payload must be a regular file: {payload_path}")
+        if not isinstance(expected_sha, str) or compute_file_sha256(payload_path) != expected_sha:
+            raise OSError(f"Original file backup payload checksum mismatch: {payload_path}")
+
+        tmp_file: Path | None = None
+        replaced = False
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=destination.parent,
+                prefix=".dmm_restore_",
+                delete=False,
+            ) as out_f:
+                tmp_file = Path(out_f.name)
+                with payload_path.open("rb") as in_f:
+                    shutil.copyfileobj(in_f, out_f)
+                out_f.flush()
+                mode = meta.get("mode")
+                if isinstance(mode, int) and not isinstance(mode, bool):
+                    os.fchmod(out_f.fileno(), mode)
+                os.fsync(out_f.fileno())
+            mtime_ns = meta.get("mtime_ns")
+            if isinstance(mtime_ns, int) and not isinstance(mtime_ns, bool):
+                try:
+                    os.utime(tmp_file, ns=(mtime_ns, mtime_ns))
+                except OSError as err:
+                    logger.debug("Could not restore mtime on %s: %s", destination, err)
+            DeploymentStrategy._validate_parent(
+                destination.parent, target_root_dir, target_root_resolved
+            )
+            os.replace(tmp_file, destination)
+            replaced = True
+            fsync_directory(destination.parent)
+        finally:
+            if not replaced and tmp_file is not None:
+                try:
+                    tmp_file.unlink(missing_ok=True)
+                except OSError as err:
+                    logger.debug("Failed removing temp restore file %s: %s", tmp_file, err)
+        if transaction is not None:
+            transaction.defer_original_removal(meta_path, payload_path)
+        else:
+            _remove_original_files(meta_path, payload_path)
+        return True
+
+    raise ValueError(f"Unknown original backup kind {kind!r} in {meta_path}")
+
+
+class DurableLifecycleJournal:
+    """Crash-resilient journal persisted before destructive lifecycle mutations."""
+
+    def __init__(
+        self,
+        journal_path: Path,
+        payload: dict[str, Any],
+    ) -> None:
+        self.journal_path = journal_path
+        self.payload = payload
+
+    @classmethod
+    def create(
+        cls,
+        game_domain: str,
+        mod_uid: str,
+        operation: str,
+        *,
+        db_path: Path | None = None,
+        db_rows: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> "DurableLifecycleJournal":
+        txn_id = uuid.uuid4().hex
+        jdir = _lifecycle_journal_dir(game_domain)
+        jdir.mkdir(parents=True, exist_ok=True)
+        jpath = jdir / f"{_LIFECYCLE_JOURNAL_PREFIX}{txn_id}.json"
+        payload: dict[str, Any] = {
+            "version": _LIFECYCLE_JOURNAL_VERSION,
+            "txn_id": txn_id,
+            "game_domain": game_domain,
+            "mod_uid": str(mod_uid),
+            "operation": operation,
+            "phase": "prepared",
+            "db_path": str(db_path.resolve()) if db_path is not None else None,
+            "db_rows": db_rows or {},
+            "entries": [],
+            "new_parents": [],
+            "created_originals": [],
+            "pending_original_removals": [],
+            "retained_backups": [],
+            "updated_at": time.time(),
+        }
+        journal = cls(jpath, payload)
+        with _ACTIVE_JOURNAL_PATHS_LOCK:
+            _ACTIVE_JOURNAL_PATHS.add(jpath.resolve())
+        try:
+            journal._flush()
+        except Exception:
+            with _ACTIVE_JOURNAL_PATHS_LOCK:
+                _ACTIVE_JOURNAL_PATHS.discard(jpath.resolve())
+            raise
+        return journal
+
+    def _flush(self) -> None:
+        self.payload["updated_at"] = time.time()
+        atomic_write_json(self.journal_path, self.payload, fsync=True)
+
+    def record_entry(
+        self,
+        *,
+        path: Path,
+        backup: Path | None,
+        backup_inode: tuple[int, int] | None,
+        backup_mode_type: int | None,
+        content_backup: Path | None,
+        content_backup_inode: tuple[int, int] | None,
+        directory: bool,
+        renamed_dir_backup: bool,
+        dest_root: Path | None,
+    ) -> None:
+        self.payload["entries"].append(
+            {
+                "path": str(path),
+                "backup": str(backup) if backup is not None else None,
+                "backup_inode": list(backup_inode) if backup_inode is not None else None,
+                "backup_mode_type": backup_mode_type,
+                "content_backup": str(content_backup) if content_backup is not None else None,
+                "content_backup_inode": (
+                    list(content_backup_inode) if content_backup_inode is not None else None
+                ),
+                "directory": directory,
+                "renamed_dir_backup": renamed_dir_backup,
+                "dest_root": str(dest_root) if dest_root is not None else None,
+            }
+        )
+        self._flush()
+
+    def update_entry_content_backup(
+        self,
+        path: Path,
+        content_backup: Path,
+        content_backup_inode: tuple[int, int] | None,
+    ) -> None:
+        path_str = str(path)
+        for item in self.payload["entries"]:
+            if item.get("path") == path_str:
+                item["content_backup"] = str(content_backup)
+                item["content_backup_inode"] = (
+                    list(content_backup_inode) if content_backup_inode is not None else None
+                )
+                break
+        self._flush()
+
+    def record_new_parent(self, parent: Path, root: Path | None = None) -> None:
+        parent_str = str(parent)
+        existing = {item["path"] for item in self.payload["new_parents"] if isinstance(item, dict)}
+        if parent_str not in existing:
+            self.payload["new_parents"].append(
+                {"path": parent_str, "root": str(root) if root is not None else None}
+            )
+            self._flush()
+
+    def record_created_original(self, meta_path: Path, payload_path: Path | None) -> None:
+        self.payload["created_originals"].append(
+            {
+                "meta": str(meta_path),
+                "payload": str(payload_path) if payload_path is not None else None,
+            }
+        )
+        self._flush()
+
+    def record_pending_original_removal(self, meta_path: Path, payload_path: Path | None) -> None:
+        self.payload["pending_original_removals"].append(
+            {
+                "meta": str(meta_path),
+                "payload": str(payload_path) if payload_path is not None else None,
+            }
+        )
+        self._flush()
+
+    def update_db_rows(self, db_rows: dict[str, list[dict[str, Any]]]) -> None:
+        if self.payload.get("phase") != "prepared":
+            return
+        self.payload["db_rows"] = db_rows
+        self._flush()
+
+    def mark_committed(self) -> None:
+        self.payload["phase"] = "committed"
+        self._flush()
+
+    def mark_cleanup_pending(self, retained_backups: list[str]) -> None:
+        self.payload["phase"] = "cleanup_pending"
+        self.payload["retained_backups"] = list(retained_backups)
+        self._flush()
+        self.release_active()
+
+    def release_active(self) -> None:
+        with _ACTIVE_JOURNAL_PATHS_LOCK:
+            _ACTIVE_JOURNAL_PATHS.discard(self.journal_path.resolve())
+
+    def remove(self) -> None:
+        try:
+            if not self.journal_path.is_symlink():
+                self.journal_path.unlink(missing_ok=True)
+            fsync_directory(self.journal_path.parent)
+        except OSError as err:
+            logger.warning("Failed removing lifecycle journal %s: %s", self.journal_path, err)
+        finally:
+            self.release_active()
+
+
+def _is_contained_non_symlink_chain(path: Path, root: Path | None) -> bool:
+    if root is None:
+        return True
+    try:
+        if root.is_symlink():
+            return False
+        root_res = root.resolve()
+        parent = path.parent
+        if not parent.is_relative_to(root):
+            return False
+        cur = root
+        for part in parent.relative_to(root).parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return False
+        return parent.resolve().is_relative_to(root_res)
+    except OSError, RuntimeError, ValueError:
+        return False
+
+
+def _matches_journal_stat(
+    path: Path,
+    expected_inode: Any,
+    expected_mode_type: Any,
+) -> tuple[bool, os.stat_result | None]:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False, None
+    except OSError as err:
+        logger.debug("Could not stat journal path %s: %s", path, err)
+        return False, None
+    if isinstance(expected_mode_type, int) and stat.S_IFMT(st.st_mode) != expected_mode_type:
+        return False, st
+    if (
+        isinstance(expected_inode, list)
+        and len(expected_inode) == 2
+        and (st.st_dev, st.st_ino) != (expected_inode[0], expected_inode[1])
+    ):
+        return False, st
+    return True, st
+
+
+def _restore_journal_db_rows(
+    db: Any,
+    game_domain: str,
+    mod_uid: str,
+    db_rows: dict[str, Any],
+) -> None:
+    if not db or not db_rows:
+        return
+    with db.get_connection() as conn:
+        for table, rows in db_rows.items():
+            if table not in _ALLOWED_JOURNAL_TABLES or not isinstance(rows, list):
+                continue
+            valid_cols = {
+                str(col_info[1])
+                for col_info in conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            conn.execute(
+                f"DELETE FROM {table} WHERE game_id = ? AND mod_uid = ?",
+                (game_domain, mod_uid),
+            )
+            if not rows:
+                continue
+            for row_dict in rows:
+                if not isinstance(row_dict, dict):
+                    continue
+                cols = [str(k) for k in row_dict if str(k) in valid_cols]
+                if not cols:
+                    continue
+                placeholders = ", ".join("?" for _ in cols)
+                col_sql = ", ".join(cols)
+                conn.execute(
+                    f"INSERT INTO {table} ({col_sql}) VALUES ({placeholders})",
+                    tuple(row_dict[c] for c in cols),
+                )
+
+
+def recover_interrupted_lifecycle_journals(
+    game_domain: str,
+    *,
+    db: Any | None = None,
+) -> int:
+    """Replay any interrupted durable lifecycle journals for game_domain.
+
+    Callers must hold the game deployment lock before invoking this function.
+    Returns the number of journals fully settled and removed.
+    """
+    import json
+
+    jdir = _lifecycle_journal_dir(game_domain)
+    if not jdir.is_dir() or jdir.is_symlink():
+        return 0
+    try:
+        journal_paths = sorted(jdir.glob(f"{_LIFECYCLE_JOURNAL_PREFIX}*.json"))
+    except OSError as err:
+        logger.debug("Failed listing lifecycle journals in %s: %s", jdir, err)
+        return 0
+
+    settled = 0
+    for jpath in journal_paths:
+        if jpath.is_symlink() or not jpath.is_file():
+            continue
+        with _ACTIVE_JOURNAL_PATHS_LOCK:
+            if jpath.resolve() in _ACTIVE_JOURNAL_PATHS:
+                continue
+        try:
+            data = json.loads(jpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as err:
+            logger.warning("Skipping unreadable lifecycle journal %s: %s", jpath, err)
+            continue
+        if not isinstance(data, dict) or data.get("version") != _LIFECYCLE_JOURNAL_VERSION:
+            logger.warning("Skipping invalid lifecycle journal %s", jpath)
+            continue
+
+        phase = data.get("phase")
+        raw_entries = data.get("entries")
+        entries: list[Any] = raw_entries if isinstance(raw_entries, list) else []
+        errors: list[str] = []
+
+        if phase in ("committed", "cleanup_pending"):
+            # Forward cleanup only: remove remaining verified temporary backups.
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                dest_root = Path(entry["dest_root"]) if entry.get("dest_root") else None
+                for path_key, inode_key, mode_key in (
+                    ("backup", "backup_inode", "backup_mode_type"),
+                    ("content_backup", "content_backup_inode", None),
+                ):
+                    b_raw = entry.get(path_key)
+                    if not isinstance(b_raw, str):
+                        continue
+                    b_path = Path(b_raw)
+                    if not os.path.lexists(b_path):
+                        continue
+                    if not _is_contained_non_symlink_chain(b_path, dest_root):
+                        errors.append(f"{b_path}: parent containment check failed")
+                        continue
+                    expected_mode = stat.S_IFREG if mode_key is None else entry.get(mode_key)
+                    matched, st = _matches_journal_stat(b_path, entry.get(inode_key), expected_mode)
+                    if not matched or st is None:
+                        errors.append(f"{b_path}: backup identity mismatch")
+                        continue
+                    try:
+                        if stat.S_ISDIR(st.st_mode):
+                            safe_rmtree(b_path)
+                        else:
+                            b_path.unlink(missing_ok=True)
+                    except OSError as err:
+                        errors.append(f"{b_path}: {err}")
+
+            if not errors:
+                for rem in data.get("pending_original_removals", ()):
+                    if isinstance(rem, dict) and isinstance(rem.get("meta"), str):
+                        meta_p = Path(rem["meta"])
+                        pay_p = (
+                            Path(rem["payload"]) if isinstance(rem.get("payload"), str) else None
+                        )
+                        _remove_original_files(meta_p, pay_p)
+                try:
+                    jpath.unlink(missing_ok=True)
+                    fsync_directory(jpath.parent)
+                except OSError as err:
+                    logger.warning("Failed removing settled lifecycle journal %s: %s", jpath, err)
+                else:
+                    settled += 1
+            else:
+                data["phase"] = "cleanup_pending"
+                data["retained_backups"] = errors
+                data["updated_at"] = time.time()
+                try:
+                    atomic_write_json(jpath, data, fsync=True)
+                except OSError as err:
+                    logger.warning("Failed updating cleanup-pending journal %s: %s", jpath, err)
+            continue
+
+        if phase in ("prepared", "applied"):
+            # Pre-commit rollback: restore backups in reverse order and restore DB rows.
+            for entry in reversed(entries):
+                if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                    continue
+                target_path = Path(entry["path"])
+                dest_root = Path(entry["dest_root"]) if entry.get("dest_root") else None
+                if not _is_contained_non_symlink_chain(target_path, dest_root):
+                    errors.append(f"{target_path}: destination parent containment check failed")
+                    continue
+                b_raw = entry.get("backup")
+                cb_raw = entry.get("content_backup")
+                if b_raw is None:
+                    if os.path.lexists(target_path):
+                        try:
+                            DeploymentTransaction._remove(target_path)
+                            fsync_directory(target_path.parent)
+                        except OSError as err:
+                            errors.append(f"{target_path}: {err}")
+                    continue
+
+                backup_path = Path(str(b_raw))
+                if not _is_contained_non_symlink_chain(backup_path, dest_root):
+                    errors.append(f"{backup_path}: backup parent containment check failed")
+                    continue
+                if not os.path.lexists(backup_path):
+                    # Backup may already have been moved back before interruption.
+                    continue
+                matched, _ = _matches_journal_stat(
+                    backup_path, entry.get("backup_inode"), entry.get("backup_mode_type")
+                )
+                if not matched:
+                    errors.append(f"{backup_path}: backup identity mismatch")
+                    continue
+                if isinstance(cb_raw, str) and os.path.lexists(Path(cb_raw)):
+                    cb_path = Path(cb_raw)
+                    cb_ok, _ = _matches_journal_stat(
+                        cb_path, entry.get("content_backup_inode"), stat.S_IFREG
+                    )
+                    if cb_ok:
+                        try:
+                            if compute_file_sha256(backup_path) != compute_file_sha256(cb_path):
+                                shutil.copy2(cb_path, backup_path)
+                        except OSError as err:
+                            errors.append(f"{cb_path}: {err}")
+                            continue
+                try:
+                    if os.path.lexists(target_path):
+                        DeploymentTransaction._remove(target_path)
+                    backup_path.rename(target_path)
+                    fsync_directory(target_path.parent)
+                    if isinstance(cb_raw, str):
+                        cb_path = Path(cb_raw)
+                        if os.path.lexists(cb_path):
+                            cb_ok, _ = _matches_journal_stat(
+                                cb_path, entry.get("content_backup_inode"), stat.S_IFREG
+                            )
+                            if cb_ok:
+                                cb_path.unlink(missing_ok=True)
+                except OSError as err:
+                    errors.append(f"{target_path}: {err}")
+
+            if not errors:
+                for orig in data.get("created_originals", ()):
+                    if isinstance(orig, dict) and isinstance(orig.get("meta"), str):
+                        meta_p = Path(orig["meta"])
+                        pay_p = (
+                            Path(orig["payload"]) if isinstance(orig.get("payload"), str) else None
+                        )
+                        _remove_original_files(meta_p, pay_p)
+
+                new_parents = data.get("new_parents", ())
+                for np_item in sorted(
+                    (
+                        x
+                        for x in new_parents
+                        if isinstance(x, dict) and isinstance(x.get("path"), str)
+                    ),
+                    key=lambda x: len(Path(x["path"]).parts),
+                    reverse=True,
+                ):
+                    np_path = Path(np_item["path"])
+                    np_root = (
+                        Path(np_item["root"]) if isinstance(np_item.get("root"), str) else None
+                    )
+                    if not _is_contained_non_symlink_chain(np_path, np_root):
+                        continue
+                    try:
+                        st = os.lstat(np_path)
+                        if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+                            np_path.rmdir()
+                    except FileNotFoundError:
+                        logger.debug("Recovered created directory already absent: %s", np_path)
+                    except OSError as err:
+                        logger.debug("Keeping non-empty created directory %s: %s", np_path, err)
+
+                db_rows = data.get("db_rows")
+                if db is not None and isinstance(db_rows, dict) and db_rows:
+                    try:
+                        _restore_journal_db_rows(
+                            db,
+                            str(data.get("game_domain") or game_domain),
+                            str(data.get("mod_uid") or ""),
+                            db_rows,
+                        )
+                    except Exception as err:
+                        logger.warning(
+                            "Failed restoring database rows for lifecycle journal %s: %s",
+                            jpath,
+                            err,
+                        )
+                        errors.append(f"db_restore: {err}")
+
+            if not errors:
+                try:
+                    jpath.unlink(missing_ok=True)
+                    fsync_directory(jpath.parent)
+                except OSError as err:
+                    logger.warning(
+                        "Failed removing rolled-back lifecycle journal %s: %s", jpath, err
+                    )
+                else:
+                    settled += 1
+            else:
+                logger.warning(
+                    "Lifecycle journal %s rollback incomplete; retaining for retry: %s",
+                    jpath,
+                    "; ".join(errors),
+                )
+
+    return settled
+
+
+def recover_all_lifecycle_journals(db: Any) -> int:
+    """Replay interrupted lifecycle journals across all games under per-game deployment locks."""
+    from dunamodmanager.core.deployment_lock import hold_deployment_lock
+
+    base = config.data_dir / "lifecycle_journals"
+    if not base.is_dir() or base.is_symlink():
+        return 0
+    total = 0
+    try:
+        game_dirs = sorted(p for p in base.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError as err:
+        logger.debug("Failed scanning lifecycle journals root %s: %s", base, err)
+        return 0
+    for gdir in game_dirs:
+        if not any(gdir.glob(f"{_LIFECYCLE_JOURNAL_PREFIX}*.json")):
+            continue
+        domain = gdir.name
+        try:
+            with hold_deployment_lock(domain, db=db):
+                total += recover_interrupted_lifecycle_journals(domain, db=db)
+        except Exception as err:
+            logger.error("Lifecycle journal recovery failed for '%s': %s", domain, err)
+    return total
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +1000,7 @@ class DeploymentTransaction:
     replay after abrupt process termination.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, durable_journal: DurableLifecycleJournal | None = None) -> None:
         self._paths: dict[Path, _PreservedPath] = {}
         self._new_parents: set[Path] = set()
         self._new_parent_boundaries: dict[Path, _PathBoundary] = {}
@@ -111,6 +1011,7 @@ class DeploymentTransaction:
         self._conflict_services: list[Any] = []
         self._rollback_only = False
         self.cleanup_complete = True
+        self.retained_backups: list[str] = []
         self._tree_sources: dict[tuple[int, int], tuple[Path, Path | None]] = {}
         self._current_copy_tree_root: Path | None = None
         self._preserved_dirs: set[Path] = set()
@@ -118,6 +1019,60 @@ class DeploymentTransaction:
         self._tracked_verified_dirs: list[set[Path]] = []
         self._rollback_callbacks: list[Callable[[], None]] = []
         self._parent_fds: dict[tuple[int, int], int] = {}
+        self._durable_journal: DurableLifecycleJournal | None = durable_journal
+        self._created_originals: list[tuple[Path, Path | None]] = []
+        self._pending_original_removals: list[tuple[Path, Path | None]] = []
+
+    def record_created_original(self, meta_path: Path, payload_path: Path | None) -> None:
+        """Track a newly created durable original entry so rollback removes it if uncommitted."""
+        self._created_originals.append((meta_path, payload_path))
+        if self._durable_journal is not None:
+            self._durable_journal.record_created_original(meta_path, payload_path)
+
+    def defer_original_removal(self, meta_path: Path, payload_path: Path | None) -> None:
+        """Defer removal of a restored original backup until commit cleanup succeeds."""
+        self._pending_original_removals.append((meta_path, payload_path))
+        if self._durable_journal is not None:
+            self._durable_journal.record_pending_original_removal(meta_path, payload_path)
+
+    def _sync_durable_backup_and_journal(
+        self,
+        *,
+        path: Path,
+        backup: Path | None,
+        backup_inode: tuple[int, int] | None,
+        backup_mode_type: int | None,
+        content_backup: Path | None,
+        content_backup_inode: tuple[int, int] | None,
+        directory: bool,
+        renamed_dir_backup: bool,
+        dest_boundary: _PathBoundary | None,
+    ) -> None:
+        if self._durable_journal is None:
+            return
+        if backup is not None and not directory and backup_mode_type == stat.S_IFREG:
+            try:
+                _fsync_file(backup)
+            except OSError as err:
+                logger.debug("Failed syncing backup file %s: %s", backup, err)
+        if content_backup is not None:
+            try:
+                _fsync_file(content_backup)
+            except OSError as err:
+                logger.debug("Failed syncing content backup file %s: %s", content_backup, err)
+        if backup is not None:
+            fsync_directory(backup.parent)
+        self._durable_journal.record_entry(
+            path=path,
+            backup=backup,
+            backup_inode=backup_inode,
+            backup_mode_type=backup_mode_type,
+            content_backup=content_backup,
+            content_backup_inode=content_backup_inode,
+            directory=directory,
+            renamed_dir_backup=renamed_dir_backup,
+            dest_root=dest_boundary.root if dest_boundary is not None else None,
+        )
 
     def __del__(self) -> None:
         self._close_parent_fds()
@@ -216,6 +1171,8 @@ class DeploymentTransaction:
         for missing_path in missing:
             prefix.append(missing_path)
             self._new_parents.add(missing_path)
+            if self._durable_journal is not None:
+                self._durable_journal.record_new_parent(missing_path, root_path)
             self._new_parent_boundaries.setdefault(
                 missing_path,
                 _PathBoundary(
@@ -1062,6 +2019,17 @@ class DeploymentTransaction:
                     entry.content_backup_inode = (cb_st.st_dev, cb_st.st_ino)
                     entry.content_backup_boundary = entry.backup_boundary
                     entry.content_backup_parent_key = entry.backup_parent_key
+                    if self._durable_journal is not None:
+                        try:
+                            _fsync_file(content_backup)
+                        except OSError as err:
+                            logger.debug(
+                                "Failed syncing content backup %s: %s", content_backup, err
+                            )
+                        fsync_directory(content_backup.parent)
+                        self._durable_journal.update_entry_content_backup(
+                            entry.path, content_backup, entry.content_backup_inode
+                        )
                     upgraded = True
                 finally:
                     if not upgraded and (
@@ -1077,6 +2045,17 @@ class DeploymentTransaction:
             self._paths[path] = _PreservedPath(
                 path, None, False, None, None, dest_boundary=dest_boundary
             )
+            self._sync_durable_backup_and_journal(
+                path=path,
+                backup=None,
+                backup_inode=None,
+                backup_mode_type=None,
+                content_backup=None,
+                content_backup_inode=None,
+                directory=False,
+                renamed_dir_backup=False,
+                dest_boundary=dest_boundary,
+            )
             return
 
         try:
@@ -1084,6 +2063,17 @@ class DeploymentTransaction:
         except FileNotFoundError:
             self._paths[path] = _PreservedPath(
                 path, None, False, None, None, dest_boundary=dest_boundary
+            )
+            self._sync_durable_backup_and_journal(
+                path=path,
+                backup=None,
+                backup_inode=None,
+                backup_mode_type=None,
+                content_backup=None,
+                content_backup_inode=None,
+                directory=False,
+                renamed_dir_backup=False,
+                dest_boundary=dest_boundary,
             )
             return
 
@@ -1190,6 +2180,17 @@ class DeploymentTransaction:
             content_backup_parent_key=parent_key if content_backup is not None else None,
             renamed_dir_backup=False,
         )
+        self._sync_durable_backup_and_journal(
+            path=path,
+            backup=backup,
+            backup_inode=backup_inode,
+            backup_mode_type=backup_mode_type,
+            content_backup=content_backup,
+            content_backup_inode=content_backup_inode,
+            directory=directory,
+            renamed_dir_backup=False,
+            dest_boundary=dest_boundary,
+        )
         if directory:
             self._preserved_dirs.add(path)
 
@@ -1252,6 +2253,17 @@ class DeploymentTransaction:
             backup_mode_type=stat.S_IFDIR,
             backup_parent_key=parent_key,
             renamed_dir_backup=True,
+        )
+        self._sync_durable_backup_and_journal(
+            path=path,
+            backup=backup,
+            backup_inode=(info.st_dev, info.st_ino),
+            backup_mode_type=stat.S_IFDIR,
+            content_backup=None,
+            content_backup_inode=None,
+            directory=True,
+            renamed_dir_backup=True,
+            dest_boundary=dest_boundary,
         )
         self._preserved_dirs.add(path)
         return True
@@ -1633,6 +2645,8 @@ class DeploymentTransaction:
                             "Could not remove transaction-created directory %s: %s", parent, err
                         )
                 if not errors:
+                    for meta_path, payload_path in self._created_originals:
+                        _remove_original_files(meta_path, payload_path)
                     for callback in reversed(self._rollback_callbacks):
                         try:
                             callback()
@@ -1643,7 +2657,12 @@ class DeploymentTransaction:
                     "Deployment restoration failed; retained backups: " + "; ".join(errors)
                 )
 
+            if not rollback and self._durable_journal is not None:
+                # Persist commit before discarding any temporary backups or pending originals.
+                self._durable_journal.mark_committed()
+
             cleanup_errors: list[str] = []
+            retained_locations: list[str] = []
             for entry in self._paths.values():
                 saved_items = (
                     (
@@ -1682,6 +2701,7 @@ class DeploymentTransaction:
                             saved_path, saved_inode, saved_parent_key, saved_boundary
                         )
                         location = str(actual if actual is not None else saved_path)
+                        retained_locations.append(location)
                         cleanup_errors.append(f"{entry.path} (backup {location}): {verify_err}")
                         continue
                     try:
@@ -1691,6 +2711,7 @@ class DeploymentTransaction:
                             saved_path.unlink(missing_ok=True)
                     except OSError as err:
                         self.cleanup_complete = False
+                        retained_locations.append(str(saved_path))
                         logger.warning("Failed removing deployment backup %s: %s", saved_path, err)
             if not rollback and self._cleanup_parents:
                 removed_dirs = self._cleanup_transaction_parents(
@@ -1699,12 +2720,32 @@ class DeploymentTransaction:
                 if removed_dirs and self._tracked_verified_dirs:
                     for tracked_dirs in self._tracked_verified_dirs:
                         tracked_dirs.difference_update(removed_dirs)
+            if not rollback and not cleanup_errors:
+                for meta_path, payload_path in self._pending_original_removals:
+                    _remove_original_files(meta_path, payload_path)
             if cleanup_errors:
-                phase = "restoration cleanup" if rollback else "commit cleanup"
-                raise RuntimeError(
-                    f"Deployment {phase} failed; retained backups: " + "; ".join(cleanup_errors)
+                self.cleanup_complete = False
+                self.retained_backups = retained_locations
+                if rollback:
+                    raise RuntimeError(
+                        "Deployment restoration cleanup failed; retained backups: "
+                        + "; ".join(cleanup_errors)
+                    )
+                if self._durable_journal is not None:
+                    self._durable_journal.mark_cleanup_pending(retained_locations)
+                raise DeploymentCleanupPendingError(
+                    "Deployment commit cleanup failed; retained backups: "
+                    + "; ".join(cleanup_errors),
+                    retained_backups=retained_locations,
                 )
+            if self._durable_journal is not None:
+                if self.cleanup_complete:
+                    self._durable_journal.remove()
+                else:
+                    self._durable_journal.mark_cleanup_pending(self.retained_backups)
         finally:
+            if self._durable_journal is not None:
+                self._durable_journal.release_active()
             self._close_parent_fds()
 
 
@@ -1714,7 +2755,9 @@ _deployment_transaction: ContextVar[DeploymentTransaction | None] = ContextVar(
 
 
 @contextmanager
-def deployment_transaction() -> Generator[DeploymentTransaction, None, None]:
+def deployment_transaction(
+    *, durable_journal: DurableLifecycleJournal | None = None
+) -> Generator[DeploymentTransaction, None, None]:
     """Share a filesystem rollback journal across nested lifecycle operations."""
     current = _deployment_transaction.get()
     if current is not None:
@@ -1726,7 +2769,7 @@ def deployment_transaction() -> Generator[DeploymentTransaction, None, None]:
             if not succeeded:
                 current._rollback_only = True
         return
-    journal = DeploymentTransaction()
+    journal = DeploymentTransaction(durable_journal=durable_journal)
     token = _deployment_transaction.set(journal)
     succeeded = False
     try:
@@ -1792,10 +2835,14 @@ def _undeploy_record(
     sym_strat: SymlinkStrategy | None = None,
     resolved_target_root_paths: dict[str, Path] | None = None,
     staging_index: "StagingIndex | None" = None,
+    mod_dir: Path | None = None,
+    restore_originals: bool = True,
+    check_ownership: bool = True,
 ) -> bool:
     """
     Undeploy a single recorded file, falling back to lower-priority active providers
-    if available, or removing the destination file.
+    if available, restoring preserved unmanaged originals when the final provider
+    leaves, or removing the destination file.
     Returns True if successfully handled, False if skipped.
     """
     target_root_id = getattr(record, "target_root", None) or "game_root"
@@ -1813,6 +2860,37 @@ def _undeploy_record(
         else target_root_dir.resolve()
     )
     destination = target_root_dir / record.rel_path
+    if os.path.lexists(destination) and not destination.parent.resolve().is_relative_to(
+        target_root_resolved
+    ):
+        raise ValueError(
+            f"Destination path '{destination}' escapes target root '{target_root_resolved}'"
+        )
+    if check_ownership and os.path.lexists(destination) and mod_dir is not None:
+        source = mod_dir / (record.source_rel_path or record.rel_path)
+        if not _owns_deployed_file(record, destination, source):
+            if _has_other_manifest_provider(
+                target_root_resolved,
+                record.rel_path,
+                mod_dir,
+                conflict_service=conflict_service,
+                game_id=game_id,
+                profile_id=resolved_profile_id,
+                target_root_id=target_root_id,
+                mod_uid=mod_uid,
+                destination=destination,
+                require_live_ownership=True,
+            ):
+                logger.debug(
+                    "Skipping %s during undeploy of %s: live entry is owned by another active mod",
+                    destination,
+                    mod_dir.name,
+                )
+                return False
+            raise DeploymentOwnershipError(
+                f"Refusing to alter modified or replaced file {destination}",
+                conflicts=[destination],
+            )
     # Both undeploy (unlink) and fallback deploy (temp + os.replace) only unlink or
     # replace directory entries and never modify an existing inode in place.
     preserve_deployment_path(
@@ -1955,17 +3033,36 @@ def _undeploy_record(
                 break
 
     if not fell_back:
-        if record.strategy == "copy":
-            strategy: DeploymentStrategy = CopyStrategy()
-        elif record.strategy == "hardlink":
-            strategy = HardlinkStrategy()
-        else:
-            strategy = sym_strat
-        strategy.undeploy(destination, target_root_dir, cleanup_parents=False)
-        if os.path.lexists(destination):
-            raise OSError(f"Deployment destination could not be removed: {destination}")
-        if parents_to_clean is not None:
-            parents_to_clean.add((destination.parent, target_root_dir))
+        restored_original = False
+        if restore_originals and not _has_other_manifest_provider(
+            target_root_resolved,
+            record.rel_path,
+            mod_dir,
+            conflict_service=conflict_service,
+            game_id=game_id,
+            profile_id=resolved_profile_id,
+            target_root_id=target_root_id,
+            mod_uid=mod_uid,
+        ):
+            restored_original = _restore_original_entry(
+                destination,
+                target_root_dir,
+                target_root_resolved,
+                record.rel_path,
+                transaction=_deployment_transaction.get(),
+            )
+        if not restored_original:
+            if record.strategy == "copy":
+                strategy: DeploymentStrategy = CopyStrategy()
+            elif record.strategy == "hardlink":
+                strategy = HardlinkStrategy()
+            else:
+                strategy = sym_strat
+            strategy.undeploy(destination, target_root_dir, cleanup_parents=False)
+            if os.path.lexists(destination):
+                raise OSError(f"Deployment destination could not be removed: {destination}")
+            if parents_to_clean is not None:
+                parents_to_clean.add((destination.parent, target_root_dir))
 
     return True
 
@@ -1978,10 +3075,11 @@ def get_sequential_stem_indices(
         return {}
 
     stems: set[tuple[str, str]] = set()
-    for root, _, files in os.walk(mod_dir):
+    for root, dirs, files in os.walk(mod_dir, onerror=_raise_walk_error):
+        dirs[:] = [d for d in dirs if not d.casefold().startswith(".dmm_")]
         rel_dir = Path(root).relative_to(mod_dir)
         for name in files:
-            if name.startswith(".dmm_"):
+            if name.casefold().startswith(".dmm_"):
                 continue
             rel_path = rel_dir / name
             if plugin.deploy_order.is_orderable_path(rel_path):
@@ -2024,17 +3122,52 @@ def get_deployed_rel_path(
 def _owns_deployed_file(record: DeploymentRecord, destination: Path, source: Path) -> bool:
     if record.strategy == "superseded":
         return False
-    if record.strategy == "copy":
-        return (
-            not destination.is_symlink()
-            and destination.is_file()
-            and compute_file_sha256(destination) == record.sha256
-        )
     try:
-        return os.path.samefile(destination, source)
-    except FileNotFoundError:
-        # A managed symlink can still point to its staged path after the source is removed.
-        return destination.is_symlink() and destination.resolve() == source.resolve()
+        dest_st = os.lstat(destination)
+    except OSError:
+        return False
+    if record.strategy == "copy":
+        if not stat.S_ISREG(dest_st.st_mode):
+            return False
+        if not record.sha256:
+            return False
+        try:
+            return compute_file_sha256(destination) == record.sha256
+        except OSError:
+            return False
+    if record.strategy == "symlink":
+        if not stat.S_ISLNK(dest_st.st_mode):
+            return False
+        try:
+            return os.path.samefile(destination, source)
+        except FileNotFoundError:
+            try:
+                raw_target = os.readlink(destination)
+                target_path = (
+                    Path(raw_target)
+                    if os.path.isabs(raw_target)
+                    else destination.parent / raw_target
+                )
+                return target_path.resolve(strict=False) == source.resolve(strict=False)
+            except OSError:
+                return False
+        except OSError:
+            return False
+    if record.strategy == "hardlink":
+        if not stat.S_ISREG(dest_st.st_mode):
+            return False
+        try:
+            return os.path.samefile(destination, source)
+        except FileNotFoundError:
+            if not record.sha256:
+                return False
+            try:
+                return compute_file_sha256(destination) == record.sha256
+            except OSError:
+                return False
+        except OSError:
+            return False
+    return False
 
 
 def _retire_single_deployment(
@@ -2215,9 +3348,11 @@ def retire_mod_deployment(
         else {}
     )
     for path in sorted(mod_dir.rglob("*")):
-        if path.name.startswith(".dmm_") or not path.is_file():
+        if not path.is_file():
             continue
         rel_path = path.relative_to(mod_dir)
+        if is_manager_metadata_path(rel_path):
+            continue
         rel_str = rel_path.as_posix()
         candidate_roots = _legacy_candidate_target_roots(
             rel_path, target_roots, plugin, runtime_targets
@@ -2444,7 +3579,7 @@ def stage_mod(
         root_id: root_path.resolve() for root_id, root_path in resolved_target_roots.items()
     }
 
-    old_manifest = DeploymentManifest.load(manifest_path)
+    old_manifest = DeploymentManifest.load_strict(manifest_path)
     runtime_selection = runtime_switch or RuntimeDeploymentSwitch(
         plugin.get_runtime_target_ids(deployment_root)
     )
@@ -2473,10 +3608,11 @@ def stage_mod(
 
     sequential_stem_indices = get_sequential_stem_indices(mod_dir, plugin, order_index)
 
-    for root, _, files in os.walk(mod_dir_str):
+    for root, dirs, files in os.walk(mod_dir_str, onerror=_raise_walk_error):
+        dirs[:] = [d for d in dirs if not d.casefold().startswith(".dmm_")]
         rel_dir = root[prefix_len:]
         for f in files:
-            if f.startswith(".dmm_"):
+            if f.casefold().startswith(".dmm_"):
                 continue
             rel_path = Path(rel_dir, f) if rel_dir else Path(f)
             moving = moving_records.pop(rel_path.as_posix(), None)
@@ -2601,6 +3737,38 @@ def stage_mod(
                 unlink_only=True,
                 verified_dirs=active_verified_dirs,
             )
+            if os.path.lexists(destination) and not (
+                destination.is_dir() and not destination.is_symlink()
+            ):
+                owned_by_self = False
+                if old_manifest and old_manifest.deployed_files:
+                    dest_rel_posix = dest_rel.as_posix().casefold()
+                    for old_rec in old_manifest.deployed_files:
+                        if (
+                            old_rec.target_root or "game_root"
+                        ) == target_root_id and old_rec.rel_path.casefold() == dest_rel_posix:
+                            old_src = mod_dir / (old_rec.source_rel_path or old_rec.rel_path)
+                            if _owns_deployed_file(old_rec, destination, old_src):
+                                owned_by_self = True
+                                break
+                if not owned_by_self and not _has_other_manifest_provider(
+                    target_root_resolved,
+                    dest_rel.as_posix(),
+                    mod_dir,
+                    conflict_service=conflict_service,
+                    game_id=game_id,
+                    profile_id=profile_id,
+                    target_root_id=target_root_id,
+                    mod_uid=mod_uid,
+                    destination=destination,
+                    require_live_ownership=True,
+                ):
+                    _preserve_unmanaged_original(
+                        destination,
+                        target_root_resolved,
+                        dest_rel.as_posix(),
+                        transaction=_deployment_transaction.get(),
+                    )
 
             try:
                 strategy.deploy(
@@ -2637,7 +3805,7 @@ def stage_mod(
             else:
                 strat_name = "symlink"
 
-            sha = compute_file_sha256(item) if strat_name == "copy" else None
+            sha = compute_file_sha256(item)
             records.append(
                 DeploymentRecord(
                     rel_path=dest_rel.as_posix(),
@@ -2686,6 +3854,7 @@ def stage_mod(
                     # A pack may have been replaced externally in the inactive runtime.
                     if not _owns_deployed_file(obs_rec, old_path, source):
                         continue
+                case_match_owned = False
                 if root is not None:
                     old_path = root / obs_rec.rel_path
                     aliases_new = False
@@ -2708,6 +3877,11 @@ def stage_mod(
                             aliases_new = False
                         if aliases_new:
                             break
+                        obs_src = mod_dir / (obs_rec.source_rel_path or obs_rec.rel_path)
+                        if not os.path.lexists(obs_src) and _owns_deployed_file(
+                            obs_rec, old_path, mod_dir / new_rel_path
+                        ):
+                            case_match_owned = True
                     if aliases_new:
                         continue
                 _undeploy_record(
@@ -2722,6 +3896,8 @@ def stage_mod(
                     redeploy_fallbacks=True,
                     parents_to_clean=parents_to_clean,
                     resolved_target_root_paths=resolved_target_root_paths,
+                    mod_dir=mod_dir,
+                    check_ownership=(active_root_id == root_id and not case_match_owned),
                 )
             if parents_to_clean:
                 if journal is not None:
@@ -2831,8 +4007,11 @@ def disable_mod(
     manifest = (
         conflict_service.get_manifest(manifest_path)
         if conflict_service and hasattr(conflict_service, "get_manifest")
-        else DeploymentManifest.load(manifest_path)
+        else DeploymentManifest.load_strict(manifest_path)
     )
+    if manifest is None and os.path.lexists(manifest_path):
+        # Do not let a caching helper swallow unreadable or malformed manifests.
+        manifest = DeploymentManifest.load_strict(manifest_path)
     removed_count = 0
     parents_to_clean: set[tuple[Path, Path]] = set()
     deployment_root_resolved = resolved_target_root_paths["game_root"]
@@ -2840,6 +4019,47 @@ def disable_mod(
 
     if manifest is not None:
         mod_uid = manifest.mod_uid
+        ownership_conflicts: list[Path] = []
+        for record in manifest.deployed_files:
+            if record.strategy == "superseded":
+                continue
+            target_root_id = getattr(record, "target_root", None) or "game_root"
+            target_root_dir = resolved_target_roots.get(target_root_id)
+            if target_root_dir is None:
+                continue
+            destination = target_root_dir / record.rel_path
+            if os.path.lexists(destination):
+                target_root_resolved = resolved_target_root_paths.get(
+                    target_root_id, target_root_dir.resolve()
+                )
+                if not destination.parent.resolve().is_relative_to(target_root_resolved):
+                    raise ValueError(
+                        f"Destination path '{destination}' escapes target root "
+                        f"'{target_root_resolved}'"
+                    )
+                source = mod_dir / (record.source_rel_path or record.rel_path)
+                if not _owns_deployed_file(record, destination, source):
+                    if _has_other_manifest_provider(
+                        target_root_resolved,
+                        record.rel_path,
+                        mod_dir,
+                        conflict_service=conflict_service,
+                        game_id=game_id,
+                        profile_id=resolved_profile_id,
+                        target_root_id=target_root_id,
+                        mod_uid=mod_uid,
+                        destination=destination,
+                        require_live_ownership=True,
+                    ):
+                        continue
+                    ownership_conflicts.append(destination)
+        if ownership_conflicts:
+            conflict_list = ", ".join(str(p) for p in ownership_conflicts)
+            raise DeploymentOwnershipError(
+                f"Cannot disable '{mod_dir.name}': modified or replaced files require repair: "
+                f"{conflict_list}",
+                conflicts=ownership_conflicts,
+            )
         for record in manifest.deployed_files:
             if _undeploy_record(
                 record,
@@ -2855,6 +4075,7 @@ def disable_mod(
                 sym_strat=sym_strat,
                 resolved_target_root_paths=resolved_target_root_paths,
                 staging_index=staging_index,
+                mod_dir=mod_dir,
             ):
                 removed_count += 1
         manifest_path.unlink(missing_ok=True)
@@ -2864,9 +4085,16 @@ def disable_mod(
             except Exception as err:
                 logger.debug("Optional manifest invalidation failed for %s: %s", manifest_path, err)
     else:
-        # Fallback for legacy staged mods without manifest
-        for item in mod_dir.rglob("*"):
-            if item.is_file() and not item.name.startswith(".dmm_"):
+        # Legacy staged mods without a manifest require positive link/inode ownership
+        # evidence before removing or replacing any destination file.
+        for walk_root, walk_dirs, walk_files in os.walk(mod_dir, onerror=_raise_walk_error):
+            walk_dirs[:] = [d for d in walk_dirs if not d.casefold().startswith(".dmm_")]
+            for file_entry in walk_files:
+                if file_entry.casefold().startswith(".dmm_"):
+                    continue
+                item = Path(walk_root) / file_entry
+                if not item.is_file():
+                    continue
                 rel_path = item.relative_to(mod_dir)
                 destination = deployment_root / rel_path
 
@@ -2907,23 +4135,37 @@ def disable_mod(
                             err,
                         )
 
+                if not dest_exists:
+                    continue
+
                 strat = sym_strat
                 if plugin:
                     can_hardlink = is_same_device(mod_dir, deployment_root)
                     strat = plugin.get_deployment_strategy(rel_path, can_hardlink=can_hardlink)
                 if isinstance(strat, IgnoreStrategy):
                     continue
+                # Without a manifest digest, copy files lack positive ownership proof.
+                if isinstance(strat, CopyStrategy):
+                    continue
+                strategy_name = "hardlink" if isinstance(strat, HardlinkStrategy) else "symlink"
+                if plugin is None and strategy_name == "symlink" and not destination.is_symlink():
+                    try:
+                        if os.path.samefile(destination, item):
+                            strategy_name = "hardlink"
+                    except OSError as err:
+                        logger.debug(
+                            "Could not compare inode for legacy entry %s and %s: %s",
+                            destination,
+                            item,
+                            err,
+                        )
                 record = DeploymentRecord(
                     rel_path=destination.relative_to(deployment_root).as_posix(),
                     source_rel_path=rel_path.as_posix(),
-                    strategy=(
-                        "copy"
-                        if isinstance(strat, CopyStrategy)
-                        else "hardlink"
-                        if isinstance(strat, HardlinkStrategy)
-                        else "symlink"
-                    ),
+                    strategy=strategy_name,
                 )
+                if not _owns_deployed_file(record, destination, item):
+                    continue
                 _undeploy_record(
                     record,
                     mod_uid=extract_mod_uid_from_staging_dir_name(mod_dir.name),
@@ -2938,6 +4180,7 @@ def disable_mod(
                     sym_strat=sym_strat,
                     resolved_target_root_paths=resolved_target_root_paths,
                     staging_index=staging_index,
+                    mod_dir=mod_dir,
                 )
                 removed_count += 1
 

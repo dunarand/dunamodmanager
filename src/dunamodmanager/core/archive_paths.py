@@ -77,6 +77,32 @@ def find_archive_member(
     return candidates[0]
 
 
+def reject_conflicting_member_destinations(member_entries: Iterable[tuple[str, bool]]) -> None:
+    """Raise ValueError when distinct archive entries collapse to the same destination."""
+    seen_files: dict[str, str] = {}
+    seen_dirs: dict[str, str] = {}
+    for raw_name, is_dir in member_entries:
+        normalized = normalize_member_path(raw_name)
+        if not normalized:
+            continue
+        if is_dir:
+            file_conflict = seen_files.get(normalized)
+            if file_conflict is not None:
+                raise ValueError(
+                    f"Archive contains conflicting entries mapping to '{normalized}': "
+                    f"'{file_conflict}' and '{raw_name}'"
+                )
+            seen_dirs.setdefault(normalized, raw_name)
+        else:
+            conflict = seen_files.get(normalized) or seen_dirs.get(normalized)
+            if conflict is not None:
+                raise ValueError(
+                    f"Archive contains conflicting entries mapping to '{normalized}': "
+                    f"'{conflict}' and '{raw_name}'"
+                )
+            seen_files[normalized] = raw_name
+
+
 def validate_member_name(member_name: str) -> None:
     """Validate that an archive member name is relative and free of traversal."""
     normalized = normalize_member_path(member_name)

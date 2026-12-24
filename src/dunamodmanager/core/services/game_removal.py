@@ -289,6 +289,13 @@ def _verify_required_target_roots(
             root = targets.get(record.target_root)
             if root is not None:
                 required_roots.add(root)
+            elif record.target_root == "game_root" and plugin.deployment_root is None:
+                recorded_root = record.physical_root or manifest.deployment_root
+                if recorded_root:
+                    raise OSError(
+                        f"Deployment target root 'game_root' is unconfigured while manifest "
+                        f"in {mod_dir} still references {recorded_root}"
+                    )
     if not mod_dirs and has_active_db_mods and plugin.deployment_root is not None:
         required_roots.add(plugin.deployment_root.resolve())
 

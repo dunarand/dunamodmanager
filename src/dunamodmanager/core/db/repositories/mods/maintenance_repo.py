@@ -116,6 +116,7 @@ class ModMaintenanceRepo:
         for row in download_rows:
             tracked[row["game_id"]].add(row["file_name"])
         missing: set[tuple[str, str]] = set()
+        probed_root_ids: dict[str, tuple[int, int]] = {}
         # Use the running configuration's roots without creating fallback directories.
         for game_id, names in tracked.items():
             try:
@@ -145,6 +146,8 @@ class ModMaintenanceRepo:
                         if staging_uncertain:
                             continue
                         candidates = {pair for pair in candidates if pair[1] not in evidenced_names}
+                    if candidates:
+                        probed_root_ids[game_id] = (after.st_dev, after.st_ino)
                     missing.update(candidates)
             except OSError as exc:
                 logger.debug("Skipping unavailable download directory for %s: %s", game_id, exc)
@@ -166,6 +169,41 @@ class ModMaintenanceRepo:
                 # Keep its new records and let the next cleanup take a fresh snapshot.
                 stale_local = []
                 stale_dl = []
+            elif stale_local or stale_dl:
+                # Reconfirm absence and root identity right before deletion so a restored
+                # archive or concurrently activated installation keeps all of its records.
+                confirmed_absent: set[tuple[str, str]] = set()
+                candidate_pairs = set(stale_local) | set(stale_dl)
+                for game_id, file_name in candidate_pairs:
+                    expected_root_id = probed_root_ids.get(game_id)
+                    if expected_root_id is None:
+                        continue
+                    try:
+                        root = config.get_game_download_dir(game_id, create=False)
+                        root_st = root.stat()
+                        if (root_st.st_dev, root_st.st_ino) != expected_root_id:
+                            continue
+                        (root / file_name).stat()
+                    except FileNotFoundError:
+                        confirmed_absent.add((game_id, file_name))
+                    except OSError as exc:
+                        logger.debug(
+                            "Deferring cleanup for %s/%s due to probe error: %s",
+                            game_id,
+                            file_name,
+                            exc,
+                        )
+                active_protected: set[tuple[str, str]] = set()
+                for game_id, file_name in confirmed_absent:
+                    row = conn.execute(
+                        "SELECT status FROM local_files WHERE game_id = ? AND file_name = ?",
+                        (game_id, file_name),
+                    ).fetchone()
+                    if row is not None and str(row["status"]) in _ACTIVE_INSTALLATION_STATUSES:
+                        active_protected.add((game_id, file_name))
+                final_missing = confirmed_absent - active_protected
+                stale_local = [pair for pair in stale_local if pair in final_missing]
+                stale_dl = [pair for pair in stale_dl if pair in final_missing]
             # 1. Orphaned mod_files
             cur = conn.execute(
                 """
@@ -204,6 +242,20 @@ class ModMaintenanceRepo:
                 )
             deleted_counts["downloaded_archives"] = len(stale_dl)
 
+            # 4b. Prune orphaned mod-backed registered_tools when no local/download files remain
+            cur = conn.execute(
+                """
+                DELETE FROM registered_tools
+                WHERE mod_uid IS NOT NULL
+                  AND (game_id, mod_uid) NOT IN (
+                      SELECT game_id, mod_uid FROM local_files
+                      UNION
+                      SELECT game_id, mod_uid FROM downloaded_archives
+                  )
+                """
+            )
+            deleted_counts["registered_tools"] = cur.rowcount
+
             # 5. Orphaned mod_user_options & redundant title variants
             cur = conn.execute(
                 """
@@ -228,18 +280,8 @@ class ModMaintenanceRepo:
             )
             muo_deleted += cur.rowcount
 
-            cur = conn.execute(
-                """
-                DELETE FROM mod_user_options
-                WHERE title LIKE 'Simulated Mod%'
-                  AND (game_id, mod_uid) IN (
-                      SELECT game_id, mod_uid FROM mod_metadata
-                      WHERE name NOT LIKE 'Simulated Mod%'
-                  )
-                """
-            )
-            muo_deleted += cur.rowcount
-
+            # Consolidate duplicate active-file option rows while always preserving
+            # a valid sole active-file selection regardless of title prefix.
             cur = conn.execute(
                 """
                 DELETE FROM mod_user_options

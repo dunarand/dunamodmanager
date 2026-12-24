@@ -626,6 +626,10 @@ class DeploymentRecord:
         return data
 
 
+class DeploymentManifestError(ValueError):
+    """Raised when an existing deployment manifest is unreadable or invalid."""
+
+
 @dataclass
 class DeploymentManifest:
     """Manifest of all files deployed for a specific staged mod."""
@@ -733,6 +737,42 @@ class DeploymentManifest:
         except Exception as e:
             logger.warning("Failed to load deployment manifest from %s: %s", path, e)
             return None
+
+    @classmethod
+    @timed("fs")
+    def load_strict(cls, path: Path) -> "DeploymentManifest | None":
+        """Load a manifest, returning None only when the file does not exist.
+
+        Raises DeploymentManifestError when the manifest is unreadable, a symlink,
+        not a regular file, or contains invalid JSON/schema data.
+        """
+        import stat
+
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            logger.debug("Deployment manifest does not exist at '%s'", path)
+            return None
+        except OSError as err:
+            raise DeploymentManifestError(
+                f"Deployment manifest '{path}' is unreadable: {err}"
+            ) from err
+        if stat.S_ISLNK(st.st_mode):
+            raise DeploymentManifestError(f"Deployment manifest '{path}' must not be a symlink")
+        if not stat.S_ISREG(st.st_mode):
+            raise DeploymentManifestError(f"Deployment manifest '{path}' must be a regular file")
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError as err:
+            raise DeploymentManifestError(
+                f"Deployment manifest '{path}' could not be read: {err}"
+            ) from err
+        try:
+            return cls.from_json(content)
+        except (json.JSONDecodeError, ValueError, TypeError) as err:
+            raise DeploymentManifestError(
+                f"Deployment manifest '{path}' is invalid: {err}"
+            ) from err
 
 
 def has_active_deployments(game_staging_dir: Path, deployment_root: Path | None = None) -> bool:

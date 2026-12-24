@@ -581,11 +581,15 @@ class GameLauncher(BaseController):
             is_active_game = self._is_current(game_name)
             if is_active_game:
                 issues_map = report.issues_by_mod
+                mod_uids_map = getattr(report, "mod_uids", {}) or {}
+                issue_uids = {str(k) for k in issues_map} | {
+                    str(mod_uids_map[k]) for k in issues_map if k in mod_uids_map
+                }
                 affected_items = []
                 for i in range(self.window.list_store.get_n_items()):
                     item = self.window.list_store.get_item(i)
                     if isinstance(item, ModItem):
-                        needs_rep = str(item.mod_uid) in issues_map or item.group_id in issues_map
+                        needs_rep = str(item.mod_uid) in issue_uids or item.group_id in issue_uids
                         if item.needs_repair != needs_rep:
                             item.needs_repair = needs_rep
                             affected_items.append(item)
@@ -618,11 +622,23 @@ class GameLauncher(BaseController):
                             health_pane.on_game_changed(game_name)
                         health_pane.run_scan(preloaded_scan_report=report)
             else:
-                self.show_toast(
-                    translate(
-                        "ui.controllers.game_launcher.deployment_verified_intact", game=game_name
+                skipped = getattr(report, "skipped_count", 0) or 0
+                degraded = getattr(report, "degraded_keys", None)
+                if skipped > 0 or bool(degraded):
+                    self.show_toast(
+                        translate(
+                            "ui.controllers.game_launcher.batch_task.verification_summary",
+                            healthy=healthy,
+                            total=total,
+                        )
                     )
-                )
+                else:
+                    self.show_toast(
+                        translate(
+                            "ui.controllers.game_launcher.deployment_verified_intact",
+                            game=game_name,
+                        )
+                    )
 
         def _error(err: Exception):
             if not self._settle_game_check(
@@ -866,8 +882,12 @@ class GameLauncher(BaseController):
                 )
                 return
             issues_map = report.issues_by_mod
+            mod_uids_map = getattr(report, "mod_uids", {}) or {}
+            issue_uids = {str(k) for k in issues_map} | {
+                str(mod_uids_map[k]) for k in issues_map if k in mod_uids_map
+            }
             for item in valid_items:
-                item.needs_repair = str(item.mod_uid) in issues_map or item.group_id in issues_map
+                item.needs_repair = str(item.mod_uid) in issue_uids or item.group_id in issue_uids
 
             self.window.finish_batch_task(
                 "verification",
@@ -889,11 +909,22 @@ class GameLauncher(BaseController):
                         health_pane.on_game_changed(game_name)
                     health_pane.run_scan(preloaded_scan_report=report)
             else:
-                self.show_toast(
-                    translate_plural(
-                        "ui.controllers.game_launcher.integrity_verified_intact", len(mod_uids)
+                skipped = getattr(report, "skipped_count", 0) or 0
+                degraded = getattr(report, "degraded_keys", None)
+                if skipped > 0 or bool(degraded):
+                    self.show_toast(
+                        translate(
+                            "ui.controllers.game_launcher.batch_task.integrity_summary",
+                            healthy=report.healthy_count,
+                            total=report.total_enabled,
+                        )
                     )
-                )
+                else:
+                    self.show_toast(
+                        translate_plural(
+                            "ui.controllers.game_launcher.integrity_verified_intact", len(mod_uids)
+                        )
+                    )
 
         def _error(err: Exception):
             if not self._settle_game_check(game_name, "verification", cancel_token):

@@ -392,6 +392,9 @@ def test_verify_game_deployment_filters_ignored(tmp_path: Path) -> None:
         },
     ]
     mock_manager.db.get_ignored_repairs.return_value = {"00000000-0000-4000-8000-000000000003"}
+    mock_manager.db.get_ignored_repairs_map.return_value = {
+        "00000000-0000-4000-8000-000000000003": {"*"}
+    }
 
     with (
         patch("dunamodmanager.core.manager.ModManager", return_value=mock_manager),
@@ -583,6 +586,28 @@ def test_verify_mod_integrity_shared_identical_symlink_healthy(
     mock_plugin = MagicMock()
     mock_plugin.deployment_root = game_dir
 
+    conflict_service = MagicMock()
+    conflict_service.get_path_superseded_by.return_value = "00000000-0000-4000-8000-000000000001"
+
+    with (
+        patch(
+            "dunamodmanager.core.plugins.registry.plugin_registry.get_plugin",
+            return_value=mock_plugin,
+        ),
+        patch(
+            "dunamodmanager.core.staging.get_mod_staging_dir",
+            return_value=staging_dir_b,
+        ),
+    ):
+        issues_b_unowned = verify_mod_integrity(
+            "Test Game",
+            "00000000-0000-4000-8000-000000000002",
+            "Mod B",
+            "mod_b.zip",
+        )
+        # Without a dominant conflict provider, a misdirected symlink must be flagged
+        assert [i.issue_type for i in issues_b_unowned] == ["overwritten_symlink"]
+
     with (
         patch(
             "dunamodmanager.core.plugins.registry.plugin_registry.get_plugin",
@@ -594,9 +619,14 @@ def test_verify_mod_integrity_shared_identical_symlink_healthy(
         ),
     ):
         issues_b = verify_mod_integrity(
-            "Test Game", "00000000-0000-4000-8000-000000000002", "Mod B", "mod_b.zip"
+            "Test Game",
+            "00000000-0000-4000-8000-000000000002",
+            "Mod B",
+            "mod_b.zip",
+            conflict_service=conflict_service,
+            profile_id="default",
         )
-        # Identical SHA256 should report healthy
+        # Symlink pointing to an active dominant conflict provider stays healthy
         assert len(issues_b) == 0
 
 
@@ -708,6 +738,7 @@ def test_verify_mod_integrity_legacy_manifest_with_prefix_healthy(tmp_path: Path
         deployed_files=[
             DeploymentRecord(
                 rel_path="archive/pc/mod/00010_test.archive",
+                source_rel_path="archive/pc/mod/test.archive",
                 strategy="symlink",
             )
         ],

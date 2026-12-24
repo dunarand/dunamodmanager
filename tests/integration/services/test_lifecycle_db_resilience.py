@@ -86,10 +86,12 @@ def test_stale_staged_marker_does_not_fail_single_or_batch_stage_and_enable(batc
     item, st_dir = add_mod("Loader", {"loader.bin": b"v2"}, enabled=False)
     mod_uid, title, new_archive = item
 
+    from dunamodmanager.core.plugins.models import DeploymentManifest
+
     stale_archive = "Loader_deleted_v1.zip"
     st_dir.mkdir(parents=True, exist_ok=True)
     (st_dir / ".dmm_staged").write_text(stale_archive, encoding="utf-8")
-    (st_dir / ".dmm_manifest.json").write_text("{}", encoding="utf-8")
+    DeploymentManifest(mod_uid, stale_archive, []).save(st_dir / ".dmm_manifest.json")
 
     # Single-mod stage_mod
     manager.stage_mod(game, mod_uid, title, new_archive)
@@ -98,14 +100,14 @@ def test_stale_staged_marker_does_not_fail_single_or_batch_stage_and_enable(batc
 
     # Reset stale marker and verify batch stage + batch enable
     (st_dir / ".dmm_staged").write_text(stale_archive, encoding="utf-8")
-    (st_dir / ".dmm_manifest.json").write_text("{}", encoding="utf-8")
+    DeploymentManifest(mod_uid, stale_archive, []).save(st_dir / ".dmm_manifest.json")
     stage_res = manager.stage_mods_batch(game, [item])
     assert stage_res.failed == []
     assert stage_res.successful == [item]
     assert db.get_existing_local_files(game, [stale_archive]) == set()
 
     (st_dir / ".dmm_staged").write_text(stale_archive, encoding="utf-8")
-    (st_dir / ".dmm_manifest.json").write_text("{}", encoding="utf-8")
+    DeploymentManifest(mod_uid, stale_archive, []).save(st_dir / ".dmm_manifest.json")
     enable_res = manager.enable_mods_batch(game, [item])
     assert enable_res.failed == []
     assert enable_res.successful == [item]

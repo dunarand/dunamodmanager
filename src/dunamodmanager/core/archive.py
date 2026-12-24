@@ -24,7 +24,10 @@ from dunamodmanager.core.archive_metadata import open_rar, open_tar, open_zip
 from dunamodmanager.core.archive_paths import (
     find_archive_member as _find_archive_member,
 )
-from dunamodmanager.core.archive_paths import normalize_member_path
+from dunamodmanager.core.archive_paths import (
+    normalize_member_path,
+    reject_conflicting_member_destinations,
+)
 from dunamodmanager.core.archive_paths import (
     safe_extract_path as _safe_extract_path,
 )
@@ -81,19 +84,19 @@ class RarExtractorUnavailableError(ValueError):
 def _check_zip_limits(zf: zipfile.ZipFile) -> None:
     infolist = zf.infolist()
     if len(infolist) > MAX_FILES:
-        raise ValueError("Archive contains too many files.")
+        raise ArchiveLimitError("Archive contains too many files.")
     total_size = sum(f.file_size for f in infolist)
     if total_size > MAX_UNCOMPRESSED_SIZE:
-        raise ValueError("Archive exceeds maximum uncompressed size.")
+        raise ArchiveLimitError("Archive exceeds maximum uncompressed size.")
 
 
 def _check_rar_limits(rf: rarfile.RarFile) -> None:
     infolist = rf.infolist()
     if len(infolist) > MAX_FILES:
-        raise ValueError("Archive contains too many files.")
+        raise ArchiveLimitError("Archive contains too many files.")
     total_size = sum(f.file_size for f in infolist)
     if total_size > MAX_UNCOMPRESSED_SIZE:
-        raise ValueError("Archive exceeds maximum uncompressed size.")
+        raise ArchiveLimitError("Archive exceeds maximum uncompressed size.")
 
 
 def _validate_extracted_containment(target_dir: Path) -> bool:
@@ -109,7 +112,7 @@ def _validate_extracted_containment(target_dir: Path) -> bool:
     for root, dirs, files in os.walk(target_dir):
         total_files += len(files)
         if total_files > MAX_FILES:
-            raise ValueError("Archive contains too many files.")
+            raise ArchiveLimitError("Archive contains too many files.")
         for item_name in files + dirs:
             reject_manager_metadata_path(item_name)
             if "\\" in item_name:
@@ -139,7 +142,7 @@ def _validate_extracted_containment(target_dir: Path) -> bool:
                     except OSError as e:
                         logger.debug("Failed getting file size for '%s': %s", p, e)
                     if total_size > MAX_UNCOMPRESSED_SIZE:
-                        raise ValueError("Archive exceeds maximum uncompressed size.")
+                        raise ArchiveLimitError("Archive exceeds maximum uncompressed size.")
     return has_backslashes
 
 
@@ -160,6 +163,11 @@ def _normalize_extracted_tree(target_dir: Path) -> None:
                 if not new_dest.is_relative_to(resolved_target):
                     raise ValueError(f"Path traversal detected in backslash normalization: {name}")
                 new_dest.parent.mkdir(parents=True, exist_ok=True)
+                if os.path.lexists(new_dest):
+                    raise ValueError(
+                        f"Archive contains conflicting entries mapping to '{clean_rel_str}': "
+                        f"'{name}'"
+                    )
                 shutil.move(str(old_path), str(new_dest))
 
         for name in dirs:
@@ -274,7 +282,9 @@ def validate_archive_integrity(
                             ):
                                 total_read += len(chunk)
                                 if total_read > MAX_UNCOMPRESSED_SIZE:
-                                    raise ValueError("Archive exceeds maximum uncompressed size.")
+                                    raise ArchiveLimitError(
+                                        "Archive exceeds maximum uncompressed size."
+                                    )
         except (
             zipfile.BadZipFile,
             ArchiveLimitError,
@@ -339,7 +349,9 @@ def validate_archive_integrity(
                         ):
                             total_read += len(chunk)
                             if total_read > MAX_UNCOMPRESSED_SIZE:
-                                raise ValueError("Archive exceeds maximum uncompressed size.")
+                                raise ArchiveLimitError(
+                                    "Archive exceeds maximum uncompressed size."
+                                )
         except (tarfile.TarError, ArchiveLimitError, EOFError, zlib.error, OSError) as exc:
             raise InvalidArchiveError(f"Invalid TAR archive: {exc}") from exc
 
@@ -498,17 +510,21 @@ def _copy_archive_stream(read: Callable[[int], bytes], target: BinaryIO, total_s
     while chunk := read(min(1024 * 1024, MAX_UNCOMPRESSED_SIZE - total_size + 1)):
         total_size += len(chunk)
         if total_size > MAX_UNCOMPRESSED_SIZE:
-            raise ValueError("Archive exceeds maximum uncompressed size.")
+            raise ArchiveLimitError("Archive exceeds maximum uncompressed size.")
         target.write(chunk)
     return total_size
 
 
 def _extract_zip_members(zf: zipfile.ZipFile, target_dir: Path) -> bool:
     _check_zip_limits(zf)
+    infolist = zf.infolist()
+    reject_conflicting_member_destinations(
+        (m.filename, m.is_dir() or m.filename.endswith(("/", "\\"))) for m in infolist
+    )
     resolved_target = target_dir.resolve()
     has_backslashes = False
     total_size = 0
-    for member in zf.infolist():
+    for member in infolist:
         if "\\" in member.filename:
             has_backslashes = True
         dest = _safe_extract_path(member.filename, target_dir, resolved_target=resolved_target)
@@ -525,22 +541,33 @@ def _extract_zip_members(zf: zipfile.ZipFile, target_dir: Path) -> bool:
 
 
 def _extract_zip(archive_path: Path, target_dir: Path) -> bool:
-    """Extract a ZIP archive securely with automatic repair of trailing junk bytes."""
+    """Extract a ZIP archive securely using a valid prefix when trailing junk is present."""
     try:
         with open_zip(archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES) as zf:
             return _extract_zip_members(zf, target_dir)
     except zipfile.BadZipFile as e:
         zip_error = e
         logger.warning(
-            "Initial ZIP extraction failed for %s (%s), attempting repair...",
+            "Initial ZIP extraction failed for %s (%s), checking recoverable prefix...",
             archive_path.name,
             e,
         )
 
-    # Attempt to sanitize trailing duplicate bytes
-    if sanitize_archive(archive_path):
-        with open_zip(archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES) as zf:
-            return _extract_zip_members(zf, target_dir)
+    # Read a validated prefix without rewriting the source archive on disk.
+    valid_size = find_zip_valid_size(archive_path)
+    if valid_size is not None and valid_size > 0:
+        try:
+            with open_zip(
+                archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES, end=valid_size
+            ) as zf:
+                return _extract_zip_members(zf, target_dir)
+        except zipfile.BadZipFile as prefix_error:
+            zip_error = prefix_error
+            logger.warning(
+                "Recoverable ZIP prefix extraction failed for %s (%s)",
+                archive_path.name,
+                prefix_error,
+            )
 
     # Fallback to py7zr which handles various zip container discrepancies
     logger.info("Falling back to py7zr for extraction of %s", archive_path.name)
@@ -683,6 +710,7 @@ def _check_7z_native_limits(archive_path: Path, target_dir: Path | None = None) 
     total_size = 0
     file_count = 0
     entry: dict[str, str] = {}
+    member_entries: list[tuple[str, bool]] = []
     resolved_target = target_dir.resolve() if target_dir is not None else None
     lines = _native_listing_lines(res.stdout)
     if not any(line == "----------" for line in lines):
@@ -709,15 +737,18 @@ def _check_7z_native_limits(archive_path: Path, target_dir: Path | None = None) 
             raise ArchiveLimitError("Archive exceeds maximum uncompressed size.")
         total_size += int(size)
         if total_size > MAX_UNCOMPRESSED_SIZE:
-            raise ValueError("Archive exceeds maximum uncompressed size.")
+            raise ArchiveLimitError("Archive exceeds maximum uncompressed size.")
         attributes = entry.get("Attributes", "").split()
         if any(token.startswith("l") or "L" in token for token in attributes) or any(
             key in entry for key in ("Symbolic Link", "Hard Link", "Reparse Point")
         ):
             raise ValueError(f"Archive contains an unsupported link entry: {path}")
+        is_dir = entry.get("Folder") == "+" or any(token.startswith("D") for token in attributes)
+        member_entries.append((path, is_dir))
         if target_dir is not None:
             _safe_extract_path(path, target_dir, resolved_target)
         entry.clear()
+    reject_conflicting_member_destinations(member_entries)
 
 
 def _preflight_7z_limits(archive_path: Path, target_dir: Path | None = None) -> None:
@@ -752,7 +783,11 @@ def _extract_rar(archive_path: Path, target_dir: Path) -> bool:
     total_size = 0
     with open_rar(archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES, errors="strict") as rf:
         _check_rar_limits(rf)
-        for member in rf.infolist():
+        infolist = rf.infolist()
+        reject_conflicting_member_destinations(
+            (m.filename, m.isdir() or m.filename.endswith(("/", "\\"))) for m in infolist
+        )
+        for member in infolist:
             if "\\" in member.filename:
                 has_backslashes = True
             dest = _safe_extract_path(member.filename, target_dir, resolved_target=resolved_target)
@@ -775,8 +810,8 @@ def _extract_tar(archive_path: Path, target_dir: Path) -> bool:
     total_size = 0
     with open_tar(archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES, MAX_UNCOMPRESSED_SIZE) as tf:
         # Check the whole bounded index before writing payloads.
-        for _member in tf:
-            pass
+        member_entries = [(member.name, member.isdir()) for member in tf]
+        reject_conflicting_member_destinations(member_entries)
         for member in tf:
             if "\\" in member.name:
                 has_backslashes = True
@@ -811,9 +846,14 @@ def _clear_target_dir_contents(target_dir: Path) -> None:
 @timed("fs")
 def extract_archive(archive_path: Path, target_dir: Path) -> None:
     """
-    Prepare a mod package securely in target_dir.
+    Prepare a mod package securely in an empty target_dir.
     Copies Java archives intact and detects other formats by their magic bytes.
     """
+    if target_dir.exists() or target_dir.is_symlink():
+        if target_dir.is_symlink() or not target_dir.is_dir():
+            raise ValueError(f"Extraction target must be a regular directory: {target_dir}")
+        if any(target_dir.iterdir()):
+            raise ValueError(f"Extraction target directory must be empty: {target_dir}")
     target_dir.mkdir(parents=True, exist_ok=True)
     if archive_path.suffix.lower() == JAVA_MOD_EXTENSION:
         destination = _safe_extract_path(archive_path.name, target_dir)
