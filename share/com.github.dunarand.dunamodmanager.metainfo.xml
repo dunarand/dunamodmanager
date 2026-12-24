@@ -48,6 +48,11 @@
     <name>dunarand</name>
   </developer>
   <releases>
+    <release type="development" version="0.2.1" date="2026-12-24">
+      <description>
+        <p>Major deployment performance improvements for large modlists, storefront domain support and game links across Nexus Mods and Thunderstore, smoother Nexus API rate-limit and update-check handling, and broad reliability, crash-recovery, and safety fixes across mod deployment, archives, FOMOD and manual recipes, repair, downloads, external tools and Proton, self-updates, caches, and database and configuration persistence.</p>
+      </description>
+    </release>
     <release type="development" version="0.2.0" date="2026-12-21">
       <description>
         <p>Fixed GTK 4 popover and teardown crashes on older GTK builds (removing the custom AppImage GTK patch), added batched Nexus Mods download metadata queueing and API rate-limit optimizations, updated Nexus/Thunderstore/GitHub API compliance and caching, replaced the Add Game dialog with a Steam discovery view, and promoted AppImage as the recommended install method.</p>

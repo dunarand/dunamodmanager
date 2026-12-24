@@ -9,6 +9,92 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-24
+
+### Added
+
+- **Storefront domains & game links**: Added Nexus Mods and Thunderstore storefront domain support
+  across all bundled game plugins and custom game configuration, dynamically showing "Open on Nexus
+  Mods" and "Open on Thunderstore" in game context menus and empty-library prompts, with automatic
+  migration of legacy Thunderstore settings.
+- **Crash-recoverable deployment & backup journals**: Added crash-recoverable lifecycle journals for
+  mod deployment operations, durable backup storage for displaced original game files and
+  version-switch user edits, and two-phase crash-recoverable backup rotation for game manifests and
+  Proton registries.
+
+### Changed
+
+- **Deployment performance on large modlists**: Eliminated repeated per-file manifest rescans and
+  full journal rewrites during mod enable, disable, and batch operations by indexing sibling
+  manifests once per operation, switching lifecycle journals to append-only logs, caching
+  original-backup checks per root, and streamlining path validation.
+- **Nexus Mods update & rate-limit handling**: Avoided redundant metadata refreshes when no new file
+  updates are present, shared rate-limit and quota tracking across update checks, stopped issuing
+  fallback requests once rate-limited, and paced concurrent read requests more smoothly.
+- **Dependencies**: Updated `PyGObject` to 3.58.2 and `PyYAML` to 6.0.5.
+
+### Fixed
+
+- **Mod deployment & lifecycle safety**: Enforced strict manifest loading and file-ownership checks
+  before removing deployed files so unmanaged game files and files owned by higher-priority mods are
+  protected; made repeat disables safe no-ops; surfaced offline or unreadable game and staging
+  folders as repairable states instead of losing track of mods.
+- **Archive extraction, reinstall & restaging**: Made mod reinstalls and batch staging transactional
+  with rollback on failure; preserved unmanaged user files during restaging and backed up user edits
+  when switching mod versions; disabled active same-name mods before restaging over them; hardened
+  ZIP and archive extraction against conflicting paths, invalid targets, and oversized or malformed
+  archives.
+- **FOMOD installers & reconfiguration**: Applied FOMOD installs and reconfigurations in a single
+  atomic transaction; tracked installer-generated files so user edits to other files survive reruns;
+  protected FOMOD mods with missing archives by limiting edits to safe exclusions; preserved option
+  group order, unified option evaluation between preview and install, fixed numeric game version
+  checks, and kept internal metadata out of staging.
+- **Manual staging recipes**: Prevented destructive layout edits when a mod's archive is missing
+  while still supporting reversible file exclusions; made promoting profile recipes to global
+  recipes atomic; separated profile-only vs. global recipe resets with clear notices when enabled
+  mods refresh; bound recipe previews to the exact archive checksum; hardened literal exclusions and
+  simultaneous folder remappings.
+- **Deployment health, repair & cleanup**: Scoped manifest repairs strictly to confirmed damaged or
+  missing files while preserving expected file inventories; added verified archive recovery for
+  damaged staging folders; included mods needing repair in health scans and verification; detected
+  mismatched symlink/file types and verified digests when sources are missing; hardened orphan
+  record cleanup against concurrent changes, pruned orphaned mod-provided tools, fixed wildcard
+  ignore rules, and preserved relative paths and IDs in tool configuration.
+- **Game removal, paths & plugin configuration**: Strictly verified ownership before deleting files
+  during game removal or post-launch sweeps and checked that game and staging drives are mounted
+  first; reconciled mod statuses accurately when archives are deleted without removing staging;
+  blocked changing game or staging paths while mods are actively deployed; rejected overlapping
+  library/game paths, unsafe relative targets, and duplicate custom game identifiers; made secondary
+  staging cleanup reversible via quarantine, fixed ignore-rule precedence, and preserved bundled
+  defaults when an override file is invalid.
+- **Downloads & version cleanup**: Verified the retained archive and scoped multi-version cleanup
+  strictly to the matching mod variant in a single transaction; validated downloaded archives before
+  registering them; verified resumed downloads with checksums and isolated partial download files
+  safely.
+- **External tools, launch hooks & Proton**: Hardened Proton/Wine registry patching with file
+  locking, encoding preservation, busy-prefix checks, and crash-safe backups; kept disabled isolated
+  tools intact across disables and profile switches; held deployment locks while launch hooks run
+  with clean shutdown escalation; improved Steam library config parsing, Flatpak `protontricks`
+  environment forwarding, and disk-full-safe launch and tool log rotation.
+- **Self-update & desktop integration**: Added phase-tracked update swap recovery so interrupted
+  updates roll back automatically on restart; verified release tags and blocked unintended
+  downgrades; hardened update cache and desktop/icon integration writes; deferred app restarts while
+  background tasks finish; cleaned up leftover update artifacts during uninstall.
+- **Database, configuration & state persistence**: Detected missing or zero-byte database files with
+  pending recovery journals before opening SQLite so recovery data stays intact; validated database
+  foreign-key integrity before schema upgrades; ignored empty or relative `XDG_*_HOME` paths;
+  preserved malformed `state.json` files instead of overwriting them; deferred state updates until
+  disk writes succeed with synchronous fallback on queue shutdown; improved preference save-failure
+  notices and shutdown error reporting.
+- **Security, logging & caches**: Expanded secret redaction across live logs and diagnostic exports
+  (API keys, GitHub tokens, OAuth tokens, JWTs, Bearer tokens); hardened local fallback keyring
+  locking, atomic OAuth refresh updates, and sign-out error propagation; wrote session logs with
+  private permissions and collision-free names and cleaned rotated logs safely; rejected empty tag
+  names and non-positive log tail limits; removed unexpected write side effects from activity feed
+  reads, scoped downloaded-archive deletions to matching mods, enforced safe cover image limits, and
+  hardened disk/memory caches.
+- **Dependency Graph**: Fixed tooltip layout and removed redundant raw mod IDs from node tooltips.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
