@@ -191,8 +191,6 @@ class BatchModService:
     ) -> BatchResult:
         self._recover_interrupted_relinks(game_name, db)
         workers = max_workers or min(8, (os.cpu_count() or 4))
-        completed: set[concurrent.futures.Future] = set()
-        failed: list[tuple[Any, Exception]] = []
         replaced_map: dict[str, list[str]] = {}
         staging_index = build_staging_index(game_name)
 
@@ -221,113 +219,111 @@ class BatchModService:
                 )
             raise RuntimeError("No mod_service or manager available for stage_mod")
 
-        def _stage_worker(item: Any) -> list[str]:
-            if cancel_token and cancel_token.is_set():
-                raise concurrent.futures.CancelledError()
-            with batch_deployment_worker_scope(game_domain, manager=self.manager, db=db):
-                return _worker(item)
+        # Keep distinct mods parallel while serializing duplicate mod_uids.
+        groups: list[list[Any]] = []
+        for item in items:
+            item_uid = self.extract_mod_triple(item)[0]
+            placed = False
+            for group in groups:
+                if all(self.extract_mod_triple(existing)[0] != item_uid for existing in group):
+                    group.append(item)
+                    placed = True
+                    break
+            if not placed:
+                groups.append([item])
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            future_to_item = {
-                executor.submit(bind_timing_context(_stage_worker), item): item for item in items
-            }
-            for future in concurrent.futures.as_completed(future_to_item):
-                if future.cancelled():
-                    continue
-                item = future_to_item[future]
-                mod_uid, title, _ = self.extract_mod_triple(item)
-                try:
-                    rep = future.result()
-                    completed.add(future)
-                    if rep:
-                        replaced_map[mod_uid] = rep
-                except concurrent.futures.CancelledError:
-                    continue
-                except Exception as e:
-                    logger.error("Failed to stage mod %s: %s", item, e, exc_info=True)
-                    failed.append((item, e))
+        with ExitStack() as pending:
+            completed, failed = self._run_deployment_groups(
+                groups,
+                _worker,
+                game=game_domain,
+                db=db,
+                workers=workers,
+                cancel_token=cancel_token,
+                progress_callback=progress_callback,
+                pending=pending,
+                snapshot_db=True,
+            )
+            successful = [item for item, _ in completed]
+            for item, rep in completed:
+                if rep:
+                    mod_uid = self.extract_mod_triple(item)[0]
+                    replaced_map.setdefault(mod_uid, []).extend(rep)
 
-                if progress_callback:
-                    try:
-                        progress_callback(len(completed) + len(failed), len(items), title)
-                    except Exception as pe:
-                        logger.debug("Progress callback error: %s", pe)
+            # Workers have settled with their lifecycle transactions still open.
+            # If the batch status write fails, every completed worker unwinds.
+            if successful and db:
+                with (
+                    deployment_transaction(),
+                    db.get_connection() if isinstance(db, DatabaseManager) else nullcontext(),
+                ):
+                    tools_map: dict[str, list[Any]] | None = None
+                    if hasattr(db, "tools") and hasattr(db.tools, "list_tools"):
+                        try:
+                            listed_tools = db.tools.list_tools(game_domain)
+                            if isinstance(listed_tools, (list, tuple, set)):
+                                tools_map = {}
+                                for tool in listed_tools:
+                                    if getattr(tool, "mod_uid", None):
+                                        tools_map.setdefault(str(tool.mod_uid), []).append(tool)
+                        except Exception as e:
+                            logger.debug("Failed prefetching tools after batch stage: %s", e)
 
-                if cancel_token and cancel_token.is_set():
-                    logger.info("Batch stage cancelled by user")
-                    for f in future_to_item:
-                        f.cancel()
-
-        successful = [item for future, item in future_to_item.items() if future in completed]
-
-        if successful and db:
-            tools_map: dict[str, list[Any]] | None = None
-            if hasattr(db, "tools") and hasattr(db.tools, "list_tools"):
-                try:
-                    listed_tools = db.tools.list_tools(game_domain)
-                    if isinstance(listed_tools, (list, tuple, set)):
-                        tools_map = {}
-                        for tool in listed_tools:
-                            if getattr(tool, "mod_uid", None):
-                                tools_map.setdefault(str(tool.mod_uid), []).append(tool)
-                except Exception as e:
-                    logger.debug("Failed prefetching tools after batch stage: %s", e)
-
-            updates: list[tuple[str, str | ModStatus]] = []
-            staged_names: set[str] = set()
-            replaced_candidates: list[str] = []
-            for item in successful:
-                mod_uid, _, file_name = self.extract_mod_triple(item)
-                if file_name:
-                    registrations = (
-                        tools_map.get(str(mod_uid), [])
-                        if tools_map is not None
-                        else list(db.tools.get_tools_for_mod(game_domain, mod_uid))
-                    )
-                    isolated = bool(registrations) and all(
-                        tool.deployment_strategy == ToolDeploymentStrategy.ISOLATED
-                        for tool in registrations
-                    )
-                    status = ModStatus.ACTIVE_TOOL if isolated else ModStatus.DISABLED
-                    updates.append((file_name, status))
-                    staged_names.add(file_name)
-                for rep_fn in replaced_map.get(mod_uid, ()):
-                    if rep_fn and rep_fn not in staged_names:
-                        replaced_candidates.append(rep_fn)
-            if replaced_candidates:
-                existing_replaced = _filter_existing_local_files(
-                    db, game_domain, replaced_candidates
-                )
-                seen_replaced: set[str] = set()
-                for rep_fn in replaced_candidates:
-                    if rep_fn in seen_replaced:
-                        continue
-                    if existing_replaced is None or rep_fn in existing_replaced:
-                        updates.append((rep_fn, ModStatus.DOWNLOADED))
-                        seen_replaced.add(rep_fn)
-            if updates:
-                if hasattr(db, "update_local_files_status_batch"):
-                    if sync_profile_id is not None or not sync_profile_states:
-                        db.update_local_files_status_batch(
-                            game_domain,
-                            updates,
-                            sync_profile_id=sync_profile_id,
-                            sync_profile_states=sync_profile_states,
-                        )
-                    else:
-                        db.update_local_files_status_batch(game_domain, updates)
-                elif hasattr(db, "update_local_file_status"):
-                    for fn, st in updates:
-                        if sync_profile_id is not None or not sync_profile_states:
-                            db.update_local_file_status(
-                                game_domain,
-                                fn,
-                                st,
-                                sync_profile_id=sync_profile_id,
-                                sync_profile_states=sync_profile_states,
+                    updates: list[tuple[str, str | ModStatus]] = []
+                    staged_names: set[str] = set()
+                    replaced_candidates: list[str] = []
+                    for item in successful:
+                        mod_uid, _, file_name = self.extract_mod_triple(item)
+                        if file_name:
+                            registrations = (
+                                tools_map.get(str(mod_uid), [])
+                                if tools_map is not None
+                                else list(db.tools.get_tools_for_mod(game_domain, mod_uid))
                             )
-                        else:
-                            db.update_local_file_status(game_domain, fn, st)
+                            isolated = bool(registrations) and all(
+                                tool.deployment_strategy == ToolDeploymentStrategy.ISOLATED
+                                for tool in registrations
+                            )
+                            status = ModStatus.ACTIVE_TOOL if isolated else ModStatus.DISABLED
+                            updates.append((file_name, status))
+                            staged_names.add(file_name)
+                        for rep_fn in replaced_map.get(mod_uid, ()):
+                            if rep_fn and rep_fn not in staged_names:
+                                replaced_candidates.append(rep_fn)
+                    if replaced_candidates:
+                        existing_replaced = _filter_existing_local_files(
+                            db, game_domain, replaced_candidates
+                        )
+                        seen_replaced: set[str] = set()
+                        for rep_fn in replaced_candidates:
+                            if rep_fn in seen_replaced:
+                                continue
+                            if existing_replaced is None or rep_fn in existing_replaced:
+                                updates.append((rep_fn, ModStatus.DOWNLOADED))
+                                seen_replaced.add(rep_fn)
+                    if updates:
+                        if hasattr(db, "update_local_files_status_batch"):
+                            if sync_profile_id is not None or not sync_profile_states:
+                                db.update_local_files_status_batch(
+                                    game_domain,
+                                    updates,
+                                    sync_profile_id=sync_profile_id,
+                                    sync_profile_states=sync_profile_states,
+                                )
+                            else:
+                                db.update_local_files_status_batch(game_domain, updates)
+                        elif hasattr(db, "update_local_file_status"):
+                            for fn, st in updates:
+                                if sync_profile_id is not None or not sync_profile_states:
+                                    db.update_local_file_status(
+                                        game_domain,
+                                        fn,
+                                        st,
+                                        sync_profile_id=sync_profile_id,
+                                        sync_profile_states=sync_profile_states,
+                                    )
+                                else:
+                                    db.update_local_file_status(game_domain, fn, st)
 
         logger.info(
             "Batch staged %d mod(s) for %s%s",

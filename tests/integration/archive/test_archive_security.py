@@ -446,6 +446,8 @@ def test_clear_target_dir_contents(tmp_path: Path) -> None:
 
 
 def test_extract_7z_symlink_traversal_post_validation(tmp_path: Path) -> None:
+    from dunamodmanager.core.archive import _extract_7z
+
     archive_path = tmp_path / "symlink_test.7z"
     target_dir = tmp_path / "extracted"
     target_dir.mkdir()
@@ -458,31 +460,37 @@ def test_extract_7z_symlink_traversal_post_validation(tmp_path: Path) -> None:
     outside = tmp_path / "outside.txt"
     outside.write_text("secret")
 
-    rogue_link = target_dir / "rogue_link"
-    rogue_link.symlink_to(outside)
+    def inject_symlink(operation: str, _archive: Path, destination: str) -> bytes:
+        if operation == "extract":
+            (Path(destination) / "rogue_link").symlink_to(outside)
+        return b""
 
-    with pytest.raises(ValueError, match="Path traversal detected via symlink"):
-        extract_archive(archive_path, target_dir)
+    with (
+        patch("dunamodmanager.core.archive._extract_7z_native", return_value=False),
+        patch("dunamodmanager.core.archive._run_py7zr", side_effect=inject_symlink),
+        pytest.raises(ValueError, match="Path traversal detected via symlink"),
+    ):
+        _extract_7z(archive_path, target_dir)
 
-    assert list(target_dir.iterdir()) == []
+    assert not (target_dir / "rogue_link").exists()
     assert outside.read_text() == "secret"
 
 
-def test_extract_archive_cleans_dirty_target_on_fallback(tmp_path: Path) -> None:
-    target = tmp_path / "fallback_target"
+def test_extract_archive_rejects_nonempty_target_and_preserves_contents(tmp_path: Path) -> None:
+    target = tmp_path / "nonempty_target"
     target.mkdir()
+    nested = target / "existing_dir"
+    nested.mkdir()
+    sentinel = nested / "keep.txt"
+    sentinel.write_text("keep")
 
     bad_archive = tmp_path / "corrupted.zip"
     bad_archive.write_bytes(b"PK\x03\x04garbage_archive_bytes")
 
-    dirty_file = target / "partial.bin"
-    dirty_file.write_text("dirty")
-
-    with pytest.raises(InvalidArchiveError) as caught:
+    with pytest.raises(ValueError, match="must be empty"):
         extract_archive(bad_archive, target)
 
-    assert isinstance(caught.value.__cause__, zipfile.BadZipFile)
-    assert not dirty_file.exists()
+    assert sentinel.read_text() == "keep"
 
 
 def test_extract_archive_recovers_zip_after_misleading_rar_extension(tmp_path: Path) -> None:

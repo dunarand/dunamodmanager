@@ -14,6 +14,7 @@ from py7zr.py7zr import FileInfo
 from dunamodmanager.core.archive_paths import (
     MAGIC_7Z,
     find_archive_member,
+    reject_conflicting_member_destinations,
     safe_extract_path,
     validate_member_name,
 )
@@ -39,7 +40,9 @@ def _validate_7z_entries(
     szf: py7zr.SevenZipFile, target_dir: Path, max_files: int, max_uncompressed_size: int
 ) -> None:
     resolved_target = target_dir.resolve()
-    for member in _check_7z_limits(szf, max_files, max_uncompressed_size):
+    members = _check_7z_limits(szf, max_files, max_uncompressed_size)
+    reject_conflicting_member_destinations((m.filename, m.is_directory) for m in members)
+    for member in members:
         safe_extract_path(member.filename, target_dir, resolved_target)
         if not (member.is_file or member.is_directory):
             raise ValueError(f"Archive contains an unsupported entry type: {member.filename}")
