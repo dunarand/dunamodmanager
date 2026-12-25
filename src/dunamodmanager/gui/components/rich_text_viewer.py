@@ -46,6 +46,7 @@ from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import open_path, open_url
 from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.scroll_touch import configure_nested_touch_scroll
 from dunamodmanager.gui.utils.text_overflow import TextKind, configure_label_overflow
 
 logger = logging.getLogger(__name__)
@@ -1888,6 +1889,7 @@ class RichTextContainer(Gtk.Overlay):
             default_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             default_scroll.set_vexpand(True)
             default_scroll.set_hexpand(True)
+            configure_nested_touch_scroll(default_scroll)
             default_scroll.set_child(self.content_box)
             child_vp = default_scroll.get_child()
             if isinstance(child_vp, Gtk.Viewport):

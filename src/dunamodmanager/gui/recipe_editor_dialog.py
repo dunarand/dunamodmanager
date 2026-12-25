@@ -42,6 +42,7 @@ from dunamodmanager.gui.file_icons import get_file_icon_name
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape, sanitize_display_text
 from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
+from dunamodmanager.gui.utils.scroll_touch import configure_nested_touch_scroll
 from dunamodmanager.gui.utils.text_overflow import (
     TextKind,
     configure_action_row_overflow,
@@ -622,12 +623,12 @@ class RecipeEditorDialog(Adw.Window):
         paned.set_vexpand(True)
 
         # LEFT PANE: Configuration & Mapping Builder
-        left_scroll = Gtk.ScrolledWindow()
-        left_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        left_scroll.set_hexpand(True)
-        left_scroll.set_vexpand(True)
-
+        # Adw.PreferencesPage owns its own internal Gtk.ScrolledWindow; avoid wrapping
+        # it in an extra ScrolledWindow and yield touch drags to nested scrollers.
         self._left_page = Adw.PreferencesPage()
+        self._left_page.set_hexpand(True)
+        self._left_page.set_vexpand(True)
+        configure_nested_touch_scroll(self._left_page)
 
         # Group 1: Mod Overview & Profile Isolation
         self._overview_group = Adw.PreferencesGroup()
@@ -683,16 +684,13 @@ class RecipeEditorDialog(Adw.Window):
         self._rebuild_active_mappings_group()
         self._left_page.add(self._active_mappings_group)
 
-        left_scroll.set_child(self._left_page)
-        paned.set_start_child(left_scroll)
+        paned.set_start_child(self._left_page)
 
         # RIGHT PANE: Live Deployment Preview
-        right_scroll = Gtk.ScrolledWindow()
-        right_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        right_scroll.set_hexpand(True)
-        right_scroll.set_vexpand(True)
-
         right_page = Adw.PreferencesPage()
+        right_page.set_hexpand(True)
+        right_page.set_vexpand(True)
+        configure_nested_touch_scroll(right_page)
 
         # Status Banner Group
         self._preview_status_group = Adw.PreferencesGroup()
@@ -725,8 +723,7 @@ class RecipeEditorDialog(Adw.Window):
         self._dropped_preview_group.set_visible(False)
         right_page.add(self._dropped_preview_group)
 
-        right_scroll.set_child(right_page)
-        paned.set_end_child(right_scroll)
+        paned.set_end_child(right_page)
 
         self._main_stack.add_named(paned, "editor")
         self._main_stack.set_visible_child_name("loading")
