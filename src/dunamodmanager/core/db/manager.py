@@ -171,6 +171,9 @@ class DatabaseManager:
     def get_installed_mod_summaries(self, game_id: str) -> list[dict[str, Any]]:
         return self.mods.get_installed_mod_summaries(game_id)
 
+    def get_local_file_candidates(self, game_id: str) -> list[dict[str, Any]]:
+        return self.mods.get_local_file_candidates(game_id)
+
     def get_game_loadout_metrics(self, game_id: str) -> dict[str, int]:
         return self.mods.get_game_loadout_metrics(game_id)
 

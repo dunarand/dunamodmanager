@@ -123,6 +123,7 @@ class DunaModManagerApp(Adw.Application):
         self._cleanup_db: DatabaseManager | None = None
         self._ipc_sources: set[int] = set()
         self._gc_source: int = 0
+        self._unsubscribe_roots_changed: Callable[[], None] | None = None
         self._gc_was_enabled: bool = False
         self._scenario_callback_lock = threading.Lock()
         self._scenario_sources: set[int] = set()
@@ -389,6 +390,17 @@ class DunaModManagerApp(Adw.Application):
                 mgr = self.win.manager
                 self.watcher = DirectoryWatcher(mgr.db, on_changed=_on_watcher_changed, manager=mgr)
                 self.watcher.start()
+
+                from dunamodmanager.core.events import LibraryRootsChanged, event_bus
+
+                def _on_library_roots_changed(_event: LibraryRootsChanged) -> None:
+                    if self._runtime_stopped or not hasattr(self, "watcher"):
+                        return
+                    self.watcher.start()
+
+                self._unsubscribe_roots_changed = event_bus.subscribe(
+                    LibraryRootsChanged, _on_library_roots_changed, dispatch_to_ui=True
+                )
             except Exception as e:
                 logger.critical("Failed to initialize directory watcher: %s", e)
                 self.exit_code = 1
@@ -469,6 +481,10 @@ class DunaModManagerApp(Adw.Application):
         if self.appearance is not None:
             _shutdown_step("Appearance", self.appearance.close)
             self.appearance = None
+        unsub_roots = self._unsubscribe_roots_changed
+        if unsub_roots is not None:
+            _shutdown_step("Library roots subscription", unsub_roots)
+            self._unsubscribe_roots_changed = None
         watcher_drained = not hasattr(self, "watcher") or _shutdown_step(
             "Directory watcher", self.watcher.stop
         )

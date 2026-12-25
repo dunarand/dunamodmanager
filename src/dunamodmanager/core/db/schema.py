@@ -700,6 +700,26 @@ def init_schema(connection_mgr: ConnectionManager) -> None:
             )
             """
         )
+        provenance_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(mod_metadata_provenance)").fetchall()
+        }
+        if "upstream_status" not in provenance_cols:
+            conn.execute(
+                "ALTER TABLE mod_metadata_provenance ADD COLUMN upstream_status TEXT DEFAULT NULL"
+            )
+        override_cols = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(mod_requirement_overrides)").fetchall()
+        }
+        if "is_optional_override" not in override_cols:
+            conn.execute(
+                "ALTER TABLE mod_requirement_overrides "
+                "ADD COLUMN is_optional_override INTEGER DEFAULT NULL"
+            )
+            conn.execute(
+                "UPDATE mod_requirement_overrides SET is_optional_override = 1 "
+                "WHERE is_optional = 1"
+            )
         create_indexes(conn)
 
     logger.debug("Database schema initialized at %s", connection_mgr.db_path)

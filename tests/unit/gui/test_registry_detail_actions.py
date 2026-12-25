@@ -43,6 +43,7 @@ def test_metadata_refresh_uses_registry_and_existing_uuid(monkeypatch, source):
     )
     summary = SimpleNamespace(description="refreshed", picture_url="")
     manager = SimpleNamespace(
+        db=SimpleNamespace(get_mod_metadata=Mock(return_value=None)),
         get_mod_identity=Mock(return_value=SimpleNamespace(source=source)),
         get_mod_browser_url=Mock(return_value="https://example.invalid/current"),
         fetch_github_repo_summary=Mock(return_value=summary),
@@ -65,7 +66,12 @@ def test_metadata_refresh_uses_registry_and_existing_uuid(monkeypatch, source):
     cls._on_refresh_github_metadata_clicked(view)
     manager.get_mod_identity.assert_not_called()
     task, success, _ = pending.pop()
-    assert task() is summary
+    result = task()
+    if source == ModSourceType.GITHUB:
+        assert result == (summary, None)
+        assert manager.github_service.save_summary_to_db.call_args.kwargs["preserve_existing"]
+    else:
+        assert result is summary
     service = (
         manager.github_service if source == ModSourceType.GITHUB else manager.thunderstore_service
     )

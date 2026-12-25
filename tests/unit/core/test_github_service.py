@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import zipfile
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -560,7 +561,8 @@ def test_fetch_repo_summary_and_ingest_from_path(
     monkeypatch.setattr("requests.Session.get", lambda _, *a, **kw: fake_get(*a, **kw))
 
     archive_src = tmp_path / "sample-mod-v1.4.0.zip"
-    archive_src.write_bytes(b"PK\x03\x04dummyarchive")
+    with zipfile.ZipFile(archive_src, "w") as zf:
+        zf.writestr("mod.txt", "dummyarchive")
 
     mod_uid = svc.ingest_from_path(
         game_id="testgame",
@@ -667,7 +669,8 @@ def test_github_service_offline_fallback_and_invalid_url(
     monkeypatch.setattr("requests.Session.get", lambda _, *a, **kw: failing_get(*a, **kw))
 
     archive_src = tmp_path / "AwesomeTool_v2.3.zip"
-    archive_src.write_bytes(b"PK\x03\x04offline")
+    with zipfile.ZipFile(archive_src, "w") as zf:
+        zf.writestr("tool.txt", "offline")
 
     mod_uid = svc.ingest_from_path(
         game_id="testgame",
@@ -756,7 +759,8 @@ def test_scanner_and_parser_github_update_detection_and_activity_feed(
     monkeypatch.setattr("requests.Session.get", lambda _, *a, **kw: fake_get_v1(*a, **kw))
 
     archive_src = tmp_path / "sample-mod-v1.4.0.zip"
-    archive_src.write_bytes(b"PK\x03\x04v140")
+    with zipfile.ZipFile(archive_src, "w") as zf:
+        zf.writestr("mod.txt", "v140")
     mod_uid = svc.ingest_from_path(
         game_id="testgame",
         source_path=archive_src,

@@ -1465,6 +1465,7 @@ class ModService:
                     game_id=game_domain,
                     profile_id=prof_id,
                     conflict_service=conflict_svc,
+                    preserve_superseded=True,
                     clear_conflict_cache=clear_conflict_cache,
                 )
             for tool in registered_tools:

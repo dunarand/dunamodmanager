@@ -49,6 +49,8 @@ def test_scanner_recovers_missing_local_files_and_staged_github_identity(batch_m
     _write_zip(dl_dir / nexus_archive, {"compass.bin": b"nexus"})
     _write_zip(dl_dir / github_archive, {"loader.bin": b"github"})
 
+    from dunamodmanager.core.plugins.models import DeploymentManifest, DeploymentRecord
+
     for uid, title, archive_name in (
         (nexus_id.mod_uid, "Compass Helper", nexus_archive),
         (github_id.mod_uid, "Loader Framework", github_archive),
@@ -56,7 +58,11 @@ def test_scanner_recovers_missing_local_files_and_staged_github_identity(batch_m
         st_dir = get_mod_staging_dir(game, uid, title, file_name=archive_name)
         st_dir.mkdir(parents=True, exist_ok=True)
         (st_dir / ".dmm_staged").write_text(archive_name, encoding="utf-8")
-        (st_dir / ".dmm_manifest.json").write_text("{}", encoding="utf-8")
+        DeploymentManifest(
+            mod_uid=uid,
+            file_name=archive_name,
+            deployed_files=[DeploymentRecord("payload.bin", "copy")],
+        ).save(st_dir / ".dmm_manifest.json")
 
     # Verify DB has zero local_files / downloaded_archives / mod_user_options before scan
     assert db.get_existing_local_files(game, [nexus_archive, github_archive]) == set()

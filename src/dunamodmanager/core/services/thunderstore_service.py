@@ -391,22 +391,31 @@ class ThunderstoreModService:
         if not valid_versions:
             return [], [], [], "1.0.0", 0
 
+        has_active = any(bool(v.get("is_active", True)) for v in valid_versions)
+
+        def _version_sort_key(ver_dict: dict[str, Any]) -> tuple[int, tuple[Any, ...], int]:
+            is_act = 1 if bool(ver_dict.get("is_active", True)) else 0
+            ver_num = format_version(str(ver_dict["version_number"]))
+            ver_ts = int(parse_iso_timestamp(str(ver_dict.get("date_created") or "")) or 0)
+            return (is_act, parse_version(ver_num), ver_ts)
+
+        valid_versions = sorted(valid_versions, key=_version_sort_key, reverse=True)
+
         display_name = cls.clean_package_display_name(name)
         parsed_versions: list[ThunderstoreVersion] = []
         all_files: list[dict[str, Any]] = []
+        active_chain_files: list[dict[str, Any]] = []
         seen_file_ids: set[str] = set()
         latest_version = "1.0.0"
         max_timestamp = 0
 
-        for idx, ver_dict in enumerate(valid_versions):
+        for ver_dict in valid_versions:
             ver_num = format_version(str(ver_dict["version_number"]))
             file_id = f"ts_{namespace}_{name}_{ver_num}"
-            if file_id in seen_file_ids:
+            fid_key = file_id.casefold()
+            if fid_key in seen_file_ids:
                 continue
-            seen_file_ids.add(file_id)
-
-            if idx == 0:
-                latest_version = ver_num
+            seen_file_ids.add(fid_key)
 
             date_created = str(ver_dict.get("date_created") or "")
             ver_ts = int(parse_iso_timestamp(date_created) or time.time())
@@ -430,6 +439,8 @@ class ThunderstoreModService:
             is_active = bool(ver_dict.get("is_active", True))
 
             is_latest = len(all_files) == 0
+            if is_latest:
+                latest_version = ver_num
             cat_id = 1 if is_latest else 4
             cat_name = "MAIN" if is_latest else "OLD_VERSION"
             file_name = f"{namespace}-{name}-{ver_num}.zip"
@@ -451,6 +462,8 @@ class ThunderstoreModService:
             if "file_size" not in ver_dict:
                 file_entry.pop("size_kb")
             all_files.append(file_entry)
+            if not has_active or is_active:
+                active_chain_files.append(file_entry)
 
             parsed_versions.append(
                 ThunderstoreVersion(
@@ -470,21 +483,22 @@ class ThunderstoreModService:
                 )
             )
 
-        # Synthesize mod_file_updates edges from oldest version to newest version
+        # Synthesize acyclic mod_file_updates edges from oldest active version to newest
         file_updates: list[dict[str, Any]] = []
-        chronological_files = list(reversed(all_files))
+        chronological_files = list(reversed(active_chain_files))
         for idx in range(len(chronological_files) - 1):
             old_f = chronological_files[idx]
             new_f = chronological_files[idx + 1]
-            file_updates.append(
-                {
-                    "old_file_id": old_f["file_id"],
-                    "new_file_id": new_f["file_id"],
-                    "old_file_name": old_f["file_name"],
-                    "new_file_name": new_f["file_name"],
-                    "uploaded_timestamp": new_f["uploaded_timestamp"],
-                }
-            )
+            if str(old_f["file_id"]).casefold() != str(new_f["file_id"]).casefold():
+                file_updates.append(
+                    {
+                        "old_file_id": old_f["file_id"],
+                        "new_file_id": new_f["file_id"],
+                        "old_file_name": old_f["file_name"],
+                        "new_file_name": new_f["file_name"],
+                        "uploaded_timestamp": new_f["uploaded_timestamp"],
+                    }
+                )
 
         return (
             parsed_versions,
@@ -1136,13 +1150,28 @@ class ThunderstoreModService:
         new_files: list[dict[str, Any]],
         new_updates: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Merge newly fetched mod_files with existing DB versions so update chains stay intact."""
+        """Merge newly fetched mod_files with existing DB versions into an acyclic chain."""
         if not new_files:
             return new_files, new_updates
 
         existing_rows = self.db.get_mod_files_all(game_domain, mod_uid)
         if not existing_rows:
             return new_files, new_updates
+
+        def _canonical_filename(fid: str, ver: str) -> str:
+            if fid.startswith("ts_"):
+                prefix = fid[3:]
+                suffix = f"_{ver}"
+                if prefix.casefold().endswith(suffix.casefold()):
+                    slug = prefix[: -len(suffix)]
+                    parts = slug.split("_", 1)
+                    if len(parts) == 2 and parts[0] and parts[1]:
+                        return f"{parts[0]}-{parts[1]}-{ver}.zip"
+            ref_name = str(new_files[0].get("file_name") or "")
+            ref_ver = str(new_files[0].get("version") or "")
+            if ref_name and ref_ver and ref_name.endswith(f"-{ref_ver}.zip"):
+                return f"{ref_name[: -(len(ref_ver) + 5)]}-{ver}.zip"
+            return f"{slug_part}-{ver}.zip" if (slug_part := fid.removeprefix("ts_")) else ref_name
 
         by_fid: dict[str, dict[str, Any]] = {}
         for row in existing_rows:
@@ -1151,10 +1180,11 @@ class ThunderstoreModService:
             if not fid:
                 continue
             ver = str(r_dict.get("version") or "1.0.0")
-            by_fid[fid] = {
+            fid_key = fid.casefold()
+            by_fid[fid_key] = {
                 "file_id": fid,
                 "name": str(r_dict.get("name") or new_files[0].get("name") or ""),
-                "file_name": str(r_dict.get("file_name") or f"{mod_uid}-{ver}.zip"),
+                "file_name": str(r_dict.get("file_name") or _canonical_filename(fid, ver)),
                 "version": ver,
                 "category_id": 4,
                 "category_name": "OLD_VERSION",
@@ -1168,7 +1198,8 @@ class ThunderstoreModService:
         for nf in new_files:
             fid = str(nf.get("file_id") or "")
             if fid:
-                by_fid[fid] = {**by_fid.get(fid, {}), **nf}
+                fid_key = fid.casefold()
+                by_fid[fid_key] = {**by_fid.get(fid_key, {}), **nf}
 
         # Sort merged files newest-first by semantic version then timestamp
         merged_files = sorted(
@@ -1186,15 +1217,14 @@ class ThunderstoreModService:
         chronological = list(reversed(merged_files))
         merged_updates: list[dict[str, Any]] = []
         seen_edges: set[tuple[str, str]] = set()
-        for u in new_updates:
-            edge = (str(u["old_file_id"]), str(u["new_file_id"]))
-            seen_edges.add(edge)
-            merged_updates.append(u)
-
         for idx in range(len(chronological) - 1):
             old_f = chronological[idx]
             new_f = chronological[idx + 1]
-            edge = (str(old_f["file_id"]), str(new_f["file_id"]))
+            old_key = str(old_f["file_id"]).casefold()
+            new_key = str(new_f["file_id"]).casefold()
+            if old_key == new_key:
+                continue
+            edge = (old_key, new_key)
             if edge not in seen_edges:
                 seen_edges.add(edge)
                 merged_updates.append(
@@ -1223,114 +1253,136 @@ class ThunderstoreModService:
     ) -> str:
         """Persist ThunderstorePackageSummary metadata, files, update chain, and tags."""
         identity_service = ProviderIdentityService(self.db)
-        identity = identity_service.for_provider(
-            ProviderModReference(game_domain, ModSourceType.THUNDERSTORE, summary.provider_mod_id),
-            mod_uid,
-        )
-        mod_uid = identity.mod_uid
-        existing = self.db.get_mod_metadata(game_domain, mod_uid)
-        was_existing = existing is not None
-        existing_dict = dict(existing) if existing else {}
+        with self.db.get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            identity = identity_service.for_provider(
+                ProviderModReference(
+                    game_domain, ModSourceType.THUNDERSTORE, summary.provider_mod_id
+                ),
+                mod_uid,
+            )
+            mod_uid = identity.mod_uid
+            existing = self.db.get_mod_metadata(game_domain, mod_uid)
+            was_existing = existing is not None
+            existing_dict = dict(existing) if existing else {}
+            is_placeholder, adult_override = (
+                self.db.mods.metadata.get_metadata_provenance(game_domain, mod_uid)
+                if hasattr(self.db, "mods") and hasattr(self.db.mods, "metadata")
+                else (False, False)
+            )
 
-        resolved_name = (
-            custom_name.strip()
-            if custom_name and custom_name.strip()
-            else existing_dict.get("name") or summary.display_name
-        )
-        resolved_version = (
-            custom_version.strip()
-            if custom_version and custom_version.strip()
-            else summary.latest_version or existing_dict.get("version") or "1.0.0"
-        )
-        resolved_author = (
-            custom_author.strip()
-            if custom_author and custom_author.strip()
-            else existing_dict.get("author") or summary.author
-        )
-        resolved_desc = (
-            custom_description.strip()
-            if custom_description is not None and custom_description.strip()
-            else summary.description
-            if summary.readme_complete
-            or not existing_dict.get("description")
-            or is_unavailable_mod_description(existing_dict.get("description"))
-            else existing_dict["description"]
-        )
+            resolved_name = (
+                custom_name.strip()
+                if custom_name and custom_name.strip()
+                else existing_dict.get("name") or summary.display_name
+            )
+            resolved_version = (
+                custom_version.strip()
+                if custom_version and custom_version.strip()
+                else summary.latest_version or existing_dict.get("version") or "1.0.0"
+            )
+            resolved_author = (
+                custom_author.strip()
+                if custom_author and custom_author.strip()
+                else existing_dict.get("author") or summary.author
+            )
+            resolved_desc = (
+                custom_description.strip()
+                if custom_description is not None and custom_description.strip()
+                else summary.description
+                if summary.readme_complete
+                or not existing_dict.get("description")
+                or is_unavailable_mod_description(existing_dict.get("description"))
+                else existing_dict["description"]
+            )
 
-        # Save community categories into game_categories with synthetic offset >= 10000
-        if summary.categories:
-            cat_payloads = [
-                {"category_id": self.compute_category_id(cat_name), "name": cat_name}
-                for cat_name in summary.categories
-            ]
-            self.db.mods.save_categories(game_domain, cat_payloads)
+            # Save community categories into game_categories with synthetic offset >= 10000
+            if summary.categories:
+                cat_payloads = [
+                    {"category_id": self.compute_category_id(cat_name), "name": cat_name}
+                    for cat_name in summary.categories
+                ]
+                self.db.mods.save_categories(game_domain, cat_payloads)
 
-        if category_id is not None:
-            resolved_cat = category_id
-        elif existing_dict.get("category_id"):
-            resolved_cat = int(existing_dict["category_id"])
-        elif summary.categories:
-            resolved_cat = self.compute_category_id(summary.categories[0])
-        else:
-            resolved_cat = 0
+            if category_id is not None:
+                resolved_cat = category_id
+            elif existing_dict.get("category_id"):
+                resolved_cat = int(existing_dict["category_id"])
+            elif summary.categories:
+                resolved_cat = self.compute_category_id(summary.categories[0])
+            else:
+                resolved_cat = 0
 
-        resolved_pic = picture_url or existing_dict.get("picture_url") or summary.picture_url
-        if was_existing:
-            contains_adult = int(existing_dict.get("contains_adult_content", 0))
-        else:
-            contains_adult = 1 if summary.has_nsfw_content else 0
+            existing_pic = existing_dict.get("picture_url")
+            if str(existing_pic or "").startswith("file:") and not str(
+                picture_url or ""
+            ).startswith("file:"):
+                resolved_pic = existing_pic
+            else:
+                resolved_pic = picture_url or existing_pic or summary.picture_url
+            if was_existing and (adult_override or not is_placeholder):
+                contains_adult = int(existing_dict.get("contains_adult_content", 0))
+            else:
+                contains_adult = 1 if summary.has_nsfw_content else 0
 
-        meta: dict[str, Any] = {
-            "name": resolved_name,
-            "version": resolved_version,
-            "author": resolved_author,
-            "description": resolved_desc,
-            "picture_url": resolved_pic,
-            "category_id": resolved_cat,
-            "updated_timestamp": max(
-                summary.updated_timestamp, int(existing_dict.get("updated_timestamp") or 0)
-            ),
-            "contains_adult_content": contains_adult,
-            "custom_url": summary.package_url,
-        }
-        self.db.save_mod_metadata(game_domain, mod_uid, meta)
+            meta: dict[str, Any] = {
+                "name": resolved_name,
+                "version": resolved_version,
+                "author": resolved_author,
+                "description": resolved_desc,
+                "picture_url": resolved_pic,
+                "category_id": resolved_cat,
+                "updated_timestamp": max(
+                    summary.updated_timestamp, int(existing_dict.get("updated_timestamp") or 0)
+                ),
+                "contains_adult_content": contains_adult,
+                "custom_url": summary.package_url,
+                "metadata_placeholder": False,
+                "upstream_status": None,
+            }
+            self.db.save_mod_metadata(game_domain, mod_uid, meta)
 
-        if summary.all_files:
-            merged_files, merged_updates = self._merge_with_existing_files(
+            if summary.all_files:
+                merged_files, merged_updates = self._merge_with_existing_files(
+                    game_domain,
+                    mod_uid,
+                    summary.all_files,
+                    summary.file_updates,
+                )
+                self.db.save_mod_files(
+                    game_domain,
+                    mod_uid,
+                    merged_files,
+                    merged_updates,
+                )
+
+            self.db.save_mod_requirements(
                 game_domain,
                 mod_uid,
-                summary.all_files,
-                summary.file_updates,
-            )
-            self.db.save_mod_files(
-                game_domain,
-                mod_uid,
-                merged_files,
-                merged_updates,
+                identity_service.resolve_requirements(game_domain, mod_uid, summary.requirements),
             )
 
-        self.db.save_mod_requirements(
-            game_domain,
-            mod_uid,
-            identity_service.resolve_requirements(game_domain, mod_uid, summary.requirements),
-        )
+            # Adult tag ingestion guard: only auto-tag on initial ingestion (not was_existing)
+            if (
+                (not was_existing or is_placeholder)
+                and not adult_override
+                and summary.has_nsfw_content
+            ):
+                self.db.ensure_system_tag(
+                    game_id=game_domain,
+                    tag_id=SYSTEM_TAG_ADULT,
+                    name="Adult",
+                    color="#e01b24",
+                    description="Nexus Mods adult content",
+                )
+                self.db.add_mod_tag(game_domain, mod_uid, SYSTEM_TAG_ADULT)
 
-        # Adult tag ingestion guard: only auto-tag on initial ingestion (not was_existing)
-        if not was_existing and summary.has_nsfw_content:
-            self.db.ensure_system_tag(
-                game_id=game_domain,
-                tag_id=SYSTEM_TAG_ADULT,
-                name="Adult",
-                color="#e01b24",
-                description="Nexus Mods adult content",
-            )
-            self.db.add_mod_tag(game_domain, mod_uid, SYSTEM_TAG_ADULT)
-
-        if summary.is_deprecated:
-            self.ensure_deprecated_system_tag(game_domain)
-            self.db.add_mod_tag(game_domain, mod_uid, SYSTEM_TAG_DEPRECATED)
-        elif was_existing:
-            self.db.remove_mod_tag(game_domain, mod_uid, SYSTEM_TAG_DEPRECATED)
+            if summary.is_deprecated:
+                self.ensure_deprecated_system_tag(game_domain)
+                self.db.add_mod_tag(game_domain, mod_uid, SYSTEM_TAG_DEPRECATED)
+            elif was_existing:
+                self.db.remove_mod_tag(game_domain, mod_uid, SYSTEM_TAG_DEPRECATED)
 
         return mod_uid
 
@@ -1769,14 +1821,16 @@ class ThunderstoreModService:
                 on_error(f"File already downloaded: {existing_file}")
             raise ValueError(f"File already downloaded: {existing_file}")
 
-        mod_uid = self.save_summary_to_db(
-            game_domain=game_domain,
-            summary=summary,
-            custom_name=custom_name,
-            custom_version=resolved_version,
-        )
-
         title = custom_name.strip() if custom_name and custom_name.strip() else summary.display_name
+
+        def _persist_on_accepted(_job: Any) -> None:
+            self.save_summary_to_db(
+                game_domain=game_domain,
+                summary=summary,
+                custom_name=custom_name,
+                custom_version=None,
+                mod_uid=mod_uid,
+            )
 
         cfg = getattr(self.manager, "config", None) or config
         from dunamodmanager.core.services.provider_download import queue_provider_download
@@ -1797,6 +1851,7 @@ class ThunderstoreModService:
             on_complete=on_complete,
             on_error=on_error,
             on_queued=on_queued,
+            on_accepted=_persist_on_accepted,
         )
         return mod_uid
 
@@ -1859,12 +1914,19 @@ class ThunderstoreModService:
         mod_uid: str,
         summary: ThunderstorePackageSummary,
         meta: dict[str, Any] | None,
+        *,
+        persist_side_effects: bool = True,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], None]:
         """Merge files/updates, fetch changelog on version change, and update tags/requirements."""
-        ProviderIdentityService(self.db).for_provider(
-            ProviderModReference(game_domain, ModSourceType.THUNDERSTORE, summary.provider_mod_id),
-            mod_uid,
+        provider_ref = ProviderModReference(
+            game_domain, ModSourceType.THUNDERSTORE, summary.provider_mod_id
         )
+        cat_payloads = [
+            {"category_id": self.compute_category_id(cat_name), "name": cat_name}
+            for cat_name in summary.categories
+        ]
+        if persist_side_effects:
+            ProviderIdentityService(self.db).for_provider(provider_ref, mod_uid)
         existing_ver = format_version(str(meta.get("version") or "")) if meta else ""
         if (
             existing_ver
@@ -1885,25 +1947,22 @@ class ThunderstoreModService:
             summary.all_files,
             summary.file_updates,
         )
-        self.db.save_mod_requirements(
-            game_domain,
-            mod_uid,
-            ProviderIdentityService(self.db).resolve_requirements(
-                game_domain, mod_uid, summary.requirements
-            ),
-        )
-        if summary.categories:
-            cat_payloads = [
-                {"category_id": self.compute_category_id(cat_name), "name": cat_name}
-                for cat_name in summary.categories
-            ]
-            self.db.mods.save_categories(game_domain, cat_payloads)
+        if persist_side_effects:
+            self.db.save_mod_requirements(
+                game_domain,
+                mod_uid,
+                ProviderIdentityService(self.db).resolve_requirements(
+                    game_domain, mod_uid, summary.requirements
+                ),
+            )
+            if cat_payloads:
+                self.db.mods.save_categories(game_domain, cat_payloads)
 
-        if summary.is_deprecated:
-            self.ensure_deprecated_system_tag(game_domain)
-            self.db.add_mod_tag(game_domain, mod_uid, SYSTEM_TAG_DEPRECATED)
-        else:
-            self.db.remove_mod_tag(game_domain, mod_uid, SYSTEM_TAG_DEPRECATED)
+            if summary.is_deprecated:
+                self.ensure_deprecated_system_tag(game_domain)
+                self.db.add_mod_tag(game_domain, mod_uid, SYSTEM_TAG_DEPRECATED)
+            else:
+                self.db.remove_mod_tag(game_domain, mod_uid, SYSTEM_TAG_DEPRECATED)
 
         resolved_cat = int(meta.get("category_id") or 0) if meta else 0
         if not resolved_cat and summary.categories:
@@ -1935,6 +1994,13 @@ class ThunderstoreModService:
             "custom_url": summary.package_url,
             "is_deprecated": summary.is_deprecated,
         }
+        if not persist_side_effects:
+            updated_meta["_sync_effects"] = {
+                "provider_reference": provider_ref,
+                "requirements": summary.requirements,
+                "categories": cat_payloads,
+                "is_deprecated": summary.is_deprecated,
+            }
         return updated_meta, merged_files, merged_updates, None
 
     def sync_mod_from_listing(
@@ -1944,6 +2010,8 @@ class ThunderstoreModService:
         listing: dict[str, Any],
         existing_meta: dict[str, Any] | None = None,
         community: str | None = None,
+        *,
+        persist_side_effects: bool = True,
     ) -> tuple[
         dict[str, Any] | None,
         list[dict[str, Any]] | None,
@@ -1961,7 +2029,13 @@ class ThunderstoreModService:
             summary = self.summary_from_package_listing(listing, community=community)
             if summary.provider_mod_id.casefold() != str(identity.provider_mod_id).casefold():
                 raise ValueError("Package summary does not match the requested identity")
-            return self._finalize_sync_from_summary(game_domain, mod_uid, summary, meta)
+            return self._finalize_sync_from_summary(
+                game_domain,
+                mod_uid,
+                summary,
+                meta,
+                persist_side_effects=persist_side_effects,
+            )
         except Exception as err:
             logger.debug("Thunderstore bulk listing sync failed for %s: %s", mod_uid, err)
             return None, None, None, err
@@ -1972,6 +2046,8 @@ class ThunderstoreModService:
         mod_uid: str,
         existing_meta: dict[str, Any] | None = None,
         community: str | None = None,
+        *,
+        persist_side_effects: bool = True,
     ) -> tuple[
         dict[str, Any] | None,
         list[dict[str, Any]] | None,
@@ -1998,7 +2074,13 @@ class ThunderstoreModService:
             )
             if summary.provider_mod_id.casefold() != str(identity.provider_mod_id).casefold():
                 raise ValueError("Package summary does not match the requested identity")
-            return self._finalize_sync_from_summary(game_domain, mod_uid, summary, meta)
+            return self._finalize_sync_from_summary(
+                game_domain,
+                mod_uid,
+                summary,
+                meta,
+                persist_side_effects=persist_side_effects,
+            )
         except Exception as err:
             logger.debug("Thunderstore sync failed for %s: %s", mod_uid, err)
             return None, None, None, err

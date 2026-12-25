@@ -102,6 +102,10 @@ class ModsRepository:
         """Get local mod IDs, titles, and active statuses from database in a single query."""
         return self.local_files.get_installed_mod_summaries(game_id)
 
+    def get_local_file_candidates(self, game_id: str) -> list[dict[str, Any]]:
+        """Return component-level local file rows enriched with metadata and provider identity."""
+        return self.local_files.get_local_file_candidates(game_id)
+
     def get_game_loadout_metrics(self, game_id: str) -> dict[str, int]:
         """Get canonical loadout and file counts for a game loadout."""
         return self.local_files.get_game_loadout_metrics(game_id)
@@ -134,6 +138,30 @@ class ModsRepository:
         self.download_history.delete_downloaded_archive_by_name(
             game_id, file_name, mod_uid=mod_uid, file_id=file_id
         )
+
+    def update_archive_status_by_name(
+        self,
+        game_id: str,
+        file_name: str,
+        status: str,
+        *,
+        mod_uid: str | None = None,
+        file_id: str | None = None,
+    ) -> int:
+        """Update status on downloaded_archives rows matching game and filename."""
+        return self.download_history.update_archive_status_by_name(
+            game_id, file_name, status, mod_uid=mod_uid, file_id=file_id
+        )
+
+    def get_archive_records_by_name(self, game_id: str, file_name: str) -> list[sqlite3.Row]:
+        """Return downloaded_archives records matching game and filename."""
+        return self.download_history.get_archive_records_by_name(game_id, file_name)
+
+    def find_archive_records_by_digest(
+        self, game_id: str, file_size: int, md5_hash: str
+    ) -> list[sqlite3.Row]:
+        """Return downloaded_archives records matching exact game, size, and MD5 digest."""
+        return self.download_history.find_archive_records_by_digest(game_id, file_size, md5_hash)
 
     def save_downloaded_archive(
         self,

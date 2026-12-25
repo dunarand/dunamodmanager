@@ -64,6 +64,11 @@ class GamePluginsChanged(Event):
 
 
 @dataclass(frozen=True)
+class LibraryRootsChanged(Event):
+    """Configured download or staging roots changed; watchers should rebind."""
+
+
+@dataclass(frozen=True)
 class ModListUpdated(Event):
     game_id: str
 

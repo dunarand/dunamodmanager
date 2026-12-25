@@ -74,6 +74,8 @@ def _find_button_by_label(root: Gtk.Widget, label: str) -> Gtk.Button | None:
 
 def test_dependency_alias_dialog_empty_validation():
     mock_manager = MagicMock()
+    mock_manager.db.identities.get.return_value = None
+    mock_manager.db.identities.get_by_provider_id.return_value = None
     mock_manager.db.get_installed_mod_summaries.return_value = []
 
     with patch(
@@ -96,6 +98,8 @@ def test_dependency_alias_dialog_add_success(monkeypatch):
         lambda task, done=None, error=None: done(task()) if done else task(),
     )
     mock_manager = MagicMock()
+    mock_manager.db.identities.get.return_value = None
+    mock_manager.db.identities.get_by_provider_id.return_value = None
     mock_manager.db.get_installed_mod_summaries.return_value = []
     saved_called = []
 
@@ -137,6 +141,8 @@ def test_dependency_alias_dialog_edit_mode_and_source_id_change(monkeypatch):
         lambda task, done=None, error=None: done(task()) if done else task(),
     )
     mock_manager = MagicMock()
+    mock_manager.db.identities.get.return_value = None
+    mock_manager.db.identities.get_by_provider_id.return_value = None
     mock_manager.db.get_installed_mod_summaries.return_value = []
     saved_called = []
 
@@ -193,6 +199,8 @@ def test_dependency_alias_dialog_edit_mode_and_source_id_change(monkeypatch):
 
 def test_dependency_alias_dialog_cancel():
     mock_manager = MagicMock()
+    mock_manager.db.identities.get.return_value = None
+    mock_manager.db.identities.get_by_provider_id.return_value = None
     mock_manager.db.get_installed_mod_summaries.return_value = []
 
     with patch(
@@ -216,6 +224,8 @@ def test_dependency_alias_dialog_provider_id_propagation(monkeypatch):
         lambda task, done=None, error=None: done(task()) if done else task(),
     )
     mock_manager = MagicMock()
+    mock_manager.db.identities.get.return_value = None
+    mock_manager.db.identities.get_by_provider_id.return_value = None
     mock_manager.db.get_installed_mod_summaries.return_value = [
         {
             "mod_uid": "uid-installed-tgt",

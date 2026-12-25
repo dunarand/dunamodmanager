@@ -36,6 +36,61 @@ class DownloadHistoryRepo:
                 params,
             )
 
+    def update_archive_status_by_name(
+        self,
+        game_id: str,
+        file_name: str,
+        status: str,
+        *,
+        mod_uid: str | None = None,
+        file_id: str | None = None,
+    ) -> int:
+        """Update status on downloaded_archives rows matching game and filename."""
+        clauses = ["game_id = ?", "file_name = ?"]
+        params: list[str] = [status, game_id, file_name]
+        if mod_uid is not None:
+            clauses.append("mod_uid = ?")
+            params.append(mod_uid)
+        if file_id is not None:
+            clauses.append("file_id = ?")
+            params.append(file_id)
+        where_sql = " AND ".join(clauses)
+        with self.conn_mgr.get_connection() as conn:
+            cur = conn.execute(
+                f"UPDATE downloaded_archives SET status = ? WHERE {where_sql}",
+                params,
+            )
+            return int(cur.rowcount or 0)
+
+    def get_archive_records_by_name(self, game_id: str, file_name: str) -> list[sqlite3.Row]:
+        """Return downloaded_archives records matching game and filename."""
+        with self.conn_mgr.get_connection() as conn:
+            cur = conn.execute(
+                "SELECT game_id, mod_uid, file_id, file_name, file_size, md5_hash, "
+                "COALESCE(status, 'Completed') AS status "
+                "FROM downloaded_archives "
+                "WHERE game_id = ? AND file_name = ?",
+                (game_id, file_name),
+            )
+            return cur.fetchall()
+
+    def find_archive_records_by_digest(
+        self, game_id: str, file_size: int, md5_hash: str
+    ) -> list[sqlite3.Row]:
+        """Return downloaded_archives records matching exact game, size, and MD5 digest."""
+        normalized_md5 = md5_hash.strip().lower()
+        if file_size <= 0 or not normalized_md5:
+            return []
+        with self.conn_mgr.get_connection() as conn:
+            cur = conn.execute(
+                "SELECT game_id, mod_uid, file_id, file_name, file_size, md5_hash, "
+                "COALESCE(status, 'Completed') AS status "
+                "FROM downloaded_archives "
+                "WHERE game_id = ? AND file_size = ? AND LOWER(md5_hash) = ?",
+                (game_id, file_size, normalized_md5),
+            )
+            return cur.fetchall()
+
     def save_downloaded_archive(
         self,
         game_id: str,

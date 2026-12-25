@@ -34,14 +34,18 @@ class OverridesRepo:
                 INSERT INTO mod_requirement_overrides
                 (
                     game_id, mod_uid, req_mod_uid, is_ignored, is_optional,
-                    replacement_mod_uid, replacement_mod_name
+                    is_optional_override, replacement_mod_uid, replacement_mod_name
                 )
-                VALUES (?, ?, ?, ?, COALESCE(?, 0), ?, ?)
+                VALUES (?, ?, ?, ?, COALESCE(?, 0), ?, ?, ?)
                 ON CONFLICT(game_id, mod_uid, req_mod_uid) DO UPDATE SET
                     is_ignored = excluded.is_ignored,
                     is_optional = CASE
                         WHEN ? IS NOT NULL THEN ?
                         ELSE mod_requirement_overrides.is_optional
+                    END,
+                    is_optional_override = CASE
+                        WHEN ? IS NOT NULL THEN ?
+                        ELSE mod_requirement_overrides.is_optional_override
                     END,
                     replacement_mod_uid = excluded.replacement_mod_uid,
                     replacement_mod_name = excluded.replacement_mod_name
@@ -52,8 +56,11 @@ class OverridesRepo:
                     str(req_mod_uid),
                     1 if is_ignored else 0,
                     opt_val,
+                    opt_val,
                     str(replacement_mod_uid) if replacement_mod_uid else None,
                     replacement_mod_name,
+                    opt_val,
+                    opt_val,
                     opt_val,
                     opt_val,
                 ),
@@ -103,7 +110,7 @@ class OverridesRepo:
         with self.conn_mgr.get_connection() as conn:
             cur = conn.execute(
                 """
-                SELECT mod_uid, req_mod_uid, is_ignored, is_optional
+                SELECT mod_uid, req_mod_uid, is_ignored, is_optional_override
                 FROM mod_requirement_overrides
                 WHERE game_id = ? AND mod_uid = ?
                 """,
@@ -114,7 +121,16 @@ class OverridesRepo:
                     "mod_uid": row["mod_uid"],
                     "req_mod_uid": row["req_mod_uid"],
                     "is_ignored": bool(row["is_ignored"]),
-                    "is_optional": bool(row["is_optional"]),
+                    "is_optional": (
+                        bool(row["is_optional_override"])
+                        if row["is_optional_override"] is not None
+                        else False
+                    ),
+                    "is_optional_override": (
+                        bool(row["is_optional_override"])
+                        if row["is_optional_override"] is not None
+                        else None
+                    ),
                 }
                 for row in cur.fetchall()
             ]
@@ -127,7 +143,7 @@ class OverridesRepo:
             cur = conn.execute(
                 """
                 SELECT
-                    mod_uid, req_mod_uid, is_ignored, is_optional,
+                    mod_uid, req_mod_uid, is_ignored, is_optional_override,
                     replacement_mod_uid, replacement_mod_name
                 FROM mod_requirement_overrides
                 WHERE game_id = ?
@@ -137,7 +153,16 @@ class OverridesRepo:
             return {
                 (str(row["mod_uid"]), str(row["req_mod_uid"])): {
                     "is_ignored": bool(row["is_ignored"]),
-                    "is_optional": bool(row["is_optional"]),
+                    "is_optional": (
+                        bool(row["is_optional_override"])
+                        if row["is_optional_override"] is not None
+                        else False
+                    ),
+                    "is_optional_override": (
+                        bool(row["is_optional_override"])
+                        if row["is_optional_override"] is not None
+                        else None
+                    ),
                     "replacement_mod_uid": row["replacement_mod_uid"],
                     "replacement_mod_name": row["replacement_mod_name"] or "",
                 }
@@ -145,15 +170,11 @@ class OverridesRepo:
             }
 
     def clear_mod_requirement_overrides(self, game_id: str, mod_uid: str) -> None:
-        """Clear all requirement overrides and custom requirements for a specific mod."""
+        """Clear requirement overrides for a specific mod while preserving custom requirements."""
         m_id = str(mod_uid)
         with self.conn_mgr.get_connection() as conn:
             conn.execute(
                 "DELETE FROM mod_requirement_overrides WHERE game_id = ? AND mod_uid = ?",
-                (game_id, m_id),
-            )
-            conn.execute(
-                "DELETE FROM custom_mod_requirements WHERE game_id = ? AND mod_uid = ?",
                 (game_id, m_id),
             )
         invalidate_requirements_cache(self.conn_mgr, game_id)
@@ -374,7 +395,8 @@ class OverridesRepo:
             conn.execute(
                 """
                 DELETE FROM mod_requirement_overrides
-                WHERE game_id = ? AND is_ignored = 0 AND is_optional = 0 AND is_deleted = 0
+                WHERE game_id = ? AND is_ignored = 0
+                  AND is_optional_override IS NULL AND is_deleted = 0
                   AND replacement_mod_uid IS NULL
                 """,
                 (game_id,),

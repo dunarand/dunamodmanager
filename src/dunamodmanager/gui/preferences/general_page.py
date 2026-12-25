@@ -704,19 +704,82 @@ def on_select_dl_dir(win: Any, btn: Gtk.Button) -> None:
     dialog.select_folder(win, None, win.on_dl_dir_selected)
 
 
-def _validate_and_apply_library_root(
+def _has_active_deployments_for_global_roots(
     win: Any,
     *,
+    checking_downloads: bool,
+    checking_staging: bool,
+    db: Any = None,
+) -> bool:
+    """Return True if changing a global storage root would disturb active mods or downloads."""
+    from dunamodmanager.core.downloader import downloader
+    from dunamodmanager.core.models.enums import DownloadStatus, ModStatus
+    from dunamodmanager.core.plugins.models import has_active_deployments
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    if checking_downloads:
+        active_dl_statuses = {
+            DownloadStatus.QUEUED,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PAUSED,
+        }
+        for job in downloader.get_jobs():
+            if job.status in active_dl_statuses and not getattr(job, "cancelled", False):
+                return True
+
+    if win is not None and db is None:
+        manager = getattr(win, "manager", None)
+        db = getattr(manager, "db", None)
+    global_staging_resolved = config.staging_root.resolve(strict=False)
+
+    for plugin in plugin_registry.get_all_plugins():
+        domain = plugin.domain_name
+        uses_global_staging = (
+            plugin.staging_root is None
+            or Path(plugin.staging_root).resolve(strict=False) == global_staging_resolved
+        )
+        if checking_staging and not uses_global_staging and not checking_downloads:
+            continue
+        if db is not None and hasattr(db, "get_local_file_candidates"):
+            try:
+                files = db.get_local_file_candidates(domain)
+                if isinstance(files, list) and any(
+                    isinstance(f, dict)
+                    and f.get("status") in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+                    for f in files
+                ):
+                    return True
+            except Exception as err:
+                logger.warning("Could not query active mods for %s: %s", domain, err)
+                return True
+        if plugin.deployment_root is not None:
+            try:
+                game_staging = config.get_game_staging_dir(domain, create=False)
+                if has_active_deployments(game_staging, plugin.deployment_root):
+                    return True
+            except Exception as err:
+                logger.warning("Could not inspect staging manifests for %s: %s", domain, err)
+                return True
+    return False
+
+
+def _check_library_root_change(
+    *,
+    db: Any,
     downloaded_mods_root: Path | None = None,
     staging_root: Path | None = None,
-) -> bool:
+) -> str | None:
+    """Validate a proposed global library root change without touching UI widgets.
+
+    Returns a localized rejection message if the change must be blocked, else None.
+    """
     from dunamodmanager.core.config import validate_library_roots
     from dunamodmanager.core.plugins.registry import plugin_registry
 
-    new_dl = (
-        downloaded_mods_root if downloaded_mods_root is not None else config.downloaded_mods_root
-    )
-    new_st = staging_root if staging_root is not None else config.staging_root
+    current_dl = config.downloaded_mods_root
+    current_st = config.staging_root
+    new_dl = downloaded_mods_root if downloaded_mods_root is not None else current_dl
+    new_st = staging_root if staging_root is not None else current_st
     try:
         validate_library_roots(
             new_dl,
@@ -727,10 +790,106 @@ def _validate_and_apply_library_root(
         )
     except ValueError as err:
         logger.warning("Rejected invalid library root selection: %s", err)
+        return str(err)
+
+    dl_changed = downloaded_mods_root is not None and (
+        downloaded_mods_root.resolve(strict=False) != current_dl.resolve(strict=False)
+    )
+    st_changed = staging_root is not None and (
+        staging_root.resolve(strict=False) != current_st.resolve(strict=False)
+    )
+    if (dl_changed or st_changed) and _has_active_deployments_for_global_roots(
+        None, checking_downloads=dl_changed, checking_staging=st_changed, db=db
+    ):
+        key = (
+            "ui.preferences.general.directories.cannot_change_downloads_active_mods"
+            if dl_changed
+            else "ui.preferences.general.directories.cannot_change_staging_active_mods"
+        )
+        msg = translate(key)
+        logger.warning("Rejected global library root change: %s", msg)
+        return msg
+    return None
+
+
+def _validate_and_apply_library_root(
+    win: Any,
+    *,
+    downloaded_mods_root: Path | None = None,
+    staging_root: Path | None = None,
+) -> bool:
+    manager = getattr(win, "manager", None)
+    db = getattr(manager, "db", None)
+    rejection = _check_library_root_change(
+        db=db,
+        downloaded_mods_root=downloaded_mods_root,
+        staging_root=staging_root,
+    )
+    if rejection is not None:
         if hasattr(win, "add_toast"):
-            win.add_toast(make_plain_toast(str(err), timeout=6))
+            win.add_toast(make_plain_toast(rejection, timeout=6))
         return False
     return True
+
+
+def _apply_library_root_selection(
+    win: Any,
+    path: Path,
+    *,
+    is_downloads: bool,
+) -> None:
+    """Validate a selected global library root off the main loop and apply it on callback."""
+    from dunamodmanager.core.events import LibraryRootsChanged, event_bus
+
+    manager = getattr(win, "manager", None)
+    db = getattr(manager, "db", None)
+    dl_arg = path if is_downloads else None
+    st_arg = None if is_downloads else path
+    rejection_key = (
+        "ui.preferences.general.directories.cannot_change_downloads_active_mods"
+        if is_downloads
+        else "ui.preferences.general.directories.cannot_change_staging_active_mods"
+    )
+
+    def _task() -> str | None:
+        return _check_library_root_change(
+            db=db,
+            downloaded_mods_root=dl_arg,
+            staging_root=st_arg,
+        )
+
+    def _on_success(rejection: str | None) -> None:
+        if getattr(win, "_closed", False):
+            return
+        if rejection is not None:
+            if hasattr(win, "add_toast"):
+                win.add_toast(make_plain_toast(rejection, timeout=6))
+            return
+        if is_downloads:
+            previous = config.downloaded_mods_root
+            config.downloaded_mods_root = path
+            if _save_settings_with_feedback(win):
+                win.dl_row.set_subtitle(str(path))
+                event_bus.publish(LibraryRootsChanged())
+            else:
+                config.downloaded_mods_root = previous
+        else:
+            previous = config.staging_root
+            config.staging_root = path
+            if _save_settings_with_feedback(win):
+                win.st_row.set_subtitle(str(path))
+                event_bus.publish(LibraryRootsChanged())
+            else:
+                config.staging_root = previous
+
+    def _on_error(err: Exception) -> None:
+        logger.warning("Failed to validate global library root change: %s", err)
+        if getattr(win, "_closed", False):
+            return
+        if hasattr(win, "add_toast"):
+            win.add_toast(make_plain_toast(translate(rejection_key), timeout=6))
+
+    run_in_background(_task, _on_success, _on_error)
 
 
 def on_dl_dir_selected(
@@ -742,15 +901,7 @@ def on_dl_dir_selected(
     try:
         folder = dialog.select_folder_finish(result)
         if folder and (folder_path := folder.get_path()):
-            path = Path(folder_path)
-            if not _validate_and_apply_library_root(win, downloaded_mods_root=path):
-                return
-            previous = config.downloaded_mods_root
-            config.downloaded_mods_root = path
-            if _save_settings_with_feedback(win):
-                win.dl_row.set_subtitle(str(path))
-            else:
-                config.downloaded_mods_root = previous
+            _apply_library_root_selection(win, Path(folder_path), is_downloads=True)
     except GLib.Error as e:
         logger.debug("Folder selection dialog cancelled or error: %s", e)
 
@@ -772,15 +923,7 @@ def on_st_dir_selected(
     try:
         folder = dialog.select_folder_finish(result)
         if folder and (folder_path := folder.get_path()):
-            path = Path(folder_path)
-            if not _validate_and_apply_library_root(win, staging_root=path):
-                return
-            previous = config.staging_root
-            config.staging_root = path
-            if _save_settings_with_feedback(win):
-                win.st_row.set_subtitle(str(path))
-            else:
-                config.staging_root = previous
+            _apply_library_root_selection(win, Path(folder_path), is_downloads=False)
     except GLib.Error as e:
         logger.debug("Staging folder selection dialog cancelled or error: %s", e)
 

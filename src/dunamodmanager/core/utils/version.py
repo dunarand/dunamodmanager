@@ -20,28 +20,32 @@ _TAG_WEIGHTS: dict[str, int] = {
 def parse_version(v_str: str | None) -> tuple:
     """
     Parse a version string into a comparable version tuple:
-    (numeric_tuple, pre_release_weight, patch_letter_val)
+    (numeric_tuple, (release_stage_weight, release_stage_num), patch_letter_val)
     """
     if not v_str:
         return ()
 
     s = str(v_str).strip()
+    # Ignore SemVer build metadata (+build...) in version precedence
+    s = s.split("+", 1)[0]
     s = re.sub(r"^[vV]", "", s)
     # Split leading zeroes in subcomponents (e.g. .05 -> .0.5, .01 -> .0.1)
     s = re.sub(r"\.0+([1-9]\d*)", r".0.\1", s)
     s = re.sub(r"[\.xX]+$", ".0", s)
 
-    # Extract pre-release keyword if any
-    pre_val = 0.0
+    # Extract pre-release or post/patch keyword if any (structured tuple so
+    # pre-releases always compare below final release (0, 0) regardless of numeric suffix).
+    pre_val: tuple[int, int] = (0, 0)
     pre_match = re.search(
-        r"[-_\s](alpha|beta|rc|dev|preview|pre)[\.\-_]?(\d*)",
+        r"(?:(?:[-_\s\.]|(?<=\d))(dev|alpha|beta|rc|preview|pre|patch|post)"
+        r"|[-_\s\.](a|b|p)(?=\d))[\.\-_]?(\d*)",
         s,
         re.IGNORECASE,
     )
     if pre_match:
-        tag = pre_match.group(1).lower()
-        sub = int(pre_match.group(2)) if pre_match.group(2) else 0
-        pre_val = _TAG_WEIGHTS.get(tag, -1) + (sub / 100.0)
+        tag = (pre_match.group(1) or pre_match.group(2)).lower()
+        sub = int(pre_match.group(3)) if pre_match.group(3) else 0
+        pre_val = (_TAG_WEIGHTS.get(tag, -1), sub)
         s = s[: pre_match.start()] + s[pre_match.end() :]
 
     # Extract digits and single patch letters

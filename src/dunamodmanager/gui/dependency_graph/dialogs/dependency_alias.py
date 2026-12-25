@@ -1,5 +1,6 @@
 """Modal dialog to add or edit a global dependency replacement."""
 
+import logging
 from typing import Any
 
 from gi.repository import Adw, Gtk
@@ -10,6 +11,8 @@ from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.gui.components.search_picker import SearchPicker
 from dunamodmanager.gui.dependency_graph.dialogs.base import OwnedManagerDialogMixin
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
+
+logger = logging.getLogger(__name__)
 
 
 class DependencyAliasDialog(OwnedManagerDialogMixin, Adw.Window):
@@ -153,36 +156,41 @@ class DependencyAliasDialog(OwnedManagerDialogMixin, Adw.Window):
             generation = self._generation
             btn_save.set_sensitive(False)
 
-            def task() -> None:
-                s_uid = s
+            def _resolve_uid(raw_id: str, existing_key: str) -> str:
                 if existing_alias and (
-                    s == str(existing_alias.get("source_provider_mod_id"))
-                    or s == str(existing_alias.get("source_mod_uid"))
+                    raw_id == str(existing_alias.get(f"{existing_key}_provider_mod_id"))
+                    or raw_id == str(existing_alias.get(f"{existing_key}_mod_uid"))
                 ):
-                    s_uid = str(existing_alias.get("source_mod_uid"))
-                elif manager and hasattr(manager, "db") and hasattr(manager.db, "identities"):
+                    return str(existing_alias.get(f"{existing_key}_mod_uid"))
+                if manager and hasattr(manager, "db") and hasattr(manager.db, "identities"):
                     ident_repo = manager.db.identities
-                    ident = ident_repo.get(s) if hasattr(ident_repo, "get") else None
-                    if not ident and hasattr(ident_repo, "get_by_provider_id"):
-                        ident_by_prov = ident_repo.get_by_provider_id(game_domain, s)
-                        if ident_by_prov:
-                            s_uid = ident_by_prov.mod_uid
+                    ident = None
+                    if hasattr(ident_repo, "get"):
+                        from uuid import UUID
 
-                t_uid = t
-                if selected_uid and t == selected_display:
-                    t_uid = selected_uid
-                elif existing_alias and (
-                    t == str(existing_alias.get("target_provider_mod_id"))
-                    or t == str(existing_alias.get("target_mod_uid"))
-                ):
-                    t_uid = str(existing_alias.get("target_mod_uid"))
-                elif manager and hasattr(manager, "db") and hasattr(manager.db, "identities"):
-                    ident_repo = manager.db.identities
-                    ident = ident_repo.get(t) if hasattr(ident_repo, "get") else None
+                        is_uuid = False
+                        try:
+                            UUID(raw_id)
+                            is_uuid = True
+                        except ValueError:
+                            logger.debug(
+                                "Alias target %r is not a UUID; trying provider ID", raw_id
+                            )
+                        if is_uuid:
+                            ident = ident_repo.get(raw_id)
                     if not ident and hasattr(ident_repo, "get_by_provider_id"):
-                        ident_by_prov = ident_repo.get_by_provider_id(game_domain, t)
+                        ident_by_prov = ident_repo.get_by_provider_id(game_domain, raw_id)
                         if ident_by_prov:
-                            t_uid = ident_by_prov.mod_uid
+                            return ident_by_prov.mod_uid
+                return raw_id
+
+            def task() -> None:
+                s_uid = _resolve_uid(s, "source")
+                t_uid = (
+                    selected_uid
+                    if (selected_uid and t == selected_display)
+                    else _resolve_uid(t, "target")
+                )
 
                 orig_src = str(existing_alias.get("source_mod_uid", "")) if existing_alias else ""
                 if existing_alias and orig_src and orig_src != s_uid:

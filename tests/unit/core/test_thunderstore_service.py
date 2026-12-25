@@ -1593,6 +1593,9 @@ def test_protocol_download_reuses_fresh_pinned_summary_and_readme(
 
     dl = MagicMock()
     dl.is_game_blocked.return_value = False
+    dl.queue_download.side_effect = lambda *_a, **kw: (
+        kw["on_accepted"](SimpleNamespace()) if kw.get("on_accepted") else None
+    )
     cfg = SimpleNamespace(get_game_download_dir=lambda _game: tmp_path)
     service = ThunderstoreModService(isolated_db, SimpleNamespace(downloader=dl, config=cfg))
     monkeypatch.setattr(service, "_get_dev_delegate", lambda: None)

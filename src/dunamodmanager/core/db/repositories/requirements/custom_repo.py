@@ -1,12 +1,53 @@
 """Repository for user-defined custom requirements and unresolved external requirements."""
 
+import json
 import logging
+import sqlite3
 from typing import Any
+from uuid import UUID, uuid4
 
 from dunamodmanager.core.db.connection import ConnectionSource
 from dunamodmanager.core.db.repositories.requirements.queries import invalidate_requirements_cache
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_target_mod_uid(
+    conn: sqlite3.Connection, game_id: str, mod_uid: str, req_mod_uid: str
+) -> str:
+    """Resolve an existing identity UUID or allocate an offsite reference for external IDs."""
+    raw_target = str(req_mod_uid).strip()
+    try:
+        UUID(raw_target)
+        return raw_target
+    except ValueError:
+        logger.debug("Allocating offsite reference for external requirement ID %r", raw_target)
+    row = conn.execute(
+        "SELECT 1 FROM mod_identities WHERE game_domain = ? AND mod_uid = ?",
+        (game_id, raw_target),
+    ).fetchone()
+    if row is not None:
+        return raw_target
+    reference_key = json.dumps(["label", str(mod_uid), raw_target], separators=(",", ":"))
+    existing_ref = conn.execute(
+        "SELECT i.mod_uid FROM mod_reference_bindings r "
+        "JOIN mod_identities i ON i.mod_uid = r.mod_uid "
+        "WHERE r.game_domain = ? AND r.reference_key = ? AND i.source = 'offsite'",
+        (game_id, reference_key),
+    ).fetchone()
+    if existing_ref is not None:
+        return str(existing_ref[0])
+    new_uid = str(uuid4())
+    conn.execute(
+        "INSERT INTO mod_identities (mod_uid, game_domain, source) VALUES (?, ?, 'offsite')",
+        (new_uid, game_id),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO mod_reference_bindings (game_domain, reference_key, mod_uid) "
+        "VALUES (?, ?, ?)",
+        (game_id, reference_key, new_uid),
+    )
+    return new_uid
 
 
 class CustomRequirementsRepo:
@@ -27,6 +68,9 @@ class CustomRequirementsRepo:
     ) -> None:
         """Add a user-defined custom requirement link between two mods."""
         with self.conn_mgr.get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            resolved_req_uid = _resolve_target_mod_uid(conn, game_id, str(mod_uid), req_mod_uid)
             conn.execute(
                 """
                 INSERT OR REPLACE INTO custom_mod_requirements
@@ -39,12 +83,20 @@ class CustomRequirementsRepo:
                 (
                     game_id,
                     str(mod_uid),
-                    str(req_mod_uid),
+                    resolved_req_uid,
                     req_mod_name,
                     notes,
                     url,
                     1 if is_optional else 0,
                 ),
+            )
+            conn.execute(
+                """
+                UPDATE mod_requirement_overrides
+                SET is_deleted = 0
+                WHERE game_id = ? AND mod_uid = ? AND req_mod_uid = ? AND is_deleted = 1
+                """,
+                (game_id, str(mod_uid), resolved_req_uid),
             )
         invalidate_requirements_cache(self.conn_mgr, game_id, str(mod_uid))
 
@@ -62,18 +114,24 @@ class CustomRequirementsRepo:
         if not mod_uids:
             return
         with self.conn_mgr.get_connection() as conn:
-            params = [
-                (
-                    game_id,
-                    str(m_id),
-                    str(req_mod_uid),
-                    req_mod_name,
-                    notes,
-                    url,
-                    1 if is_optional else 0,
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            params = []
+            undelete_params = []
+            for m_id in mod_uids:
+                resolved_req_uid = _resolve_target_mod_uid(conn, game_id, str(m_id), req_mod_uid)
+                params.append(
+                    (
+                        game_id,
+                        str(m_id),
+                        resolved_req_uid,
+                        req_mod_name,
+                        notes,
+                        url,
+                        1 if is_optional else 0,
+                    )
                 )
-                for m_id in mod_uids
-            ]
+                undelete_params.append((game_id, str(m_id), resolved_req_uid))
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO custom_mod_requirements
@@ -84,6 +142,14 @@ class CustomRequirementsRepo:
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 params,
+            )
+            conn.executemany(
+                """
+                UPDATE mod_requirement_overrides
+                SET is_deleted = 0
+                WHERE game_id = ? AND mod_uid = ? AND req_mod_uid = ? AND is_deleted = 1
+                """,
+                undelete_params,
             )
         invalidate_requirements_cache(self.conn_mgr, game_id)
 
@@ -116,7 +182,7 @@ class CustomRequirementsRepo:
                         c.url,
                         c.is_optional,
                         COALESCE(o.is_ignored, 0) as is_ignored,
-                        o.is_optional as is_optional_override,
+                        o.is_optional_override as is_optional_override,
                         o.replacement_mod_uid,
                         o.replacement_mod_name
                     FROM custom_mod_requirements c
@@ -142,7 +208,7 @@ class CustomRequirementsRepo:
                         c.url,
                         c.is_optional,
                         COALESCE(o.is_ignored, 0) as is_ignored,
-                        o.is_optional as is_optional_override,
+                        o.is_optional_override as is_optional_override,
                         o.replacement_mod_uid,
                         o.replacement_mod_name
                     FROM custom_mod_requirements c

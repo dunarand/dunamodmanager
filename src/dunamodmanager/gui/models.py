@@ -125,6 +125,8 @@ class ModItem(GObject.Object):
         self.cached_issues: dict[str, Any] | None = None
 
         self._recalculate_cached_fields()
+        if not self.files and update_file_id:
+            self._update_file_id = update_file_id
 
     def invalidate_staging_cache(self) -> None:
         """Invalidate cached disk staging size, issues, and file entries."""
@@ -188,8 +190,7 @@ class ModItem(GObject.Object):
             )
             self._active_download_date = matched.get("download_date", "")
             self._is_outdated = self._active_is_outdated
-            if matched.get("update_file_id"):
-                self._update_file_id = str(matched["update_file_id"])
+            self._update_file_id = str(matched.get("update_file_id") or "")
             if "is_optional_file" in matched:
                 self.is_optional_file = bool(matched.get("is_optional_file"))
             if "file_category_id" in matched:
@@ -203,6 +204,7 @@ class ModItem(GObject.Object):
             self._active_is_outdated = False
             self._active_download_date = ""
             self._is_outdated = False
+            self._update_file_id = ""
 
         # Precompute sanitized display strings so bind_text_cell avoids per-cell scanning
         title_str = self._title if isinstance(self._title, str) else str(self._title or "")

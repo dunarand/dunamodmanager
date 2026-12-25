@@ -165,7 +165,7 @@ class CoreRequirementsRepo:
                     r.url,
                     r.is_external,
                     COALESCE(o.is_ignored, 0) as is_ignored,
-                    o.is_optional as is_optional_override,
+                    o.is_optional_override as is_optional_override,
                     o.replacement_mod_uid,
                     o.replacement_mod_name,
                     i.provider_mod_id as provider_mod_id

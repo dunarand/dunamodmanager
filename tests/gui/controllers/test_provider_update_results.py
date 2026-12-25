@@ -318,7 +318,8 @@ def test_nexus_confirmed_removal_surfaces_and_recheck_recovers(update_library, m
     result, toast = run("game")
 
     assert scanner.scan_local_mods(game)[0]["is_unavailable"] is True
-    assert db.get_mod_metadata(game, uid)["description"] == "Unavailable on Nexus Mods (removed)"
+    assert db.get_mod_metadata(game, uid)["description"] == "Previously fetched description"
+    assert db.mods.metadata.get_upstream_status(game, uid) == "removed"
     assert any(
         row["mod_uid"] == uid and row["category_name"] == "MOD_DELETED"
         for row in db.get_activity_feed(game)
@@ -557,7 +558,8 @@ def test_thunderstore_confirmed_removal_still_marks_unavailable(update_library, 
 
     assert result == {uid: "unavailable"}
     assert "1 unavailable" in toast
-    assert db.get_mod_metadata(game, uid)["description"] == "Unavailable on Thunderstore (404)"
+    assert db.get_mod_metadata(game, uid)["description"] == "Previously fetched description"
+    assert db.mods.metadata.get_upstream_status(game, uid) == "404"
     assert scanner.scan_local_mods(game)[0]["is_unavailable"] is True
     assert any(
         row["mod_uid"] == uid and row["category_name"] == "MOD_DELETED"

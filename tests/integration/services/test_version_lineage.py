@@ -1004,19 +1004,23 @@ def test_duplicate_enabled_versions_reconciled_on_scan(tmp_path: Path, request) 
         manager.db.save_local_file(game_domain, mod_uid, fname_v1, "Enabled")
         manager.db.save_local_file(game_domain, mod_uid, fname_v2, "Enabled")
 
-        # Scan should heal the duplicate, leaving only 1 Enabled and demoting v1 to Downloaded
+        # Scan should observe duplicate enabled versions without deleting either staging folder
         mods = manager.get_local_mods("Test Game", mod_uids=[mod_uid])
         assert len(mods) == 1
         mod = mods[0]
-        assert mod["status"] == "1 Enabled"
+        assert mod["status"] == "2 Enabled"
+        assert mod["has_duplicate_enabled"] is True
+        assert set(mod["ambiguous_versions"]) == {fname_v1, fname_v2}
+        assert mod["needs_repair"] is True
+        assert any("Multiple enabled versions detected" in msg for msg in mod["inventory_issues"])
 
         f1 = next(f for f in mod["files"] if f["file_name"] == fname_v1)
         f2 = next(f for f in mod["files"] if f["file_name"] == fname_v2)
+        assert f1["status"] == "Enabled"
         assert f2["status"] == "Enabled"
-        assert f1["status"] == "Downloaded"
-        assert manager.db.get_local_file_status(game_domain, fname_v1) == "Downloaded"
+        assert manager.db.get_local_file_status(game_domain, fname_v1) == "Enabled"
         assert manager.db.get_local_file_status(game_domain, fname_v2) == "Enabled"
-        assert not stage_v1.exists()
+        assert stage_v1.exists()
         assert stage_v2.exists()
 
 

@@ -141,7 +141,8 @@ def test_local_ingest_preserves_existing_metadata_on_provider_failure(
 
 def test_offsite_ingest_closes_thunderstore_session_on_error(isolated_db, tmp_path, monkeypatch):
     archive = tmp_path / "archive.zip"
-    archive.touch()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("mod/readme.txt", "sample")
     child = Mock()
     child.ingest_from_path.side_effect = OSError("could not register archive")
     service_type = Mock(return_value=child)

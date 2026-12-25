@@ -2672,11 +2672,13 @@ class PluginsTxtSyncService:
                     return True
 
             return False
-        except PluginDecodingError:
+        except PluginDecodingError, PluginStateReadError:
             raise
-        except Exception as e:
-            logger.debug("Failed checking external modification: %s", e)
-            return False
+        except OSError as e:
+            logger.warning("Could not check external modification for '%s': %s", domain, e)
+            raise PluginStateReadError(
+                f"Could not check external modification for '{domain}': {e}"
+            ) from e
 
     def import_from_plugins_txt(self, plugin: BaseGamePlugin, profile_id: str | None = None) -> int:
         """Import load order from on-disk plugins.txt into SQLite and refresh loadorder.txt."""

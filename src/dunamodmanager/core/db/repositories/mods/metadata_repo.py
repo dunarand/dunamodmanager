@@ -82,6 +82,17 @@ def purge_mod_records_for_connection(
         counts = purge_mod_records(conn, game_id, mod_uids)
     LocalFilesRepo.invalidate_for_connection(connection_mgr, game_id)
     RequirementsRepository.invalidate_cache(connection_mgr, game_id, publish_event=False)
+    db_path = getattr(connection_mgr, "db_path", None)
+    if db_path is not None:
+        from functools import partial
+
+        from dunamodmanager.core.db.connection import after_commit
+        from dunamodmanager.core.services.nexus_download_fetch import notify_mods_purged
+
+        after_commit(
+            connection_mgr,
+            partial(notify_mods_purged, db_path, game_id, list(mod_uids)),
+        )
     return counts
 
 
@@ -126,16 +137,30 @@ class ModMetadataRepo:
     def _save_provenance(
         conn: sqlite3.Connection, game_id: str, mod_uid: str, data: dict[str, Any]
     ) -> None:
-        if "metadata_placeholder" not in data:
+        has_placeholder = "metadata_placeholder" in data
+        has_status = "upstream_status" in data
+        if not has_placeholder and not has_status:
             return
-        placeholder = data["metadata_placeholder"]
-        if type(placeholder) is not bool:
-            raise ValueError("Metadata placeholder provenance must be a boolean")
-        conn.execute(
-            "INSERT INTO mod_metadata_provenance (game_id, mod_uid, placeholder) VALUES (?, ?, ?) "
-            "ON CONFLICT(game_id, mod_uid) DO UPDATE SET placeholder=excluded.placeholder",
-            (game_id, mod_uid, int(placeholder)),
-        )
+        if has_placeholder:
+            placeholder = data["metadata_placeholder"]
+            if type(placeholder) is not bool:
+                raise ValueError("Metadata placeholder provenance must be a boolean")
+            conn.execute(
+                "INSERT INTO mod_metadata_provenance (game_id, mod_uid, placeholder) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(game_id, mod_uid) DO UPDATE SET placeholder=excluded.placeholder",
+                (game_id, mod_uid, int(placeholder)),
+            )
+        if has_status:
+            raw_status = data["upstream_status"]
+            status_val = str(raw_status).strip() if raw_status else None
+            conn.execute(
+                "INSERT INTO mod_metadata_provenance (game_id, mod_uid, upstream_status) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(game_id, mod_uid) DO UPDATE SET "
+                "upstream_status=excluded.upstream_status",
+                (game_id, mod_uid, status_val),
+            )
 
     def get_metadata_provenance(self, game_id: str, mod_uid: str) -> tuple[bool, bool]:
         """Return whether metadata is provisional and whether adulthood was explicitly edited."""
@@ -147,6 +172,25 @@ class ModMetadataRepo:
             ).fetchone()
         return (bool(row[0]), bool(row[1])) if row is not None else (False, False)
 
+    def get_upstream_status(self, game_id: str, mod_uid: str) -> str | None:
+        """Return the last recorded upstream availability status, if any."""
+        with self.conn_mgr.get_connection() as conn:
+            row = conn.execute(
+                "SELECT upstream_status FROM mod_metadata_provenance WHERE game_id=? AND mod_uid=?",
+                (game_id, mod_uid),
+            ).fetchone()
+        return str(row[0]) if row is not None and row[0] else None
+
+    def get_upstream_status_map(self, game_id: str) -> dict[str, str]:
+        """Return a mapping of mod_uid -> upstream_status for unavailable mods in a game."""
+        with self.conn_mgr.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT mod_uid, upstream_status FROM mod_metadata_provenance "
+                "WHERE game_id=? AND upstream_status IS NOT NULL AND upstream_status != ''",
+                (game_id,),
+            ).fetchall()
+        return {str(row[0]): str(row[1]) for row in rows}
+
     def save_mod_metadata(self, game_id: str, mod_uid: str, data: dict[str, Any]) -> None:
         """Save or update mod metadata in the database."""
         contains_adult = (
@@ -154,6 +198,8 @@ class ModMetadataRepo:
             if "contains_adult_content" in data and data["contains_adult_content"] is not None
             else None
         )
+        has_custom_url = 1 if "custom_url" in data else 0
+        custom_url_val = data.get("custom_url")
         with self.conn_mgr.get_connection() as conn:
             conn.execute(
                 """
@@ -173,10 +219,8 @@ class ModMetadataRepo:
                     picture_url=excluded.picture_url,
                     category_id=excluded.category_id,
                     updated_timestamp=excluded.updated_timestamp,
-                    contains_adult_content=COALESCE(
-                        excluded.contains_adult_content, mod_metadata.contains_adult_content
-                    ),
-                    custom_url=COALESCE(excluded.custom_url, mod_metadata.custom_url)
+                    contains_adult_content=COALESCE(?, mod_metadata.contains_adult_content),
+                    custom_url=CASE WHEN ? THEN ? ELSE mod_metadata.custom_url END
                 """,
                 (
                     game_id,
@@ -189,7 +233,10 @@ class ModMetadataRepo:
                     data.get("category_id"),
                     data.get("updated_timestamp"),
                     contains_adult,
-                    data.get("custom_url"),
+                    custom_url_val,
+                    contains_adult,
+                    has_custom_url,
+                    custom_url_val,
                 ),
             )
             self._save_provenance(conn, game_id, mod_uid, data)
@@ -208,6 +255,8 @@ class ModMetadataRepo:
                 if "contains_adult_content" in data and data["contains_adult_content"] is not None
                 else None
             )
+            has_custom_url = 1 if "custom_url" in data else 0
+            custom_url_val = data.get("custom_url")
             params.append(
                 (
                     game_id,
@@ -220,7 +269,10 @@ class ModMetadataRepo:
                     data.get("category_id"),
                     data.get("updated_timestamp"),
                     contains_adult,
-                    data.get("custom_url"),
+                    custom_url_val,
+                    contains_adult,
+                    has_custom_url,
+                    custom_url_val,
                 )
             )
         with self.conn_mgr.get_connection() as conn:
@@ -242,10 +294,8 @@ class ModMetadataRepo:
                     picture_url=excluded.picture_url,
                     category_id=excluded.category_id,
                     updated_timestamp=excluded.updated_timestamp,
-                    contains_adult_content=COALESCE(
-                        excluded.contains_adult_content, mod_metadata.contains_adult_content
-                    ),
-                    custom_url=COALESCE(excluded.custom_url, mod_metadata.custom_url)
+                    contains_adult_content=COALESCE(?, mod_metadata.contains_adult_content),
+                    custom_url=CASE WHEN ? THEN ? ELSE mod_metadata.custom_url END
                 """,
                 params,
             )

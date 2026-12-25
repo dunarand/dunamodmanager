@@ -201,7 +201,11 @@ class UpdateCheckController(BaseController):
 
         def _task():
             result = self._run_update_check(game_name, cancel_token, _on_progress)
-            if not cancel_token.is_set():
+            outcomes = result[0] if isinstance(result, tuple) and result else {}
+            all_failed = bool(outcomes) and all(
+                status == ModCheckStatus.FAILED for status in outcomes.values()
+            )
+            if not cancel_token.is_set() and not all_failed:
                 config.last_update_check_timestamp = time.time()
                 config.save_settings()
             return result
@@ -627,13 +631,28 @@ class UpdateCheckController(BaseController):
         updated_group_map = {f"{m['mod_uid']}_{m['title']}": m for m in updated_mods}
         updated_mod_uid_map = {str(m["mod_uid"]): m for m in updated_mods}
 
-        for m_id in mod_uids:
-            item = self.window._get_mod_item_by_id(m_id)
-            if item:
-                if item.group_id in updated_group_map:
-                    item.update_from_dict(updated_group_map[item.group_id])
-                elif str(item.mod_uid) in updated_mod_uid_map:
-                    item.update_from_dict(updated_mod_uid_map[str(item.mod_uid)])
+        target_mod_uids = {str(m_id) for m_id in mod_uids}
+        matched_items: list[Any] = []
+        if hasattr(self.window, "selection_model"):
+            n = self.window.selection_model.get_n_items()
+            for i in range(n):
+                candidate = self.window.selection_model.get_item(i)
+                if candidate is not None and (
+                    str(getattr(candidate, "mod_uid", "") or "") in target_mod_uids
+                    or str(getattr(candidate, "group_id", "") or "") in target_mod_uids
+                ):
+                    matched_items.append(candidate)
+        if not matched_items:
+            for m_id in mod_uids:
+                item = self.window._get_mod_item_by_id(m_id)
+                if item is not None:
+                    matched_items.append(item)
+
+        for item in matched_items:
+            if item.group_id in updated_group_map:
+                item.update_from_dict(updated_group_map[item.group_id])
+            elif str(item.mod_uid) in updated_mod_uid_map:
+                item.update_from_dict(updated_mod_uid_map[str(item.mod_uid)])
 
         # Re-evaluate sorting in case active status or version changed
         sorter = self.window.column_view.get_sorter()
@@ -994,7 +1013,19 @@ class UpdateCheckController(BaseController):
         def _single_success(new_val: bool) -> None:
             if self._is_window_closed() or not self._is_active_game(game_name):
                 return
-            item.update_ignored = new_val
+            updated_any = False
+            if hasattr(self.window, "selection_model"):
+                n = self.window.selection_model.get_n_items()
+                for i in range(n):
+                    candidate = self.window.selection_model.get_item(i)
+                    if (
+                        candidate is not None
+                        and str(getattr(candidate, "mod_uid", "") or "") == mod_uid
+                    ):
+                        candidate.update_ignored = new_val
+                        updated_any = True
+            if not updated_any:
+                item.update_ignored = new_val
             key = (
                 "ui.controllers.update_checker.ignored_updates_single"
                 if new_val

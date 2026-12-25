@@ -108,11 +108,8 @@ def _scan_and_sync_local_downloads(
         files_by_mod_uid.setdefault(uid, []).append(info)
         files_to_save.append((game_domain, uid, path.name, ModStatus.DOWNLOADED))
     db.save_local_files_batch(files_to_save)
-    # A missing archive is not permission to delete metadata, staged state, or dependency stubs.
-    existing_names = {row[2] for row in files_to_save}
-    for name in registered:
-        if name not in existing_names and not (download_dir / name).exists():
-            db.delete_local_file(game_domain, name)
+    # Keep metadata sync strictly observational for missing archives so temporarily
+    # absent archives never drop active, staged, or registered library entries.
     return set(files_by_mod_uid), files_by_mod_uid
 
 
@@ -218,10 +215,15 @@ def _filter_candidates_for_update(
         for s in db.get_installed_mod_summaries(game_domain):
             if s.get("status") in (
                 ModStatus.ENABLED,
+                ModStatus.ACTIVE_TOOL,
                 ModStatus.DISABLED,
                 ModStatus.STAGED,
             ) and s.get("mod_uid"):
                 staged_or_enabled_mod_uids.add(str(s["mod_uid"]))
+
+    upstream_status_map: dict[str, str] = {}
+    if hasattr(db, "mods") and hasattr(db.mods, "metadata"):
+        upstream_status_map = db.mods.metadata.get_upstream_status_map(game_domain)
 
     user_options = db.get_mod_user_options(game_domain)
     user_options_by_mod: dict[str, list[dict[str, Any]]] = {}
@@ -255,6 +257,7 @@ def _filter_candidates_for_update(
                 or not existing.get("name")
                 or existing.get("name") == f"Mod {mod_uid_str}"
                 or is_unavailable_mod_description(existing.get("description"))
+                or bool(upstream_status_map.get(mod_uid_str))
             )
         )
 
@@ -359,39 +362,70 @@ def _batch_verify_unavailable_mods(
         ):
             continue
         b_id = raw_to_uid[provider_mod_id]
-        existing = db.get_mod_metadata(game_domain, b_id)
-        mod_title = (
-            (existing["name"] if existing and existing["name"] else None)
-            or b_mod.get("name")
-            or f"Mod {provider_mod_id}"
-        )
-        author = (
-            (existing["author"] if existing and existing["author"] else None)
-            or b_mod.get("author")
-            or "Unknown"
-        )
-        version = (existing["version"] if existing and existing["version"] else None) or "1.0"
-        pic_url = (
-            (existing["picture_url"] if existing and existing["picture_url"] else None)
-            or b_mod.get("thumbnail_url")
-            or ""
-        )
-        cat_id = existing["category_id"] if existing else None
-        updated_ts = existing["updated_timestamp"] if existing else None
+        mod_title = ""
+        with db.get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            existing = db.get_mod_metadata(game_domain, b_id)
+            existing_dict = dict(existing) if existing else None
+            is_placeholder = _should_mark_unavailable_placeholder(db, game_domain, b_id, existing)
+            mod_title = (
+                (existing_dict.get("name") if existing_dict and existing_dict.get("name") else None)
+                or b_mod.get("name")
+                or f"Mod {provider_mod_id}"
+            )
+            author = (
+                (
+                    existing_dict.get("author")
+                    if existing_dict and existing_dict.get("author")
+                    else None
+                )
+                or b_mod.get("author")
+                or "Unknown"
+            )
+            version = (
+                existing_dict.get("version")
+                if existing_dict and existing_dict.get("version")
+                else None
+            ) or "1.0"
+            pic_url = (
+                (
+                    existing_dict.get("picture_url")
+                    if existing_dict and existing_dict.get("picture_url")
+                    else None
+                )
+                or b_mod.get("thumbnail_url")
+                or ""
+            )
+            existing_desc = str(existing_dict.get("description") or "") if existing_dict else ""
+            if (
+                existing_dict
+                and not is_placeholder
+                and existing_desc
+                and not is_unavailable_mod_description(existing_desc)
+            ):
+                description = existing_desc
+            else:
+                description = f"Unavailable on Nexus Mods ({b_status})"
+            cat_id = existing_dict.get("category_id") if existing_dict else None
+            updated_ts = existing_dict.get("updated_timestamp") if existing_dict else None
 
-        stub_meta: dict[str, Any] = {
-            "name": mod_title,
-            "author": author,
-            "version": version,
-            "description": f"Unavailable on Nexus Mods ({b_status})",
-            "picture_url": pic_url,
-            "category_id": cat_id,
-            "updated_timestamp": updated_ts,
-            "contains_adult_content": existing["contains_adult_content"] if existing else 0,
-        }
-        if _should_mark_unavailable_placeholder(db, game_domain, b_id, existing):
-            stub_meta["metadata_placeholder"] = True
-        db.save_mod_metadata(game_domain, b_id, stub_meta)
+            stub_meta: dict[str, Any] = {
+                "name": mod_title,
+                "author": author,
+                "version": version,
+                "description": description,
+                "picture_url": pic_url,
+                "category_id": cat_id,
+                "updated_timestamp": updated_ts,
+                "contains_adult_content": existing_dict.get("contains_adult_content", 0)
+                if existing_dict
+                else 0,
+                "upstream_status": str(b_status),
+            }
+            if is_placeholder:
+                stub_meta["metadata_placeholder"] = True
+            db.save_mod_metadata(game_domain, b_id, stub_meta)
         unavailable_mod_uids.add(b_id)
 
         try:
@@ -655,42 +689,65 @@ def _persist_fetched_mod_result(
                 else ("GitHub" if identity.source == ModSourceType.GITHUB else "Nexus Mods")
             )
             logger.warning("Mod %s is unavailable on %s (%s).", mod_uid, source_label, status_code)
-            existing_raw = was_existing or db.get_mod_metadata(game_domain, mod_uid)
-            existing = dict(existing_raw) if existing_raw else None
-            mod_title = str(
-                (existing.get("name") if existing and existing.get("name") else None)
-                or f"Mod {provider_mod_id}"
-            )
-            author = str(
-                (existing.get("author") if existing and existing.get("author") else None)
-                or "Unknown"
-            )
-            version = str(
-                (existing.get("version") if existing and existing.get("version") else None) or "1.0"
-            )
-            pic_url = str(
-                (existing.get("picture_url") if existing and existing.get("picture_url") else None)
-                or ""
-            )
-            cat_id = existing.get("category_id") if existing else None
-            updated_ts = existing.get("updated_timestamp") if existing else None
+            with db.get_connection() as conn:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                current_raw = db.get_mod_metadata(game_domain, mod_uid)
+                existing_raw = current_raw if current_raw is not None else was_existing
+                existing = dict(existing_raw) if existing_raw else None
+                is_placeholder = _should_mark_unavailable_placeholder(
+                    db, game_domain, mod_uid, current_raw
+                )
+                mod_title = str(
+                    (existing.get("name") if existing and existing.get("name") else None)
+                    or f"Mod {provider_mod_id}"
+                )
+                author = str(
+                    (existing.get("author") if existing and existing.get("author") else None)
+                    or "Unknown"
+                )
+                version = str(
+                    (existing.get("version") if existing and existing.get("version") else None)
+                    or "1.0"
+                )
+                pic_url = str(
+                    (
+                        existing.get("picture_url")
+                        if existing and existing.get("picture_url")
+                        else None
+                    )
+                    or ""
+                )
+                existing_desc = str(existing.get("description") or "") if existing else ""
+                if (
+                    existing
+                    and not is_placeholder
+                    and existing_desc
+                    and not is_unavailable_mod_description(existing_desc)
+                ):
+                    description = existing_desc
+                else:
+                    description = f"Unavailable on {source_label} ({status_code})"
+                cat_id = existing.get("category_id") if existing else None
+                updated_ts = existing.get("updated_timestamp") if existing else None
 
-            stub_meta: dict[str, Any] = {
-                "name": mod_title,
-                "author": author,
-                "version": version,
-                "description": f"Unavailable on {source_label} ({status_code})",
-                "picture_url": pic_url,
-                "category_id": cat_id,
-                "updated_timestamp": updated_ts,
-                "custom_url": existing.get("custom_url") if existing else None,
-                "contains_adult_content": existing.get("contains_adult_content", 0)
-                if existing
-                else 0,
-            }
-            if _should_mark_unavailable_placeholder(db, game_domain, mod_uid, existing):
-                stub_meta["metadata_placeholder"] = True
-            db.save_mod_metadata(game_domain, mod_uid, stub_meta)
+                stub_meta: dict[str, Any] = {
+                    "name": mod_title,
+                    "author": author,
+                    "version": version,
+                    "description": description,
+                    "picture_url": pic_url,
+                    "category_id": cat_id,
+                    "updated_timestamp": updated_ts,
+                    "custom_url": existing.get("custom_url") if existing else None,
+                    "contains_adult_content": existing.get("contains_adult_content", 0)
+                    if existing
+                    else 0,
+                    "upstream_status": str(status_code),
+                }
+                if is_placeholder:
+                    stub_meta["metadata_placeholder"] = True
+                db.save_mod_metadata(game_domain, mod_uid, stub_meta)
             try:
                 act_service = ActivityService(db)
                 act_service.record_mod_unavailable(
@@ -714,69 +771,142 @@ def _persist_fetched_mod_result(
             logger.error("Failed to fetch metadata for mod %s: %s", mod_uid, err)
             return ModCheckStatus.FAILED
     else:
+        sync_effects: dict[str, Any] | None = None
         if data:
-            if was_existing is not None:
-                data = dict(data)
-                data["contains_adult_content"] = was_existing.get("contains_adult_content", 0)
-                saved_cover = was_existing.get("picture_url")
-                if str(saved_cover or "").startswith("file:"):
-                    data["picture_url"] = saved_cover
-            data = dict(data, metadata_placeholder=False)
-            db.save_mod_metadata(game_domain, mod_uid, data)
-            if data.get("is_deprecated"):
-                try:
-                    act_service = ActivityService(db)
-                    mod_title = str(
-                        data.get("name")
-                        or (was_existing.get("name") if was_existing else None)
-                        or f"Mod {provider_mod_id}"
-                    )
-                    act_service.record_mod_deprecated(
-                        game_domain,
-                        mod_uid,
-                        mod_title,
-                        version=str(data.get("version") or ""),
-                    )
-                except Exception as de:
-                    logger.debug("Failed recording mod deprecated activity: %s", de)
-            if (
-                not was_existing
-                and config.auto_tag_adult_content
-                and data.get("contains_adult_content")
-            ):
-                try:
-                    db.ensure_system_tag(
-                        game_domain,
-                        "system_adult",
-                        "Adult",
-                        "#e01b24",
-                        "Nexus Mods adult content",
-                    )
-                    db.add_mod_tag(game_domain, mod_uid, "system_adult")
-                except Exception as te:
-                    logger.debug("Failed to auto-tag adult mod %s: %s", mod_uid, te)
-        if files is not None and (files or identity.source == ModSourceType.NEXUS):
-            if was_existing:
-                try:
-                    act_service = ActivityService(db)
-                    existing_dict = dict(was_existing) if was_existing else {}
-                    mod_title = str(
-                        (data.get("name") if data else None)
-                        or existing_dict.get("name")
-                        or f"Mod {provider_mod_id}"
-                    )
-                    act_service.evaluate_mod_files_activity(
-                        game_domain,
-                        mod_uid,
-                        mod_title,
-                        files,
-                        existing_fids=existing_fids,
-                        file_updates=file_updates,
-                    )
-                except Exception as ae:
-                    logger.debug("Activity evaluation failed for mod %s: %s", mod_uid, ae)
+            data = dict(data)
+            sync_effects = data.pop("_sync_effects", None)
+        should_save_files = files is not None and bool(
+            files or identity.source == ModSourceType.NEXUS
+        )
+        should_auto_tag_adult = False
+        saved_mod_title = str(
+            (data.get("name") if data else None)
+            or (was_existing.get("name") if was_existing else None)
+            or f"Mod {provider_mod_id}"
+        )
+        is_deprecated = bool(data and data.get("is_deprecated"))
+        deprecated_version = str(data.get("version") or "") if data else ""
+        had_existing_for_activity = was_existing is not None
 
-            db.save_mod_files(game_domain, mod_uid, files, file_updates)
+        with db.get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            live_identity = db.identities.get(mod_uid)
+            if (
+                live_identity is None
+                or live_identity.game_domain != game_domain
+                or live_identity.source != identity.source
+            ):
+                logger.warning(
+                    "Skipping metadata persistence for %s: identity changed during fetch", mod_uid
+                )
+                return ModCheckStatus.SKIPPED
+            if sync_effects:
+                provider_ref = sync_effects.get("provider_reference")
+                if provider_ref is not None:
+                    ProviderIdentityService(db).for_provider(provider_ref, mod_uid)
+                if "requirements" in sync_effects:
+                    raw_reqs = sync_effects["requirements"]
+                    resolved_reqs = ProviderIdentityService(db).resolve_requirements(
+                        game_domain, mod_uid, raw_reqs
+                    )
+                    db.save_mod_requirements(game_domain, mod_uid, resolved_reqs)
+                if sync_effects.get("categories"):
+                    db.mods.save_categories(game_domain, sync_effects["categories"])
+                if "is_deprecated" in sync_effects:
+                    dep_tag_id = thunderstore_service.SYSTEM_TAG_DEPRECATED
+                    if sync_effects["is_deprecated"]:
+                        db.ensure_system_tag(
+                            game_id=game_domain,
+                            tag_id=dep_tag_id,
+                            name="Deprecated",
+                            color="#e66100",
+                            description="Mod marked as deprecated upstream",
+                        )
+                        db.add_mod_tag(game_domain, mod_uid, dep_tag_id)
+                    else:
+                        db.remove_mod_tag(game_domain, mod_uid, dep_tag_id)
+
+            current_raw = db.get_mod_metadata(game_domain, mod_uid)
+            current = dict(current_raw) if current_raw is not None else None
+            if current is not None:
+                had_existing_for_activity = True
+            is_placeholder, adult_override = (
+                db.mods.metadata.get_metadata_provenance(game_domain, mod_uid)
+                if hasattr(db, "mods") and hasattr(db.mods, "metadata")
+                else (False, False)
+            )
+            if data:
+                if current is not None:
+                    if adult_override or not is_placeholder:
+                        data["contains_adult_content"] = current.get("contains_adult_content", 0)
+                    saved_cover = current.get("picture_url")
+                    if str(saved_cover or "").startswith("file:"):
+                        data["picture_url"] = saved_cover
+                    if live_identity.source == ModSourceType.GITHUB and not is_placeholder:
+                        if current.get("name"):
+                            data["name"] = current["name"]
+                        if current.get("author"):
+                            data["author"] = current["author"]
+                        current_desc = str(current.get("description") or "")
+                        if current_desc and not is_unavailable_mod_description(current_desc):
+                            data["description"] = current_desc
+                data["metadata_placeholder"] = False
+                data["upstream_status"] = None
+                db.save_mod_metadata(game_domain, mod_uid, data)
+                saved_mod_title = str(
+                    data.get("name")
+                    or (current.get("name") if current else None)
+                    or f"Mod {provider_mod_id}"
+                )
+                should_auto_tag_adult = bool(
+                    (current is None or is_placeholder)
+                    and not adult_override
+                    and config.auto_tag_adult_content
+                    and data.get("contains_adult_content")
+                )
+            elif current is not None and current.get("name"):
+                saved_mod_title = str(current["name"])
+
+            if should_save_files and files is not None:
+                db.save_mod_files(game_domain, mod_uid, files, file_updates)
+
+        if should_auto_tag_adult:
+            try:
+                db.ensure_system_tag(
+                    game_domain,
+                    "system_adult",
+                    "Adult",
+                    "#e01b24",
+                    "Nexus Mods adult content",
+                )
+                db.add_mod_tag(game_domain, mod_uid, "system_adult")
+            except Exception as te:
+                logger.debug("Failed to auto-tag adult mod %s: %s", mod_uid, te)
+        if is_deprecated:
+            try:
+                act_service = ActivityService(db)
+                act_service.record_mod_deprecated(
+                    game_domain,
+                    mod_uid,
+                    saved_mod_title,
+                    version=deprecated_version,
+                )
+            except Exception as de:
+                logger.debug("Failed recording mod deprecated activity: %s", de)
+        if should_save_files and files is not None and had_existing_for_activity:
+            try:
+                act_service = ActivityService(db)
+                act_service.evaluate_mod_files_activity(
+                    game_domain,
+                    mod_uid,
+                    saved_mod_title,
+                    files,
+                    existing_fids=existing_fids,
+                    file_updates=file_updates,
+                )
+            except Exception as ae:
+                logger.debug("Activity evaluation failed for mod %s: %s", mod_uid, ae)
         return ModCheckStatus.CHECKED
 
 
@@ -1018,6 +1148,7 @@ def parse_and_fetch_mods(
                             listing,
                             existing_meta=was_existing,
                             community=ts_community,
+                            persist_side_effects=False,
                         )
                     else:
                         data, files, file_updates, err = ts_svc.sync_mod(
@@ -1025,6 +1156,7 @@ def parse_and_fetch_mods(
                             mod_uid,
                             existing_meta=was_existing,
                             community=ts_community,
+                            persist_side_effects=False,
                         )
                     completed_fetch += 1
                     outcomes[mod_uid] = _persist_fetched_mod_result(
@@ -1080,7 +1212,11 @@ def parse_and_fetch_mods(
                         if r and "file_id" in r and r["file_id"] is not None
                     }
                     d, f, fu, e = ts_svc.sync_mod(
-                        game_domain, m_id, existing_meta=w_exist, community=ts_community
+                        game_domain,
+                        m_id,
+                        existing_meta=w_exist,
+                        community=ts_community,
+                        persist_side_effects=False,
                     )
                     return m_id, d, f, fu, w_exist, o_fids, e
 

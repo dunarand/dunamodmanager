@@ -2185,7 +2185,7 @@ class MainWindow(
         game_title = (
             (getattr(plugin, "display_name", "") or getattr(plugin, "game_id", "") or str(gid))
             if plugin is not None
-            else (gid or "Unknown Game")
+            else (gid or translate("ui.main_window.bisection_restore.unknown_game"))
         )
         error_text = getattr(status, "error", "") or ""
         dialog = Adw.AlertDialog(

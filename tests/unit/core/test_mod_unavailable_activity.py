@@ -143,7 +143,13 @@ def test_batch_verify_unavailable_mods_preserves_metadata_and_records_activity(t
     assert meta["name"] == "Original Cyberware"
     assert meta["author"] == "AwesomeAuthor"
     assert meta["version"] == "2.0.1"
-    assert "Unavailable on Nexus Mods (removed)" in meta["description"]
+    assert meta["description"] == "A great mod."
+    assert (
+        temp_db.mods.metadata.get_upstream_status(
+            "test_game", "2a6bba76-135e-5f07-8b1c-854ff1f5438e"
+        )
+        == "removed"
+    )
     assert meta["picture_url"] == "https://example.com/pic.jpg"
 
     # Activity feed should contain deleted alert with original title
@@ -191,7 +197,13 @@ def test_persist_fetched_mod_result_preserves_metadata_and_records_activity(temp
     assert meta is not None
     assert meta["name"] == "Custom Vehicle"
     assert meta["author"] == "VehicleDev"
-    assert "Unavailable on Nexus Mods (404)" in meta["description"]
+    assert meta["description"] == "Fast car."
+    assert (
+        temp_db.mods.metadata.get_upstream_status(
+            "test_game", "1075a1a4-f8e8-53da-8e2a-697aca9d2988"
+        )
+        == "404"
+    )
 
     act_service = ActivityService(temp_db)
     feed = act_service.get_feed("test_game")

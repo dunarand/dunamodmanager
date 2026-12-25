@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from dunamodmanager.core.archive import is_archive_file_ready, validate_archive_integrity
 from dunamodmanager.core.constants.archive import COMPOUND_ARCHIVE_EXTENSIONS
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.models.enums import ModStatus
@@ -128,6 +129,10 @@ def publish_archive(
     file_size = source.stat().st_size
     if file_size <= 0:
         raise ValueError("Archive file is empty")
+    if not is_archive_file_ready(source):
+        raise ValueError(f"Archive file is not ready or currently locked: {source.name}")
+    if local_import:
+        validate_archive_integrity(source, expected_filename=target.name, verify_checksums=True)
     with db.get_connection() as conn:
         # Keep database ownership stable through the link and commit, including
         # when another app instance publishes to the same download directory.
