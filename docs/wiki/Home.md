@@ -2,10 +2,10 @@
 
 **Native Linux mod manager built to keep complex modlists working.**
 
-Duna Mod Manager (DMM) is built for Linux desktop PCs and handhelds. It supports 99 games out of the
-box—plus easy-to-write game configs with no coding required—along with automatic archive layout
-fixes, saved Mod Recipes, built-in version switching, separate mod profiles, dependency checks, and
-guided crash bisection.
+Duna Mod Manager (DMM) is built for Linux desktop PCs and handhelds, with touch-friendly controls
+for Steam Deck. It supports 99 games out of the box—plus easy-to-write game configs with no coding
+required—along with automatic archive layout fixes, saved Mod Recipes, built-in version switching,
+separate mod profiles, dependency checks, and guided crash bisection.
 
 ![Duna Mod Manager main window showing a populated mod library, active game sidebar, and mod details pane](images/dmm-modlist-mod-details.png)
 

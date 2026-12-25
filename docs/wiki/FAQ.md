@@ -76,7 +76,9 @@ and only needed for RAR extraction.
 
 ### Can I install and use DMM on a Steam Deck?
 
-Yes. Duna Mod Manager runs seamlessly in SteamOS Desktop Mode.
+Yes. Duna Mod Manager runs natively on SteamOS (Desktop Mode and as a non-Steam app in Gaming Mode)
+with touch-friendly controls for pane resizing, scrolling, long-press game menus, and screen-sized
+dialogs. See the [Steam Deck & Handheld Setup guide](Steam-Deck-Setup.md).
 
 ### Installing system libraries on SteamOS
 

@@ -28,8 +28,9 @@
 </p>
 
 <p align="center">
-  Built for Linux desktop PCs and handhelds. Download mods from Nexus Mods, Thunderstore, and
-  GitHub or add local archives, organize loadouts per game, and deploy them cleanly.
+  Built for Linux desktop PCs and handhelds, with touch-friendly controls for Steam Deck. Download
+  mods from Nexus Mods, Thunderstore, and GitHub or add local archives, organize loadouts per game,
+  and deploy them cleanly.
 </p>
 
 ![Duna Mod Manager main window showing a populated mod library, active game sidebar, and mod details pane](docs/wiki/images/dmm-modlist-mod-details.png)

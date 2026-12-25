@@ -50,6 +50,19 @@ You can launch DMM directly in Gaming Mode as a non-Steam application:
 
 ---
 
+## Touch-Friendly Controls
+
+DMM is designed to be usable directly with the Steam Deck touchscreen as well as trackpads:
+
+- **Resizing & scrolling**: Pane dividers and inner scrollable views respond cleanly to touch drags,
+  and scrollbars stay visible inside nested panels.
+- **Context menus**: Long-press a game in the sidebar to open its menu with touch without triggering
+  it accidentally while tapping buttons or dialogs.
+- **Readable dialogs**: Tall dialogs fit within the screen height, and long values like launch
+  options wrap cleanly and remain selectable.
+
+---
+
 ## Micro-SD Card Storage & Staging Setup
 
 Hardlinks require the staged files and the game directory to be on the same filesystem. For a game
