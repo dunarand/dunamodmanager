@@ -2,7 +2,7 @@ from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
-from gi.repository import Gdk
+from gi.repository import Gdk, Gtk
 
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models.enums import OverrideStatus, ProtonPrefixState
@@ -158,3 +158,17 @@ def test_override_ignores_callbacks_after_close(override_dialog, monkeypatch, op
     assert dialog.btn_apply_prefix.get_sensitive() == (operation == "ignore")
     button.emit("clicked")
     pending.assert_called_once()
+
+
+def test_override_launch_options_uses_selectable_wrapping_label(override_dialog):
+    dialog, _, _, _, _ = override_dialog
+    widget = dialog.launch_options_entry
+    assert isinstance(widget, Gtk.Label)
+    assert widget.get_selectable() is True
+    assert widget.get_wrap() is True
+    assert widget.get_text() == dialog.evaluation.merged_launch_options
+
+    updated = 'WINEDLLOVERRIDES="example=n,b;other=n" %command%'
+    dialog.evaluation = replace(dialog.evaluation, merged_launch_options=updated)
+    dialog._refresh_state_widgets()
+    assert widget.get_text() == updated
