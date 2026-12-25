@@ -321,7 +321,9 @@ def test_rule_dialog_templates_live_validation_inline_route_and_duplicate(tmp_pa
         on_duplicated=duplicated_rules.append,
     )
     try:
-        assert edit_dlg.id_row.get_editable() is False
+        assert isinstance(edit_dlg.id_row, Adw.ActionRow)
+        assert edit_dlg.id_row.get_subtitle() == "rule_first"
+        assert edit_dlg.id_row.get_subtitle_selectable() is True
         edit_dlg._working_routes[0]["to"] = "../bad"
         edit_dlg._validate_live()
         assert edit_dlg._dup_btn is not None and not edit_dlg._dup_btn.get_sensitive()
