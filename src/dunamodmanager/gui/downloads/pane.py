@@ -23,6 +23,7 @@ from dunamodmanager.gui.downloads.fetch_banner import NexusFetchBanner
 from dunamodmanager.gui.downloads.row import DownloadRow
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_toast
+from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ class DownloadsPane(Gtk.Box):
         self.append(self.fetch_banner)
 
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        configure_touch_safe_paned(self.paned)
         self.paned.set_vexpand(True)
         self.paned.connect("notify::position", self._on_paned_position_changed)
         self.paned.connect("notify::max-position", self._on_paned_bounds_changed)

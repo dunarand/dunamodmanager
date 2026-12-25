@@ -30,6 +30,7 @@ from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import open_url
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
 from dunamodmanager.gui.wiki_icons import get_wiki_topic_icon_name
 
 logger = logging.getLogger(__name__)
@@ -217,6 +218,7 @@ class WikiHelpWindow(Adw.Window):
 
         # ── Main Two-Pane Paned Layout ───────────────────────────────────────
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        configure_touch_safe_paned(paned)
         paned.set_shrink_start_child(False)
         paned.set_resize_start_child(False)
         paned.set_shrink_end_child(True)

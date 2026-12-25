@@ -41,6 +41,7 @@ from dunamodmanager.gui.controllers.base import run_in_background
 from dunamodmanager.gui.file_icons import get_file_icon_name
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape, sanitize_display_text
+from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
 from dunamodmanager.gui.utils.text_overflow import (
     TextKind,
     configure_action_row_overflow,
@@ -613,6 +614,7 @@ class RecipeEditorDialog(Adw.Window):
 
         # Split Paned Container
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        configure_touch_safe_paned(paned)
         paned.set_position(520)
         paned.set_shrink_start_child(True)
         paned.set_shrink_end_child(True)
