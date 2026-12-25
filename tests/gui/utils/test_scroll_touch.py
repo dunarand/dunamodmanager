@@ -32,8 +32,8 @@ def test_configure_nested_touch_scroll_does_not_alter_builtin_gestures() -> None
         assert c.get_propagation_phase() == phase
 
 
-def test_configure_touch_friendly_nested_scroller_keeps_scrollbar_visible() -> None:
+def test_configure_touch_friendly_nested_scroller_preserves_default_scrollbars() -> None:
     inner = Gtk.ScrolledWindow()
     configure_touch_friendly_nested_scroller(inner)
-    assert inner.get_overlay_scrolling() is False
-    assert inner.has_css_class("nested-touch-scroll")
+    assert inner.get_overlay_scrolling() is True
+    assert not inner.has_css_class("nested-touch-scroll")

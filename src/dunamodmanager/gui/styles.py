@@ -858,12 +858,6 @@ button.flat.metric-card-button:checked:active {
     background-color: @accent_color;
 }
 
-.nested-touch-scroll scrollbar slider {
-    min-width: 12px;
-    min-height: 12px;
-    border-radius: 6px;
-}
-
 """
 )
 

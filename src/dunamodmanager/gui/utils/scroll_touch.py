@@ -8,8 +8,6 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk
 
-_NESTED_SCROLL_CLASS = "nested-touch-scroll"
-
 
 def _find_scrolled_window(widget: Gtk.Widget) -> Gtk.ScrolledWindow | None:
     """Return widget itself if it is a Gtk.ScrolledWindow, or its internal scroller child."""
@@ -36,9 +34,8 @@ def configure_nested_touch_scroll(widget: Gtk.Widget) -> Gtk.ScrolledWindow | No
 
 
 def configure_touch_friendly_nested_scroller(scroller: Gtk.ScrolledWindow) -> None:
-    """Keep a nested Gtk.ScrolledWindow's scrollbars permanently visible and touch-sized."""
-    scroller.set_overlay_scrolling(False)
-    scroller.add_css_class(_NESTED_SCROLL_CLASS)
+    """No-op hook preserving default GTK 4 scrollbar appearance on nested scrollers."""
+    del scroller
 
 
 __all__ = [
