@@ -15,7 +15,6 @@ from typing import Any
 from dunamodmanager.core.deployment_lock import hold_deployment_lock
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.paths import find_proton_prefix, resolve_portable_path
-from dunamodmanager.core.services.deploy_order_service import DeployOrderService
 from dunamodmanager.core.services.manifest.base import (
     ManifestEntry,
     ManifestStaleOperationError,
@@ -42,6 +41,10 @@ from dunamodmanager.core.staging import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Resolved lazily in __init__ to break circular import with deploy_order_service -> bethesda,
+# while keeping the module attribute patchable.
+DeployOrderService: Any = None
 
 
 class ManifestSyncStatus(StrEnum):
@@ -176,8 +179,15 @@ class ManifestSyncService:
 
     def __init__(self, db: Any, deploy_order_service: Any = None) -> None:
         self._db = db
-        if isinstance(DeployOrderService, type) and isinstance(
-            deploy_order_service, DeployOrderService
+        deploy_order_cls = DeployOrderService
+        if deploy_order_cls is None:
+            from dunamodmanager.core.services.deploy_order_service import (
+                DeployOrderService as _DeployOrderService,
+            )
+
+            deploy_order_cls = _DeployOrderService
+        if isinstance(deploy_order_cls, type) and isinstance(
+            deploy_order_service, deploy_order_cls
         ):
             self._deploy_order_service = deploy_order_service
         elif deploy_order_service is not None and hasattr(deploy_order_service, "get_ordered_mods"):
@@ -185,13 +195,11 @@ class ManifestSyncService:
         elif (
             deploy_order_service is not None
             and hasattr(deploy_order_service, "deploy_order_service")
-            and isinstance(
-                getattr(deploy_order_service, "deploy_order_service"), DeployOrderService
-            )
+            and isinstance(getattr(deploy_order_service, "deploy_order_service"), deploy_order_cls)
         ):
             self._deploy_order_service = deploy_order_service.deploy_order_service
         else:
-            self._deploy_order_service = DeployOrderService(db=db, manager=deploy_order_service)
+            self._deploy_order_service = deploy_order_cls(db=db, manager=deploy_order_service)
         self.last_error: Exception | None = None
         self.last_result: ManifestSyncResult | None = None
         self.last_import_result: ManifestImportResult | None = None
@@ -284,6 +292,45 @@ class ManifestSyncService:
         except OSError, ValueError:
             return str(target_path)
 
+    def _has_other_enabled_provider(
+        self,
+        *,
+        dest_path: Path,
+        current_dir: Path,
+        target_root_id: str,
+        rel_path: str,
+        st_index: Any,
+        enabled_mod_uids: set[str],
+        metadata_budget: ManifestMetadataBudget,
+    ) -> bool:
+        """Return True when another enabled staged component physically provides dest_path."""
+        rel_fold = rel_path.casefold()
+        for other_uid, other_dirs in st_index.mod_uid_dirs.items():
+            if other_uid not in enabled_mod_uids:
+                continue
+            for other_dir in other_dirs:
+                if other_dir == current_dir or not other_dir.is_dir() or other_dir.is_symlink():
+                    continue
+                other_manifest = load_deployment_manifest(other_dir, metadata_budget)
+                if not other_manifest or not other_manifest.deployed_files:
+                    continue
+                for other_rec in other_manifest.deployed_files:
+                    if other_rec.strategy == "superseded":
+                        continue
+                    if (other_rec.target_root or "game_root") != target_root_id:
+                        continue
+                    if other_rec.rel_path.casefold() != rel_fold:
+                        continue
+                    other_src_rel = other_rec.source_rel_path or other_rec.rel_path
+                    other_src = other_dir / other_src_rel
+                    if not other_src.exists():
+                        cand_name = other_dir / Path(other_rec.rel_path).name
+                        if cand_name.exists():
+                            other_src = cand_name
+                    if other_src.exists() and self._is_physical_winner(other_src, dest_path):
+                        return True
+        return False
+
     def build_manifest_entries(
         self,
         plugin: BaseGamePlugin,
@@ -332,6 +379,11 @@ class ManifestSyncService:
         seen_module_identities: set[str] = set()
         metadata_budget = ManifestMetadataBudget()
         target_roots = plugin.resolve_target_roots(read_only=True) if plugin.target_roots else {}
+        enabled_mod_uids = {
+            str(m.get("mod_uid", ""))
+            for m in ordered_mods
+            if m.get("mod_uid") and bool(m.get("enabled", m.get("is_enabled", True)))
+        }
 
         for mod in ordered_mods:
             mid = str(mod.get("mod_uid", ""))
@@ -459,8 +511,22 @@ class ManifestSyncService:
                         src_present = src_path.exists()
                         if dest_present and src_present:
                             if not self._is_physical_winner(src_path, dest_path):
-                                is_superseded_on_disk = True
-                                break
+                                if self._has_other_enabled_provider(
+                                    dest_path=dest_path,
+                                    current_dir=st_dir,
+                                    target_root_id=rec.target_root or "game_root",
+                                    rel_path=rec.rel_path,
+                                    st_index=st_index,
+                                    enabled_mod_uids=enabled_mod_uids,
+                                    metadata_budget=metadata_budget,
+                                ):
+                                    is_superseded_on_disk = True
+                                    break
+                                if incomplete_issues is not None:
+                                    missing_for_dir.append(
+                                        f"Externally modified file '{rec.rel_path}' does not "
+                                        f"match enabled mod '{raw_title}'"
+                                    )
                         elif incomplete_issues is not None and not needs_runtime_move:
                             if src_present and not dest_present:
                                 missing_for_dir.append(

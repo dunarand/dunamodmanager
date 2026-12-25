@@ -1,4 +1,5 @@
 import errno
+import hashlib
 import logging
 import os
 import shutil
@@ -8,12 +9,24 @@ import threading
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from dunamodmanager.core.utils.fs import compute_file_sha256 as compute_file_sha256
+from dunamodmanager.core.utils.fs import rename_without_replacing
 from dunamodmanager.core.utils.timing import timed
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class DeployResult:
+    """Metadata captured directly from a strategy deployment publication."""
+
+    sha256: str | None = None
+    dest_stat: os.stat_result | None = None
+    symlink_target: str | None = None
 
 
 def _temporary_prefix(destination: Path) -> str:
@@ -81,6 +94,9 @@ class DeploymentStrategy(ABC):
         deployment_root_resolved: Path | None = None,
         verified_dirs: set[Path] | None = None,
         source_verified: bool = False,
+        *,
+        allow_replace: bool = True,
+        result: DeployResult | None = None,
     ) -> None:
         """Deploy source file to destination in deployment_root."""
         pass
@@ -218,6 +234,9 @@ class SymlinkStrategy(DeploymentStrategy):
         deployment_root_resolved: Path | None = None,
         verified_dirs: set[Path] | None = None,
         source_verified: bool = False,
+        *,
+        allow_replace: bool = True,
+        result: DeployResult | None = None,
     ) -> None:
         if not source_verified and not source.exists():
             raise FileNotFoundError(f"Source path {source} does not exist.")
@@ -229,14 +248,22 @@ class SymlinkStrategy(DeploymentStrategy):
             self._ensure_executable_if_script(source, destination)
             try:
                 os.symlink(source, destination)
+                if result is not None:
+                    result.dest_stat = os.lstat(destination)
+                    result.symlink_target = os.readlink(destination)
                 logger.debug("Created symlink: %s -> %s", destination, source)
                 return
             except FileExistsError:
                 if destination.is_dir() and not destination.is_symlink():
                     raise IsADirectoryError(f"Cannot overwrite directory {destination}")
+                if not allow_replace:
+                    raise
 
                 try:
                     _publish_link(source, destination, os.symlink)
+                    if result is not None:
+                        result.dest_stat = os.lstat(destination)
+                        result.symlink_target = os.readlink(destination)
                     logger.debug("Created symlink: %s -> %s", destination, source)
                 except OSError as e:
                     if e.errno == errno.EISDIR or (
@@ -275,6 +302,29 @@ class SymlinkStrategy(DeploymentStrategy):
                 logger.debug("Undeploy symlink '%s' handled: %s", destination, e)
 
 
+class _WritableBytes(Protocol):
+    def write(self, data: bytes | bytearray | memoryview, /) -> int: ...
+
+
+class _HashingWriter:
+    """File-like wrapper that computes a SHA-256 digest of bytes written through it."""
+
+    def __init__(self, target: _WritableBytes) -> None:
+        self._target = target
+        self._hasher = hashlib.sha256()
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        written = self._target.write(data)
+        self._hasher.update(data)
+        return written
+
+    def hexdigest(self) -> str:
+        return self._hasher.hexdigest()
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._target, name)
+
+
 class CopyStrategy(DeploymentStrategy):
     """
     Deploys files by copying them. Used for mods/scripts that fail when
@@ -293,6 +343,9 @@ class CopyStrategy(DeploymentStrategy):
         deployment_root_resolved: Path | None = None,
         verified_dirs: set[Path] | None = None,
         source_verified: bool = False,
+        *,
+        allow_replace: bool = True,
+        result: DeployResult | None = None,
     ) -> None:
         if not source_verified and not source.exists():
             raise FileNotFoundError(f"Source path {source} does not exist.")
@@ -305,6 +358,8 @@ class CopyStrategy(DeploymentStrategy):
                 self._ensure_executable_if_script(source, destination)
             if destination.exists() and destination.is_dir() and not destination.is_symlink():
                 raise IsADirectoryError(f"Cannot overwrite directory {destination}")
+            if not allow_replace and os.path.lexists(destination):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
 
             try:
                 output = tempfile.NamedTemporaryFile(
@@ -316,19 +371,23 @@ class CopyStrategy(DeploymentStrategy):
                 temporary = Path(output.name)
                 owned = None
                 published = False
+                remove_temp_after_publish = False
+                copied_sha256: str | None = None
                 try:
                     with output:
                         fd = output.fileno()
                         owned = os.fstat(fd)
                         if stat.S_ISFIFO(source.stat().st_mode):
                             raise shutil.SpecialFileError(f"Cannot copy named pipe {source}")
+                        hashing_output = _HashingWriter(output)
                         with source.open("rb") as input_file:
-                            shutil.copyfileobj(input_file, output)
+                            shutil.copyfileobj(input_file, hashing_output)
                             output.flush()
                             # Linux descriptor paths keep copystat on the files we opened.
                             shutil.copystat(
                                 f"/proc/self/fd/{input_file.fileno()}", f"/proc/self/fd/{fd}"
                             )
+                        copied_sha256 = hashing_output.hexdigest()
                         if destination.name.endswith(".sh"):
                             try:
                                 cur_mode = os.fstat(fd).st_mode
@@ -340,15 +399,37 @@ class CopyStrategy(DeploymentStrategy):
                                     destination,
                                     e,
                                 )
+                        owned = os.fstat(fd)
                     self._validate_parent(
                         destination.parent, deployment_root, deployment_root_resolved
                     )
                     if not os.path.samestat(temporary.lstat(), owned):
                         raise OSError(errno.ESTALE, "Temporary deployment entry changed", temporary)
-                    os.replace(temporary, destination)
+                    if allow_replace:
+                        os.replace(temporary, destination)
+                    else:
+                        try:
+                            rename_without_replacing(temporary, destination)
+                        except OSError as rename_err:
+                            if rename_err.errno == errno.EEXIST:
+                                raise FileExistsError(
+                                    errno.EEXIST, os.strerror(errno.EEXIST), str(destination)
+                                ) from rename_err
+                            if rename_err.errno not in {
+                                errno.ENOSYS,
+                                errno.EINVAL,
+                                errno.EOPNOTSUPP,
+                            }:
+                                raise
+                            # Fallback to hardlink publication, which is atomic and never replaces.
+                            os.link(temporary, destination)
+                            remove_temp_after_publish = True
                     published = True
+                    if result is not None:
+                        result.sha256 = copied_sha256
+                        result.dest_stat = owned
                 finally:
-                    if not published and owned is not None:
+                    if owned is not None and (not published or remove_temp_after_publish):
                         _discard_temporary(temporary, owned)
                 logger.debug("Copied file: %s -> %s", source, destination)
             except OSError as e:
@@ -397,6 +478,9 @@ class IgnoreStrategy(DeploymentStrategy):
         deployment_root_resolved: Path | None = None,
         verified_dirs: set[Path] | None = None,
         source_verified: bool = False,
+        *,
+        allow_replace: bool = True,
+        result: DeployResult | None = None,
     ) -> None:
         logger.debug("Ignoring non-deployable file: %s", source)
 
@@ -425,6 +509,9 @@ class HardlinkStrategy(DeploymentStrategy):
         deployment_root_resolved: Path | None = None,
         verified_dirs: set[Path] | None = None,
         source_verified: bool = False,
+        *,
+        allow_replace: bool = True,
+        result: DeployResult | None = None,
     ) -> None:
         if not source_verified and not source.exists():
             raise FileNotFoundError(f"Source path {source} does not exist.")
@@ -437,6 +524,26 @@ class HardlinkStrategy(DeploymentStrategy):
             if destination.exists() and destination.is_dir() and not destination.is_symlink():
                 raise IsADirectoryError(f"Cannot overwrite directory {destination}")
 
+            if not allow_replace:
+                try:
+                    os.link(source, destination)
+                    if result is not None:
+                        result.dest_stat = os.lstat(destination)
+                    logger.debug("Created hardlink: %s -> %s", destination, source)
+                    return
+                except OSError as e:
+                    if e.errno == errno.EISDIR or (
+                        destination.is_dir() and not destination.is_symlink()
+                    ):
+                        raise IsADirectoryError(f"Cannot overwrite directory {destination}") from e
+                    if e.errno == errno.EXDEV:
+                        logger.warning(
+                            "Cannot hardlink across devices (%s -> %s). Cross-device link error.",
+                            source,
+                            destination,
+                        )
+                    raise
+
             # If destination already points to the exact same source file, deployment is a no-op
             try:
                 if (
@@ -444,6 +551,8 @@ class HardlinkStrategy(DeploymentStrategy):
                     and not destination.is_symlink()
                     and os.path.samefile(source, destination)
                 ):
+                    if result is not None:
+                        result.dest_stat = os.lstat(destination)
                     logger.debug(
                         "Destination %s already hardlinked to source %s", destination, source
                     )
@@ -455,6 +564,8 @@ class HardlinkStrategy(DeploymentStrategy):
 
             try:
                 _publish_link(source, destination, os.link)
+                if result is not None:
+                    result.dest_stat = os.lstat(destination)
                 logger.debug("Created hardlink: %s -> %s", destination, source)
             except OSError as e:
                 if e.errno == errno.EISDIR or (

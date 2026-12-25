@@ -603,6 +603,11 @@ class DeploymentRecord:
     overridden_by: str | None = None
     target_root: str = "game_root"
     physical_root: str | None = None
+    deployment_id: str | None = None
+    dest_dev: int | None = None
+    dest_ino: int | None = None
+    dest_size: int | None = None
+    dest_mtime_ns: int | None = None
 
     @property
     def dest_rel_path(self) -> str:
@@ -619,6 +624,16 @@ class DeploymentRecord:
         }
         if self.physical_root is not None:
             data["physical_root"] = self.physical_root
+        if self.deployment_id is not None:
+            data["deployment_id"] = self.deployment_id
+        if self.dest_dev is not None:
+            data["dest_dev"] = self.dest_dev
+        if self.dest_ino is not None:
+            data["dest_ino"] = self.dest_ino
+        if self.dest_size is not None:
+            data["dest_size"] = self.dest_size
+        if self.dest_mtime_ns is not None:
+            data["dest_mtime_ns"] = self.dest_mtime_ns
         return data
 
 
@@ -692,6 +707,20 @@ class DeploymentManifest:
                 )
             raw_phys = r.get("physical_root")
             phys_root = raw_phys.strip() if isinstance(raw_phys, str) and raw_phys.strip() else None
+            raw_dep_id = r.get("deployment_id")
+            dep_id = (
+                raw_dep_id.strip() if isinstance(raw_dep_id, str) and raw_dep_id.strip() else None
+            )
+
+            def _optional_int(field_name: str) -> int | None:
+                val = r.get(field_name)
+                if val is None:
+                    return None
+                if isinstance(val, bool) or not isinstance(val, int):
+                    raise ValueError(
+                        f"Deployment manifest record field '{field_name}' must be an integer"
+                    )
+                return val
 
             records.append(
                 DeploymentRecord(
@@ -702,6 +731,11 @@ class DeploymentManifest:
                     overridden_by=r.get("overridden_by"),
                     target_root=str(r.get("target_root") or "game_root"),
                     physical_root=phys_root,
+                    deployment_id=dep_id,
+                    dest_dev=_optional_int("dest_dev"),
+                    dest_ino=_optional_int("dest_ino"),
+                    dest_size=_optional_int("dest_size"),
+                    dest_mtime_ns=_optional_int("dest_mtime_ns"),
                 )
             )
         raw_dep_root = data.get("deployment_root")
@@ -763,7 +797,7 @@ class DeploymentManifest:
             raise DeploymentManifestError(f"Deployment manifest '{path}' must be a regular file")
         try:
             content = path.read_text(encoding="utf-8")
-        except OSError as err:
+        except (OSError, UnicodeDecodeError) as err:
             raise DeploymentManifestError(
                 f"Deployment manifest '{path}' could not be read: {err}"
             ) from err
