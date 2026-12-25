@@ -53,6 +53,29 @@ class ConflictEnvironment:
             for uid, directory in self.stages.items()
         }
 
+    def assert_manifests_restored(self, before: dict[str, str]) -> None:
+        after = self.manifests()
+        assert set(after) == set(before)
+        for uid, raw_before in before.items():
+            data_before = json.loads(raw_before)
+            data_after = json.loads(after[uid])
+            files_before = data_before.pop("deployed_files")
+            files_after = data_after.pop("deployed_files")
+            assert data_after == data_before
+            assert len(files_after) == len(files_before)
+            for rec_before, rec_after in zip(files_before, files_after, strict=True):
+                if rec_before["strategy"] == "copy" and "dest_ino" in rec_before:
+                    if rec_after["dest_ino"] != rec_before["dest_ino"]:
+                        live = os.lstat(self.root / rec_after["rel_path"])
+                        assert (rec_after["dest_dev"], rec_after["dest_ino"]) == (
+                            live.st_dev,
+                            live.st_ino,
+                        ), f"{uid} {rec_after['rel_path']}"
+                        for key in ("dest_dev", "dest_ino", "dest_size", "dest_mtime_ns"):
+                            rec_before.pop(key, None)
+                            rec_after.pop(key, None)
+                assert rec_after == rec_before
+
 
 @pytest.fixture
 def conflict_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
@@ -155,7 +178,7 @@ def test_physical_resolution_failure_restores_files_manifests_and_created_dirs(
     assert (env.root / "config/settings.ini").read_text() == "Beta"
     assert (env.root / "assets/0010_asset.pak").read_text() == "Alpha"
     assert (env.root / "assets/~0020_asset.pak").read_text() == "Beta"
-    assert env.manifests() == before
+    env.assert_manifests_restored(before)
     assert not (env.root / "new").exists()
     assert env.db.overwrites.snapshot_profile_overwrites(env.plugin.domain_name, "default") == [
         [env.beta, env.alpha, "", ""]
@@ -188,7 +211,7 @@ def test_physical_journal_replay_restores_files_manifests_and_created_dirs(
     recovery = DeployOrderService(env.db)
     assert recovery.recover_interrupted_relinks(env.stages.values()) == 1
     assert (env.root / "config/settings.ini").read_text() == "Beta"
-    assert env.manifests() == before
+    env.assert_manifests_restored(before)
     assert not (env.root / "new").exists()
     assert not journal.exists()
     assert recovery.recover_interrupted_relinks(env.stages.values()) == 0
@@ -929,7 +952,7 @@ def test_physical_conflict_rollback_and_replay_when_deploy_order_disabled(
     with pytest.raises(OSError, match="disk full"):
         env.resolve()
     assert (env.root / "config/settings.ini").read_text() == "Beta"
-    assert env.manifests() == before
+    env.assert_manifests_restored(before)
     assert env.db.overwrites.snapshot_profile_overwrites(env.plugin.domain_name, "default") == [
         [env.beta, env.alpha, "", ""]
     ]
@@ -942,7 +965,7 @@ def test_physical_conflict_rollback_and_replay_when_deploy_order_disabled(
     assert (env.root / "config/settings.ini").read_text() == "Alpha"
     assert DeployOrderService(env.db).recover_interrupted_relinks(env.stages.values()) == 1
     assert (env.root / "config/settings.ini").read_text() == "Beta"
-    assert env.manifests() == before
+    env.assert_manifests_restored(before)
 
 
 def test_physical_conflict_phase1_backup_failure_cleans_partial_artifacts(
@@ -1001,7 +1024,7 @@ def test_physical_conflict_rollback_skips_non_empty_created_dir_without_spurious
         env.resolve()
 
     assert (env.root / "config/settings.ini").read_text() == "Beta"
-    assert env.manifests() == before
+    env.assert_manifests_restored(before)
     assert not (env.root / "new/nested/extra.txt").exists()
     assert (env.root / "new/nested/user_note.txt").read_text(encoding="utf-8") == "keep me"
     # Non-empty rmdir must not emit a spurious recovery ledger or leave txn journals behind.

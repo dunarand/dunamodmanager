@@ -149,6 +149,7 @@ def test_discovery_walks_staging_when_manifest_is_corrupt(
     manifest.write_bytes(b'{"incomplete":')
     plugin = _plugin("plugins_txt")
     plugin.deployment_root = tmp_path / "game"
+    (plugin.deployment_root / "Data").mkdir(parents=True)
     service = plugins_txt_service.PluginsTxtSyncService(
         db=None,
         deploy_order_service=Mock(
@@ -175,14 +176,18 @@ def test_rollback_failure_persists_recovery_ledger(
     target.write_text("Original.esp\n")
     plugin = _plugin("plugins_txt", plugins_txt_path=str(target), backup_retention=0)
     db = SimpleNamespace(deploy_order=Mock())
+    db.deploy_order.get_plugin_load_orders.return_value = []
     db.deploy_order.set_plugin_load_orders.side_effect = OSError(errno.EIO, "database failed")
     service = plugins_txt_service.PluginsTxtSyncService(db=db)
     monkeypatch.setattr(service, "discover_active_plugins", lambda *args, **kwargs: [])
-    monkeypatch.setattr(
-        plugins_txt_service,
-        "atomic_write_bytes",
-        Mock(side_effect=PermissionError("restore denied")),
-    )
+    real_atomic_write_bytes = plugins_txt_service.atomic_write_bytes
+
+    def fail_restore_bytes(path, data, *args, **kwargs):
+        if Path(path) == target:
+            raise PermissionError("restore denied")
+        return real_atomic_write_bytes(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(plugins_txt_service, "atomic_write_bytes", fail_restore_bytes)
     atomic_write = plugins_txt_service.atomic_write_text
     if atomic_failure:
         atomic_write = Mock(side_effect=OSError(errno.ENOSPC, "temporary write failed"))

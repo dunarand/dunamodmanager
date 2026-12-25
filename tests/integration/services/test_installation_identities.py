@@ -231,9 +231,16 @@ def test_component_fk_scope_and_failure_are_atomic(isolated_db):
 def test_conflict_resolution_persists_separate_selectors(isolated_db, request):
     db = isolated_db
     uid = _mod(db)
+    staging_root = config.get_game_staging_dir("test_game")
+    first_folder, second_folder = f"First_{uid}", f"Second_{uid}"
+    for folder in (first_folder, second_folder):
+        s_dir = staging_root / folder
+        s_dir.mkdir(parents=True, exist_ok=True)
+        (s_dir / ".dmm_staged").write_text(f"{folder}.zip", encoding="utf-8")
+        (s_dir / "shared.txt").write_text(folder, encoding="utf-8")
     service = ConflictService(db)
     request.addfinalizer(service.close)
-    first, second = make_component_key(uid, "first"), make_component_key(uid, "second")
+    first, second = make_component_key(uid, first_folder), make_component_key(uid, second_folder)
     try:
         service.apply_conflict_resolution("test_game", "default", first, [first, second])
         assert service.resolve_winner([first, second], "test_game", "default") == first

@@ -58,6 +58,7 @@ class _BethesdaFileSnapshot:
         default_factory=list
     )
     timestamps: list[tuple[Path, float, float]] = field(default_factory=list)
+    sync_service: Any | None = None
 
 
 @dataclass
@@ -577,7 +578,9 @@ class ProfileService:
                 logger.debug("Failed resolving ordered mods for profile '%s': %s", profile_id, err)
         return orders_map
 
-    def _capture_bethesda_file_snapshot(self, plugin: Any) -> _BethesdaFileSnapshot | None:
+    def _capture_bethesda_file_snapshot(
+        self, plugin: Any, deploy_svc: Any | None = None
+    ) -> _BethesdaFileSnapshot | None:
         if not (
             plugin
             and getattr(plugin, "deploy_order", None)
@@ -590,8 +593,8 @@ class ProfileService:
             PluginsTxtSyncService,
         )
 
-        sync_svc = PluginsTxtSyncService(self.db)
-        snap = _BethesdaFileSnapshot()
+        sync_svc = PluginsTxtSyncService(self.db, deploy_order_service=deploy_svc)
+        snap = _BethesdaFileSnapshot(sync_service=sync_svc)
         candidate_paths: list[tuple[Path, bool]] = []
         txt_path = sync_svc.get_plugins_txt_path(plugin)
         lo_path = sync_svc.get_loadorder_txt_path(plugin)
@@ -814,7 +817,7 @@ class ProfileService:
         current_orders_map = self._load_profile_order_map(
             domain, game_name, current_pid, plugin, deploy_svc
         )
-        bethesda_file_snapshot = self._capture_bethesda_file_snapshot(plugin)
+        bethesda_file_snapshot = self._capture_bethesda_file_snapshot(plugin, deploy_svc)
 
         return _LoadoutSnapshot(
             domain=domain,
@@ -1261,6 +1264,7 @@ class ProfileService:
         mgr: Any,
         deploy_svc: Any,
         applied: _AppliedLoadoutChanges,
+        bethesda_sync_service: Any | None = None,
     ) -> None:
         """Publish sequential, Bethesda, or manifest load order after applying delta."""
         if not (plugin and getattr(plugin, "deploy_order", None) and plugin.deploy_order.enabled):
@@ -1287,6 +1291,7 @@ class ProfileService:
                 profile_id,
                 manager=mgr,
                 deploy_order_service=deploy_svc,
+                bethesda_sync_service=bethesda_sync_service,
             )
 
     def _apply_loadout_delta(
@@ -1599,7 +1604,19 @@ class ProfileService:
                     if conflict_svc is not None and hasattr(conflict_svc, "clear_cache"):
                         conflict_svc.clear_cache(clear_manifests=False)
 
-        self._sync_post_switch_load_order(plugin, domain, profile_id, mgr, deploy_svc, applied)
+        self._sync_post_switch_load_order(
+            plugin,
+            domain,
+            profile_id,
+            mgr,
+            deploy_svc,
+            applied,
+            bethesda_sync_service=(
+                snapshot.bethesda_file_snapshot.sync_service
+                if snapshot.bethesda_file_snapshot is not None
+                else None
+            ),
+        )
         self.activate_profile(domain, profile_id)
 
     def _restore_loadout_db_snapshots(

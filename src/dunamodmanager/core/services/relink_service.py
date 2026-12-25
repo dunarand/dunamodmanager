@@ -2588,6 +2588,8 @@ class RelinkService:
                         was_mutated=(
                             entry_key in placed_new_keys or entry_key in unlinked_old_keys
                         ),
+                        original_evidence=backup_evidence_by_key.get(entry_key, (None, None))[0],
+                        backup_evidence=backup_evidence_by_key.get(entry_key, (None, None))[1],
                     )
                     for entry_key, (
                         root_dir,

@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -645,6 +645,105 @@ class RollbackBackupEntry:
     target_path: Path
     backup_path: Path
     was_mutated: bool
+    original_evidence: Mapping[str, Any] | None = None
+    backup_evidence: Mapping[str, Any] | None = None
+
+
+def _record_rebound_copy_identity(
+    rebound_by_orig: dict[tuple[int, int], list[tuple[Path, str | None, os.stat_result]]],
+    target_path: Path,
+    original_evidence: Mapping[str, Any] | None,
+    backup_evidence: Mapping[str, Any] | None = None,
+) -> None:
+    """Record a copy-file inode change caused by restoring an independent backup."""
+    if not isinstance(original_evidence, Mapping) or original_evidence.get("kind") != "file":
+        return
+    orig_dev = original_evidence.get("st_dev")
+    orig_ino = original_evidence.get("st_ino")
+    if not isinstance(orig_dev, int) or not isinstance(orig_ino, int):
+        return
+    try:
+        restored_st = os.lstat(target_path)
+    except OSError as err:
+        logger.debug(
+            "Failed inspecting restored entry %s for manifest rebind: %s", target_path, err
+        )
+        return
+    if not stat.S_ISREG(restored_st.st_mode):
+        return
+    if (restored_st.st_dev, restored_st.st_ino) == (orig_dev, orig_ino):
+        return
+    if isinstance(backup_evidence, Mapping) and not entry_matches_evidence(
+        target_path, backup_evidence, strict_identity=True
+    ):
+        return
+    orig_sha = original_evidence.get("sha256")
+    resolved_target = target_path.resolve(strict=False)
+    rebound_by_orig.setdefault((orig_dev, orig_ino), []).append(
+        (resolved_target, orig_sha if isinstance(orig_sha, str) else None, restored_st)
+    )
+
+
+def _rebind_restored_manifest_identities(
+    manifest_paths: Sequence[Path],
+    rebound_by_orig: Mapping[tuple[int, int], list[tuple[Path, str | None, os.stat_result]]],
+    restoration_errors: list[str],
+) -> None:
+    """Update restored copy-deployment manifest records whose inode changed on backup restore."""
+    if not rebound_by_orig or not manifest_paths:
+        return
+    from dunamodmanager.core.plugins.models import DeploymentManifest
+
+    seen: set[Path] = set()
+    for manifest_path in manifest_paths:
+        if manifest_path in seen:
+            continue
+        seen.add(manifest_path)
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            continue
+        try:
+            manifest = DeploymentManifest.load_strict(manifest_path)
+            if manifest is None or not manifest.deployed_files:
+                continue
+            updated_records = list(manifest.deployed_files)
+            changed = False
+            for idx, record in enumerate(updated_records):
+                if record.strategy != "copy" or record.dest_dev is None or record.dest_ino is None:
+                    continue
+                candidates = rebound_by_orig.get((record.dest_dev, record.dest_ino))
+                if not candidates:
+                    continue
+                for target_resolved, orig_sha, restored_st in candidates:
+                    if (
+                        orig_sha is not None
+                        and record.sha256 is not None
+                        and record.sha256 != orig_sha
+                    ):
+                        continue
+                    if record.physical_root:
+                        expected_resolved = (
+                            Path(record.physical_root).resolve(strict=False) / record.rel_path
+                        ).resolve(strict=False)
+                        if expected_resolved != target_resolved:
+                            continue
+                    elif target_resolved.name != Path(record.rel_path).name:
+                        continue
+                    updated_records[idx] = replace(
+                        record,
+                        dest_dev=restored_st.st_dev,
+                        dest_ino=restored_st.st_ino,
+                        dest_size=restored_st.st_size,
+                        dest_mtime_ns=restored_st.st_mtime_ns,
+                    )
+                    changed = True
+                    break
+            if changed:
+                replace(manifest, deployed_files=updated_records).save(manifest_path)
+        except (OSError, ValueError) as err:
+            logger.error(
+                "Failed rebinding restored manifest %s after backup restore: %s", manifest_path, err
+            )
+            restoration_errors.append(f"rebind manifest '{manifest_path}': {err}")
 
 
 @dataclass(slots=True)
@@ -758,6 +857,9 @@ def rollback_filesystem_transaction(
             )
 
     # 3. Restore mutated backed-up entries; unlink untouched backups
+    rebound_copy_identities: dict[
+        tuple[int, int], list[tuple[Path, str | None, os.stat_result]]
+    ] = {}
     for entry in backup_entries:
         try:
             _verify_rollback_target_parent(
@@ -776,8 +878,26 @@ def rollback_filesystem_transaction(
             continue
         if entry.was_mutated:
             if os.path.lexists(entry.backup_path):
+                if isinstance(entry.original_evidence, Mapping) and entry_matches_evidence(
+                    entry.target_path, entry.original_evidence, strict_identity=True
+                ):
+                    try:
+                        entry.backup_path.unlink(missing_ok=True)
+                    except OSError as cleanup_err:
+                        logger.warning(
+                            "Failed cleaning up redundant relink backup %s: %s",
+                            entry.backup_path,
+                            cleanup_err,
+                        )
+                    continue
                 try:
                     restore_backup_entry(entry.backup_path, entry.target_path)
+                    _record_rebound_copy_identity(
+                        rebound_copy_identities,
+                        entry.target_path,
+                        entry.original_evidence,
+                        entry.backup_evidence,
+                    )
                 except OSError as restore_err:
                     restoration_errors.append(
                         f"restore '{entry.backup_path}' -> '{entry.target_path}': {restore_err}"
@@ -810,6 +930,7 @@ def rollback_filesystem_transaction(
                     )
 
     # 4. Restore touched manifests; clean up untouched manifest backups
+    verified_manifest_paths: list[Path] = []
     for m_entry in manifest_entries:
         try:
             if m_entry.staging_dir_resolved is not None:
@@ -866,6 +987,7 @@ def rollback_filesystem_transaction(
                 elif os.path.lexists(m_entry.backup_path):
                     try:
                         restore_backup_entry(m_entry.backup_path, m_entry.manifest_path)
+                        verified_manifest_paths.append(m_entry.manifest_path)
                     except OSError as restore_err:
                         restoration_errors.append(
                             f"restore manifest '{m_entry.backup_path}' -> "
@@ -903,6 +1025,14 @@ def rollback_filesystem_transaction(
                     m_entry.backup_path,
                     cleanup_err,
                 )
+            if m_entry.prior_existed:
+                verified_manifest_paths.append(m_entry.manifest_path)
+        elif m_entry.prior_existed:
+            verified_manifest_paths.append(m_entry.manifest_path)
+
+    _rebind_restored_manifest_identities(
+        verified_manifest_paths, rebound_copy_identities, restoration_errors
+    )
 
     # 5. Prune newly created empty directories (non-empty rmdir is non-fatal)
     for dir_entry in reversed(created_dirs):
@@ -1408,6 +1538,9 @@ def replay_interrupted_relink_journals(
             except (OSError, ValueError) as e:
                 restoration_errors.append(f"unlink new target '{new_only_str}': {e}")
 
+        replay_rebound_copy_identities: dict[
+            tuple[int, int], list[tuple[Path, str | None, os.stat_result]]
+        ] = {}
         for eb in data.get("entry_backups", []):
             if not isinstance(eb, dict):
                 continue
@@ -1491,12 +1624,16 @@ def replay_interrupted_relink_journals(
                     continue
 
                 restore_backup_entry(backup_p, target_p)
+                _record_rebound_copy_identity(
+                    replay_rebound_copy_identities, target_p, orig_ev, bak_ev
+                )
             except (OSError, ValueError) as e:
                 restoration_errors.append(f"restore '{backup_raw}' -> '{target_raw}': {e}")
                 retained_backups.append(
                     {"target_path": str(target_raw), "backup_path": str(backup_raw)}
                 )
 
+        replay_manifest_paths: list[Path] = []
         for mb in data.get("manifest_backups", []):
             if not isinstance(mb, dict):
                 continue
@@ -1587,10 +1724,12 @@ def replay_interrupted_relink_journals(
                             backup_p,
                             cleanup_err,
                         )
+                    replay_manifest_paths.append(manifest_p)
                     continue
 
                 try:
                     restore_backup_entry(backup_p, manifest_p)
+                    replay_manifest_paths.append(manifest_p)
                 except OSError as e:
                     restoration_errors.append(
                         f"restore manifest '{backup_p}' -> '{manifest_p}': {e}"
@@ -1603,6 +1742,10 @@ def replay_interrupted_relink_journals(
                     manifest_p.unlink()
                 except OSError as e:
                     restoration_errors.append(f"unlink created manifest '{manifest_p}': {e}")
+
+        _rebind_restored_manifest_identities(
+            replay_manifest_paths, replay_rebound_copy_identities, restoration_errors
+        )
 
         for dir_str in reversed(data.get("created_dirs", [])):
             try:

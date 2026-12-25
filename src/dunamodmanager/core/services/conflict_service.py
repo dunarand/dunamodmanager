@@ -2348,8 +2348,10 @@ class ConflictService:
                         orig_path,
                         bak_path,
                         was_mutated=live_mutated,
+                        original_evidence=backup_evidence_by_key.get(entry_key, (None, None))[0],
+                        backup_evidence=backup_evidence_by_key.get(entry_key, (None, None))[1],
                     )
-                    for orig_path, bak_path in backups_by_key.values()
+                    for entry_key, (orig_path, bak_path) in backups_by_key.items()
                 ],
                 manifest_entries=[
                     relink_transaction.RollbackManifestEntry(

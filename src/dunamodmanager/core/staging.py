@@ -3299,12 +3299,14 @@ def _undeploy_record(
                 if isinstance(strat, IgnoreStrategy):
                     continue
 
+                fallback_result = DeployResult()
                 try:
                     strat.deploy(
                         src_file,
                         destination,
                         target_root_dir,
                         deployment_root_resolved=target_root_resolved,
+                        result=fallback_result,
                     )
                 except OSError as err:
                     if (
@@ -3314,11 +3316,13 @@ def _undeploy_record(
                     ):
                         raise
                     strat = plugin.get_deployment_strategy(Path(src_rel), can_hardlink=False)
+                    fallback_result = DeployResult()
                     strat.deploy(
                         src_file,
                         destination,
                         target_root_dir,
                         deployment_root_resolved=target_root_resolved,
+                        result=fallback_result,
                     )
                 provider_manifest_path = stage_dir / ".dmm_manifest.json"
                 get_manifest = getattr(conflict_service, "get_manifest", DeploymentManifest.load)
@@ -3340,11 +3344,35 @@ def _undeploy_record(
                                 if isinstance(strat, HardlinkStrategy)
                                 else "symlink"
                             )
-                            sha = compute_file_sha256(src_file) if strategy_name == "copy" else None
+                            if strategy_name == "copy":
+                                sha = (
+                                    fallback_result.sha256
+                                    if fallback_result.sha256 is not None
+                                    else compute_file_sha256(src_file)
+                                )
+                                pub_stat = (
+                                    fallback_result.dest_stat
+                                    if fallback_result.dest_stat is not None
+                                    else os.lstat(destination)
+                                )
+                                dest_dev: int | None = pub_stat.st_dev
+                                dest_ino: int | None = pub_stat.st_ino
+                                dest_size: int | None = pub_stat.st_size
+                                dest_mtime_ns: int | None = pub_stat.st_mtime_ns
+                            else:
+                                sha = None
+                                dest_dev = None
+                                dest_ino = None
+                                dest_size = None
+                                dest_mtime_ns = None
                             if (
                                 provider_record.strategy == strategy_name
                                 and provider_record.sha256 == sha
                                 and provider_record.overridden_by is None
+                                and provider_record.dest_dev == dest_dev
+                                and provider_record.dest_ino == dest_ino
+                                and provider_record.dest_size == dest_size
+                                and provider_record.dest_mtime_ns == dest_mtime_ns
                             ):
                                 break
                             # Do not mutate a manifest object held by the conflict cache.
@@ -3354,6 +3382,10 @@ def _undeploy_record(
                                 strategy=strategy_name,
                                 sha256=sha,
                                 overridden_by=None,
+                                dest_dev=dest_dev,
+                                dest_ino=dest_ino,
+                                dest_size=dest_size,
+                                dest_mtime_ns=dest_mtime_ns,
                             )
                             updated_manifest = replace(provider_manifest, deployed_files=records)
                             preserve_deployment_path(

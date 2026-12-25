@@ -736,7 +736,7 @@ def test_lsx_import_declines_interleaved_and_accepts_contiguous_groups(
         monkeypatch,
         strategy="lsx_manifest",
         output_file="Mods/modsettings.lsx",
-        seed_tiered_orders=False,
+        seed_tiered_orders=True,
     )
     plugin = env["plugin"]
     db: DatabaseManager = env["db"]

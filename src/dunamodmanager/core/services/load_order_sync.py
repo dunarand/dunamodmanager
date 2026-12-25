@@ -25,6 +25,7 @@ def sync_order_manifest_files(
     confirm_bethesda_dependencies: LoadOrderDependencyConfirmation | None = None,
     bethesda_state: BethesdaLoadOrderState | None = None,
     preserve_external: bool = False,
+    bethesda_sync_service: Any | None = None,
 ) -> bool:
     """Synchronize external load-order files (Bethesda plugins.txt or manifest).
 
@@ -37,15 +38,22 @@ def sync_order_manifest_files(
 
     order_service = deploy_order_service or getattr(manager, "deploy_order_service", None)
     if getattr(order, "is_bethesda_strategy", False):
-        from dunamodmanager.core.services.bethesda.plugins_txt_service import PluginsTxtSyncService
-
-        service = (
-            PluginsTxtSyncService(
-                db, deploy_order_service=order_service, header_parser=bethesda_state.header_parser
+        if bethesda_sync_service is not None:
+            service = bethesda_sync_service
+        else:
+            from dunamodmanager.core.services.bethesda.plugins_txt_service import (
+                PluginsTxtSyncService,
             )
-            if bethesda_state is not None
-            else PluginsTxtSyncService(db, deploy_order_service=order_service)
-        )
+
+            service = (
+                PluginsTxtSyncService(
+                    db,
+                    deploy_order_service=order_service,
+                    header_parser=bethesda_state.header_parser,
+                )
+                if bethesda_state is not None
+                else PluginsTxtSyncService(db, deploy_order_service=order_service)
+            )
         if confirm_bethesda_dependencies is None and bethesda_state is None:
             service.sync_plugins_txt(plugin, profile_id=profile_id)
         else:
