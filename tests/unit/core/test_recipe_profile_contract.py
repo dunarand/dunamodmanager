@@ -660,3 +660,56 @@ def test_profile_scope_turn_off_deletes_old_override(recipe_env: SimpleNamespace
     )
     assert res_after.profile_id == ""
     assert res_after.root_subfolder == "PromotedRoot"
+
+
+def test_apply_and_save_recipe_delegates_global_promotion_to_repository(
+    recipe_env: SimpleNamespace,
+) -> None:
+    db = recipe_env.db
+    game_id = "test_game"
+    mod_uid = "55555555-5555-4555-8555-555555555555"
+    file_name = "promote.zip"
+    insert_test_mod_identity(db, game_id, mod_uid)
+    db.profiles.create_profile(game_id, "prof_scoped", "Scoped")
+    db.profiles.set_active_profile(game_id, "prof_scoped")
+
+    key = StagingRecipe.make_variant_key("Promote Mod", file_name)
+    profile_recipe = StagingRecipe(
+        game_id=game_id,
+        mod_uid=mod_uid,
+        profile_id="prof_scoped",
+        variant_key=key,
+        source_archive_name=file_name,
+    )
+    db.recipes.save_recipe(profile_recipe)
+
+    global_recipe = StagingRecipe(
+        game_id=game_id,
+        mod_uid=mod_uid,
+        profile_id="",
+        variant_key=key,
+        source_archive_name=file_name,
+    )
+    from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
+
+    svc = StagingRecipeService(db)
+    with patch.object(
+        db.recipes, "promote_recipe_to_global", wraps=db.recipes.promote_recipe_to_global
+    ) as promote_spy:
+        svc.apply_and_save_recipe(
+            global_recipe,
+            recipe_env.staging_dir,
+            None,
+            title="Promote Mod",
+            file_name=file_name,
+            deploy=False,
+            replace_profile_override=True,
+        )
+
+    promote_spy.assert_called_once_with(
+        global_recipe,
+        delete_profile_id="prof_scoped",
+        delete_variant_key=key,
+    )
+    assert db.recipes.get_recipe(game_id, mod_uid, "prof_scoped", key) is None
+    assert db.recipes.get_recipe(game_id, mod_uid, "", key) is not None

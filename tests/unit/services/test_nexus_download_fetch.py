@@ -1505,3 +1505,74 @@ def test_resume_flushes_complete_batches_immediately_and_keeps_partial_remainder
     assert queue.wait_idle()
     assert queue.snapshot().pending == 0
     assert queue.manager.nexus_client.get_mod_download_info_batch.call_count == 2
+
+
+def test_metadata_repo_has_no_core_services_import() -> None:
+    """Repository layer must not import service modules directly."""
+    import ast
+    from pathlib import Path
+
+    repo_path = (
+        Path(__file__).resolve().parents[3]
+        / "src"
+        / "dunamodmanager"
+        / "core"
+        / "db"
+        / "repositories"
+        / "mods"
+        / "metadata_repo.py"
+    )
+    tree = ast.parse(repo_path.read_text(encoding="utf-8"), filename=str(repo_path))
+    service_imports: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            if "core.services" in node.module:
+                service_imports.append(node.module)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if "core.services" in alias.name:
+                    service_imports.append(alias.name)
+    assert service_imports == []
+
+
+def test_purging_mod_with_no_live_queue_prevents_baseline_none_resurrection(
+    queue_factory, isolated_db, tmp_path
+) -> None:
+    """Purging a mod while no queue is alive drops persisted baseline=None intents."""
+    from dunamodmanager.core.db.repositories.mods.metadata_repo import (
+        purge_mod_records_for_connection,
+    )
+    from dunamodmanager.core.state import StateManager
+
+    state = StateManager(tmp_path / "state")
+    identity = isolated_db.identities.get_or_create(
+        ProviderModReference("test_game", ModSourceType.NEXUS, "505")
+    )
+    uid = identity.mod_uid
+
+    # Queue 1 enqueues a baseline=None intent (no mod_metadata row yet) and closes.
+    q1 = queue_factory(paused=True, clock=Clock(), state=state)
+    q1.begin("test_game", uid, "1", metadata=True, requirements=False)
+    assert q1.wait_idle()
+    assert q1.close()
+    saved_before = state.get_runtime_section("nexus_download_fetch_queue")
+    assert saved_before is not None and len(saved_before["intents"]) == 1
+
+    # Purge while NO queue is alive.
+    purge_mod_records_for_connection(isolated_db, "test_game", [uid])
+    saved_after = state.get_runtime_section("nexus_download_fetch_queue")
+    assert saved_after is not None and saved_after["intents"] == []
+
+    # Queue 2 restores from state: must not resurrect the purged mod.
+    q2 = queue_factory(paused=True, clock=Clock(), state=state)
+    assert q2.snapshot().pending == 0
+    q2.fetch_now()
+    assert q2.wait_idle()
+    assert isolated_db.get_mod_metadata("test_game", uid) is None
+
+    # Re-downloading the same mod later still works cleanly.
+    q2.begin("test_game", uid, "2", metadata=True, requirements=False)
+    q2.fetch_now()
+    assert q2.wait_idle()
+    assert q2.snapshot().failed == 0
+    assert isolated_db.get_mod_metadata("test_game", uid) is not None

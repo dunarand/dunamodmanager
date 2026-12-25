@@ -1144,3 +1144,243 @@ def test_disable_without_original_backup_avoids_sibling_manifest_scans(
         )
 
     assert calls == 0
+
+
+def test_recover_all_lifecycle_journals_normalizes_lock_domain(
+    lifecycle_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Journal recovery locks under canonical normalized game_domain while reading sanitized dir."""
+    from contextlib import contextmanager
+
+    from dunamodmanager.core import deployment_lock as dl_mod
+    from dunamodmanager.core.game_domain import get_game_domain
+    from dunamodmanager.core.staging import recover_all_lifecycle_journals
+
+    db: DatabaseManager = lifecycle_env["db"]
+    data_dir: Path = lifecycle_env["data_dir"]
+    game_dir: Path = lifecycle_env["game_dir"]
+
+    raw_domain = "My Test Game!"
+    expected_lock_domain = get_game_domain(raw_domain)
+    assert expected_lock_domain != "my_test_game_"
+
+    target = game_dir / "norm.dat"
+    backup = game_dir / ".dmm_rollback_norm"
+    backup.write_text("before", encoding="utf-8")
+    target.write_text("after", encoding="utf-8")
+    b_st = backup.lstat()
+
+    jdir = data_dir / "lifecycle_journals" / "my_test_game_"
+    jdir.mkdir(parents=True, exist_ok=True)
+    jpath = jdir / ".dmm_lifecycle_txn_norm.json"
+    jpath.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "txn_id": "norm",
+                "game_domain": raw_domain,
+                "mod_uid": "uid-norm",
+                "operation": "enable",
+                "phase": "prepared",
+                "db_path": str(db.db_path.resolve()),
+                "db_rows": {},
+                "entries": [
+                    {
+                        "path": str(target),
+                        "backup": str(backup),
+                        "backup_inode": [b_st.st_dev, b_st.st_ino],
+                        "backup_mode_type": stat.S_IFMT(b_st.st_mode),
+                        "content_backup": None,
+                        "content_backup_inode": None,
+                        "directory": False,
+                        "renamed_dir_backup": False,
+                        "dest_root": str(game_dir.resolve()),
+                    }
+                ],
+                "new_parents": [],
+                "created_originals": [],
+                "pending_original_removals": [],
+                "retained_backups": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    locked_domains: list[str] = []
+
+    @contextmanager
+    def record_lock(domain: str, **_kwargs: Any) -> Any:
+        locked_domains.append(domain)
+        yield
+
+    monkeypatch.setattr(dl_mod, "hold_deployment_lock", record_lock)
+    assert recover_all_lifecycle_journals(db) == 1
+    assert locked_domains == [expected_lock_domain]
+    assert target.read_text(encoding="utf-8") == "before"
+    assert not jpath.exists()
+
+
+def test_delete_active_mod_refuses_offline_root_and_flags_needs_repair(
+    lifecycle_env: dict[str, Any],
+    request: pytest.FixtureRequest,
+) -> None:
+    """Deleting an active mod or file with an offline deployment root keeps staging and DB."""
+    import shutil
+
+    db: DatabaseManager = lifecycle_env["db"]
+    game_dir: Path = lifecycle_env["game_dir"]
+    staging_root: Path = lifecycle_env["staging_root"]
+    downloads_root: Path = lifecycle_env["downloads_root"]
+    plugin_registry.register(_make_plugin(game_dir, strategy="copy"))
+
+    uid_mod, mod_dir = _create_staged_mod(
+        db,
+        staging_root,
+        provider_id="901",
+        title="ActiveMod",
+        file_name="active_mod.zip",
+        files={"a.dat": "payload_a"},
+        status=ModStatus.ENABLED,
+    )
+    _write_zip(downloads_root / "active_mod.zip", {"a.dat": "payload_a"})
+    manifest = DeploymentManifest(
+        uid_mod,
+        "active_mod.zip",
+        [
+            DeploymentRecord(
+                "a.dat",
+                "copy",
+                source_rel_path="a.dat",
+                target_root="game_root",
+                physical_root=str(game_dir.resolve()),
+            )
+        ],
+        deployment_root=str(game_dir.resolve()),
+    )
+    manifest.save(mod_dir / ".dmm_manifest.json")
+
+    uid_file, file_mod_dir = _create_staged_mod(
+        db,
+        staging_root,
+        provider_id="902",
+        title="ActiveFile",
+        file_name="active_file.zip",
+        files={"b.dat": "payload_b"},
+        status=ModStatus.ENABLED,
+    )
+    _write_zip(downloads_root / "active_file.zip", {"b.dat": "payload_b"})
+    file_manifest = DeploymentManifest(
+        uid_file,
+        "active_file.zip",
+        [
+            DeploymentRecord(
+                "b.dat",
+                "copy",
+                source_rel_path="b.dat",
+                target_root="game_root",
+                physical_root=str(game_dir.resolve()),
+            )
+        ],
+        deployment_root=str(game_dir.resolve()),
+    )
+    file_manifest.save(file_mod_dir / ".dmm_manifest.json")
+
+    shutil.rmtree(game_dir)
+
+    manager = ModManager(db=db)
+    request.addfinalizer(manager.close)
+
+    with pytest.raises(FileNotFoundError, match="Deployment root is unavailable"):
+        manager.mod_service.delete_local_mod(
+            "test_game", uid_mod, title="ActiveMod", trigger_cleanup=False
+        )
+    assert mod_dir.exists()
+    assert db.get_local_file_status("test_game", "active_mod.zip") == ModStatus.NEEDS_REPAIR
+
+    with pytest.raises(FileNotFoundError, match="Deployment root is unavailable"):
+        manager.delete_local_file(
+            "test_game", "active_file.zip", mod_uid=uid_file, title="ActiveFile"
+        )
+    assert file_mod_dir.exists()
+    assert db.get_local_file_status("test_game", "active_file.zip") == ModStatus.NEEDS_REPAIR
+
+
+def test_delete_inactive_mod_and_isolated_tool_succeed_when_root_offline(
+    lifecycle_env: dict[str, Any],
+    request: pytest.FixtureRequest,
+) -> None:
+    """Inactive mods and isolated tools without deployed game_root files still delete offline."""
+    import shutil
+
+    from dunamodmanager.core.models.tool import Tool, ToolDeploymentStrategy, ToolRunnerType
+
+    db: DatabaseManager = lifecycle_env["db"]
+    game_dir: Path = lifecycle_env["game_dir"]
+    staging_root: Path = lifecycle_env["staging_root"]
+    downloads_root: Path = lifecycle_env["downloads_root"]
+    plugin_registry.register(_make_plugin(game_dir, strategy="copy"))
+
+    uid_inactive, inactive_dir = _create_staged_mod(
+        db,
+        staging_root,
+        provider_id="911",
+        title="InactiveMod",
+        file_name="inactive.zip",
+        files={"i.dat": "payload_i"},
+        status=ModStatus.DISABLED,
+    )
+    _write_zip(downloads_root / "inactive.zip", {"i.dat": "payload_i"})
+
+    uid_tool, tool_dir = _create_staged_mod(
+        db,
+        staging_root,
+        provider_id="912",
+        title="IsolatedTool",
+        file_name="tool.zip",
+        files={"tool.exe": "bin"},
+        status=ModStatus.ACTIVE_TOOL,
+    )
+    _write_zip(downloads_root / "tool.zip", {"tool.exe": "bin"})
+    db.tools.save_tool(
+        Tool(
+            tool_id="tool_iso",
+            game_id="test_game",
+            name="Isolated Tool",
+            executable_path=str(tool_dir / "tool.exe"),
+            mod_uid=uid_tool,
+            runner_type=ToolRunnerType.NATIVE,
+            deployment_strategy=ToolDeploymentStrategy.ISOLATED,
+        )
+    )
+
+    shutil.rmtree(game_dir)
+
+    manager = ModManager(db=db)
+    request.addfinalizer(manager.close)
+
+    manager.mod_service.delete_local_mod(
+        "test_game", uid_inactive, title="InactiveMod", trigger_cleanup=False
+    )
+    assert not inactive_dir.exists()
+    with db.get_connection() as conn:
+        assert (
+            conn.execute(
+                "SELECT 1 FROM local_files WHERE game_id = ? AND file_name = ?",
+                ("test_game", "inactive.zip"),
+            ).fetchone()
+            is None
+        )
+
+    manager.mod_service.delete_local_mod(
+        "test_game", uid_tool, title="IsolatedTool", trigger_cleanup=False
+    )
+    assert not tool_dir.exists()
+    with db.get_connection() as conn:
+        assert (
+            conn.execute(
+                "SELECT 1 FROM local_files WHERE game_id = ? AND file_name = ?",
+                ("test_game", "tool.zip"),
+            ).fetchone()
+            is None
+        )

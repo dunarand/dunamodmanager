@@ -195,17 +195,16 @@ def test_toggle_recipe_profile_scope() -> None:
         # Turn OFF profile-specific
         mock_manager.resolve_staging_recipe.return_value = saved_on
         controller.toggle_recipe_profile_scope("test_game", item, is_profile_specific=False)
-        mock_manager.delete_staging_recipe.assert_not_called()
+        mock_manager.promote_staging_recipe_to_global.assert_not_called()
         task, on_success, _ = queued.pop()
         on_success(task())
-        saved_off = mock_manager.save_staging_recipe.call_args.args[0]
-        assert saved_off.profile_id == ""
+        promoted = mock_manager.promote_staging_recipe_to_global.call_args.args[0]
+        assert promoted.profile_id == ""
         assert saved_on.profile_id == "prof_abc"
-        mock_manager.delete_staging_recipe.assert_called_once_with(
-            "test_game",
-            "e32a3b1d-c5d0-5925-a1bc-9efd69185af7",
-            profile_id="prof_abc",
-            variant_key="",
+        mock_manager.promote_staging_recipe_to_global.assert_called_once_with(
+            promoted,
+            delete_profile_id="prof_abc",
+            delete_variant_key="",
         )
 
 

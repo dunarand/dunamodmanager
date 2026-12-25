@@ -253,3 +253,25 @@ def test_memory_cache_handles_cyclic_containers_and_oversized_puts() -> None:
     disabled = MemoryCache(max_items=0, max_memory_bytes=1024)
     disabled.set("k", b"value")
     assert disabled.get("k") is None
+
+
+def test_memory_cache_oversized_replacement_evicts_stale_entry_and_updates_bytes() -> None:
+    from dunamodmanager.core.cache.memory_cache import MemoryCache
+
+    cache = MemoryCache(max_items=10, max_memory_bytes=100)
+    cache.set("k", b"small")
+    assert cache.get("k") == b"small"
+    assert cache._current_bytes == 5
+
+    cache.set("k", b"X" * 200)
+    assert cache.get("k") is None
+    assert "k" not in cache._store
+    assert cache._current_bytes == 0
+
+    zero_cap = MemoryCache(max_items=10, max_memory_bytes=100)
+    zero_cap.set("k", b"small")
+    assert zero_cap._current_bytes == 5
+    zero_cap.max_items = 0
+    zero_cap.set("k", b"tiny")
+    assert zero_cap.get("k") is None
+    assert zero_cap._current_bytes == 0

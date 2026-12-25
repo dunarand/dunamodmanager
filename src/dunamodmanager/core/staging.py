@@ -12,7 +12,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -21,6 +21,7 @@ from typing import Any
 from dunamodmanager.core.archive import extract_archive
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.repositories.overwrite_repo import OverwriteAncestry
+from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.models.mod_identity import normalize_mod_uid
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
@@ -929,13 +930,14 @@ def recover_interrupted_lifecycle_journals(
     game_domain: str,
     *,
     db: Any | None = None,
+    journal_dir: Path | None = None,
 ) -> int:
     """Replay any interrupted durable lifecycle journals for game_domain.
 
     Callers must hold the game deployment lock before invoking this function.
     Returns the number of journals fully settled and removed.
     """
-    jdir = _lifecycle_journal_dir(game_domain)
+    jdir = journal_dir if journal_dir is not None else _lifecycle_journal_dir(game_domain)
     if not jdir.is_dir() or jdir.is_symlink():
         return 0
     try:
@@ -1175,14 +1177,33 @@ def recover_all_lifecycle_journals(db: Any) -> int:
         logger.debug("Failed scanning lifecycle journals root %s: %s", base, err)
         return 0
     for gdir in game_dirs:
-        if not _iter_lifecycle_journal_paths(gdir):
+        journal_paths = _iter_lifecycle_journal_paths(gdir)
+        if not journal_paths:
             continue
-        domain = gdir.name
+        lock_domains: list[str] = []
+        for jpath in journal_paths:
+            if jpath.is_symlink() or not jpath.is_file():
+                continue
+            data = _load_lifecycle_journal(jpath)
+            raw_domain = data.get("game_domain") if isinstance(data, dict) else None
+            if isinstance(raw_domain, str) and raw_domain.strip():
+                normalized = get_game_domain(raw_domain) or raw_domain.strip()
+                if normalized not in lock_domains:
+                    lock_domains.append(normalized)
+        domains_to_lock = sorted(lock_domains) if lock_domains else [gdir.name]
         try:
-            with hold_deployment_lock(domain, db=db):
-                total += recover_interrupted_lifecycle_journals(domain, db=db)
+            with ExitStack() as stack:
+                for domain in domains_to_lock:
+                    stack.enter_context(hold_deployment_lock(domain, db=db))
+                total += recover_interrupted_lifecycle_journals(
+                    domains_to_lock[0], db=db, journal_dir=gdir
+                )
         except Exception as err:
-            logger.error("Lifecycle journal recovery failed for '%s': %s", domain, err)
+            logger.error(
+                "Lifecycle journal recovery failed for '%s': %s",
+                ", ".join(domains_to_lock),
+                err,
+            )
     return total
 
 
@@ -3931,12 +3952,28 @@ class RuntimeDeploymentSwitch:
                     )
         return issues
 
-    def move(self, staging_dirs: Iterable[Path], plugin: BaseGamePlugin) -> None:
+    def move(
+        self,
+        staging_dirs: Iterable[Path],
+        plugin: BaseGamePlugin,
+        *,
+        db: Any | None = None,
+    ) -> None:
         root = plugin.deployment_root
         if root is None:
             raise ValueError("Runtime deployment requires a configured game directory")
 
-        with deployment_transaction():
+        durable_journal: DurableLifecycleJournal | None = None
+        if _deployment_transaction.get() is None:
+            game_domain = plugin.domain_name or plugin.game_id
+            durable_journal = DurableLifecycleJournal.create(
+                game_domain,
+                "__runtime__",
+                "runtime_switch",
+                db_path=db.db_path if db is not None else None,
+            )
+
+        with deployment_transaction(durable_journal=durable_journal):
             for staging_dir in staging_dirs:
                 stage_mod(staging_dir, root, plugin, runtime_switch=self)
 

@@ -1035,3 +1035,125 @@ def test_profile_switch_rolls_back_when_manifest_sync_returns_false(tmp_env, mon
 
     assert calls == ["target", "default"]
     assert db.profiles.get_active_profile("test_game")["profile_id"] == "default"
+
+
+def test_profile_and_mod_deletion_prune_staging_snapshots(tmp_env) -> None:
+    """Deleting profiles, mods, or files removes matching snapshots without touching siblings."""
+    from dunamodmanager.core.services.profile_service import (
+        _persistent_profile_snapshot_dir,
+        _profile_snapshot_root,
+        prune_game_staging_snapshots,
+        prune_mod_staging_snapshots,
+    )
+
+    db = tmp_env["db"]
+    service = tmp_env["manager"].profile_service
+    domain = tmp_env["game_domain"]
+    service.create_profile(domain, "prof_a", "Profile A")
+    service.create_profile(domain, "prof_b", "Profile B")
+
+    uid_1 = _mod_identity(db, domain, "101")
+    uid_2 = _mod_identity(db, domain, "102")
+
+    snap_a_m1_f1 = _persistent_profile_snapshot_dir(domain, "prof_a", uid_1, "one.zip")
+    snap_a_m1_f2 = _persistent_profile_snapshot_dir(domain, "prof_a", uid_1, "two.zip")
+    snap_b_m1_f1 = _persistent_profile_snapshot_dir(domain, "prof_b", uid_1, "one.zip")
+    snap_b_m2_f1 = _persistent_profile_snapshot_dir(domain, "prof_b", uid_2, "other.zip")
+    txn_dir = _profile_snapshot_root(domain) / ".txn_inflight123"
+
+    for path in (snap_a_m1_f1, snap_a_m1_f2, snap_b_m1_f1, snap_b_m2_f1, txn_dir):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "data.bin").write_bytes(b"payload")
+
+    service.delete_profile(domain, "prof_a")
+    assert not snap_a_m1_f1.exists()
+    assert not snap_a_m1_f2.exists()
+    assert snap_b_m1_f1.exists()
+    assert snap_b_m2_f1.exists()
+    assert txn_dir.exists()
+
+    prune_mod_staging_snapshots(domain, uid_1)
+    assert not snap_b_m1_f1.exists()
+    assert snap_b_m2_f1.exists()
+    assert txn_dir.exists()
+
+    prune_game_staging_snapshots(domain)
+    assert not snap_b_m2_f1.exists()
+    assert txn_dir.exists()
+
+
+def test_deletion_rollback_preserves_profile_staging_snapshots(tmp_env) -> None:
+    """Snapshots must not be pruned when a file or mod deletion transaction rolls back."""
+    import errno
+    from unittest.mock import patch
+
+    from dunamodmanager.core.services.profile_service import (
+        _persistent_profile_snapshot_dir,
+    )
+
+    manager: ModManager = tmp_env["manager"]
+    db: DatabaseManager = manager.db
+    domain = tmp_env["game_domain"]
+    dl_dir = manager.config.get_game_download_dir(domain)
+    dl_dir.mkdir(parents=True, exist_ok=True)
+
+    mod_uid = _mod_identity(db, domain, "301")
+    archive_a = "sample_one.zip"
+    archive_b = "sample_two.zip"
+    for file_id, fname in (("1", archive_a), ("2", archive_b)):
+        (dl_dir / fname).write_bytes(b"archive-data")
+        db.save_local_file(
+            game_id=domain,
+            file_name=fname,
+            status="Downloaded",
+            mod_uid=mod_uid,
+        )
+        db.save_downloaded_archive(
+            game_id=domain,
+            mod_uid=mod_uid,
+            file_id=file_id,
+            file_name=fname,
+            file_size=12,
+            md5_hash="",
+        )
+    db.set_active_file(domain, mod_uid, "Sample Mod", archive_a)
+
+    snap_a = _persistent_profile_snapshot_dir(domain, "default", mod_uid, archive_a)
+    snap_b = _persistent_profile_snapshot_dir(domain, "default", mod_uid, archive_b)
+    for snap in (snap_a, snap_b):
+        snap.mkdir(parents=True, exist_ok=True)
+        (snap / "payload.bin").write_bytes(b"snapshot")
+
+    # 1. File deletion rollback keeps the snapshot intact.
+    with (
+        patch.object(
+            db,
+            "enqueue_cleanup",
+            side_effect=OSError(errno.ENOSPC, "Disk full before commit"),
+        ),
+        pytest.raises(OSError, match="Disk full before commit"),
+    ):
+        manager.delete_local_file(domain, archive_a, mod_uid=mod_uid, title="Sample Mod")
+    assert snap_a.is_dir()
+    assert snap_b.is_dir()
+
+    # 2. Mod deletion rollback keeps both snapshots intact.
+    (dl_dir / archive_a).write_bytes(b"archive-data")
+    with (
+        patch.object(
+            db,
+            "enqueue_cleanup",
+            side_effect=OSError(errno.ENOSPC, "Disk full before commit"),
+        ),
+        pytest.raises(OSError, match="Disk full before commit"),
+    ):
+        manager.delete_local_mod(domain, mod_uid, title="Sample Mod")
+    assert snap_a.is_dir()
+    assert snap_b.is_dir()
+
+    # 3. Successful deletion prunes the matching snapshot while leaving the sibling intact.
+    (dl_dir / archive_a).write_bytes(b"archive-data")
+    (dl_dir / archive_b).write_bytes(b"archive-data")
+    manager.delete_local_file(domain, archive_a, mod_uid=mod_uid, title="Sample Mod")
+    assert not snap_a.exists()
+    assert snap_b.is_dir()

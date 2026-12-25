@@ -283,3 +283,62 @@ def test_activity_feed_sql_limit_and_dismissed_retention_pruning(
         ]
     assert dismissed_count == 3
     assert active_ids == ["still_active"]
+
+
+def test_get_active_feed_deduplicates_before_limit_and_handles_zero(tmp_path: Path) -> None:
+    conn_mgr = ConnectionManager(tmp_path / "dedup_limit.db")
+    init_schema(conn_mgr)
+    repo = ActivityFeedRepository(conn_mgr)
+
+    dup_mod = str(uuid4())
+    seed_identity(conn_mgr, dup_mod, "test_game")
+    activities = [
+        # Three duplicates of the same grouped file in the newest window
+        {
+            "file_id": "dup_1",
+            "mod_uid": dup_mod,
+            "game_id": "test_game",
+            "mod_title": "Dup Mod",
+            "file_name": "Shared Pack 1.0",
+            "uploaded_timestamp": 1700000100,
+        },
+        {
+            "file_id": "dup_2",
+            "mod_uid": dup_mod,
+            "game_id": "test_game",
+            "mod_title": "Dup Mod",
+            "file_name": "Shared Pack 1.1",
+            "uploaded_timestamp": 1700000099,
+        },
+        {
+            "file_id": "dup_3",
+            "mod_uid": dup_mod,
+            "game_id": "test_game",
+            "mod_title": "Dup Mod",
+            "file_name": "Shared Pack 1.2",
+            "uploaded_timestamp": 1700000098,
+        },
+    ]
+    for idx in range(3):
+        uid = str(uuid4())
+        seed_identity(conn_mgr, uid, "test_game")
+        activities.append(
+            {
+                "file_id": f"unique_{idx}",
+                "mod_uid": uid,
+                "game_id": "test_game",
+                "mod_title": f"Unique Mod {idx}",
+                "file_name": f"Unique Archive {idx}",
+                "uploaded_timestamp": 1700000050 - idx,
+            }
+        )
+
+    assert repo.record_activities(activities) == 6
+    feed = repo.get_active_feed("test_game", limit=3)
+    assert [row["file_id"] for row in feed] == ["dup_1", "unique_0", "unique_1"]
+    assert [row["file_id"] for row in repo.get_active_feed("test_game", limit=0)] == [
+        "dup_1",
+        "unique_0",
+        "unique_1",
+        "unique_2",
+    ]

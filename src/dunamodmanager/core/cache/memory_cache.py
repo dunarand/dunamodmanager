@@ -137,6 +137,9 @@ class MemoryCache:
 
             size_bytes = _estimate_size(value)
             if effective_max_items <= 0 or size_bytes > effective_max_bytes:
+                if key in self._store:
+                    old_entry = self._store.pop(key)
+                    self._current_bytes = max(0, self._current_bytes - old_entry.size_bytes)
                 return
 
             expire_at = (now + effective_ttl) if effective_ttl is not None else None

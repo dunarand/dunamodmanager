@@ -83,34 +83,32 @@ class ActivityFeedRepository:
             WHERE game_id = ? AND is_dismissed = 0
             ORDER BY uploaded_timestamp DESC, created_at DESC
         """
-        params: list[Any] = [domain]
-        if effective_limit > 0:
-            query += " LIMIT ?"
-            params.append(effective_limit)
-
-        with self.conn_mgr.get_connection() as conn:
-            cur = conn.execute(query, params)
-            rows = [dict(row) for row in cur.fetchall()]
-
-        if len(rows) <= 1:
-            return rows
-
         seen_keys: set[tuple[str, str]] = set()
         deduped: list[dict[str, Any]] = []
 
-        for item in rows:
-            m_id = str(item.get("mod_uid") or "")
-            clean = clean_title_for_grouping(item.get("file_name"))
-            fid = str(item.get("file_id") or "")
-            raw_fid = fid.removeprefix("demoted_").removeprefix("archived_")
-            group_key = (m_id, clean) if clean else (m_id, raw_fid)
+        with self.conn_mgr.get_connection() as conn:
+            cursor = conn.execute(query, (domain,))
+            try:
+                for row in cursor:
+                    item = dict(row)
+                    m_id = str(item.get("mod_uid") or "")
+                    clean = clean_title_for_grouping(item.get("file_name"))
+                    fid = str(item.get("file_id") or "")
+                    raw_fid = fid.removeprefix("demoted_").removeprefix("archived_")
+                    group_key = (m_id, clean) if clean else (m_id, raw_fid)
 
-            if group_key not in seen_keys:
-                seen_keys.add(group_key)
-                deduped.append(item)
+                    if group_key not in seen_keys:
+                        seen_keys.add(group_key)
+                        deduped.append(item)
+                        if (
+                            effective_limit is not None
+                            and effective_limit > 0
+                            and len(deduped) >= effective_limit
+                        ):
+                            break
+            finally:
+                cursor.close()
 
-        if effective_limit > 0:
-            return deduped[:effective_limit]
         return deduped
 
     def get_unread_count(self, game_id: str) -> int:

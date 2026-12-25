@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import sqlite3
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from weakref import ReferenceType, WeakSet, WeakValueDictionary, ref
 
@@ -18,6 +20,7 @@ import requests
 from dunamodmanager.core.api.endpoints.download_info import DOWNLOAD_INFO_BATCH_SIZE
 from dunamodmanager.core.api.transport import RateLimitError
 from dunamodmanager.core.api.validation import validate_mod_metadata
+from dunamodmanager.core.db.repositories.mods.metadata_repo import register_mod_purge_listener
 from dunamodmanager.core.events import (
     DependenciesUpdated,
     GamePluginsChanged,
@@ -34,23 +37,101 @@ from dunamodmanager.core.services.provider_identity_service import ProviderIdent
 logger = logging.getLogger(__name__)
 _JOURNAL = "nexus_download_fetch_queue"
 _PORTIONS = frozenset({"metadata", "requirements"})
+_MAX_PENDING_PURGES_PER_DB = 10_000
 _registry_lock = threading.RLock()
 _queues: WeakValueDictionary[tuple[str, int], NexusDownloadFetchQueue] = WeakValueDictionary()
 _all_queues: WeakSet[NexusDownloadFetchQueue] = WeakSet()
+_states_by_db: dict[str, WeakSet[Any]] = {}
+_pending_purges_by_db: dict[str, OrderedDict[tuple[str, str], None]] = {}
 _published_queues: dict[tuple[str, int], ReferenceType[NexusDownloadFetchQueue]] = {}
+
+
+def _resolve_db_path_str(db_path: object) -> str:
+    if db_path is None:
+        return ""
+    try:
+        return str(Path(os.fspath(db_path)).resolve())  # type: ignore[arg-type]
+    except (TypeError, OSError, ValueError) as exc:
+        logger.debug("Falling back to string db_path for %r: %s", db_path, exc)
+        return str(db_path)
+
+
+def _prune_state_journal_intents(state: Any, keys: set[tuple[str, str]]) -> None:
+    """Remove purged (game, uid) intents from a persisted journal if present."""
+    if state is None or not keys:
+        return
+    if getattr(state, "read_only", False) or getattr(state, "load_failed", False):
+        return
+    try:
+        payload = state.get_runtime_section(_JOURNAL)
+    except Exception:
+        logger.debug("Could not read Nexus fetch journal while pruning purged mods", exc_info=True)
+        return
+    if not isinstance(payload, dict):
+        return
+    raw_intents = payload.get("intents")
+    if not isinstance(raw_intents, list) or not raw_intents:
+        return
+    remaining: list[Any] = []
+    pruned = False
+    for raw in raw_intents:
+        if isinstance(raw, dict):
+            raw_game = raw.get("game")
+            raw_uid = raw.get("uid")
+            if isinstance(raw_game, str) and isinstance(raw_uid, str):
+                norm_game = get_game_domain(raw_game) or raw_game
+                if (norm_game, raw_uid) in keys:
+                    pruned = True
+                    continue
+        remaining.append(raw)
+    if not pruned:
+        return
+    updated_payload = dict(payload, intents=remaining)
+    try:
+        state.save_runtime_section(_JOURNAL, updated_payload)
+    except Exception:
+        logger.warning(
+            "Failed persisting pruned Nexus fetch journal after mod purge", exc_info=True
+        )
 
 
 def notify_mods_purged(db_path: object, game_id: str, mod_uids: list[str]) -> None:
     """Drop pending deferred fetch intents for mods purged from the given database."""
-    target_path = str(db_path)
+    target_path = _resolve_db_path_str(db_path)
+    if not target_path or not mod_uids:
+        return
+    domain = get_game_domain(game_id) or game_id
+    keys = {(domain, str(uid)) for uid in mod_uids}
     with _registry_lock:
         queues = list(_all_queues)
+        pending_set = _pending_purges_by_db.setdefault(target_path, OrderedDict())
+        for key in keys:
+            pending_set.pop(key, None)
+            pending_set[key] = None
+        while len(pending_set) > _MAX_PENDING_PURGES_PER_DB:
+            pending_set.popitem(last=False)
+        state_set = _states_by_db.get(target_path)
+        states = list(state_set) if state_set is not None else []
     for queue in queues:
         if queue._closed:
             continue
         q_path = getattr(getattr(queue.manager, "db", None), "db_path", None)
-        if q_path is not None and str(q_path) == target_path:
+        if q_path is not None and _resolve_db_path_str(q_path) == target_path:
             queue.mark_mods_purged(game_id, mod_uids)
+    try:
+        from dunamodmanager.core.config import config
+
+        if _resolve_db_path_str(config.db_path) == target_path:
+            cfg_state = getattr(config, "state", None)
+            if cfg_state is not None and all(cfg_state is not s for s in states):
+                states.append(cfg_state)
+    except Exception:
+        logger.debug("Could not inspect configured state during mod purge", exc_info=True)
+    for state in states:
+        _prune_state_journal_intents(state, keys)
+
+
+register_mod_purge_listener(notify_mods_purged)
 
 
 def _publish_queues() -> None:
@@ -168,8 +249,17 @@ class NexusDownloadFetchQueue:
         self._closed = False
         self._worker_done = False
         self._purged_keys: set[tuple[str, str]] = set()
+        resolved_db_path = _resolve_db_path_str(
+            getattr(getattr(self.manager, "db", None), "db_path", None)
+        )
         with _registry_lock:
             _all_queues.add(self)
+            if resolved_db_path and self._state is not None:
+                state_set = _states_by_db.setdefault(resolved_db_path, WeakSet())
+                try:
+                    state_set.add(self._state)
+                except TypeError as exc:
+                    logger.debug("State object does not support weak references: %s", exc)
         self._restore()
         self._unsubscribers = [
             event_bus.subscribe(GamePluginsChanged, self._plugins_changed),
@@ -294,47 +384,57 @@ class NexusDownloadFetchQueue:
         baseline_row = self.manager.db.get_mod_metadata(game, uid)
         baseline = dict(baseline_row) if baseline_row is not None else None
         key = (game, uid)
-        with self._condition:
-            if self._closed:
-                raise RuntimeError("Nexus fetch queue is closed")
-            self._purged_keys.discard(key)
-            deferred: set[str] = set()
-            modified = False
-            for collection in (self._pending, self._active, *self._authorized, self._failed):
-                if existing := collection.get(key):
-                    if existing.portions:
-                        existing.interests.add(interest)
-                        if requirements:
-                            existing.policies.update(policies)
-                        wanted.difference_update(existing.portions)
-                        deferred.update(existing.portions)
-                        modified = True
-            if not wanted:
-                if modified:
+        resolved_db_path = _resolve_db_path_str(
+            getattr(getattr(self.manager, "db", None), "db_path", None)
+        )
+        with _registry_lock:
+            with self._condition:
+                if self._closed:
+                    raise RuntimeError("Nexus fetch queue is closed")
+                if resolved_db_path:
+                    pending_purges = _pending_purges_by_db.get(resolved_db_path)
+                    if pending_purges is not None:
+                        pending_purges.pop(key, None)
+                        if not pending_purges:
+                            _pending_purges_by_db.pop(resolved_db_path, None)
+                self._purged_keys.discard(key)
+                deferred: set[str] = set()
+                modified = False
+                for collection in (self._pending, self._active, *self._authorized, self._failed):
+                    if existing := collection.get(key):
+                        if existing.portions:
+                            existing.interests.add(interest)
+                            if requirements:
+                                existing.policies.update(policies)
+                            wanted.difference_update(existing.portions)
+                            deferred.update(existing.portions)
+                            modified = True
+                if not wanted:
+                    if modified:
+                        self._changed()
+                    return frozenset(deferred)
+                if key in self._pending:
+                    self._pending[key].portions.update(wanted)
+                    self._pending[key].interests.add(interest)
+                    if requirements:
+                        self._pending[key].policies.update(policies)
+                else:
+                    self._pending[key] = _Intent(
+                        game,
+                        uid,
+                        str(identity.provider_mod_id),
+                        wanted,
+                        baseline,
+                        {interest},
+                        generation=self._generation,
+                        policies=policies,
+                    )
+                deferred.update(self._pending[key].portions)
+                if not self._detach_ready_batches():
+                    self._remaining = self._window
+                    self._deadline = None if self._paused else self._clock() + self._window
                     self._changed()
                 return frozenset(deferred)
-            if key in self._pending:
-                self._pending[key].portions.update(wanted)
-                self._pending[key].interests.add(interest)
-                if requirements:
-                    self._pending[key].policies.update(policies)
-            else:
-                self._pending[key] = _Intent(
-                    game,
-                    uid,
-                    str(identity.provider_mod_id),
-                    wanted,
-                    baseline,
-                    {interest},
-                    generation=self._generation,
-                    policies=policies,
-                )
-            deferred.update(self._pending[key].portions)
-            if not self._detach_ready_batches():
-                self._remaining = self._window
-                self._deadline = None if self._paused else self._clock() + self._window
-                self._changed()
-            return frozenset(deferred)
 
     def remove_interest(
         self, game: str, uid: str, file_id: str, *, interest_id: str | None = None
@@ -560,12 +660,26 @@ class NexusDownloadFetchQueue:
             # A drained automatic session has no hold to restore. Honor the
             # configured start-paused policy for this new session.
             return
+        resolved_db_path = _resolve_db_path_str(
+            getattr(getattr(self.manager, "db", None), "db_path", None)
+        )
+        with _registry_lock:
+            pending_purges = (
+                set(_pending_purges_by_db.get(resolved_db_path, ())) if resolved_db_path else set()
+            )
+        skipped_purged = False
         for raw in raw_intents:
             if not isinstance(raw, dict):
                 raise ValueError("Invalid Nexus fetch identity")
             game, uid = raw.get("game"), raw.get("uid")
             if not isinstance(game, str) or not isinstance(uid, str):
                 raise ValueError("Invalid Nexus fetch identity")
+            norm_game = get_game_domain(game) or game
+            if (norm_game, uid) in pending_purges:
+                with self._condition:
+                    self._purged_keys.add((norm_game, uid))
+                skipped_purged = True
+                continue
             try:
                 identity = ProviderIdentityService(self.manager.db).require(
                     game, uid, ModSourceType.NEXUS
@@ -628,6 +742,9 @@ class NexusDownloadFetchQueue:
             self._paused = True
         if self._pending and not self._paused:
             self._deadline = self._clock() + self._remaining
+        if skipped_purged:
+            with self._condition:
+                self._dirty = True
 
     def _persist(self, payload: dict[str, Any]) -> None:
         if self._state is None:

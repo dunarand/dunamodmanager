@@ -313,3 +313,50 @@ def test_repair_service_cleanup_zombie_records(repair_env: dict[str, Any]) -> No
     remaining = db.requirements.get_custom_mod_requirements(game_domain, parent_1)
     assert len(remaining) == 1
     assert str(remaining[0]["req_mod_uid"]) == parent_2
+
+
+def test_manager_forwards_repair_kwargs(repair_env: dict[str, Any]) -> None:
+    """ModManager forwards optional keyword arguments to RepairService."""
+    from unittest.mock import MagicMock
+
+    from dunamodmanager.core.manager import ModManager
+    from dunamodmanager.core.verifier import GameScanReport
+
+    manager = ModManager(db=repair_env["db"])
+    try:
+        repair_mock = MagicMock()
+        repair_mock.repair_mod.return_value = True
+        repair_mock.repair_mods_batch.return_value = ["m1"]
+        manager.repair_service = repair_mock
+
+        issues = [MagicMock()]
+        assert manager.repair_mod(
+            "test_game",
+            "m1",
+            title="Test Mod",
+            file_name="mod.zip",
+            issues=issues,
+            expected_profile_id="prof_1",
+            require_enabled=False,
+        )
+        repair_mock.repair_mod.assert_called_once_with(
+            "test_game",
+            mod_uid="m1",
+            title="Test Mod",
+            file_name="mod.zip",
+            issues=issues,
+            expected_profile_id="prof_1",
+            require_enabled=False,
+        )
+
+        report = GameScanReport(game_name="test_game", profile_id="prof_1")
+        assert manager.repair_mods_batch("test_game", ["m1"], report=report) == ["m1"]
+        repair_mock.repair_mods_batch.assert_called_once_with(
+            "test_game",
+            mod_uids=["m1"],
+            progress_callback=None,
+            cancel_token=None,
+            report=report,
+        )
+    finally:
+        manager.close()
