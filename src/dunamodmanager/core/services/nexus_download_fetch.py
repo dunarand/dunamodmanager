@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
-from weakref import ReferenceType, WeakValueDictionary, ref
+from weakref import ReferenceType, WeakSet, WeakValueDictionary, ref
 
 import requests
 
@@ -36,7 +36,21 @@ _JOURNAL = "nexus_download_fetch_queue"
 _PORTIONS = frozenset({"metadata", "requirements"})
 _registry_lock = threading.RLock()
 _queues: WeakValueDictionary[tuple[str, int], NexusDownloadFetchQueue] = WeakValueDictionary()
+_all_queues: WeakSet[NexusDownloadFetchQueue] = WeakSet()
 _published_queues: dict[tuple[str, int], ReferenceType[NexusDownloadFetchQueue]] = {}
+
+
+def notify_mods_purged(db_path: object, game_id: str, mod_uids: list[str]) -> None:
+    """Drop pending deferred fetch intents for mods purged from the given database."""
+    target_path = str(db_path)
+    with _registry_lock:
+        queues = list(_all_queues)
+    for queue in queues:
+        if queue._closed:
+            continue
+        q_path = getattr(getattr(queue.manager, "db", None), "db_path", None)
+        if q_path is not None and str(q_path) == target_path:
+            queue.mark_mods_purged(game_id, mod_uids)
 
 
 def _publish_queues() -> None:
@@ -153,6 +167,9 @@ class NexusDownloadFetchQueue:
         self._stop = threading.Event()
         self._closed = False
         self._worker_done = False
+        self._purged_keys: set[tuple[str, str]] = set()
+        with _registry_lock:
+            _all_queues.add(self)
         self._restore()
         self._unsubscribers = [
             event_bus.subscribe(GamePluginsChanged, self._plugins_changed),
@@ -280,6 +297,7 @@ class NexusDownloadFetchQueue:
         with self._condition:
             if self._closed:
                 raise RuntimeError("Nexus fetch queue is closed")
+            self._purged_keys.discard(key)
             deferred: set[str] = set()
             modified = False
             for collection in (self._pending, self._active, *self._authorized, self._failed):
@@ -555,7 +573,15 @@ class NexusDownloadFetchQueue:
             except ValueError, KeyError:
                 continue
             if str(identity.provider_mod_id) != raw.get("provider_id"):
-                raise ValueError("Nexus fetch identity mismatch")
+                logger.warning(
+                    "Discarding stale Nexus fetch intent for %s in %s "
+                    "(journal provider_id=%r, current=%r)",
+                    uid,
+                    game,
+                    raw.get("provider_id"),
+                    identity.provider_mod_id,
+                )
+                continue
             portions, interests, baseline = (
                 raw.get("portions"),
                 raw.get("interests"),
@@ -695,12 +721,29 @@ class NexusDownloadFetchQueue:
                 return "cooldown"
         return "failed"
 
+    def mark_mods_purged(self, game: str, mod_uids: list[str]) -> None:
+        """Discard pending, active, and failed intents for mods deleted from SQLite."""
+        domain = get_game_domain(game) or game
+        keys = {(domain, str(uid)) for uid in mod_uids}
+        if not keys:
+            return
+        with self._condition:
+            self._purged_keys.update(keys)
+            changed = False
+            for key in keys:
+                for collection in (self._pending, self._active, *self._authorized, self._failed):
+                    if collection.pop(key, None) is not None:
+                        changed = True
+            if changed:
+                self._changed()
+
     def _valid(self, item: _Intent) -> bool:
         with self._condition:
             return (
                 not self._stop.is_set()
                 and item.generation == self._generation
                 and bool(item.interests)
+                and (item.game, item.uid) not in self._purged_keys
                 and (item.game, item.uid) in self._active
             )
 
@@ -957,11 +1000,16 @@ class NexusDownloadFetchQueue:
     def _apply_metadata(self, item: _Intent, raw: dict[str, Any]) -> tuple[bool, int | None]:
         data = validate_mod_metadata(raw, game_domain=item.game, mod_id=item.provider_id)
         db = self.manager.db
-        with db.get_connection():
+        with db.get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             current_row = db.get_mod_metadata(item.game, item.uid)
             current = dict(current_row) if current_row is not None else None
             if item.baseline is not None and current is None:
                 return False, None
+            with self._condition:
+                if (item.game, item.uid) in self._purged_keys:
+                    return False, None
             baseline = item.baseline or {}
             placeholder, adult_override = db.mods.metadata.get_metadata_provenance(
                 item.game, item.uid
@@ -978,7 +1026,11 @@ class NexusDownloadFetchQueue:
                 data["contains_adult_content"] = current["contains_adult_content"]
             if current is not None and str(current.get("picture_url") or "").startswith("file:"):
                 data["picture_url"] = current["picture_url"]
-            db.save_mod_metadata(item.game, item.uid, dict(data, metadata_placeholder=False))
+            db.save_mod_metadata(
+                item.game,
+                item.uid,
+                dict(data, metadata_placeholder=False, upstream_status=None),
+            )
             if (
                 (placeholder or (current is None and item.baseline is None))
                 and not adult_override

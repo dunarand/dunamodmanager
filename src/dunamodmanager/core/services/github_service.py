@@ -52,6 +52,7 @@ from dunamodmanager.core.utils.strings import (
     clean_title_for_grouping,
     parse_github_repo_url,
 )
+from dunamodmanager.core.utils.version import parse_version
 
 logger = logging.getLogger(__name__)
 
@@ -554,9 +555,20 @@ class GitHubModService:
         if not valid_releases:
             return [], [], [], "1.0", 0, []
 
+        has_stable = any(not bool(r.get("prerelease", False)) for r in valid_releases)
+
+        def _release_sort_key(rel: dict[str, Any]) -> tuple[int, tuple[Any, ...], int]:
+            raw_tag = str(rel.get("tag_name") or "").strip()
+            ver = format_version(raw_tag) or raw_tag.lstrip("vV") or "1.0"
+            is_stable = 0 if bool(rel.get("prerelease", False)) else 1
+            rel_ts = int(parse_iso_timestamp(rel.get("published_at") or rel.get("created_at")) or 0)
+            return (is_stable, parse_version(ver), rel_ts)
+
+        valid_releases = sorted(valid_releases, key=_release_sort_key, reverse=True)
+
         latest_assets: list[GitHubReleaseAsset] = []
         all_files: list[dict[str, Any]] = []
-        release_asset_groups: list[list[dict[str, Any]]] = []
+        release_asset_groups: list[tuple[bool, list[dict[str, Any]]]] = []
         parsed_releases: list[GitHubRelease] = []
         latest_version = "1.0"
         max_timestamp = 0
@@ -660,7 +672,7 @@ class GitHubModService:
                     latest_assets.append(asset_obj)
 
             if current_rel_files:
-                release_asset_groups.append(current_rel_files)
+                release_asset_groups.append((is_prerelease, current_rel_files))
 
             parsed_releases.append(
                 GitHubRelease(
@@ -675,9 +687,11 @@ class GitHubModService:
                 )
             )
 
-        # Synthesize mod_file_updates edges from oldest release to newest release
+        # Synthesize mod_file_updates edges in ascending semantic version order,
+        # skipping prereleases when stable releases exist to prevent regressions.
+        chain_groups = [grp for is_pre, grp in release_asset_groups if not has_stable or not is_pre]
         file_updates: list[dict[str, Any]] = []
-        chronological_groups = list(reversed(release_asset_groups))
+        chronological_groups = list(reversed(chain_groups))
         for idx in range(len(chronological_groups) - 1):
             older_group = chronological_groups[idx]
             newer_group = chronological_groups[idx + 1]
@@ -792,9 +806,7 @@ class GitHubModService:
         updated_timestamp = max(repo_updated_ts, max_rel_ts)
 
         short_desc = str(repo_data.get("description") or "").strip()
-        latest_rel_body = ""
-        if releases_data and isinstance(releases_data[0], dict):
-            latest_rel_body = str(releases_data[0].get("body") or "").strip()
+        latest_rel_body = parsed_releases[0].body if parsed_releases else ""
 
         readme_text = ""
         readme_complete = False
@@ -851,67 +863,99 @@ class GitHubModService:
         category_id: int | None = None,
         picture_url: str | None = None,
         mod_uid: str | None = None,
+        *,
+        preserve_existing: bool = False,
     ) -> str:
         """Persist GitHubRepoSummary metadata, release files, update chain, and system tag."""
         identity_service = ProviderIdentityService(self.db)
-        identity = identity_service.for_provider(
-            ProviderModReference(game_domain, ModSourceType.GITHUB, summary.provider_mod_id),
-            mod_uid,
-        )
-        mod_uid = identity.mod_uid
-        existing = self.db.get_mod_metadata(game_domain, mod_uid)
-        existing_dict = dict(existing) if existing else {}
-
-        resolved_name = (
-            custom_name.strip()
-            if custom_name and custom_name.strip()
-            else existing_dict.get("name") or summary.name
-        )
-        resolved_version = (
-            custom_version.strip()
-            if custom_version and custom_version.strip()
-            else (
-                summary.latest_version
-                if summary.releases or summary.all_files
-                else existing_dict.get("version") or summary.latest_version
+        with self.db.get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            identity = identity_service.for_provider(
+                ProviderModReference(game_domain, ModSourceType.GITHUB, summary.provider_mod_id),
+                mod_uid,
             )
-            or "1.0"
-        )
-        resolved_author = (
-            custom_author.strip()
-            if custom_author and custom_author.strip()
-            else existing_dict.get("author") or summary.author
-        )
-        resolved_desc = (
-            custom_description.strip()
-            if custom_description is not None and custom_description.strip()
-            else summary.description
-            if summary.readme_complete
-            or not existing_dict.get("description")
-            or is_unavailable_mod_description(existing_dict.get("description"))
-            else existing_dict["description"]
-        )
-        resolved_cat = (
-            category_id if category_id is not None else int(existing_dict.get("category_id") or 0)
-        )
-        resolved_pic = picture_url or existing_dict.get("picture_url") or summary.picture_url
+            mod_uid = identity.mod_uid
+            existing = self.db.get_mod_metadata(game_domain, mod_uid)
+            existing_dict = dict(existing) if existing else {}
+            is_placeholder, _adult_override = (
+                self.db.mods.metadata.get_metadata_provenance(game_domain, mod_uid)
+                if hasattr(self.db, "mods") and hasattr(self.db.mods, "metadata")
+                else (False, False)
+            )
+            keep_user_fields = preserve_existing and existing is not None and not is_placeholder
 
-        meta: dict[str, Any] = {
-            "name": resolved_name,
-            "version": resolved_version,
-            "author": resolved_author,
-            "description": resolved_desc,
-            "picture_url": resolved_pic,
-            "category_id": resolved_cat,
-            "updated_timestamp": summary.updated_timestamp,
-            "contains_adult_content": int(existing_dict.get("contains_adult_content") or 0),
-            "custom_url": summary.html_url,
-        }
-        self.db.save_mod_metadata(game_domain, mod_uid, meta)
+            resolved_name = (
+                custom_name.strip()
+                if custom_name and custom_name.strip()
+                else existing_dict.get("name") or summary.name
+            )
+            if keep_user_fields and custom_version is None and existing_dict.get("version"):
+                resolved_version = str(existing_dict["version"])
+            else:
+                resolved_version = (
+                    custom_version.strip()
+                    if custom_version and custom_version.strip()
+                    else (
+                        summary.latest_version
+                        if summary.releases or summary.all_files
+                        else existing_dict.get("version") or summary.latest_version
+                    )
+                    or "1.0"
+                )
+            resolved_author = (
+                custom_author.strip()
+                if custom_author and custom_author.strip()
+                else existing_dict.get("author") or summary.author
+            )
+            existing_desc = str(existing_dict.get("description") or "")
+            if custom_description is not None and custom_description.strip():
+                resolved_desc = custom_description.strip()
+            elif (
+                keep_user_fields
+                and existing_desc
+                and not is_unavailable_mod_description(existing_desc)
+            ):
+                resolved_desc = existing_desc
+            elif (
+                summary.readme_complete
+                or not existing_desc
+                or is_unavailable_mod_description(existing_desc)
+            ):
+                resolved_desc = summary.description
+            else:
+                resolved_desc = existing_desc
+            resolved_cat = (
+                category_id
+                if category_id is not None
+                else int(existing_dict.get("category_id") or 0)
+            )
+            existing_pic = existing_dict.get("picture_url")
+            if str(existing_pic or "").startswith("file:") and not str(
+                picture_url or ""
+            ).startswith("file:"):
+                resolved_pic = existing_pic
+            else:
+                resolved_pic = picture_url or existing_pic or summary.picture_url
 
-        if summary.all_files:
-            files, file_updates = self._merge_cached_history(game_domain, mod_uid, summary)
-            self.db.save_mod_files(game_domain, mod_uid, files, file_updates)
+            meta: dict[str, Any] = {
+                "name": resolved_name,
+                "version": resolved_version,
+                "author": resolved_author,
+                "description": resolved_desc,
+                "picture_url": resolved_pic,
+                "category_id": resolved_cat,
+                "updated_timestamp": summary.updated_timestamp,
+                "contains_adult_content": int(existing_dict.get("contains_adult_content") or 0),
+                "custom_url": summary.html_url,
+                "metadata_placeholder": False,
+                "upstream_status": None,
+            }
+            self.db.save_mod_metadata(game_domain, mod_uid, meta)
+
+            if summary.all_files:
+                files, file_updates = self._merge_cached_history(game_domain, mod_uid, summary)
+                self.db.save_mod_files(game_domain, mod_uid, files, file_updates)
 
         return mod_uid
 
@@ -970,8 +1014,15 @@ class GitHubModService:
                 (str(f["file_id"]) for f in summary.all_files if f.get("file_name") == source.name),
                 None,
             )
-            if not matched_fid and len(summary.latest_assets) == 1:
-                matched_fid = summary.latest_assets[0].asset_id
+            if not matched_fid and inferred_ver:
+                norm_ver = format_version(inferred_ver)
+                ver_matches = [
+                    str(f["file_id"])
+                    for f in summary.all_files
+                    if norm_ver and format_version(str(f.get("version") or "")) == norm_ver
+                ]
+                if len(ver_matches) == 1:
+                    matched_fid = ver_matches[0]
         OffsiteModService(self.db, manager=self.manager).import_archive(
             source, download_dir, game_domain, mod_uid, matched_fid
         )
@@ -1117,14 +1168,16 @@ class GitHubModService:
                 on_error(f"File already downloaded: {existing_file}")
             raise ValueError(f"File already downloaded: {existing_file}")
 
-        mod_uid = self.save_summary_to_db(
-            game_domain=game_domain,
-            summary=summary,
-            custom_name=custom_name,
-            custom_version=resolved_version,
-        )
-
         title = custom_name.strip() if custom_name and custom_name.strip() else summary.name
+
+        def _persist_on_accepted(_job: Any) -> None:
+            self.save_summary_to_db(
+                game_domain=game_domain,
+                summary=summary,
+                custom_name=custom_name,
+                custom_version=None,
+                mod_uid=mod_uid,
+            )
 
         cfg = getattr(self.manager, "config", None) or config
         from dunamodmanager.core.services.provider_download import queue_provider_download
@@ -1145,6 +1198,7 @@ class GitHubModService:
             on_complete=on_complete,
             on_error=on_error,
             on_queued=on_queued,
+            on_accepted=_persist_on_accepted,
         )
         return mod_uid
 

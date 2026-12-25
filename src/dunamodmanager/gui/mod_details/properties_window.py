@@ -474,17 +474,32 @@ class ModPropertiesWindow(Adw.Window):
                 summary=summary,
                 custom_name=title,
                 mod_uid=mod_uid,
+                preserve_existing=True,
             )
-            return summary
+            saved_meta = self.manager.db.get_mod_metadata(game_domain, mod_uid)
+            return summary, (dict(saved_meta) if saved_meta else None)
 
-        def _on_success(summary: Any) -> None:
+        def _on_success(result: Any) -> None:
             if self.item is not item or self._load_generation != generation:
                 return
             self.btn_refresh_meta.set_sensitive(True)
-            new_desc = getattr(summary, "description", "") or ""
+            if isinstance(result, tuple) and len(result) == 2:
+                summary, saved_meta = result
+            else:
+                summary, saved_meta = result, None
+            new_desc = (
+                str(saved_meta.get("description") or "")
+                if saved_meta is not None
+                else (getattr(summary, "description", "") or "")
+            )
             item.description = new_desc
-            if getattr(summary, "picture_url", None):
-                item.picture_url = summary.picture_url
+            new_pic = (
+                saved_meta.get("picture_url")
+                if saved_meta is not None
+                else getattr(summary, "picture_url", None)
+            )
+            if new_pic:
+                item.picture_url = str(new_pic)
             self.reader_container.set_rich_text(
                 new_desc.strip() or translate("ui.mod_details.no_description")
             )
@@ -1061,7 +1076,12 @@ class ModPropertiesWindow(Adw.Window):
             def saved(
                 result: tuple[str | None, tuple[ModIdentity, dict[str, Any]] | None],
             ) -> None:
-                if self.item is not item or self._load_generation != generation:
+                if (
+                    self.item is not item
+                    or self._load_generation != generation
+                    or self.game_name != game_name
+                    or config.get_active_game_id() != game_name
+                ):
                     return
                 new_picture_url, linked = result
                 btn_save.set_sensitive(True)

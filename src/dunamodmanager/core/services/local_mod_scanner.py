@@ -29,6 +29,7 @@ from dunamodmanager.core.parser import (
     get_game_domain,
     is_unavailable_mod_description,
     is_version_strictly_newer,
+    parse_version,
 )
 from dunamodmanager.core.plugins import plugin_registry
 from dunamodmanager.core.plugins.models import DeploymentManifest, DeploymentManifestError
@@ -72,6 +73,17 @@ class _ScanContext:
     staging_index: StagingIndex | None = None
     registered_tools_map: dict[str, list[Tool]] = field(default_factory=dict)
     archive_meta_map: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    upstream_status_map: dict[str, str] = field(default_factory=dict)
+
+
+def _is_candidate_version_ignored(ignored_rule: str | None, candidate_version: str | None) -> bool:
+    """Return True when an ignore rule suppresses the detected candidate version."""
+    if ignored_rule is None:
+        return False
+    rule = ignored_rule.strip()
+    if not rule:
+        return True
+    return bool(candidate_version and rule == candidate_version.strip())
 
 
 _INSTALLED_STATUSES = frozenset(
@@ -271,6 +283,11 @@ class LocalModScanner:
         user_options = self.db.get_mod_user_options(game_domain)
         ignored_updates_map = self.db.updates.get_all_ignored_updates(game_domain)
         all_tags_map = self.db.tags.get_all_mod_tags_for_game(game_domain, include_internal=True)
+        upstream_status_map = (
+            self.db.mods.metadata.get_upstream_status_map(game_domain)
+            if hasattr(self.db, "mods") and hasattr(self.db.mods, "metadata")
+            else {}
+        )
         try:
             tools_list = self.db.tools.list_tools(game_domain)
             registered_tools_map: dict[str, list[Tool]] = defaultdict(list)
@@ -298,6 +315,7 @@ class LocalModScanner:
             staging_index=staging_index,
             registered_tools_map=registered_tools_map,
             archive_meta_map=dict(archive_meta_map),
+            upstream_status_map=upstream_status_map,
         )
 
     def _match_file_to_nexus_data(
@@ -308,7 +326,7 @@ class LocalModScanner:
         archive_file_id_map: dict[str, str],
     ) -> dict[str, Any] | None:
         exact_file_id = archive_file_id_map.get(file_name)
-        if exact_file_id:
+        if exact_file_id and not exact_file_id.startswith("local:"):
             for f in all_files:
                 if str(f["file_id"]) == exact_file_id:
                     return f
@@ -418,6 +436,7 @@ class LocalModScanner:
         matched_fid: str,
         meta_v: str | None,
         is_ignored: bool,
+        ignored_version: str | None = None,
     ) -> tuple[str, bool, str, str]:
         if matched_file:
             version = matched_file["version"] or raw_v
@@ -428,9 +447,10 @@ class LocalModScanner:
                     if str(f["file_id"]) == latest_chain_fid:
                         cand_ts = f.get("uploaded_timestamp") or 0
                         matched_ts = matched_file.get("uploaded_timestamp") or 0
-                        if (
-                            is_version_strictly_newer(f.get("version"), version)
-                            or cand_ts > matched_ts
+                        cand_ver = f.get("version")
+                        if is_version_strictly_newer(cand_ver, version) or (
+                            cand_ts > matched_ts
+                            and not is_version_strictly_newer(version, cand_ver)
                         ):
                             newer_files.append(f)
                         break
@@ -517,15 +537,22 @@ class LocalModScanner:
                         ):
                             newer_files.append(main_cand)
                     elif len(all_mains) > 1:
-                        for main_cand in all_mains:
-                            if (
-                                str(main_cand["file_id"]) != matched_fid
-                                and self._clean_title_for_grouping(main_cand["name"])
-                                == clean_matched
-                                and is_version_strictly_newer(main_cand.get("version"), version)
-                            ):
-                                newer_files.append(main_cand)
-                                break
+                        matching_mains = [
+                            main_cand
+                            for main_cand in all_mains
+                            if str(main_cand["file_id"]) != matched_fid
+                            and self._clean_title_for_grouping(main_cand["name"]) == clean_matched
+                            and is_version_strictly_newer(main_cand.get("version"), version)
+                        ]
+                        if matching_mains:
+                            matching_mains.sort(
+                                key=lambda x: (
+                                    parse_version(x.get("version")),
+                                    x.get("uploaded_timestamp") or 0,
+                                ),
+                                reverse=True,
+                            )
+                            newer_files.append(matching_mains[0])
                 else:
                     opt_cands = [
                         f
@@ -552,12 +579,21 @@ class LocalModScanner:
 
             cand_file = None
             if all_mains:
-                for main_cand in all_mains:
-                    if self._clean_title_for_grouping(
-                        main_cand["name"]
-                    ) == clean_file and is_version_strictly_newer(main_cand.get("version"), raw_v):
-                        cand_file = main_cand
-                        break
+                matching_mains = [
+                    main_cand
+                    for main_cand in all_mains
+                    if self._clean_title_for_grouping(main_cand["name"]) == clean_file
+                    and is_version_strictly_newer(main_cand.get("version"), raw_v)
+                ]
+                if matching_mains:
+                    matching_mains.sort(
+                        key=lambda x: (
+                            parse_version(x.get("version")),
+                            x.get("uploaded_timestamp") or 0,
+                        ),
+                        reverse=True,
+                    )
+                    cand_file = matching_mains[0]
                 if (
                     not cand_file
                     and len(all_mains) == 1
@@ -595,7 +631,9 @@ class LocalModScanner:
                 is_outdated = False
                 update_file_id = ""
 
-        if is_ignored:
+        if is_ignored and (
+            ignored_version is None or _is_candidate_version_ignored(ignored_version, upstream_v)
+        ):
             is_outdated = False
             update_file_id = ""
 
@@ -980,7 +1018,11 @@ class LocalModScanner:
                 or all_tags_map.get(gid)
                 or []
             )
-            group["update_ignored"] = group["mod_uid"] in ignored_updates_map
+            group["update_ignored"] = (
+                not bool(ignored_updates_map[group["mod_uid"]].strip())
+                if group["mod_uid"] in ignored_updates_map and isinstance(ignored_updates_map, dict)
+                else group["mod_uid"] in ignored_updates_map
+            )
 
             group["is_tool"] = any(f.get("is_tool", False) for f in group["files"])
             group["is_isolated_tool"] = any(
@@ -1054,6 +1096,7 @@ class LocalModScanner:
                 group["active_status"] = active_f_dict.get("status", ModStatus.DOWNLOADED)
                 group["is_outdated"] = active_f_dict.get("is_outdated", False)
                 group["update_file_id"] = active_f_dict.get("update_file_id", "")
+                group["update_ignored"] = active_f_dict.get("update_ignored", False)
                 group["version"] = active_f_dict.get("version", group.get("version"))
                 group["local_version"] = active_f_dict.get("local_version", "")
                 group["is_unavailable"] = active_f_dict.get(
@@ -1331,7 +1374,12 @@ class LocalModScanner:
                     else ""
                 )
 
-                is_ignored = mod_uid_str in ctx.ignored_updates_map
+                has_ignore_rule = mod_uid_str in ctx.ignored_updates_map
+                ignored_version_rule = (
+                    ctx.ignored_updates_map.get(mod_uid_str)
+                    if has_ignore_rule and isinstance(ctx.ignored_updates_map, dict)
+                    else ("" if has_ignore_rule else None)
+                )
                 is_offsite = identity.source == ModSourceType.OFFSITE
                 if is_offsite:
                     upstream_v = mod_meta.get("version") or raw_v or "1.0"
@@ -1339,6 +1387,9 @@ class LocalModScanner:
                     update_file_id = ""
                     local_version = upstream_v
                     title = mod_meta.get("name") or info.get("name") or file_path.stem
+                    mod_update_ign = has_ignore_rule and _is_candidate_version_ignored(
+                        ignored_version_rule, upstream_v
+                    )
                 else:
                     upstream_v, is_outdated, update_file_id, local_version = (
                         self._detect_file_update(
@@ -1352,8 +1403,12 @@ class LocalModScanner:
                             latest_chain_fid=latest_chain_fid,
                             matched_fid=matched_fid,
                             meta_v=mod_meta.get("version"),
-                            is_ignored=is_ignored,
+                            is_ignored=has_ignore_rule,
+                            ignored_version=ignored_version_rule,
                         )
+                    )
+                    mod_update_ign = has_ignore_rule and _is_candidate_version_ignored(
+                        ignored_version_rule, upstream_v
                     )
 
                     title = self._resolve_mod_title(
@@ -1420,7 +1475,6 @@ class LocalModScanner:
                 mod_user_tags = (
                     ctx.all_tags_map.get(mod_uid_str) or ctx.all_tags_map.get(group_id) or []
                 )
-                mod_update_ign = is_ignored
 
                 dl_date = ""
                 if not source_missing and file_path.exists():
@@ -1430,6 +1484,7 @@ class LocalModScanner:
                 is_unavailable = bool(
                     is_unavailable_mod_description(mod_meta.get("description"))
                     or mod_meta.get("is_unavailable")
+                    or ctx.upstream_status_map.get(mod_uid_str)
                 )
 
                 mod_url = identity_service.browser_url_for_identity(

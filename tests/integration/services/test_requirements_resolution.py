@@ -1798,7 +1798,10 @@ def test_revert_offsite_mod_requirements_clears_overrides(isolated_db, request):
 
     res = manager.revert_to_default_requirements("test_game", offsite_uid)
     assert res["from_cache"] is True
-    assert manager.get_mod_requirements("test_game", offsite_uid) == []
+    remaining = manager.get_mod_requirements("test_game", offsite_uid)
+    assert len(remaining) == 1
+    assert remaining[0]["req_mod_name"] == "Custom Dep"
+    assert remaining[0]["is_ignored"] is False
     manager.api.get_mod_requirements.assert_not_called()
 
 

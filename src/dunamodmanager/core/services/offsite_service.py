@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-import json
+import hashlib
 import logging
+import tempfile
 import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from dunamodmanager.core.archive_publication import (
     registered_archive_owners,
 )
 from dunamodmanager.core.config import config
+from dunamodmanager.core.constants.archive import COMPOUND_ARCHIVE_EXTENSIONS
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.image_cache import sanitize_remote_cover_url
@@ -56,6 +59,8 @@ class OffsiteModService:
         game_domain: str,
         mod_uid: str,
         file_id: str | None = None,
+        *,
+        after_register: Callable[[Path], None] | None = None,
     ) -> Path:
         """Copy or adopt a local archive and register its final name."""
         return import_archive_to_downloads(
@@ -65,6 +70,7 @@ class OffsiteModService:
             game_domain,
             mod_uid,
             file_id=file_id,
+            after_register=after_register,
         )
 
     def ingest_from_path(
@@ -116,12 +122,15 @@ class OffsiteModService:
                 ts_svc.close()
 
         identity_service = ProviderIdentityService(self.db)
+        is_new_external = mod_uid is None
+        archive_name = f"{source.name}.zip" if source.is_dir() else source.name
+        in_place_adoption = source == download_dir.resolve() / archive_name
         if mod_uid is not None:
             identity = identity_service.require(game_domain, mod_uid)
+            is_new_external = False
         else:
-            archive_name = f"{source.name}.zip" if source.is_dir() else source.name
             owners = set()
-            if source == download_dir.resolve() / archive_name:
+            if in_place_adoption:
                 with self.db.get_connection() as conn:
                     if not conn.in_transaction:
                         conn.execute("BEGIN IMMEDIATE")
@@ -130,40 +139,79 @@ class OffsiteModService:
                 raise ValueError("Archive filename has multiple mod owners")
             if owners:
                 identity = identity_service.require(game_domain, owners.pop())
+                is_new_external = False
             else:
-                identity = self.db.identities.get_or_create_offsite_reference(
-                    game_domain, json.dumps(["local_archive", archive_name], separators=(",", ":"))
-                )
+                identity = self.db.identities.allocate_offsite(game_domain)
         mod_uid = identity.mod_uid
-        self.import_archive(source, download_dir, game_domain, mod_uid)
         inferred_name, inferred_ver = self.parse_archive_name_heuristics(
             source.name, is_directory=source.is_dir()
         )
+        mod_meta: dict[str, Any] = {}
 
-        mod_meta = merge_ingested_metadata(
-            self.db,
-            game_domain,
-            mod_uid,
-            {
-                "name": inferred_name,
-                "version": inferred_ver,
-                "author": "Unknown",
-                "description": "",
-                "picture_url": None,
-                "category_id": 0,
-                "updated_timestamp": int(time.time()),
-                "contains_adult_content": 0,
-            },
-            name=custom_name,
-            version=custom_version,
-            author=author,
-            description=description,
-        )
-        self.db.save_mod_metadata(game_domain, mod_uid, mod_meta)
+        def _persist_ingested_metadata(_dest: Path) -> None:
+            nonlocal mod_meta
+            mod_meta = merge_ingested_metadata(
+                self.db,
+                game_domain,
+                mod_uid,
+                {
+                    "name": inferred_name,
+                    "version": inferred_ver,
+                    "author": "Unknown",
+                    "description": "",
+                    "picture_url": None,
+                    "category_id": 0,
+                    "updated_timestamp": int(time.time()),
+                    "contains_adult_content": 0,
+                },
+                name=custom_name,
+                version=custom_version,
+                author=author,
+                description=description,
+            )
+            self.db.save_mod_metadata(game_domain, mod_uid, mod_meta)
+
+        needs_alternate_name = False
+        if is_new_external and not in_place_adoption:
+            with self.db.get_connection() as conn:
+                existing_owners = registered_archive_owners(conn, game_domain, archive_name)
+            if existing_owners - {mod_uid}:
+                needs_alternate_name = True
+
+        if needs_alternate_name:
+            lower_name = archive_name.lower()
+            suffix = next(
+                (ext for ext in COMPOUND_ARCHIVE_EXTENSIONS if lower_name.endswith(ext)),
+                Path(archive_name).suffix,
+            )
+            stem = archive_name[: -len(suffix)] if suffix else archive_name
+            digest = hashlib.sha256(mod_uid.encode("utf-8")).hexdigest()[:12]
+            alt_name = f"{stem}-{digest}{suffix}"
+            with tempfile.TemporaryDirectory(prefix=".offsite_alias_") as tmp_dir:
+                import_target = Path(tmp_dir) / alt_name
+                if source.is_dir():
+                    self.package_directory_to_archive(source, import_target)
+                else:
+                    import_target.symlink_to(source)
+                self.import_archive(
+                    import_target,
+                    download_dir,
+                    game_domain,
+                    mod_uid,
+                    after_register=_persist_ingested_metadata,
+                )
+        else:
+            self.import_archive(
+                source,
+                download_dir,
+                game_domain,
+                mod_uid,
+                after_register=_persist_ingested_metadata,
+            )
 
         logger.info(
             "Successfully ingested offsite mod '%s' (id=%s) from '%s'",
-            mod_meta["name"],
+            mod_meta.get("name", inferred_name),
             mod_uid,
             source,
         )
@@ -188,49 +236,75 @@ class OffsiteModService:
         reference = (
             identity_service.reference_from_url(game_domain, custom_url) if custom_url else None
         )
-        current = self.db.get_mod_metadata(game_domain, mod_uid)
-        current_dict = dict(current) if current else {}
-
-        meta: dict[str, Any] = {
-            "name": name.strip(),
-            "version": version.strip(),
-            "author": author.strip() or "Unknown",
-            "category_id": int(category_id or 0),
-            "description": description.strip(),
-            "custom_url": custom_url.strip() if custom_url else None,
-            "picture_url": picture_url or current_dict.get("picture_url"),
-            "updated_timestamp": int(time.time()),
-            "contains_adult_content": current_dict.get("contains_adult_content", 0),
-        }
-        if reference is None or (
+        if reference is not None and (
             reference.source == identity.source
             and reference.provider_mod_id.casefold() == (identity.provider_mod_id or "").casefold()
         ):
             reference = None
-        else:
+
+        upstream: dict[str, Any] = {}
+        if reference is not None:
             assert custom_url is not None
             reference, upstream = self._fetch_upstream_metadata(reference, custom_url)
             upstream["picture_url"] = sanitize_remote_cover_url(upstream.get("picture_url"))
-            if str(meta.get("picture_url") or "").startswith("file:"):
-                upstream.pop("picture_url", None)
-            for key in meta.keys() & upstream.keys():
-                if upstream[key] not in (None, ""):
-                    meta[key] = upstream[key]
 
         with self.db.get_connection() as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             if identity_service.require(game_domain, mod_uid) != identity:
                 raise ValueError("Mod provider changed during metadata lookup")
+            current = self.db.get_mod_metadata(game_domain, mod_uid)
+            current_dict = dict(current) if current else {}
+            placeholder, adult_override = self.db.mods.metadata.get_metadata_provenance(
+                game_domain, mod_uid
+            )
+            current_pic = current_dict.get("picture_url")
+            chosen_pic = picture_url or current_pic
+            if str(current_pic or "").startswith("file:") and not str(picture_url or "").startswith(
+                "file:"
+            ):
+                chosen_pic = current_pic
+
+            meta: dict[str, Any] = {
+                "name": name.strip(),
+                "version": version.strip(),
+                "author": author.strip() or "Unknown",
+                "category_id": int(category_id or 0),
+                "description": description.strip(),
+                "custom_url": custom_url.strip() if custom_url else None,
+                "picture_url": chosen_pic,
+                "updated_timestamp": int(time.time()),
+                "contains_adult_content": current_dict.get("contains_adult_content", 0),
+            }
             if reference is None:
                 self.db.save_mod_metadata(game_domain, mod_uid, meta)
                 return None
+
+            merged_upstream = dict(upstream)
+            if str(meta.get("picture_url") or "").startswith("file:"):
+                merged_upstream.pop("picture_url", None)
+            if adult_override:
+                merged_upstream.pop("contains_adult_content", None)
+            has_real_local_meta = current is not None and not placeholder
+            if has_real_local_meta and meta["name"]:
+                merged_upstream.pop("name", None)
+            for key in meta.keys() & merged_upstream.keys():
+                if merged_upstream[key] not in (None, ""):
+                    meta[key] = merged_upstream[key]
+            if adult_override:
+                meta["contains_adult_content"] = current_dict.get("contains_adult_content", 0)
+            meta["metadata_placeholder"] = False
+            meta["upstream_status"] = None
+
             linked_identity = identity_service.for_provider(reference, mod_uid)
             meta["custom_url"] = identity_service.browser_url_for_identity(
-                linked_identity, meta["custom_url"]
+                linked_identity, meta["custom_url"] or ""
             )
             self.db.save_mod_metadata(game_domain, mod_uid, meta)
-            meta["category_name"] = self.db.get_category_name(game_domain, meta["category_id"])
+            cat_val = meta.get("category_id")
+            meta["category_name"] = (
+                self.db.get_category_name(game_domain, int(cat_val)) if cat_val else None
+            )
         return linked_identity, meta
 
     def _fetch_upstream_metadata(

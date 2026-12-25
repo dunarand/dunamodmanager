@@ -30,8 +30,25 @@ def queue_provider_download(
     on_queued: Callable[[], None] | None = None,
     on_after_publish: Callable[[Any], None] | None = None,
     on_accepted: Callable[[Any], None] | None = None,
-) -> None:
+) -> Any:
     """Queue a provider download and publish DownloadCompleted on completion."""
+    with db.get_connection() as conn:
+        has_prior_archive = (
+            conn.execute(
+                "SELECT 1 FROM downloaded_archives WHERE game_id = ? AND mod_uid = ? "
+                "AND file_id != ? AND COALESCE(status, 'Completed') = 'Completed' LIMIT 1",
+                (game_domain, mod_uid, file_id),
+            ).fetchone()
+            is not None
+        )
+        has_prior_local = (
+            conn.execute(
+                "SELECT 1 FROM local_files WHERE game_id = ? AND mod_uid = ? LIMIT 1",
+                (game_domain, mod_uid),
+            ).fetchone()
+            is not None
+        )
+    is_update = has_prior_archive or has_prior_local
 
     def handle_complete(job: Any) -> None:
         if not job.file_path:
@@ -44,6 +61,7 @@ def queue_provider_download(
                 file_name=job.file_path.name,
                 file_path=job.file_path,
                 title=title,
+                is_update=is_update,
                 deferred_information=job.deferred_information,
             )
         )
@@ -61,7 +79,7 @@ def queue_provider_download(
             on_error(job.error_msg)
 
     admission = {"on_accepted": on_accepted} if on_accepted is not None else {}
-    dl.queue_download(
+    job = dl.queue_download(
         game_domain,
         mod_uid,
         file_id,
@@ -79,3 +97,4 @@ def queue_provider_download(
     )
     if on_queued:
         on_queued()
+    return job

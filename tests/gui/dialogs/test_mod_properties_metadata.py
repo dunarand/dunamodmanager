@@ -467,7 +467,9 @@ def test_linking_local_nexus_archive_fetches_metadata_and_can_retry(
         assert fetch.call_count == 2
         fetch.assert_called_with(game, "12345")
         assert isolated_db.identities.get(mod_uid).source == ModSourceType.NEXUS
-        assert isolated_db.get_file_id_by_filename(game, mod_uid, archive.name) == file_id
+        assert (
+            isolated_db.get_file_id_by_filename(game, mod_uid, archive.name) == f"local:{file_id}"
+        )
         (reloaded,) = manager.get_local_mods(game, mod_uids=[mod_uid])
         assert reloaded["author"] == upstream["author"]
         assert reloaded["files"][0]["version"] == upstream["version"]

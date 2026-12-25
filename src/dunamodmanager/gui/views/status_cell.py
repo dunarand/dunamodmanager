@@ -98,6 +98,8 @@ def apply_status_css(
 def build_status_menu(
     item: ModItem,
     status: str,
+    *,
+    is_viewing_inactive: bool = False,
 ) -> Gio.Menu:
     """Construct or reuse the Gio.Menu for status actions."""
     is_tool = getattr(item, "is_tool", False) or status == ModStatus.ACTIVE_TOOL
@@ -109,6 +111,7 @@ def build_status_menu(
         item.needs_repair,
         is_tool,
         is_isolated,
+        is_viewing_inactive,
     )
     if getattr(item, "_status_menu_key", None) == menu_key:
         return item._status_menu
@@ -187,8 +190,8 @@ def build_status_menu(
         menu.append_section(None, conflict_section)
 
     other_section = Gio.Menu.new()
-    # Multi-file version picker in dropdown
-    if len(item.files) > 1:
+    # Multi-file version picker in dropdown (disabled when viewing an inactive profile)
+    if len(item.files) > 1 and not is_viewing_inactive:
         version_menu = Gio.Menu.new()
         for f in item.files:
             f_name = f.get("file_name")
@@ -219,7 +222,11 @@ def build_status_menu_for_btn(
     window: Any = None,
 ) -> None:
     """Construct or reuse the Gio.Menu for status actions and install it on split_btn."""
-    set_wrapping_menu_model(split_btn, build_status_menu(item, status))
+    is_viewing_inactive = bool(window and getattr(window, "is_viewing_inactive_profile", False))
+    set_wrapping_menu_model(
+        split_btn,
+        build_status_menu(item, status, is_viewing_inactive=is_viewing_inactive),
+    )
 
 
 _build_status_menu_for_btn = build_status_menu_for_btn

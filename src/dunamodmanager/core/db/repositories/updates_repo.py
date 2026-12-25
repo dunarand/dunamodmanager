@@ -79,4 +79,6 @@ class UpdatesRepository:
                 """,
                 (domain,),
             )
-            return {str(row["mod_uid"]): str(row["ignored_version"]) for row in cur.fetchall()}
+            return {
+                str(row["mod_uid"]): str(row["ignored_version"] or "") for row in cur.fetchall()
+            }

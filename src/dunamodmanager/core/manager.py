@@ -27,7 +27,6 @@ from dunamodmanager.core.events import GamePluginsChanged, event_bus
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models import ModIdentity, ModSourceType, ProviderModReference
 from dunamodmanager.core.models.enums import (
-    ModStatus,
     ToolDeploymentStrategy,
     ToolRunnerType,
     is_mod_dict_enabled,
@@ -441,30 +440,9 @@ class ModManager:
             active_prof = self.get_active_profile(game_name)
             active_pid = str(active_prof["profile_id"]) if active_prof else "default"
             if profile_id != active_pid:
-                profile_states = self.profile_service.get_profile_states(game_name, profile_id)
-                if draft_states:
-                    for dfn, dst in draft_states.items():
-                        profile_states[dfn] = {"status": dst, "file_name": dfn}
-                for m in mods:
-                    files = m.get("files", [])
-                    for f in files:
-                        fn = f.get("file_name", "")
-                        st = profile_states.get(fn)
-                        if st:
-                            f["status"] = st.get("status", ModStatus.DOWNLOADED)
-                        else:
-                            f["status"] = ModStatus.DOWNLOADED
-
-                    active_fn = m.get("active_file_name") or ""
-                    active_st = profile_states.get(active_fn)
-                    if active_st:
-                        m["active_status"] = active_st.get("status", ModStatus.DOWNLOADED)
-                    else:
-                        m["active_status"] = ModStatus.DOWNLOADED
-
-                    from dunamodmanager.core.models.enums import format_aggregate_mod_status
-
-                    m["status"] = format_aggregate_mod_status(files)
+                mods = self.profile_service.project_profile_mods(
+                    game_name, profile_id, mods, draft_states=draft_states
+                )
 
         return mods
 
@@ -2000,9 +1978,23 @@ class ModManager:
         """Delete a profile."""
         self.profile_service.delete_profile(game_name, profile_id)
 
-    def export_profile(self, game_name: str, profile_id: str, file_path: Any) -> None:
+    def export_profile(
+        self,
+        game_name: str,
+        profile_id: str,
+        file_path: Any,
+        *,
+        expected_revision: Any | None = None,
+        overwrite: bool | None = None,
+    ) -> Any:
         """Export a profile and its mod states to a JSON file."""
-        self.profile_service.export_profile(game_name, profile_id, file_path)
+        return self.profile_service.export_profile(
+            game_name,
+            profile_id,
+            file_path,
+            expected_revision=expected_revision,
+            overwrite=overwrite,
+        )
 
     def import_profile(self, game_name: str, file_path: Any) -> str:
         """Import a profile from a JSON file, MO2 modlist, or archive."""
@@ -2163,8 +2155,9 @@ class ModManager:
 
     def toggle_mod_update_ignored(self, game_name: str, mod_uid: str) -> bool:
         """Toggle update ignore status for a mod and return the new state."""
-        current = self.is_mod_update_ignored(game_name, mod_uid)
-        new_val = not current
+        ignored_map = self.get_all_ignored_updates(game_name)
+        has_rule = str(mod_uid) in ignored_map
+        new_val = not has_rule
         self.set_mod_update_ignored(game_name, mod_uid, ignored=new_val)
         return new_val
 
@@ -2207,6 +2200,15 @@ class ModManager:
             else None
         )
         str_fid = str(file_id) if file_id is not None else ""
+        download_dir = self.config.get_game_download_dir(identity.game_domain)
+        if str_fid:
+            from dunamodmanager.core.archive_publication import find_existing_archive
+
+            existing_file = find_existing_archive(
+                self.db, download_dir, identity.game_domain, identity.mod_uid, str_fid
+            )
+            if existing_file:
+                raise ValueError(f"File already downloaded: {existing_file}")
         if not url and str_fid and identity.source == ModSourceType.NEXUS:
             links = self.nexus_client.get_download_link(
                 identity.game_domain, identity.provider_mod_id, str_fid
@@ -2263,6 +2265,29 @@ class ModManager:
                 if queue is not None
                 else {}
             )
+            meta_row = self.db.get_mod_metadata(identity.game_domain, identity.mod_uid)
+            title = (
+                str(meta_row["name"])
+                if meta_row is not None and meta_row["name"]
+                else expected_filename or identity.mod_uid
+            )
+            if reference is not None:
+                from dunamodmanager.core.services.provider_download import queue_provider_download
+
+                return queue_provider_download(
+                    downloader,
+                    db=self.db,
+                    download_dir=download_dir,
+                    game_domain=identity.game_domain,
+                    mod_uid=identity.mod_uid,
+                    file_id=str_fid,
+                    download_url=url,
+                    title=title,
+                    expected_filename=expected_filename,
+                    reference=reference,
+                    is_premium=True,
+                    **admission,
+                )
             return downloader.queue_download(
                 game_domain=identity.game_domain,
                 mod_uid=identity.mod_uid,
@@ -2271,7 +2296,7 @@ class ModManager:
                 expected_filename=expected_filename,
                 reference=reference,
                 database=self.db,
-                download_dir=self.config.get_game_download_dir(identity.game_domain),
+                download_dir=download_dir,
                 **admission,
             )
         return None

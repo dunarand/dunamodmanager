@@ -453,4 +453,3 @@ class DependencyActionsMixin(ControllerAccessMixin):
                 or str(getattr(item, "group_id", "") or "").strip() == target_id
             ):
                 item.update_ignored = ignored
-                break

@@ -65,7 +65,7 @@ class ProviderIdentityService:
             parsed = parse_github_repo_url(url)
             if parsed:
                 return ProviderModReference(game_domain, ModSourceType.GITHUB, "/".join(parsed))
-        if host in {"thunderstore.io", "www.thunderstore.io"}:
+        if host == "thunderstore.io" or host.endswith(".thunderstore.io"):
             package = parse_thunderstore_package_url(url)
             if package:
                 return ProviderModReference(

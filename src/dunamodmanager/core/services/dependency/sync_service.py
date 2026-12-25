@@ -78,10 +78,34 @@ class RequirementsSyncService:
                 community=resolved_comm,
                 include_readme=False,
             )
-            return identities.resolve_requirements(game_domain, mod_uid, summary.requirements)
+            return self._resolve_requirement_entries(
+                identities, game_domain, mod_uid, summary.requirements
+            )
         finally:
             if owned_service:
                 ts_service.close()
+
+    @staticmethod
+    def _resolve_requirement_entries(
+        identities: ProviderIdentityService,
+        game_domain: str,
+        mod_uid: str,
+        raw_references: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Resolve upstream requirement entries individually so one bad entry cannot abort all."""
+        resolved: list[dict[str, Any]] = []
+        for entry in raw_references:
+            try:
+                resolved.extend(identities.resolve_requirements(game_domain, mod_uid, [entry]))
+            except ValueError as err:
+                logger.warning(
+                    "Skipping invalid requirement entry for mod %s in %s (%r): %s",
+                    mod_uid,
+                    game_domain,
+                    entry.get("url") or entry.get("req_mod_name") or entry.get("provider_mod_id"),
+                    err,
+                )
+        return resolved
 
     def fetch_and_store_mod_requirements(
         self,
@@ -191,8 +215,8 @@ class RequirementsSyncService:
                         else:
                             item.update(source=ModSourceType.NEXUS, provider_mod_id=raw_id)
                     raw_references.append(item)
-                upstream_reqs = identities.resolve_requirements(
-                    game_domain, mod_uid, raw_references
+                upstream_reqs = self._resolve_requirement_entries(
+                    identities, game_domain, mod_uid, raw_references
                 )
 
                 raw_dlc = req_data.get("dlc_requirements", [])

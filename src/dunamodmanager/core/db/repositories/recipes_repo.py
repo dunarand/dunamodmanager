@@ -163,39 +163,74 @@ class StagingRecipeRepository:
     ) -> bool:
         """
         Check if old_file_name and new_file_name are connected in explicit provider
-        update lineage recorded in the mod_file_updates table.
+        update lineage recorded in mod_file_updates (by file_id via downloaded_archives
+        as well as by recorded filenames).
         """
         if not old_file_name or not new_file_name or old_file_name == new_file_name:
             return False
         try:
             with self.connection_mgr.get_connection() as conn:
-                cur = conn.execute(
-                    "SELECT old_file_name, new_file_name FROM mod_file_updates "
-                    "WHERE game_id = ? AND mod_uid = ?",
+                rows = conn.execute(
+                    "SELECT old_file_id, new_file_id, old_file_name, new_file_name "
+                    "FROM mod_file_updates WHERE game_id = ? AND mod_uid = ?",
                     (game_id, str(mod_uid)),
-                )
-                rows = cur.fetchall()
+                ).fetchall()
                 if not rows:
                     return False
-                adj: dict[str, set[str]] = {}
+
+                archive_rows = conn.execute(
+                    "SELECT file_name, file_id FROM downloaded_archives "
+                    "WHERE game_id = ? AND mod_uid = ? AND file_name IN (?, ?)",
+                    (game_id, str(mod_uid), old_file_name, new_file_name),
+                ).fetchall()
+
+                id_adj: dict[str, set[str]] = {}
+                name_adj: dict[str, set[str]] = {}
                 for row in rows:
-                    o = row["old_file_name"]
-                    n = row["new_file_name"]
-                    if o and n:
-                        adj.setdefault(o, set()).add(n)
-                        adj.setdefault(n, set()).add(o)
-                if old_file_name not in adj or new_file_name not in adj:
-                    return False
-                visited = {old_file_name}
-                queue = [old_file_name]
-                while queue:
-                    curr = queue.pop(0)
-                    if curr == new_file_name:
-                        return True
-                    for neighbor in adj.get(curr, set()):
-                        if neighbor not in visited:
-                            visited.add(neighbor)
-                            queue.append(neighbor)
+                    oid = str(row["old_file_id"] or "")
+                    nid = str(row["new_file_id"] or "")
+                    if oid and nid:
+                        id_adj.setdefault(oid, set()).add(nid)
+                        id_adj.setdefault(nid, set()).add(oid)
+                    oname = row["old_file_name"]
+                    nname = row["new_file_name"]
+                    if oname and nname:
+                        name_adj.setdefault(oname, set()).add(nname)
+                        name_adj.setdefault(nname, set()).add(oname)
+
+                old_ids = {
+                    str(r["file_id"])
+                    for r in archive_rows
+                    if r["file_name"] == old_file_name and r["file_id"]
+                }
+                new_ids = {
+                    str(r["file_id"])
+                    for r in archive_rows
+                    if r["file_name"] == new_file_name and r["file_id"]
+                }
+                if old_ids and new_ids:
+                    visited_ids = set(old_ids)
+                    queue_ids = list(old_ids)
+                    while queue_ids:
+                        curr_id = queue_ids.pop(0)
+                        if curr_id in new_ids:
+                            return True
+                        for neighbor_id in id_adj.get(curr_id, set()):
+                            if neighbor_id not in visited_ids:
+                                visited_ids.add(neighbor_id)
+                                queue_ids.append(neighbor_id)
+
+                if old_file_name in name_adj and new_file_name in name_adj:
+                    visited = {old_file_name}
+                    queue = [old_file_name]
+                    while queue:
+                        curr = queue.pop(0)
+                        if curr == new_file_name:
+                            return True
+                        for neighbor in name_adj.get(curr, set()):
+                            if neighbor not in visited:
+                                visited.add(neighbor)
+                                queue.append(neighbor)
         except Exception:
             logger.debug(
                 "Failed checking update lineage for %s: %s -> %s",
