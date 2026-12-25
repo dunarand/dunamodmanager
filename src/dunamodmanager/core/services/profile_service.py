@@ -40,10 +40,24 @@ from dunamodmanager.core.staging import (
 from dunamodmanager.core.staging import (
     stage_mod as staging_stage_mod,
 )
-from dunamodmanager.core.utils.atomic_io import atomic_write_json
+from dunamodmanager.core.utils.atomic_io import (
+    atomic_write_bytes,
+    atomic_write_json,
+    fsync_directory,
+    restore_file_backups,
+    snapshot_file_backups,
+)
 from dunamodmanager.core.utils.fs import safe_rmtree
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _BethesdaFileSnapshot:
+    files: list[tuple[Path, bool, bytes | None, dict[Path, bytes] | None]] = field(
+        default_factory=list
+    )
+    timestamps: list[tuple[Path, float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -59,6 +73,7 @@ class _LoadoutSnapshot:
     current_profile_states_snapshot: list[dict[str, Any]] | None
     current_orders_map: dict[str, tuple[str, int]]
     target_orders_map: dict[str, tuple[str, int]]
+    bethesda_file_snapshot: _BethesdaFileSnapshot | None = None
 
 
 @dataclass
@@ -562,6 +577,188 @@ class ProfileService:
                 logger.debug("Failed resolving ordered mods for profile '%s': %s", profile_id, err)
         return orders_map
 
+    def _capture_bethesda_file_snapshot(self, plugin: Any) -> _BethesdaFileSnapshot | None:
+        if not (
+            plugin
+            and getattr(plugin, "deploy_order", None)
+            and plugin.deploy_order.enabled
+            and getattr(plugin.deploy_order, "is_bethesda_strategy", False)
+        ):
+            return None
+        from dunamodmanager.core.services.bethesda.plugins_txt_service import (
+            _REVISION_SIDECAR_FILENAME,
+            PluginsTxtSyncService,
+        )
+
+        sync_svc = PluginsTxtSyncService(self.db)
+        snap = _BethesdaFileSnapshot()
+        candidate_paths: list[tuple[Path, bool]] = []
+        txt_path = sync_svc.get_plugins_txt_path(plugin)
+        lo_path = sync_svc.get_loadorder_txt_path(plugin)
+        if txt_path is not None:
+            candidate_paths.append((txt_path, True))
+        if lo_path is not None:
+            candidate_paths.append((lo_path, True))
+        jdir = (
+            txt_path.parent
+            if txt_path is not None
+            else (lo_path.parent if lo_path is not None else None)
+        )
+        if jdir is not None:
+            candidate_paths.append((jdir / _REVISION_SIDECAR_FILENAME, False))
+
+        seen: set[Path] = set()
+        for path, capture_backups in candidate_paths:
+            if path in seen:
+                continue
+            seen.add(path)
+            if path.is_file():
+                try:
+                    raw = path.read_bytes()
+                    backups = snapshot_file_backups(path) if capture_backups else None
+                except OSError as err:
+                    logger.warning(
+                        "Failed snapshotting Bethesda list file %s before profile switch: %s",
+                        path,
+                        err,
+                    )
+                    raise
+                snap.files.append((path, True, raw, backups))
+            else:
+                snap.files.append((path, False, None, None))
+
+        if getattr(plugin.deploy_order, "sync_file_timestamps", False):
+            data_dir = sync_svc.get_data_dir(plugin)
+            if data_dir.is_dir():
+                try:
+                    for entry in data_dir.iterdir():
+                        if entry.suffix.lower() not in (".esm", ".esp", ".esl"):
+                            continue
+                        if entry.is_file() or entry.is_symlink():
+                            st = entry.stat()
+                            snap.timestamps.append((entry, st.st_atime, st.st_mtime))
+                except OSError as err:
+                    logger.warning(
+                        "Failed snapshotting legacy plugin timestamps in %s: %s",
+                        data_dir,
+                        err,
+                    )
+                    raise
+        return snap
+
+    def _restore_and_verify_bethesda_snapshot(
+        self,
+        snapshot: _LoadoutSnapshot,
+        rollback_errors: list[str],
+    ) -> None:
+        b_snap = snapshot.bethesda_file_snapshot
+        if b_snap is None:
+            return
+        for path, existed, content, backups in b_snap.files:
+            try:
+                if existed and content is not None:
+                    atomic_write_bytes(path, content)
+                else:
+                    path.unlink(missing_ok=True)
+                    fsync_directory(path.parent)
+                if backups is not None:
+                    restore_file_backups(path, backups)
+            except OSError as err:
+                rollback_errors.append(f"Bethesda file restore failed for '{path}': {err}")
+                logger.error("Failed restoring Bethesda file %s during rollback: %s", path, err)
+
+        for ts_path, orig_atime, orig_mtime in b_snap.timestamps:
+            if not (ts_path.is_file() or ts_path.is_symlink()):
+                continue
+            try:
+                os.utime(ts_path, (orig_atime, orig_mtime))
+            except OSError as err:
+                rollback_errors.append(f"Legacy timestamp restore failed for '{ts_path}': {err}")
+                logger.error("Failed restoring timestamp for %s during rollback: %s", ts_path, err)
+
+        # Verify restored files match exact pre-switch state
+        for path, existed, content, _backups in b_snap.files:
+            try:
+                if existed:
+                    if not path.is_file() or path.read_bytes() != content:
+                        rollback_errors.append(f"Restored file verification failed for '{path}'")
+                elif path.exists() or path.is_symlink():
+                    rollback_errors.append(
+                        f"Expected absent file still present after rollback: '{path}'"
+                    )
+            except OSError as err:
+                rollback_errors.append(f"File verification error for '{path}': {err}")
+
+        # Verify restored legacy timestamps
+        for ts_path, _orig_atime, orig_mtime in b_snap.timestamps:
+            if not (ts_path.is_file() or ts_path.is_symlink()):
+                continue
+            try:
+                actual_mtime = ts_path.stat().st_mtime
+                if abs(actual_mtime - orig_mtime) > 0.01:
+                    rollback_errors.append(f"Restored timestamp mismatch for '{ts_path}'")
+            except OSError as err:
+                rollback_errors.append(f"Timestamp verification error for '{ts_path}': {err}")
+
+        # Verify both source and target plugin_load_order rows match captured snapshots
+        if snapshot.has_order_snapshots and hasattr(self.db.deploy_order, "get_plugin_load_orders"):
+            for prof_id, order_snap in (
+                (snapshot.current_pid, snapshot.current_order_snapshot),
+                (snapshot.profile_id, snapshot.target_order_snapshot),
+            ):
+                if order_snap is None or "plugin_rows" not in order_snap:
+                    continue
+                try:
+                    expected = sorted(
+                        (
+                            str(r[0]).casefold(),
+                            int(r[1]),
+                            int(r[2]),
+                            str(r[3]) if r[3] is not None else None,
+                            str(r[4]),
+                        )
+                        for r in order_snap["plugin_rows"]
+                    )
+                    actual = sorted(
+                        (
+                            str(r["plugin_name"]).casefold(),
+                            int(r["load_index"]),
+                            int(r["enabled"]),
+                            str(r["mod_uid"]) if r["mod_uid"] is not None else None,
+                            str(r["tier"] or "BODY"),
+                        )
+                        for r in self.db.deploy_order.get_plugin_load_orders(
+                            snapshot.domain, prof_id
+                        )
+                    )
+                    if actual != expected:
+                        rollback_errors.append(
+                            f"Restored plugin_load_order mismatch for profile '{prof_id}'"
+                        )
+                except Exception as err:
+                    logger.error("plugin_load_order verification error for '%s': %s", prof_id, err)
+                    rollback_errors.append(
+                        f"plugin_load_order verification error for '{prof_id}': {err}"
+                    )
+
+        # Verify active profile pointer matches pre-switch state
+        if snapshot.prior_active_pid is not None and hasattr(self.db, "profiles"):
+            try:
+                active = self.db.profiles.get_active_profile(snapshot.domain)
+                active_pid = (
+                    str(active["profile_id"])
+                    if active is not None and "profile_id" in active.keys()
+                    else None
+                )
+                if active_pid != str(snapshot.prior_active_pid):
+                    rollback_errors.append(
+                        f"Active profile mismatch after rollback (expected "
+                        f"'{snapshot.prior_active_pid}', got '{active_pid}')"
+                    )
+            except Exception as err:
+                logger.error("Active profile verification error for '%s': %s", snapshot.domain, err)
+                rollback_errors.append(f"Active profile verification error: {err}")
+
     def _capture_loadout_snapshot(
         self,
         domain: str,
@@ -617,6 +814,7 @@ class ProfileService:
         current_orders_map = self._load_profile_order_map(
             domain, game_name, current_pid, plugin, deploy_svc
         )
+        bethesda_file_snapshot = self._capture_bethesda_file_snapshot(plugin)
 
         return _LoadoutSnapshot(
             domain=domain,
@@ -630,6 +828,7 @@ class ProfileService:
             current_profile_states_snapshot=current_profile_states_snapshot,
             current_orders_map=current_orders_map,
             target_orders_map=target_orders_map,
+            bethesda_file_snapshot=bethesda_file_snapshot,
         )
 
     def _compute_loadout_delta(
@@ -1687,7 +1886,9 @@ class ProfileService:
                 rollback_errors.append(f"Rollback operation failed: {re}")
                 logger.error("Rollback sequential relink failed: %s", re)
 
-        if applied.manifest_sync_attempted and plugin and plugin.deploy_order:
+        if snapshot.bethesda_file_snapshot is not None:
+            self._restore_and_verify_bethesda_snapshot(snapshot, rollback_errors)
+        elif applied.manifest_sync_attempted and plugin and plugin.deploy_order:
             try:
                 sync_order_manifest_files(
                     plugin,

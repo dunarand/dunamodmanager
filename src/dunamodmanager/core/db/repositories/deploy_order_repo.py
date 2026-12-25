@@ -508,8 +508,27 @@ class DeployOrderRepository:
                     ],
                 )
 
+    def delete_plugin_load_orders(
+        self,
+        game_id: str,
+        profile_id: str,
+        plugin_names: Sequence[str],
+    ) -> int:
+        """Delete specific plugin_load_order rows for intentional removal."""
+        if not plugin_names:
+            return 0
+        with self.conn_mgr.get_connection() as conn:
+            cur = conn.executemany(
+                """
+                DELETE FROM plugin_load_order
+                WHERE game_id = ? AND profile_id = ? AND LOWER(plugin_name) = LOWER(?)
+                """,
+                [(game_id, profile_id, name) for name in plugin_names],
+            )
+            return cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0
+
     def snapshot_profile_orders(self, game_id: str, profile_id: str) -> dict[str, Any]:
-        """Capture exact profile existence and mod_deploy_order rows for rollback/journal replay."""
+        """Capture exact profile existence, mod_deploy_order, and plugin_load_order rows."""
         with self.conn_mgr.get_connection() as conn:
             prof_row = conn.execute(
                 "SELECT 1 FROM mod_profiles WHERE game_id = ? AND profile_id = ?",
@@ -524,6 +543,15 @@ class DeployOrderRepository:
                 """,
                 (game_id, profile_id),
             ).fetchall()
+            plugin_rows = conn.execute(
+                """
+                SELECT plugin_name, load_index, enabled, mod_uid, tier
+                FROM plugin_load_order
+                WHERE game_id = ? AND profile_id = ?
+                ORDER BY load_index ASC, plugin_name ASC
+                """,
+                (game_id, profile_id),
+            ).fetchall()
         return {
             "profile_existed": prof_row is not None,
             "rows": [
@@ -535,6 +563,16 @@ class DeployOrderRepository:
                 ]
                 for r in rows
             ],
+            "plugin_rows": [
+                [
+                    str(r["plugin_name"]),
+                    int(r["load_index"]),
+                    int(r["enabled"]),
+                    str(r["mod_uid"]) if r["mod_uid"] is not None else None,
+                    str(r["tier"] or DeployOrderTier.BODY),
+                ]
+                for r in plugin_rows
+            ],
         }
 
     def restore_profile_orders(
@@ -543,8 +581,10 @@ class DeployOrderRepository:
         profile_id: str,
         snapshot: Mapping[str, Any],
     ) -> None:
-        """Atomically restore mod_deploy_order rows and profile state from snapshot."""
+        """Atomically restore mod_deploy_order, plugin_load_order, and profile state."""
         raw_rows = snapshot.get("rows") or []
+        has_plugin_snapshot = "plugin_rows" in snapshot
+        raw_plugin_rows = snapshot.get("plugin_rows") or []
         profile_existed = bool(snapshot.get("profile_existed", True))
         now = int(time.time())
         with self.conn_mgr.get_connection() as conn:
@@ -552,8 +592,14 @@ class DeployOrderRepository:
                 "DELETE FROM mod_deploy_order WHERE game_id = ? AND profile_id = ?",
                 (game_id, profile_id),
             )
-            if raw_rows:
+            if has_plugin_snapshot:
+                conn.execute(
+                    "DELETE FROM plugin_load_order WHERE game_id = ? AND profile_id = ?",
+                    (game_id, profile_id),
+                )
+            if raw_rows or (has_plugin_snapshot and raw_plugin_rows):
                 ensure_order_profile(conn, game_id, profile_id, now)
+            if raw_rows:
                 conn.executemany(
                     """
                     INSERT INTO mod_deploy_order (
@@ -573,7 +619,32 @@ class DeployOrderRepository:
                         for entry in raw_rows
                     ],
                 )
-            elif not profile_existed:
+            if has_plugin_snapshot and raw_plugin_rows:
+                conn.executemany(
+                    """
+                    INSERT INTO plugin_load_order (
+                        game_id, profile_id, plugin_name, load_index, enabled, mod_uid, tier
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            game_id,
+                            profile_id,
+                            str(entry[0]),
+                            int(entry[1]),
+                            int(entry[2]),
+                            str(entry[3]) if entry[3] is not None else None,
+                            str(entry[4]),
+                        )
+                        for entry in raw_plugin_rows
+                    ],
+                )
+            if (
+                not raw_rows
+                and not (has_plugin_snapshot and raw_plugin_rows)
+                and not profile_existed
+            ):
                 conn.execute(
                     """
                     DELETE FROM mod_profiles

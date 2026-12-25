@@ -697,7 +697,13 @@ class GameLauncherService:
                     err,
                 )
         elif deploy_order and getattr(deploy_order, "is_bethesda_strategy", False) is True:
-            from dunamodmanager.core.services.bethesda.models import LoadOrderValidationError
+            from dunamodmanager.core.services.bethesda.models import (
+                IncompletePluginDiscoveryError,
+                LoadOrderValidationError,
+                PendingRecoveryError,
+                PluginDecodingError,
+                PluginStateReadError,
+            )
             from dunamodmanager.core.services.bethesda.plugins_txt_service import (
                 PluginsTxtSyncService,
             )
@@ -705,8 +711,35 @@ class GameLauncherService:
             logger.info("Pre-launch guard: synchronizing plugins.txt for %s", game_key)
             bethesda_sync = PluginsTxtSyncService(actual_db)
             try:
-                bethesda_sync.sync_plugins_txt(plugin)
-            except LoadOrderValidationError as val_err:
+                bethesda_sync.reconcile_pending_operations(plugin)
+                pending_ledgers = bethesda_sync.get_pending_recovery_ledgers(plugin)
+                if pending_ledgers:
+                    raise PendingRecoveryError(
+                        f"Unresolved Bethesda recovery ledger blocks launch for '{game_key}': "
+                        f"{', '.join(str(p) for p in pending_ledgers)}",
+                        ledger_paths=tuple(str(p) for p in pending_ledgers),
+                    )
+                if bethesda_sync.check_external_modification(plugin):
+                    logger.warning(
+                        "Pre-launch guard: preserving unimported external plugin list edits for %s",
+                        game_key,
+                    )
+                    report = bethesda_sync.validate_load_order(plugin)
+                    if report.has_fatal_errors:
+                        summary = report.format_error_summary()
+                        raise LoadOrderValidationError(
+                            f"Bethesda load order validation failed for '{game_key}': {summary}",
+                            report=report,
+                        )
+                else:
+                    bethesda_sync.sync_plugins_txt(plugin)
+            except (
+                LoadOrderValidationError,
+                PendingRecoveryError,
+                IncompletePluginDiscoveryError,
+                PluginDecodingError,
+                PluginStateReadError,
+            ) as val_err:
                 if not ignore_validation_errors:
                     logger.error(
                         "Pre-launch guard: aborted launch of %s due to fatal errors: %s",
