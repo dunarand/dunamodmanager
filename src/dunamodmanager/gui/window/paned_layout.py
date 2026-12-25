@@ -344,7 +344,33 @@ class MainWindowLayoutMixin:
             elif hasattr(self.list_header, "set_show_title_buttons"):
                 self.list_header.set_show_title_buttons(True)
         self._sync_right_pane_buttons()
+        self._clear_header_transient_states()
         self._schedule_programmatic_position_reset()
+
+    def _clear_header_transient_states(self: Any) -> None:
+        """Clear stuck focus/prelight flags left when header buttons shift on collapse."""
+        if hasattr(self, "get_focus") and hasattr(self, "set_focus"):
+            focus = self.get_focus()
+            list_header = getattr(self, "list_header", None)
+            if focus is not None and list_header is not None:
+                if focus is list_header or focus.is_ancestor(list_header):
+                    self.set_focus(None)
+        header = getattr(self, "list_header", None)
+        if header is not None:
+            stack: list[Gtk.Widget] = [header]
+            while stack:
+                widget = stack.pop()
+                if isinstance(widget, Gtk.Button):
+                    widget.unset_state_flags(
+                        Gtk.StateFlags.PRELIGHT
+                        | Gtk.StateFlags.ACTIVE
+                        | Gtk.StateFlags.FOCUS_VISIBLE
+                        | Gtk.StateFlags.FOCUSED
+                    )
+                child = widget.get_first_child()
+                while child is not None:
+                    stack.append(child)
+                    child = child.get_next_sibling()
 
     def _on_sidebar_toggled(self: Any, btn: Gtk.ToggleButton) -> None:
         if self._syncing_buttons:
