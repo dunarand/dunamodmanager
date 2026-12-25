@@ -308,14 +308,13 @@ def test_cli_fails_for_null_body_without_network(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name,trigger", [("issue-template", "issues"), ("pr-template", "pull_request_target")]
+    "name,trigger", [("issue-template", "issues"), ("pr-template", "pull_request")]
 )
 def test_workflows_run_only_trusted_code_with_feedback_permissions(name, trigger):
     workflow = yaml.load(
         (ROOT / f".github/workflows/{name}.yml").read_text(), Loader=yaml.BaseLoader
     )
     assert "edited" in workflow["on"][trigger]["types"]
-    assert workflow["permissions"]["issues"] == "write"
     steps = workflow["jobs"]["validate"]["steps"]
     checkout = steps[0]["with"]
     assert checkout["persist-credentials"] == "false"
@@ -324,6 +323,30 @@ def test_workflows_run_only_trusted_code_with_feedback_permissions(name, trigger
         if name == "pr-template"
         else "${{ github.sha }}"
     )
+    for step in steps:
+        assert "${{ github.event" not in step.get("run", "")
+    if name == "issue-template":
+        assert workflow["permissions"]["issues"] == "write"
+        assert "--report-github" in steps[-1]["run"]
+    else:
+        assert workflow["permissions"] == {"contents": "read"}
+        assert "pull_request_target" not in workflow["on"]
+        assert "--report-github" not in steps[-1]["run"]
+
+
+def test_pr_template_report_workflow_runs_only_trusted_code_with_write_permissions():
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/pr-template-report.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert workflow["on"]["workflow_run"]["workflows"] == ["Pull Request Template"]
+    assert workflow["on"]["workflow_run"]["types"] == ["completed"]
+    assert workflow["permissions"]["actions"] == "read"
+    assert workflow["permissions"]["issues"] == "write"
+    assert workflow["permissions"]["statuses"] == "write"
+    steps = workflow["jobs"]["report"]["steps"]
+    checkout = steps[0]["with"]
+    assert checkout["persist-credentials"] == "false"
+    assert checkout["ref"] == "${{ github.sha }}"
     for step in steps:
         assert "${{ github.event" not in step.get("run", "")
     assert "--report-github" in steps[-1]["run"]
