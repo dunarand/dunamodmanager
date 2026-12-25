@@ -741,6 +741,89 @@ def test_global_library_root_guard_blocks_changes_with_active_deployments_and_re
     assert restarted == [True]
 
 
+def test_global_library_root_guard_detects_active_db_records_without_manifests(scan_env):
+    from dunamodmanager.gui.preferences.general_page import _has_active_deployments_for_global_roots
+
+    db: DatabaseManager = scan_env["db"]
+    _uid, v7, _v8 = _register_sample_versions(scan_env)
+
+    class _FakeWin:
+        def __init__(self) -> None:
+            self.manager = scan_env["manager"]
+
+    fake_win = _FakeWin()
+    # Initially no active DB rows and no manifests on disk.
+    assert (
+        _has_active_deployments_for_global_roots(
+            fake_win, checking_downloads=True, checking_staging=True
+        )
+        is False
+    )
+
+    for active_status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL):
+        db.update_local_file_status(GAME, v7, active_status)
+        assert (
+            _has_active_deployments_for_global_roots(
+                fake_win, checking_downloads=False, checking_staging=True
+            )
+            is True
+        )
+        assert (
+            _has_active_deployments_for_global_roots(
+                fake_win, checking_downloads=True, checking_staging=False
+            )
+            is True
+        )
+
+    db.update_local_file_status(GAME, v7, ModStatus.DISABLED)
+    assert (
+        _has_active_deployments_for_global_roots(
+            fake_win, checking_downloads=True, checking_staging=True
+        )
+        is False
+    )
+
+
+def test_global_library_root_guard_fails_closed_on_db_and_manifest_errors(
+    scan_env, monkeypatch: pytest.MonkeyPatch
+):
+    from dunamodmanager.core.plugins import models as plugin_models
+    from dunamodmanager.gui.preferences.general_page import _has_active_deployments_for_global_roots
+
+    db: DatabaseManager = scan_env["db"]
+
+    class _FakeWin:
+        def __init__(self) -> None:
+            self.manager = scan_env["manager"]
+
+    fake_win = _FakeWin()
+
+    def _raise_db_error(_domain: str):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(db, "get_local_file_candidates", _raise_db_error)
+    assert (
+        _has_active_deployments_for_global_roots(
+            fake_win, checking_downloads=False, checking_staging=True
+        )
+        is True
+    )
+
+    # Restore clean DB check and force manifest inspection OSError.
+    monkeypatch.setattr(db, "get_local_file_candidates", lambda _domain: [])
+
+    def _raise_fs_error(_staging_dir: Path, _deployment_root: Path | None = None) -> bool:
+        raise OSError(errno.EACCES, "permission denied")
+
+    monkeypatch.setattr(plugin_models, "has_active_deployments", _raise_fs_error)
+    assert (
+        _has_active_deployments_for_global_roots(
+            fake_win, checking_downloads=False, checking_staging=True
+        )
+        is True
+    )
+
+
 def test_installed_mod_summaries_and_component_candidates_include_active_tools(scan_env):
     db: DatabaseManager = scan_env["db"]
     uid, v7, v8 = _register_sample_versions(scan_env)

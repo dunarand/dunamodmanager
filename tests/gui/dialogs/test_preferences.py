@@ -1055,11 +1055,14 @@ def test_behavior_keyword_reset_requires_confirmation(monkeypatch) -> None:
         win.destroy()
 
 
-def test_preferences_markup_and_plain_text_safety(tmp_path: Path) -> None:
+def test_preferences_markup_and_plain_text_safety(tmp_path: Path, monkeypatch) -> None:
     """Preferences plain rows must not blank on '&' or leak '&amp;' entities."""
     from gi.repository import Gio
 
     from dunamodmanager.gui.preferences import general_page
+    from tests.async_helpers import run_in_background_sync
+
+    monkeypatch.setattr(general_page, "run_in_background", run_in_background_sync)
 
     # Verify plain-text directory subtitle update does not leak '&amp;'
     mock_manager = MagicMock()
@@ -1084,6 +1087,108 @@ def test_preferences_markup_and_plain_text_safety(tmp_path: Path) -> None:
         assert win.st_row.get_subtitle() == str(st_amp_dir)
         assert "&amp;" not in win.st_row.get_subtitle()
     finally:
+        win.close()
+        win.destroy()
+
+
+@pytest.mark.parametrize("target", ["downloads", "staging"])
+def test_library_root_selection_validates_in_background_before_applying(
+    tmp_path: Path, monkeypatch, target: str
+) -> None:
+    """Global library root changes must validate off-thread and apply only on callback success."""
+    from gi.repository import Gio
+
+    from dunamodmanager.core.events import LibraryRootsChanged, event_bus
+    from dunamodmanager.gui.preferences import general_page
+
+    queued: list[tuple[Any, Any, Any]] = []
+    monkeypatch.setattr(
+        general_page,
+        "run_in_background",
+        lambda task, on_success=None, on_error=None: queued.append((task, on_success, on_error)),
+    )
+
+    orig_dl = config.downloaded_mods_root
+    orig_st = config.staging_root
+    new_root = tmp_path / f"next_{target}"
+    new_root.mkdir()
+    published: list[LibraryRootsChanged] = []
+    unsub = event_bus.subscribe(LibraryRootsChanged, published.append)
+
+    mock_manager = MagicMock()
+    mock_manager.get_api_key.return_value = None
+    mock_manager.get_oauth_tokens.return_value = None
+    mock_manager.get_github_token.return_value = None
+    mock_manager.db = MagicMock()
+    mock_manager.db.get_local_file_candidates.return_value = []
+    win = PreferencesWindow(manager=mock_manager)
+    toasts: list[str] = []
+    monkeypatch.setattr(win, "add_toast", lambda t: toasts.append(t.get_title()))
+    dlg = MagicMock()
+    dlg.select_folder_finish.return_value = Gio.File.new_for_path(str(new_root))
+    handler = (
+        general_page.on_dl_dir_selected
+        if target == "downloads"
+        else general_page.on_st_dir_selected
+    )
+    row = win.dl_row if target == "downloads" else win.st_row
+    attr = "downloaded_mods_root" if target == "downloads" else "staging_root"
+    orig_root = orig_dl if target == "downloads" else orig_st
+    queued.clear()
+
+    try:
+        with patch.object(config, "save_settings", return_value=True):
+            # 1. Rejection leaves config untouched and does not publish event.
+            monkeypatch.setattr(
+                general_page,
+                "_check_library_root_change",
+                lambda **_kw: "blocked",
+            )
+            handler(win, dlg, MagicMock())
+            assert len(queued) == 1
+            assert getattr(config, attr) == orig_root
+            assert published == []
+            task, on_success, _on_error = queued.pop()
+            on_success(task())
+            assert getattr(config, attr) == orig_root
+            assert published == []
+            assert toasts == ["blocked"]
+
+            # 2. Validation error fails closed without mutating config or publishing.
+            handler(win, dlg, MagicMock())
+            _task, _on_success, on_error = queued.pop()
+            on_error(RuntimeError("boom"))
+            assert getattr(config, attr) == orig_root
+            assert published == []
+            assert len(toasts) == 2
+
+            # 3. Allowed result applies root, updates subtitle, and publishes event on callback.
+            monkeypatch.setattr(
+                general_page,
+                "_check_library_root_change",
+                lambda **_kw: None,
+            )
+            handler(win, dlg, MagicMock())
+            assert len(queued) == 1
+            assert getattr(config, attr) == orig_root
+            assert published == []
+            task, on_success, _on_error = queued.pop()
+            on_success(task())
+            assert getattr(config, attr) == new_root
+            assert row.get_subtitle() == str(new_root)
+            assert len(published) == 1
+
+            # 4. Callback after window close is ignored.
+            win._closed = True
+            handler(win, dlg, MagicMock())
+            task, on_success, _on_error = queued.pop()
+            on_success(task())
+            assert len(published) == 1
+    finally:
+        unsub()
+        config.downloaded_mods_root = orig_dl
+        config.staging_root = orig_st
+        win._closed = False
         win.close()
         win.destroy()
 
