@@ -381,6 +381,7 @@ class ModColumnView(Gtk.Box):
 
         # Scrolled window
         self.col_scroll = Gtk.ScrolledWindow()
+        self.col_scroll.add_css_class("mod-table-scroll")
         self.col_scroll.set_child(self.column_view)
         self.col_scroll.set_hexpand(True)
         self.col_scroll.set_vexpand(True)

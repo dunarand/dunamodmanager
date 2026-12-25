@@ -284,3 +284,42 @@ def test_resizing_keeps_window_controls_at_outer_edges(monkeypatch, layout, page
         win.destroy()
         settings.set_property("gtk-decoration-layout", original_layout)
         settings.set_property("gtk-xft-dpi", original_dpi)
+
+
+def test_collapse_right_pane_resets_mod_table_scroll_overshoot() -> None:
+    """Collapsing the right pane cancels deceleration and clamps stale horizontal offset."""
+    from dunamodmanager.gui.window.paned_layout import MainWindowLayoutMixin
+
+    col_scroll = Gtk.ScrolledWindow()
+    col_scroll.add_css_class("mod-table-scroll")
+    col_scroll.set_kinetic_scrolling(True)
+    hadj = Gtk.Adjustment(
+        value=150.0,
+        lower=0.0,
+        upper=200.0,
+        page_increment=50.0,
+        step_increment=10.0,
+        page_size=120.0,
+    )
+    col_scroll.set_hadjustment(hadj)
+
+    events: list[bool] = []
+    original_set_kinetic = col_scroll.set_kinetic_scrolling
+
+    def _track_kinetic(enabled: bool) -> None:
+        events.append(enabled)
+        original_set_kinetic(enabled)
+
+    col_scroll.set_kinetic_scrolling = _track_kinetic  # type: ignore[method-assign]
+
+    class _Host(MainWindowLayoutMixin):
+        def __init__(self) -> None:
+            self.col_scroll = col_scroll
+
+    host = _Host()
+    host._reset_mod_table_overshoot()
+
+    assert events == [False, True]
+    assert col_scroll.get_kinetic_scrolling() is True
+    assert col_scroll.has_css_class("mod-table-scroll")
+    assert hadj.get_value() == 80.0

@@ -858,6 +858,13 @@ button.flat.metric-card-button:checked:active {
     background-color: @accent_color;
 }
 
+/* Suppress stuck ScrolledWindow overshoot glow on the mod table while keeping
+ * kinetic scrolling and undershoot indicators intact. */
+scrolledwindow.mod-table-scroll > overshoot {
+    background-image: none;
+    box-shadow: none;
+}
+
 """
 )
 
