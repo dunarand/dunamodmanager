@@ -34,6 +34,8 @@ class BisectorDeployer:
         mod_metadata: dict[str, tuple[str, str, str]],
         mod_active_items: dict[str, list[tuple[str, str, str]]],
         staging_index: Any | None = None,
+        *,
+        live_enabled_ids: set[str] | None = None,
     ) -> set[str]:
         """
         Apply active mod configuration strictly by linking or unlinking files.
@@ -47,16 +49,37 @@ class BisectorDeployer:
         if not self.manager:
             return set(to_deploy_ids)
 
+        effective_deployed = (
+            set(live_enabled_ids) if live_enabled_ids is not None else set(currently_deployed_ids)
+        )
+        if live_enabled_ids is not None:
+            unexpected_ids = live_enabled_ids - (
+                initial_active_ids | currently_deployed_ids | to_deploy_ids
+            )
+            if unexpected_ids:
+                msg = (
+                    "Unexpected mod(s) are enabled outside the active bisection trial: "
+                    + ", ".join(sorted(unexpected_ids))
+                )
+                self.has_failure = True
+                self.last_error = RuntimeError(msg)
+                self.last_failed_items = [
+                    (mid, RuntimeError("Unexpected mod enabled outside bisection"))
+                    for mid in sorted(unexpected_ids)
+                ]
+                logger.warning("Refusing bisection deployment due to live drift: %s", msg)
+                return set(live_enabled_ids)
+
         # Scope deployment strictly to mods active when bisection started
         allowed_enable_ids = (
             to_deploy_ids & initial_active_ids if initial_active_ids else to_deploy_ids
         )
 
         # Delta calculation: only operate on mods whose deployment state actually changes
-        to_disable_ids = currently_deployed_ids - allowed_enable_ids
-        to_enable_ids = allowed_enable_ids - currently_deployed_ids
+        to_disable_ids = effective_deployed - allowed_enable_ids
+        to_enable_ids = allowed_enable_ids - effective_deployed
 
-        confirmed_deployed: set[str] = set(currently_deployed_ids)
+        confirmed_deployed: set[str] = set(effective_deployed)
 
         if not to_disable_ids and not to_enable_ids:
             return confirmed_deployed

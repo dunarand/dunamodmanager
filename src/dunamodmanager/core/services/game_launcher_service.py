@@ -620,21 +620,52 @@ class GameLauncherService:
 
             try:
                 sync_svc = ManifestSyncService(actual_db)
-                status = sync_svc.check_sync_state(plugin)
-                if status in (ManifestSyncStatus.DESYNCED, ManifestSyncStatus.MISSING_FILE):
-                    logger.info(
-                        "Pre-launch guard: synchronizing load order manifest for %s", game_key
+                active_profile_id = sync_svc.resolve_active_profile_id(game_key)
+                status = sync_svc.check_sync_state(plugin, profile_id=active_profile_id)
+                if status in (
+                    ManifestSyncStatus.EXTERNAL_CHANGES,
+                    ManifestSyncStatus.CONFLICT,
+                    ManifestSyncStatus.UNREADABLE,
+                    ManifestSyncStatus.INCOMPLETE_DISCOVERY,
+                ):
+                    logger.warning(
+                        "Pre-launch guard: skipping automatic manifest export for %s "
+                        "(status=%s) to avoid overwriting external edits or incomplete state",
+                        game_key,
+                        status,
                     )
-                    res = sync_svc.sync_manifest(plugin, raise_on_error=True)
+                elif status in (ManifestSyncStatus.DESYNCED, ManifestSyncStatus.MISSING_FILE):
+                    logger.info(
+                        "Pre-launch guard: synchronizing load order manifest for %s (profile=%s)",
+                        game_key,
+                        active_profile_id,
+                    )
+                    res = sync_svc.sync_manifest(
+                        plugin,
+                        profile_id=active_profile_id,
+                        preserve_external=True,
+                        raise_on_error=True,
+                    )
                     if not res:
+                        res_status = getattr(sync_svc.last_result, "status", None)
                         reason = (
                             getattr(sync_svc.last_result, "declined_reason", None)
                             or "manifest synchronization rejected"
                         )
-                        raise ManifestSyncError(
-                            f"Pre-launch manifest sync failed for '{game_key}': {reason}",
-                            result=sync_svc.last_result,
-                        )
+                        if res_status in (
+                            ManifestSyncStatus.EXTERNAL_CHANGES,
+                            ManifestSyncStatus.CONFLICT,
+                        ):
+                            logger.warning(
+                                "Pre-launch guard: preserved external manifest edits for %s: %s",
+                                game_key,
+                                reason,
+                            )
+                        else:
+                            raise ManifestSyncError(
+                                f"Pre-launch manifest sync failed for '{game_key}': {reason}",
+                                result=sync_svc.last_result,
+                            )
             except (ManifestSerializationError, ManifestSyncError) as sync_err:
                 if not ignore_validation_errors:
                     logger.error(
@@ -666,7 +697,13 @@ class GameLauncherService:
                     err,
                 )
         elif deploy_order and getattr(deploy_order, "is_bethesda_strategy", False) is True:
-            from dunamodmanager.core.services.bethesda.models import LoadOrderValidationError
+            from dunamodmanager.core.services.bethesda.models import (
+                IncompletePluginDiscoveryError,
+                LoadOrderValidationError,
+                PendingRecoveryError,
+                PluginDecodingError,
+                PluginStateReadError,
+            )
             from dunamodmanager.core.services.bethesda.plugins_txt_service import (
                 PluginsTxtSyncService,
             )
@@ -674,8 +711,35 @@ class GameLauncherService:
             logger.info("Pre-launch guard: synchronizing plugins.txt for %s", game_key)
             bethesda_sync = PluginsTxtSyncService(actual_db)
             try:
-                bethesda_sync.sync_plugins_txt(plugin)
-            except LoadOrderValidationError as val_err:
+                bethesda_sync.reconcile_pending_operations(plugin)
+                pending_ledgers = bethesda_sync.get_pending_recovery_ledgers(plugin)
+                if pending_ledgers:
+                    raise PendingRecoveryError(
+                        f"Unresolved Bethesda recovery ledger blocks launch for '{game_key}': "
+                        f"{', '.join(str(p) for p in pending_ledgers)}",
+                        ledger_paths=tuple(str(p) for p in pending_ledgers),
+                    )
+                if bethesda_sync.check_external_modification(plugin):
+                    logger.warning(
+                        "Pre-launch guard: preserving unimported external plugin list edits for %s",
+                        game_key,
+                    )
+                    report = bethesda_sync.validate_load_order(plugin)
+                    if report.has_fatal_errors:
+                        summary = report.format_error_summary()
+                        raise LoadOrderValidationError(
+                            f"Bethesda load order validation failed for '{game_key}': {summary}",
+                            report=report,
+                        )
+                else:
+                    bethesda_sync.sync_plugins_txt(plugin)
+            except (
+                LoadOrderValidationError,
+                PendingRecoveryError,
+                IncompletePluginDiscoveryError,
+                PluginDecodingError,
+                PluginStateReadError,
+            ) as val_err:
                 if not ignore_validation_errors:
                     logger.error(
                         "Pre-launch guard: aborted launch of %s due to fatal errors: %s",

@@ -183,7 +183,10 @@ class BisectorStepView(Gtk.Box):
         status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         status_box.set_halign(Gtk.Align.CENTER)
         self.status_label = Gtk.Label()
-        if not step_info.is_deployed:
+        if step_info.deployment_drifted:
+            self.status_label.set_label(translate("ui.troubleshooting.bisector.loadout_drifted"))
+            self.status_label.add_css_class("warning")
+        elif not step_info.is_deployed:
             self.status_label.set_label(
                 translate("ui.troubleshooting.bisector.loadout_not_applied")
             )
@@ -206,7 +209,13 @@ class BisectorStepView(Gtk.Box):
         btn_content.append(self.action_label)
         self.btn_action.set_child(btn_content)
 
-        if not step_info.is_deployed:
+        if step_info.deployment_drifted:
+            self.action_label.set_label(translate("ui.troubleshooting.bisector.apply_loadout"))
+            self.btn_action.set_sensitive(False)
+            self.btn_action.set_tooltip_text(
+                translate("ui.troubleshooting.bisector.drifted_tooltip")
+            )
+        elif not step_info.is_deployed:
             self.action_label.set_label(translate("ui.troubleshooting.bisector.apply_loadout"))
             self.btn_action.add_css_class("suggested-action")
             self.btn_action.set_tooltip_text(translate("ui.troubleshooting.bisector.apply_tooltip"))
@@ -291,7 +300,12 @@ class BisectorStepView(Gtk.Box):
             else:
                 self.action_spinner.stop()
                 self.action_spinner.set_visible(False)
-                if not self.step_info.is_deployed:
+                if self.step_info.deployment_drifted:
+                    self.action_label.set_label(
+                        translate("ui.troubleshooting.bisector.apply_loadout")
+                    )
+                    self.btn_action.set_sensitive(False)
+                elif not self.step_info.is_deployed:
                     self.action_label.set_label(
                         translate("ui.troubleshooting.bisector.apply_loadout")
                     )
@@ -302,9 +316,13 @@ class BisectorStepView(Gtk.Box):
                     )
                     self.btn_action.set_sensitive(bool(self.on_launch_game))
         if hasattr(self, "btn_crash"):
-            self.btn_crash.set_sensitive(not busy and self.step_info.is_deployed)
+            self.btn_crash.set_sensitive(
+                not busy and self.step_info.is_deployed and not self.step_info.deployment_drifted
+            )
         if hasattr(self, "btn_clean"):
-            self.btn_clean.set_sensitive(not busy and self.step_info.is_deployed)
+            self.btn_clean.set_sensitive(
+                not busy and self.step_info.is_deployed and not self.step_info.deployment_drifted
+            )
 
     def _handle_primary_action(self) -> None:
         """Handle alternating primary button action (Apply or Launch)."""

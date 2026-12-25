@@ -2240,6 +2240,35 @@ class DeployOrderPane(Gtk.Box):
                 self.rule_banner.set_button_label(translate("ui.deploy_order.sync_manifest_btn"))
                 self.rule_banner.set_revealed(True)
                 self.sync_manifest_btn.add_css_class("suggested-action")
+            elif status == ManifestSyncStatus.EXTERNAL_CHANGES:
+                self.rule_banner.set_title(
+                    translate("ui.deploy_order.manifest_external_changes_banner")
+                )
+                self.rule_banner.set_button_label(translate("ui.deploy_order.sync_manifest_btn"))
+                self.rule_banner.set_revealed(True)
+                self.sync_manifest_btn.add_css_class("suggested-action")
+            elif status == ManifestSyncStatus.CONFLICT:
+                self.rule_banner.set_title(translate("ui.deploy_order.manifest_conflict_banner"))
+                self.rule_banner.set_button_label(translate("ui.deploy_order.sync_manifest_btn"))
+                self.rule_banner.set_revealed(True)
+                self.sync_manifest_btn.add_css_class("suggested-action")
+            elif status == ManifestSyncStatus.UNREADABLE:
+                self.rule_banner.set_title(translate("ui.deploy_order.manifest_unreadable_banner"))
+                self.rule_banner.set_button_label("")
+                self.rule_banner.set_revealed(True)
+                self.sync_manifest_btn.remove_css_class("suggested-action")
+            elif status == ManifestSyncStatus.INCOMPLETE_DISCOVERY:
+                self.rule_banner.set_title(
+                    translate("ui.deploy_order.manifest_incomplete_discovery_banner")
+                )
+                self.rule_banner.set_button_label("")
+                self.rule_banner.set_revealed(True)
+                self.sync_manifest_btn.remove_css_class("suggested-action")
+            elif status == ManifestSyncStatus.UNVERIFIED:
+                self.rule_banner.set_title(translate("ui.deploy_order.manifest_unverified_banner"))
+                self.rule_banner.set_button_label(translate("ui.deploy_order.sync_manifest_btn"))
+                self.rule_banner.set_revealed(True)
+                self.sync_manifest_btn.add_css_class("suggested-action")
             else:
                 self.rule_banner.set_button_label("")
                 self.sync_manifest_btn.remove_css_class("suggested-action")
@@ -2417,27 +2446,97 @@ class DeployOrderPane(Gtk.Box):
         request_id = self._load_request_id
 
         def _task() -> tuple[str, Any]:
-            from dunamodmanager.core.services.manifest.sync_service import ManifestSyncService
+            from dunamodmanager.core.services.manifest.sync_service import (
+                ManifestSyncService,
+                ManifestSyncStatus,
+            )
 
             svc = ManifestSyncService(self.manager.db)
-            if not getattr(self, "_is_dirty", False) and svc.check_external_modification(
-                plugin, target_prof
-            ):
-                imported_ok = svc.import_from_manifest(plugin, target_prof)
-                return ("imported", imported_ok)
-            ok = svc.sync_manifest(plugin, profile_id=target_prof, raise_on_error=True)
-            return ("synced", ok)
+            if not getattr(self, "_is_dirty", False):
+                report = svc.inspect_sync_state(plugin, profile_id=target_prof)
+                if report.status == ManifestSyncStatus.UNREADABLE:
+                    return ("unreadable", report)
+                if report.status == ManifestSyncStatus.INCOMPLETE_DISCOVERY:
+                    return ("incomplete", report)
+                if report.status in (
+                    ManifestSyncStatus.EXTERNAL_CHANGES,
+                    ManifestSyncStatus.CONFLICT,
+                ):
+                    import_res = svc.import_from_manifest(plugin, target_prof, return_result=True)
+                    return ("imported", import_res)
+            res = svc.sync_manifest(
+                plugin,
+                profile_id=target_prof,
+                raise_on_error=True,
+                return_result=True,
+            )
+            return ("synced", res)
 
         def _success(result: Any) -> None:
             if self._is_stale_request(request_id, game_domain, target_prof):
                 return
+            from dunamodmanager.core.services.manifest.sync_service import (
+                ManifestImportStatus,
+                ManifestSyncStatus,
+            )
+
             if isinstance(result, tuple):
                 action, val = result
+                if action == "unreadable":
+                    reason = getattr(val, "reason", None) or str(val)
+                    self._show_toast(
+                        translate("ui.deploy_order.manifest_unreadable_toast", error=reason)
+                    )
+                    self._check_manifest_sync_state(plugin, target_prof)
+                    return
+                if action == "incomplete":
+                    reason = getattr(val, "reason", None) or str(val)
+                    self._show_toast(
+                        translate("ui.deploy_order.manifest_incomplete_toast", error=reason)
+                    )
+                    self._check_manifest_sync_state(plugin, target_prof)
+                    return
                 if action == "imported":
-                    self._show_toast(translate("ui.deploy_order.imported_toast"))
-                    self.load_orders()
+                    if bool(val):
+                        self._show_toast(translate("ui.deploy_order.imported_toast"))
+                        self.load_orders()
+                    else:
+                        imp_status = getattr(val, "status", None)
+                        reason = getattr(val, "reason", None) or ""
+                        if imp_status == ManifestImportStatus.EMPTY:
+                            toast = translate("ui.deploy_order.import_empty_toast")
+                        elif imp_status == ManifestImportStatus.UNREADABLE:
+                            toast = translate(
+                                "ui.deploy_order.import_unreadable_toast", error=reason
+                            )
+                        elif imp_status == ManifestImportStatus.NO_MATCHES:
+                            toast = translate("ui.deploy_order.import_no_matches_toast")
+                        elif imp_status == ManifestImportStatus.NO_CHANGES:
+                            toast = translate("ui.deploy_order.import_no_changes_toast")
+                        elif imp_status == ManifestImportStatus.STALE_TARGET:
+                            toast = translate("ui.deploy_order.import_stale_toast")
+                        elif imp_status == ManifestImportStatus.UNREPRESENTABLE:
+                            toast = translate("ui.deploy_order.import_unrepresentable_toast")
+                        else:
+                            toast = translate("ui.deploy_order.import_failed_toast", error=reason)
+                        self._show_toast(toast)
+                        self._check_manifest_sync_state(plugin, target_prof)
                     return
                 ok = bool(val)
+                if not ok:
+                    sync_status = getattr(val, "status", None)
+                    reason = getattr(val, "declined_reason", None) or ""
+                    if sync_status == ManifestSyncStatus.UNVERIFIED:
+                        toast = translate("ui.deploy_order.manifest_unverified_toast", error=reason)
+                    elif sync_status == ManifestSyncStatus.INCOMPLETE_DISCOVERY:
+                        toast = translate("ui.deploy_order.manifest_incomplete_toast", error=reason)
+                    else:
+                        toast = translate(
+                            "ui.deploy_order.manifest_sync_failed_toast", error=reason
+                        )
+                    self._show_toast(toast)
+                    self._check_manifest_sync_state(plugin, target_prof)
+                    return
             else:
                 ok = bool(result)
             if ok:

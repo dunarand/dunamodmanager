@@ -876,12 +876,17 @@ def test_profile_switch_restores_load_order_on_failure(
     service = tmp_env["manager"].profile_service
     db.profiles.ensure_default_profile("test_game")
     service.create_profile("test_game", "target", "Target")
+    order_kwargs = (
+        {"plugins_txt_path": str(tmp_env["tmp_path"] / "order.txt")}
+        if strategy == "plugins_txt"
+        else {"output_file": "order.txt"}
+    )
     plugin = BaseGamePlugin(
         game_id="test_game",
         domain_name="test_game",
         display_name="Test Game",
         deployment_root=tmp_env["tmp_path"],
-        deploy_order=DeployOrderConfig(enabled=True, strategy=strategy, output_file="order.txt"),
+        deploy_order=DeployOrderConfig(enabled=True, strategy=strategy, **order_kwargs),
     )
     monkeypatch.setattr(plugin_registry, "find_plugin", lambda _: plugin)
     path = tmp_env["tmp_path"] / "order.txt"
@@ -894,7 +899,7 @@ def test_profile_switch_restores_load_order_on_failure(
             assert kwargs["raise_on_error"] is True
         path.write_text(profile_id)
         if (failure == "sync" and profile_id == "target") or (
-            failure == "rollback" and profile_id == "default"
+            failure == "rollback" and strategy != "plugins_txt" and profile_id == "default"
         ):
             raise OSError("disk full")
         return True
@@ -903,6 +908,17 @@ def test_profile_switch_restores_load_order_on_failure(
     monkeypatch.setattr(
         cls, "sync_plugins_txt" if strategy == "plugins_txt" else "sync_manifest", sync
     )
+    if strategy == "plugins_txt" and failure == "rollback":
+        from dunamodmanager.core.services import profile_service as profile_service_mod
+
+        orig_write = profile_service_mod.atomic_write_bytes
+
+        def fail_restore(target_path, data, *args, **kwargs):
+            if target_path == path:
+                raise OSError("disk full")
+            return orig_write(target_path, data, *args, **kwargs)
+
+        monkeypatch.setattr(profile_service_mod, "atomic_write_bytes", fail_restore)
     if failure != "sync":
         monkeypatch.setattr(
             service, "activate_profile", MagicMock(side_effect=OSError("activation failed"))
@@ -911,7 +927,8 @@ def test_profile_switch_restores_load_order_on_failure(
     mock_mgr.get_local_mods.return_value = []
     with pytest.raises(RuntimeError) as exc:
         service.apply_profile_loadout("test_game", "target", mock_mgr)
-    assert calls == ["target", "default"]
+    expected_calls = ["target"] if strategy == "plugins_txt" else ["target", "default"]
+    assert calls == expected_calls
     assert db.profiles.get_active_profile("test_game")["profile_id"] == "default"
     if failure == "rollback":
         assert "Rollback incomplete" in str(exc.value)

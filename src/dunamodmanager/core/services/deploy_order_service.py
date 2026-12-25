@@ -159,8 +159,7 @@ class DeployOrderService:
         """Execute DB order mutation + optional relink atomically, restoring DB on any failure."""
         game_domain = get_game_domain(game_name)
         with self._hold_game_lock(game_domain):
-            if auto_relink:
-                self.recover_game_interrupted_relinks(game_name)
+            self.recover_game_interrupted_relinks(game_name)
 
             prior_orders: dict[str, Any] | None = None
             repo = getattr(self._db, "deploy_order", None)
@@ -181,12 +180,7 @@ class DeployOrderService:
                     },
                 )
 
-            try:
-                mutate_db_fn()
-                if auto_relink:
-                    relink_fn(txn_ctx, prior_orders)
-            except Exception as exc:
-                db_restore_failed = False
+            def _rollback_db(exc: BaseException) -> bool:
                 if (
                     prior_orders is not None
                     and repo is not None
@@ -195,7 +189,6 @@ class DeployOrderService:
                     try:
                         repo.restore_profile_orders(game_domain, prof_id, prior_orders)
                     except Exception as restore_err:
-                        db_restore_failed = True
                         logger.error(
                             "Failed restoring mod_deploy_order for %s/%s after order error: %s",
                             game_domain,
@@ -206,6 +199,18 @@ class DeployOrderService:
                             f"Database order rollback failed for {game_domain}/{prof_id}: "
                             f"{restore_err}"
                         )
+                        return True
+                return False
+
+            try:
+                with relink_transaction.active_relink_txn_scope(
+                    txn_ctx.txn_path if txn_ctx is not None else None
+                ):
+                    mutate_db_fn()
+                    if auto_relink:
+                        relink_fn(txn_ctx, prior_orders)
+            except Exception as exc:
+                db_restore_failed = _rollback_db(exc)
                 if txn_ctx is not None and not txn_ctx.retain_txn_journal and not db_restore_failed:
                     try:
                         txn_ctx.remove_journal()
@@ -219,13 +224,15 @@ class DeployOrderService:
 
             if txn_ctx is not None and not txn_ctx.entered_executor:
                 try:
-                    txn_ctx.remove_journal()
-                except (OSError, ValueError) as unlink_err:
-                    logger.warning(
-                        "Failed cleaning up completed no-op order txn journal %s: %s",
+                    txn_ctx.finalize_committed_journal()
+                except OSError as finalize_err:
+                    logger.error(
+                        "Failed finalizing DB-only order txn journal %s: %s; rolling back DB",
                         txn_ctx.txn_path,
-                        unlink_err,
+                        finalize_err,
                     )
+                    _rollback_db(finalize_err)
+                    raise
 
             if emit_event:
                 event_bus.publish(DeployOrderUpdated(game_id=game_domain, profile_id=prof_id))
@@ -292,7 +299,11 @@ class DeployOrderService:
         static_parent_dirs: set[Path] = set()
         has_wildcard_dir = False
         for p in patterns:
-            parent = Path(p).parent
+            norm_p = str(p).replace("\\", "/")
+            if "**" in norm_p:
+                has_wildcard_dir = True
+                continue
+            parent = Path(norm_p).parent
             if "*" not in str(parent) and "?" not in str(parent):
                 static_parent_dirs.add(parent)
             else:
@@ -469,6 +480,75 @@ class DeployOrderService:
                     grouped[mid]["name"] = title
 
         return list(grouped.values())
+
+    def find_missing_staging_enabled_mods(
+        self,
+        game_name: str,
+        profile_id: str | None = None,
+        *,
+        staging_index: StagingIndex | None = None,
+    ) -> list[dict[str, str]]:
+        """Return enabled profile mods whose staging directory is currently unavailable."""
+        game_domain = get_game_domain(game_name)
+        conn_mgr = getattr(self._db, "conn_mgr", None)
+        if conn_mgr is None or not isinstance(getattr(conn_mgr, "db_path", None), (str, Path)):
+            return []
+        prof_id = profile_id or self.get_active_profile_id(game_domain)
+        st_index = staging_index if staging_index is not None else build_staging_index(game_domain)
+        try:
+            with conn_mgr.get_connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        lf.mod_uid,
+                        COALESCE(mm.name, muo.title, lf.file_name, lf.mod_uid) AS title,
+                        lf.file_name AS file_name,
+                        COALESCE(mps.status, lf.status) AS effective_status
+                    FROM local_files lf
+                    LEFT JOIN mod_metadata mm
+                        ON lf.game_id = mm.game_id AND lf.mod_uid = mm.mod_uid
+                    LEFT JOIN mod_user_options muo
+                        ON lf.game_id = muo.game_id AND lf.mod_uid = muo.mod_uid
+                    LEFT JOIN mod_profile_states mps
+                        ON lf.game_id = mps.game_id
+                        AND lf.file_name = mps.file_name
+                        AND mps.profile_id = ?
+                    WHERE lf.game_id = ? AND lf.mod_uid != ''
+                    """,
+                    (prof_id, game_domain),
+                ).fetchall()
+        except Exception as err:
+            logger.debug("Failed checking enabled mods for missing staging dirs: %s", err)
+            return []
+
+        missing: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for row in rows:
+            if row["effective_status"] != ModStatus.ENABLED:
+                continue
+            mid = str(row["mod_uid"])
+            title = str(row["title"] or mid)
+            file_name = str(row["file_name"] or "")
+            key = (mid, file_name)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            found = False
+            if mid in st_index.mod_uid_dirs:
+                for cand in st_index.mod_uid_dirs[mid]:
+                    if cand.is_dir():
+                        found = True
+                        break
+            if not found:
+                staging_dir = get_mod_staging_dir(
+                    game_domain, mid, title, staging_index=st_index, file_name=file_name
+                )
+                if staging_dir and staging_dir.is_dir():
+                    found = True
+            if not found:
+                missing.append({"mod_uid": mid, "title": title, "file_name": file_name})
+        return missing
 
     def get_ordered_mods(
         self,
@@ -969,6 +1049,7 @@ class DeployOrderService:
         """Remove a mod from the deploy order table."""
         game_domain = get_game_domain(game_name)
         with self._hold_game_lock(game_domain):
+            self.recover_game_interrupted_relinks(game_name)
             prof_id = profile_id or self.get_active_profile_id(game_domain)
             self._db.deploy_order.remove_mod_order(game_domain, prof_id, str(mod_uid))
             event_bus.publish(DeployOrderUpdated(game_id=game_domain, profile_id=prof_id))

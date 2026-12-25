@@ -260,15 +260,15 @@ def test_runtime_switch_rolls_back_if_manifest_replace_fails(runtime_install, mo
     staging_manifest = (install.stage / ".dmm_manifest.json").read_bytes()
     install.select_steam_tool("SteamLinuxRuntime_sniper")
     destination = _manifest(install.native_data)
-    replace = os.replace
+    real_rename_noreplace = manifest_writer.rename_without_replacing
 
     def fail_manifest_write(src, dst, *args, **kwargs):
         if Path(dst) == destination:
             raise OSError(failure, os.strerror(failure))
-        return replace(src, dst, *args, **kwargs)
+        return real_rename_noreplace(src, dst, *args, **kwargs)
 
     with monkeypatch.context() as fault:
-        fault.setattr(manifest_writer.os, "replace", fail_manifest_write)
+        fault.setattr(manifest_writer, "rename_without_replacing", fail_manifest_write)
         result = install.sync.sync_manifest(install.plugin, return_result=True)
         assert isinstance(result, ManifestSyncResult)
         assert result.status == ManifestSyncStatus.DESYNCED

@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import shutil
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -39,6 +40,47 @@ def rename_without_replacing(source: Path, target: Path) -> None:
     ):
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), target)
+
+
+def exchange_paths(path_a: Path, path_b: Path) -> None:
+    """Atomically exchange two Linux directory entries via renameat2(RENAME_EXCHANGE).
+
+    Raises OSError (including ENOSYS, EINVAL, or EOPNOTSUPP) if the operation is
+    unsupported or fails on the target platform or filesystem.
+    """
+    if not sys.platform.startswith("linux"):
+        raise OSError(
+            errno.ENOSYS,
+            "Atomic path exchange is unavailable on this platform",
+            str(path_a),
+            None,
+            str(path_b),
+        )
+    try:
+        renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    except (OSError, AttributeError) as error:
+        raise OSError(
+            errno.ENOSYS,
+            "Atomic path exchange is unavailable",
+            str(path_a),
+            None,
+            str(path_b),
+        ) from error
+    renameat2.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    renameat2.restype = ctypes.c_int
+    at_fdcwd, rename_exchange = -100, 2
+    if (
+        renameat2(at_fdcwd, os.fsencode(path_a), at_fdcwd, os.fsencode(path_b), rename_exchange)
+        != 0
+    ):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(path_a), None, str(path_b))
 
 
 def contained_file_cloner(

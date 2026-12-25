@@ -66,6 +66,8 @@ class LsxManifestWriter(BaseManifestWriter):
         entries: list[ManifestEntry],
         plugin: Any,
         existing_content: str | None = None,
+        *,
+        preserve_external_order: bool = False,
     ) -> str:
         """Serializes entries into valid Larian LSX format, reconciling with existing
         content if present.
@@ -214,7 +216,25 @@ class LsxManifestWriter(BaseManifestWriter):
         )
         for uuid in before:
             add_module(uuid, uuid, uuid, existing_desc=existing_descs.get(uuid.lower()))
-        for entry in active_entries:
+        if preserve_external_order and existing_order:
+            ordered_active: list[ManifestEntry] = []
+            used_indices: set[int] = set()
+            for uuid in existing_order:
+                if uuid.lower() in LSX_CAMPAIGN_UUIDS:
+                    continue
+                for idx, entry in enumerate(active_entries):
+                    if idx in used_indices:
+                        continue
+                    if entry.matches_identifier(uuid):
+                        ordered_active.append(entry)
+                        used_indices.add(idx)
+                        break
+            for idx, entry in enumerate(active_entries):
+                if idx not in used_indices:
+                    ordered_active.append(entry)
+        else:
+            ordered_active = active_entries
+        for entry in ordered_active:
             context = entry.to_template_context()
             uuid = str(context.get("uuid") or "").strip()
             if uuid.lower() in LSX_CAMPAIGN_UUIDS:
@@ -235,7 +255,7 @@ class LsxManifestWriter(BaseManifestWriter):
         xml_decl = '<?xml version="1.0" encoding="UTF-8"?>\n'
         return xml_decl + ET.tostring(root, encoding="utf-8").decode("utf-8") + "\n"
 
-    def parse_content(self, content: str) -> list[str]:
+    def parse_content(self, content: str, plugin: Any = None) -> list[str]:
         """Parses UUIDs in load order from modsettings.lsx XML."""
         if not content.strip():
             return []

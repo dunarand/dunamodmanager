@@ -255,6 +255,19 @@ def test_unchanged_provider_manifest_is_not_rewritten(tmp_path: Path, strategy: 
             conflict_service=conflicts,
             game_id="test_game",
         )
-    assert path.stat().st_ino == before
-    conflicts.invalidate_manifest.assert_not_called()
+    if strategy == "copy":
+        # Fallback copy deploys create a new destination inode, so the provider
+        # manifest must be updated to bind ownership to the newly published copy.
+        reloaded = DeploymentManifest.load(path)
+        assert reloaded is not None
+        dest_stat = (game / "asset.bin").lstat()
+        rec = reloaded.deployed_files[0]
+        assert rec.dest_dev == dest_stat.st_dev
+        assert rec.dest_ino == dest_stat.st_ino
+        assert rec.dest_size == dest_stat.st_size
+        assert rec.dest_mtime_ns == dest_stat.st_mtime_ns
+        conflicts.invalidate_manifest.assert_called_once()
+    else:
+        assert path.stat().st_ino == before
+        conflicts.invalidate_manifest.assert_not_called()
     assert (game / "asset.bin").read_bytes() == b"lower"

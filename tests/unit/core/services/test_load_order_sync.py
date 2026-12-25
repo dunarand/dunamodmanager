@@ -67,7 +67,7 @@ def test_sync_deployment_load_order_raises_when_manifest_sync_returns_false(
 
     mock_cls.assert_called_once_with(db, order_svc)
     mock_cls.return_value.sync_manifest.assert_called_once_with(
-        plugin, profile_id="prof_1", raise_on_error=True
+        plugin, profile_id="prof_1", raise_on_error=True, preserve_external=True
     )
 
 

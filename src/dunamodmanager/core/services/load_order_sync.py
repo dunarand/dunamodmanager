@@ -24,6 +24,8 @@ def sync_order_manifest_files(
     deploy_order_service: Any | None = None,
     confirm_bethesda_dependencies: LoadOrderDependencyConfirmation | None = None,
     bethesda_state: BethesdaLoadOrderState | None = None,
+    preserve_external: bool = False,
+    bethesda_sync_service: Any | None = None,
 ) -> bool:
     """Synchronize external load-order files (Bethesda plugins.txt or manifest).
 
@@ -36,15 +38,22 @@ def sync_order_manifest_files(
 
     order_service = deploy_order_service or getattr(manager, "deploy_order_service", None)
     if getattr(order, "is_bethesda_strategy", False):
-        from dunamodmanager.core.services.bethesda.plugins_txt_service import PluginsTxtSyncService
-
-        service = (
-            PluginsTxtSyncService(
-                db, deploy_order_service=order_service, header_parser=bethesda_state.header_parser
+        if bethesda_sync_service is not None:
+            service = bethesda_sync_service
+        else:
+            from dunamodmanager.core.services.bethesda.plugins_txt_service import (
+                PluginsTxtSyncService,
             )
-            if bethesda_state is not None
-            else PluginsTxtSyncService(db, deploy_order_service=order_service)
-        )
+
+            service = (
+                PluginsTxtSyncService(
+                    db,
+                    deploy_order_service=order_service,
+                    header_parser=bethesda_state.header_parser,
+                )
+                if bethesda_state is not None
+                else PluginsTxtSyncService(db, deploy_order_service=order_service)
+            )
         if confirm_bethesda_dependencies is None and bethesda_state is None:
             service.sync_plugins_txt(plugin, profile_id=profile_id)
         else:
@@ -60,9 +69,10 @@ def sync_order_manifest_files(
         from dunamodmanager.core.services.manifest.sync_service import ManifestSyncService
 
         manifest_arg = order_service if order_service is not None else manager
-        if not ManifestSyncService(db, manifest_arg).sync_manifest(
-            plugin, profile_id=profile_id, raise_on_error=True
-        ):
+        sync_kwargs: dict[str, Any] = {"profile_id": profile_id, "raise_on_error": True}
+        if preserve_external:
+            sync_kwargs["preserve_external"] = True
+        if not ManifestSyncService(db, manifest_arg).sync_manifest(plugin, **sync_kwargs):
             raise RuntimeError(f"Could not synchronize the deployment manifest for {game_domain}")
         return True
 
@@ -103,4 +113,5 @@ def sync_deployment_load_order(
         deploy_order_service=deploy_order_service,
         confirm_bethesda_dependencies=confirm_bethesda_dependencies,
         bethesda_state=bethesda_state,
+        preserve_external=True,
     )

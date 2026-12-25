@@ -1517,13 +1517,14 @@ class ConflictService:
         competing_selectors: Sequence[str],
         stage_dir_getter: Callable[[str], Path | None] | None = None,
         collision_type: CollisionType | str | None = None,
+        affected_paths: Sequence[str] | None = None,
     ) -> None:
         """
         Atomically applies conflict resolution when a winner is declared:
         - For LOAD_ORDER collisions: assigns distinct deploy order tiers/indices and
           relinks orderable files in a single recoverable plan.
-        - For PHYSICAL collisions: updates overwrite DAG rules and restages mods with
-          rollback of deployed files, manifests, and overwrite rules on failure.
+        - For PHYSICAL collisions: validates winning sources, updates overwrite DAG rules,
+          restages mods, and verifies the resulting provider on disk with full rollback.
         """
         game_domain = self._domain(game_id)
         with hold_deployment_lock(game_domain, manager=self._manager, db=self._db):
@@ -1534,6 +1535,7 @@ class ConflictService:
                 competing_selectors=competing_selectors,
                 stage_dir_getter=stage_dir_getter,
                 collision_type=collision_type,
+                affected_paths=affected_paths,
             )
 
     def _apply_conflict_resolution_locked(
@@ -1545,6 +1547,7 @@ class ConflictService:
         competing_selectors: Sequence[str],
         stage_dir_getter: Callable[[str], Path | None] | None,
         collision_type: CollisionType | str | None,
+        affected_paths: Sequence[str] | None = None,
     ) -> None:
         from dunamodmanager.core.services.deploy_order_service import DeployOrderService
         from dunamodmanager.core.utils.atomic_io import atomic_write_json
@@ -1628,82 +1631,85 @@ class ConflictService:
             sub_target_tier = DeployOrderTier.HEAD if last_wins else DeployOrderTier.TAIL
 
             try:
-                for sub_id in sub_bases:
-                    self._db.overwrites.remove_mod_overwrite(
-                        game_domain,
-                        profile_id,
-                        dominant_mod_uid=dom_base,
-                        subordinate_mod_uid=sub_id,
-                    )
-                    self._db.overwrites.remove_mod_overwrite(
-                        game_domain,
-                        profile_id,
-                        dominant_mod_uid=sub_id,
-                        subordinate_mod_uid=dom_base,
-                    )
-
-                def _set_tier_quiet(mid: str, tier: str) -> None:
-                    deploy_order_service.set_mod_tier(
-                        game_domain,
-                        mid,
-                        tier,
-                        profile_id=profile_id,
-                        auto_relink=False,
-                        emit_event=False,
-                    )
-
-                _set_tier_quiet(dom_base, dom_target_tier)
-                for sub_id in sub_bases:
-                    tier_info = self._db.deploy_order.get_mod_tier_info(
-                        game_domain, profile_id, sub_id
-                    )
-                    curr_tier = tier_info["tier"] if tier_info else None
-                    if curr_tier is None or curr_tier in (
-                        DeployOrderTier.UNORDERED,
-                        "UNORDERED",
-                        dom_target_tier,
-                    ):
-                        _set_tier_quiet(sub_id, sub_target_tier)
-
-                affected_mids = list(dict.fromkeys([dom_base, *sub_bases]))
-                if prior_orders and isinstance(prior_orders.get("rows"), list):
-                    prior_map = {
-                        str(entry[0]): (str(entry[1]), int(entry[3]))
-                        for entry in prior_orders["rows"]
-                    }
-                    curr_rows = self._db.deploy_order.get_ordered_mods(game_domain, profile_id)
-                    curr_map = {
-                        str(r["mod_uid"]): (
-                            str(r["tier"] or DeployOrderTier.BODY),
-                            int(r["order_index"]),
+                with relink_transaction.active_relink_txn_scope(
+                    txn_ctx.txn_path if txn_ctx is not None else None
+                ):
+                    for sub_id in sub_bases:
+                        self._db.overwrites.remove_mod_overwrite(
+                            game_domain,
+                            profile_id,
+                            dominant_mod_uid=dom_base,
+                            subordinate_mod_uid=sub_id,
                         )
-                        for r in curr_rows
-                        if r["order_index"] is not None
-                    }
-                    for uid_cand in list(dict.fromkeys([*prior_map.keys(), *curr_map.keys()])):
-                        if prior_map.get(uid_cand) != curr_map.get(uid_cand):
-                            if uid_cand not in affected_mids:
-                                affected_mids.append(uid_cand)
-
-                if "relink_mods" in dir(type(deploy_order_service)):
-                    stage_map = (
-                        {mid: stage_dir_getter(mid) for mid in affected_mids}
-                        if stage_dir_getter is not None
-                        else None
-                    )
-                    deploy_order_service.relink_mods(
-                        game_domain,
-                        affected_mids,
-                        profile_id=profile_id,
-                        stage_dir_map=stage_map,
-                        _txn_ctx=txn_ctx,
-                    )
-                else:
-                    for mid in affected_mids:
-                        s_dir = stage_dir_getter(mid) if stage_dir_getter else None
-                        deploy_order_service.relink_mod(
-                            game_domain, mid, profile_id=profile_id, staging_dir=s_dir
+                        self._db.overwrites.remove_mod_overwrite(
+                            game_domain,
+                            profile_id,
+                            dominant_mod_uid=sub_id,
+                            subordinate_mod_uid=dom_base,
                         )
+
+                    def _set_tier_quiet(mid: str, tier: str) -> None:
+                        deploy_order_service.set_mod_tier(
+                            game_domain,
+                            mid,
+                            tier,
+                            profile_id=profile_id,
+                            auto_relink=False,
+                            emit_event=False,
+                        )
+
+                    _set_tier_quiet(dom_base, dom_target_tier)
+                    for sub_id in sub_bases:
+                        tier_info = self._db.deploy_order.get_mod_tier_info(
+                            game_domain, profile_id, sub_id
+                        )
+                        curr_tier = tier_info["tier"] if tier_info else None
+                        if curr_tier is None or curr_tier in (
+                            DeployOrderTier.UNORDERED,
+                            "UNORDERED",
+                            dom_target_tier,
+                        ):
+                            _set_tier_quiet(sub_id, sub_target_tier)
+
+                    affected_mids = list(dict.fromkeys([dom_base, *sub_bases]))
+                    if prior_orders and isinstance(prior_orders.get("rows"), list):
+                        prior_map = {
+                            str(entry[0]): (str(entry[1]), int(entry[3]))
+                            for entry in prior_orders["rows"]
+                        }
+                        curr_rows = self._db.deploy_order.get_ordered_mods(game_domain, profile_id)
+                        curr_map = {
+                            str(r["mod_uid"]): (
+                                str(r["tier"] or DeployOrderTier.BODY),
+                                int(r["order_index"]),
+                            )
+                            for r in curr_rows
+                            if r["order_index"] is not None
+                        }
+                        for uid_cand in list(dict.fromkeys([*prior_map.keys(), *curr_map.keys()])):
+                            if prior_map.get(uid_cand) != curr_map.get(uid_cand):
+                                if uid_cand not in affected_mids:
+                                    affected_mids.append(uid_cand)
+
+                    if "relink_mods" in dir(type(deploy_order_service)):
+                        stage_map = (
+                            {mid: stage_dir_getter(mid) for mid in affected_mids}
+                            if stage_dir_getter is not None
+                            else None
+                        )
+                        deploy_order_service.relink_mods(
+                            game_domain,
+                            affected_mids,
+                            profile_id=profile_id,
+                            stage_dir_map=stage_map,
+                            _txn_ctx=txn_ctx,
+                        )
+                    else:
+                        for mid in affected_mids:
+                            s_dir = stage_dir_getter(mid) if stage_dir_getter else None
+                            deploy_order_service.relink_mod(
+                                game_domain, mid, profile_id=profile_id, staging_dir=s_dir
+                            )
             except Exception as exc:
                 db_restore_failed = False
                 if (
@@ -1750,13 +1756,37 @@ class ConflictService:
 
             if txn_ctx is not None and not txn_ctx.entered_executor:
                 try:
-                    txn_ctx.remove_journal()
-                except (OSError, ValueError) as unlink_err:
-                    logger.warning(
-                        "Failed cleaning up no-op conflict txn journal %s: %s",
+                    txn_ctx.finalize_committed_journal()
+                except OSError as finalize_err:
+                    logger.error(
+                        "Failed finalizing conflict txn journal %s: %s; rolling back DB",
                         txn_ctx.txn_path,
-                        unlink_err,
+                        finalize_err,
                     )
+                    if (
+                        prior_orders is not None
+                        and order_repo is not None
+                        and hasattr(order_repo, "restore_profile_orders")
+                    ):
+                        try:
+                            order_repo.restore_profile_orders(game_domain, profile_id, prior_orders)
+                        except Exception as rb_err:
+                            logger.error("Order rollback failed after finalize error: %s", rb_err)
+                    if (
+                        prior_overwrites is not None
+                        and overwrite_repo is not None
+                        and hasattr(overwrite_repo, "restore_profile_overwrites")
+                    ):
+                        try:
+                            overwrite_repo.restore_profile_overwrites(
+                                game_domain, profile_id, prior_overwrites
+                            )
+                        except Exception as rb_err:
+                            logger.error(
+                                "Overwrite rollback failed after finalize error: %s", rb_err
+                            )
+                    self.clear_cache(clear_manifests=True)
+                    raise
 
             self.clear_cache(clear_manifests=False)
             event_bus.publish(DeployOrderUpdated(game_id=game_domain, profile_id=profile_id))
@@ -1880,7 +1910,140 @@ class ConflictService:
         all_stage_dirs = list(
             dict.fromkeys([sd for sd in stage_orders if sd not in dom_stage_dirs] + dom_stage_dirs)
         )
+        if not dom_stage_dirs:
+            raise FileNotFoundError(
+                f"Winning provider '{dominant_id}' staging directory is unavailable."
+            )
         deployment_root = plugin.deployment_root
+
+        resolved_roots_pre: dict[str, Path] = {"game_root": deployment_root}
+        runtime_targets_pre: dict[str, str] = {}
+        if isinstance(plugin, BaseGamePlugin) and hasattr(plugin, "resolve_target_roots"):
+            try:
+                runtime_targets_pre = plugin.get_runtime_target_ids(deployment_root)
+                extra_roots_pre = plugin.resolve_target_roots(deployment_root=deployment_root)
+                if isinstance(extra_roots_pre, dict):
+                    resolved_roots_pre.update(
+                        (root_id, root)
+                        for root_id, root in extra_roots_pre.items()
+                        if root_id != "game_root"
+                    )
+            except Exception as err:
+                logger.debug("Failed resolving target roots for winner validation: %s", err)
+
+        def _collect_dir_deployed_entries(
+            s_dir: Path,
+        ) -> tuple[
+            dict[tuple[str, str], tuple[str, Path, Path]],
+            dict[tuple[str, str], tuple[str, str]],
+        ]:
+            staged_map: dict[tuple[str, str], tuple[str, Path, Path]] = {}
+            manifest_map: dict[tuple[str, str], tuple[str, str]] = {}
+            s_dir_resolved = s_dir.resolve()
+            order_index, tier = stage_orders[s_dir]
+            stems = get_sequential_stem_indices(s_dir, plugin, order_index)
+            s_dir_str = str(s_dir)
+            prefix_len = len(s_dir_str) + 1
+            for root_walk, _, walk_files in os.walk(s_dir_str):
+                rel_dir = root_walk[prefix_len:]
+                for wf in walk_files:
+                    if wf.startswith(".dmm_"):
+                        continue
+                    rel_p = Path(rel_dir, wf) if rel_dir else Path(wf)
+                    rule = (
+                        plugin.get_deployment_rule(rel_p)
+                        if isinstance(plugin, BaseGamePlugin)
+                        and hasattr(plugin, "get_deployment_rule")
+                        else None
+                    )
+                    if rule and rule.strategy.strip().lower() == "ignore":
+                        continue
+                    r_id = (
+                        rule.target_root
+                        if rule and isinstance(getattr(rule, "target_root", None), str)
+                        else "game_root"
+                    )
+                    r_id = runtime_targets_pre.get(r_id, r_id)
+                    if r_id not in resolved_roots_pre:
+                        continue
+                    dest_rel = get_deployed_rel_path(rel_p, plugin, order_index, tier, stems)
+                    src_file = s_dir / rel_p
+                    try:
+                        if not src_file.is_file() or not src_file.resolve().is_relative_to(
+                            s_dir_resolved
+                        ):
+                            continue
+                    except OSError as err:
+                        logger.debug("Skipping inaccessible staged source %s: %s", src_file, err)
+                        continue
+                    key = (r_id, dest_rel.as_posix().casefold())
+                    staged_map[key] = (r_id, dest_rel, src_file)
+            m_path = s_dir / ".dmm_manifest.json"
+            if os.path.lexists(m_path):
+                loaded_m = DeploymentManifest.load(m_path)
+                if loaded_m:
+                    for rec in loaded_m.deployed_files:
+                        r_id = getattr(rec, "target_root", None) or "game_root"
+                        if r_id in resolved_roots_pre:
+                            manifest_map[
+                                (r_id, PurePosixPath(rec.rel_path).as_posix().casefold())
+                            ] = (
+                                r_id,
+                                rec.rel_path,
+                            )
+            return staged_map, manifest_map
+
+        dom_staged_entries: dict[tuple[str, str], tuple[str, Path, Path]] = {}
+        dom_manifest_entries: dict[tuple[str, str], tuple[str, str]] = {}
+        for sd in dom_stage_dirs:
+            s_map, m_map = _collect_dir_deployed_entries(sd)
+            dom_staged_entries.update(s_map)
+            dom_manifest_entries.update(m_map)
+
+        sub_all_entries: dict[tuple[str, str], str] = {}
+        for sd in all_stage_dirs:
+            if sd in dom_stage_dirs:
+                continue
+            s_map, m_map = _collect_dir_deployed_entries(sd)
+            for key, (_r_id, dest_rel, _src) in s_map.items():
+                sub_all_entries.setdefault(key, dest_rel.as_posix())
+            for key, (_r_id, rel_str) in m_map.items():
+                sub_all_entries.setdefault(key, rel_str)
+
+        contested_keys: dict[tuple[str, str], str] = {}
+        if affected_paths is not None:
+            for raw_rel in affected_paths:
+                norm_rel = PurePosixPath(str(raw_rel)).as_posix()
+                rel_fold = norm_rel.casefold()
+                matched_keys = (
+                    [key for key in sub_all_entries if key[1] == rel_fold]
+                    + [key for key in dom_manifest_entries if key[1] == rel_fold]
+                    + [key for key in dom_staged_entries if key[1] == rel_fold]
+                )
+                if matched_keys:
+                    for key in matched_keys:
+                        contested_keys.setdefault(key, norm_rel)
+                else:
+                    contested_keys.setdefault(("game_root", rel_fold), norm_rel)
+        else:
+            dom_known_keys = set(dom_staged_entries) | set(dom_manifest_entries)
+            for key in sorted(dom_known_keys & set(sub_all_entries)):
+                contested_keys[key] = sub_all_entries[key]
+
+        missing_winner_paths: list[str] = []
+        for key, rel_display in contested_keys.items():
+            entry = dom_staged_entries.get(key)
+            if entry is None:
+                missing_winner_paths.append(rel_display)
+                continue
+            _r_id, _dest_rel, src_file = entry
+            if not src_file.is_file():
+                missing_winner_paths.append(rel_display)
+        if missing_winner_paths:
+            joined = ", ".join(sorted(missing_winner_paths))
+            raise FileNotFoundError(
+                f"Winning provider '{dominant_id}' is missing contested source file(s): {joined}"
+            )
 
         op_id = uuid.uuid4().hex[:12]
         txn_path: Path | None = (
@@ -1891,8 +2054,10 @@ class ConflictService:
         txn_written = False
         live_mutated = False
         backups_by_key: dict[Path, tuple[Path, Path]] = {}
+        backup_evidence_by_key: dict[Path, tuple[dict[str, Any], dict[str, Any]]] = {}
         new_only_by_key: dict[Path, Path] = {}
         manifest_backups: dict[Path, tuple[Path, Path | None, bool]] = {}
+        manifest_evidence_by_dir: dict[Path, tuple[dict[str, Any], dict[str, Any]]] = {}
         temp_counter = 0
 
         created_dirs: list[Path] = []
@@ -1946,14 +2111,21 @@ class ConflictService:
                     prior_existed = os.path.lexists(m_path)
                     if prior_existed:
                         m_bak = s_dir / f".dmm_relink_{op_id}_manifest.dmm_bak"
-                        relink_transaction.create_entry_backup(m_path, m_bak)
+                        with relink_transaction.independent_entry_backup_scope(True):
+                            relink_transaction.create_entry_backup(m_path, m_bak)
                         manifest_backups[s_dir] = (m_path, m_bak, True)
+                        manifest_evidence_by_dir[s_dir] = (
+                            relink_transaction.capture_entry_evidence(m_path),
+                            relink_transaction.capture_entry_evidence(m_bak),
+                        )
                         loaded_m = DeploymentManifest.load(m_path)
                         if loaded_m:
-                            for rec in loaded_m.deployed_files:
-                                r_id = getattr(rec, "target_root", None) or "game_root"
+                            for m_rec_item in loaded_m.deployed_files:
+                                r_id = getattr(m_rec_item, "target_root", None) or "game_root"
                                 if r_id in resolved_roots:
-                                    candidate_targets.append(resolved_roots[r_id] / rec.rel_path)
+                                    candidate_targets.append(
+                                        resolved_roots[r_id] / m_rec_item.rel_path
+                                    )
                     else:
                         manifest_backups[s_dir] = (m_path, None, False)
 
@@ -1997,8 +2169,13 @@ class ConflictService:
                             cand_dest, op_id, temp_counter, ".dmm_bak"
                         )
                         temp_counter += 1
-                        relink_transaction.create_entry_backup(cand_dest, bak_p)
+                        with relink_transaction.independent_entry_backup_scope(True):
+                            relink_transaction.create_entry_backup(cand_dest, bak_p)
                         backups_by_key[key] = (cand_dest, bak_p)
+                        backup_evidence_by_key[key] = (
+                            relink_transaction.capture_entry_evidence(cand_dest),
+                            relink_transaction.capture_entry_evidence(bak_p),
+                        )
                     else:
                         new_only_by_key[key] = cand_dest
 
@@ -2012,22 +2189,38 @@ class ConflictService:
                         if prior_overwrites is not None
                         else None
                     )
+                    entry_backup_records: list[dict[str, Any]] = []
+                    for entry_key, (orig_p, bak_p) in backups_by_key.items():
+                        rec: dict[str, Any] = {
+                            "target_path": str(orig_p),
+                            "backup_path": str(bak_p),
+                        }
+                        if entry_key in backup_evidence_by_key:
+                            orig_ev, bak_ev = backup_evidence_by_key[entry_key]
+                            rec["original_evidence"] = orig_ev
+                            rec["backup_evidence"] = bak_ev
+                        entry_backup_records.append(rec)
+                    manifest_backup_records: list[dict[str, Any]] = []
+                    for sd, (mp, mbak, p_ex) in manifest_backups.items():
+                        m_rec: dict[str, Any] = {
+                            "staging_dir": str(sd),
+                            "staging_dir_resolved": str(staging_resolved[sd]),
+                            "manifest_path": str(mp),
+                            "backup_path": str(mbak) if mbak is not None else None,
+                            "prior_existed": p_ex,
+                        }
+                        if sd in manifest_evidence_by_dir:
+                            m_orig_ev, m_bak_ev = manifest_evidence_by_dir[sd]
+                            m_rec["original_evidence"] = m_orig_ev
+                            m_rec["backup_evidence"] = m_bak_ev
+                        manifest_backup_records.append(m_rec)
                     txn_payload = relink_transaction.build_relink_journal_payload(
                         op_id=op_id,
                         staging_dirs=all_stage_dirs,
                         target_roots=target_roots,
-                        entry_backups=list(backups_by_key.values()),
+                        entry_backups=entry_backup_records,
                         new_only_targets=list(new_only_by_key.values()),
-                        manifest_backups=[
-                            {
-                                "staging_dir": str(sd),
-                                "staging_dir_resolved": str(staging_resolved[sd]),
-                                "manifest_path": str(mp),
-                                "backup_path": str(mbak) if mbak is not None else None,
-                                "prior_existed": p_ex,
-                            }
-                            for sd, (mp, mbak, p_ex) in manifest_backups.items()
-                        ],
+                        manifest_backups=manifest_backup_records,
                         created_dirs=created_dirs,
                         db_rollback=db_rollback_payload,
                     )
@@ -2055,6 +2248,47 @@ class ConflictService:
                     preserve_superseded=directory not in dom_stage_dirs,
                     clear_conflict_cache=False,
                 )
+
+            if contested_keys:
+                dom_updated_records: dict[tuple[str, str], Any] = {}
+                for sd in dom_stage_dirs:
+                    m_path = sd / ".dmm_manifest.json"
+                    if os.path.lexists(m_path):
+                        loaded_dom = DeploymentManifest.load(m_path)
+                        if loaded_dom:
+                            for dom_rec in loaded_dom.deployed_files:
+                                r_id = getattr(dom_rec, "target_root", None) or "game_root"
+                                dom_updated_records[
+                                    (r_id, PurePosixPath(dom_rec.rel_path).as_posix().casefold())
+                                ] = dom_rec
+                for key, rel_display in contested_keys.items():
+                    r_id, dest_rel, src_file = dom_staged_entries[key]
+                    dest_path = resolved_roots_pre[r_id] / dest_rel
+                    if not os.path.lexists(dest_path):
+                        raise RuntimeError(
+                            f"Winning provider '{dominant_id}' failed to deploy '{rel_display}'."
+                        )
+                    updated_rec = dom_updated_records.get(key)
+                    if (
+                        updated_rec is None
+                        or getattr(updated_rec, "overridden_by", None) is not None
+                    ):
+                        raise RuntimeError(
+                            f"Winning provider '{dominant_id}' does not own deployed "
+                            f"'{rel_display}' after conflict resolution."
+                        )
+                    if dest_path.is_symlink():
+                        if dest_path.resolve() != src_file.resolve():
+                            raise RuntimeError(
+                                f"Deployed symlink '{rel_display}' does not target winning "
+                                f"provider '{dominant_id}'."
+                            )
+                    elif dest_path.is_file():
+                        if compute_file_sha256(dest_path) != compute_file_sha256(src_file):
+                            raise RuntimeError(
+                                f"Deployed copy '{rel_display}' does not match winning "
+                                f"provider '{dominant_id}'."
+                            )
 
             if txn_path is not None and txn_written:
                 _verify_stage(txn_path.parent)
@@ -2114,8 +2348,10 @@ class ConflictService:
                         orig_path,
                         bak_path,
                         was_mutated=live_mutated,
+                        original_evidence=backup_evidence_by_key.get(entry_key, (None, None))[0],
+                        backup_evidence=backup_evidence_by_key.get(entry_key, (None, None))[1],
                     )
-                    for orig_path, bak_path in backups_by_key.values()
+                    for entry_key, (orig_path, bak_path) in backups_by_key.items()
                 ],
                 manifest_entries=[
                     relink_transaction.RollbackManifestEntry(

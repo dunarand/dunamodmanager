@@ -442,8 +442,10 @@ def reconcile_file_backups(target_path: Path) -> bool:
     target_id = _lstat_id(target_path)
     staged_target_id = _lstat_id(plan.staged_target)
 
-    if target_id == plan.new_target_id and staged_target_id is None:
+    if target_id == plan.new_target_id and staged_target_id in (None, plan.prior_target_id):
         _apply_forward_rotation(plan)
+        if staged_target_id == plan.prior_target_id:
+            _safe_unlink(plan.staged_target)
         plan.journal_path.unlink(missing_ok=True)
         fsync_directory(target_path.parent)
         return True

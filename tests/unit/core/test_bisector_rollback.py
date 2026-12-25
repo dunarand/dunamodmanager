@@ -76,7 +76,9 @@ def test_bisector_engine_step_rollback() -> None:
     assert engine.candidates == ["m1", "m2", "m3", "m4"]
     assert engine.current_test_group == {"m1", "m2"}
     assert engine.can_step_back() is False
-    engine.apply_deployment.assert_called_with("test_game", to_deploy_ids={"m1", "m2"})
+    engine.apply_deployment.assert_called_with(
+        "test_game", to_deploy_ids={"m1", "m2"}, live_enabled_ids=set()
+    )
 
 
 def test_bisector_engine_history_frames_persistence() -> None:

@@ -214,11 +214,20 @@ class RelinkService:
                         if entry.is_dir() and not entry.is_symlink():
                             staging_dirs.append(entry)
                 except OSError as err:
-                    logger.debug("Failed listing staging root %s during recovery: %s", root, err)
+                    logger.error(
+                        "Failed listing staging root %s during recovery for game '%s': %s",
+                        root,
+                        game_domain,
+                        err,
+                    )
+                    raise relink_transaction.InterruptedRecoveryError(
+                        f"Interrupted relink recovery failed for game '{game_domain}': "
+                        f"unreadable staging root '{root}': {err}"
+                    ) from err
 
             if not staging_dirs:
                 return 0
-            return self.recover_interrupted_relinks(staging_dirs)
+            return self.recover_interrupted_relinks(staging_dirs, game_id=game_domain)
 
     def find_highest_base_index(
         self,
@@ -517,14 +526,16 @@ class RelinkService:
         staging_dirs: Iterable[Path],
         *,
         exclude_txn_paths: set[Path] | None = None,
+        game_id: str | None = None,
     ) -> int:
-        """Replay leftover .dmm_relink_txn_*.json journals and refresh orderable caches."""
+        """Replay leftover relink journals and refresh orderable caches."""
         conflict_svc = getattr(self._manager, "conflict_service", None)
         recovered_count = relink_transaction.replay_interrupted_relink_journals(
             staging_dirs,
             db=self._db,
             conflict_service=conflict_svc,
             exclude_txn_paths=exclude_txn_paths,
+            game_id=game_id,
         )
         if recovered_count:
             self._order_service.clear_orderable_cache()
@@ -2036,14 +2047,7 @@ class RelinkService:
             if commit_hook is not None:
                 commit_hook()
             if _txn_ctx is not None:
-                try:
-                    _txn_ctx.remove_journal()
-                except (OSError, ValueError) as txn_err:
-                    logger.warning(
-                        "Failed removing completed no-op txn journal %s: %s",
-                        _txn_ctx.txn_path,
-                        txn_err,
-                    )
+                _txn_ctx.finalize_committed_journal()
             for plan in mod_plans:
                 touched_by_staging_dir[plan.staging_dir] = []
                 if mod_completed_callback is not None:
@@ -2089,8 +2093,12 @@ class RelinkService:
         created_dirs_info: list[tuple[Path, Path, Path]] = []
         prepared_by_item: dict[int, tuple[_ValidatedRelinkItem, Path]] = {}
         backups_by_key: dict[Path, tuple[Path, Path, Path, Path]] = {}
+        backup_evidence_by_key: dict[Path, tuple[dict[str, Any], dict[str, Any]]] = {}
+        published_evidence_by_key: dict[Path, list[dict[str, Any]]] = {}
         new_only_by_key: dict[Path, tuple[Path, Path, Path]] = {}
+        new_only_evidence_by_key: dict[Path, dict[str, Any]] = {}
         manifest_backups: dict[Path, tuple[_ValidatedModRelinkPlan, Path | None]] = {}
+        manifest_evidence_by_dir: dict[Path, tuple[dict[str, Any], dict[str, Any]]] = {}
         plan_staging_resolved: dict[Path, Path] = {}
 
         placed_new_keys: set[Path] = set()
@@ -2107,6 +2115,11 @@ class RelinkService:
             phase1_old_lstats: dict[int, _LstatSnapshot | None] = {}
             phase1_new_lstats: dict[int, _LstatSnapshot | None] = {}
             target_roots_seen: dict[tuple[Path, Path], None] = {}
+            plan_has_copy_overwrite = any(
+                item.strategy == "copy" and item.deploy_new and item.new_existed
+                for p in active_plans
+                for item in p.items
+            )
 
             # Phase 1: Prepare parent directories, sibling backups, and replacement files
             for plan in active_plans:
@@ -2186,12 +2199,22 @@ class RelinkService:
                                     item.old_path, op_id, temp_counter, ".dmm_bak"
                                 )
                                 temp_counter += 1
-                                relink_transaction.create_entry_backup(item.old_path, bak_path)
+                                use_independent = (
+                                    item.strategy == "copy" and plan_has_copy_overwrite
+                                )
+                                with relink_transaction.independent_entry_backup_scope(
+                                    use_independent
+                                ):
+                                    relink_transaction.create_entry_backup(item.old_path, bak_path)
                                 backups_by_key[old_key] = (
                                     item.target_root_dir,
                                     item.target_root_resolved,
                                     item.old_path,
                                     bak_path,
+                                )
+                                backup_evidence_by_key[old_key] = (
+                                    relink_transaction.capture_entry_evidence(item.old_path),
+                                    relink_transaction.capture_entry_evidence(bak_path),
                                 )
 
                     if not item.deploy_new:
@@ -2245,12 +2268,19 @@ class RelinkService:
                                 item.new_path, op_id, temp_counter, ".dmm_bak"
                             )
                             temp_counter += 1
-                            relink_transaction.create_entry_backup(item.new_path, bak_path)
+                            with relink_transaction.independent_entry_backup_scope(
+                                item.strategy == "copy"
+                            ):
+                                relink_transaction.create_entry_backup(item.new_path, bak_path)
                             backups_by_key[new_key] = (
                                 item.target_root_dir,
                                 item.target_root_resolved,
                                 item.new_path,
                                 bak_path,
+                            )
+                            backup_evidence_by_key[new_key] = (
+                                relink_transaction.capture_entry_evidence(item.new_path),
+                                relink_transaction.capture_entry_evidence(bak_path),
                             )
                     else:
                         new_only_by_key[new_key] = (
@@ -2301,6 +2331,11 @@ class RelinkService:
                         item.expected_sha256 is None or prep_path not in same_dir_linked
                     ):
                         item.expected_sha256 = compute_file_sha256(prep_path)
+                    prep_ev = relink_transaction.capture_entry_evidence(prep_path)
+                    if new_key in new_only_by_key:
+                        new_only_evidence_by_key[new_key] = prep_ev
+                    elif new_key in backups_by_key:
+                        published_evidence_by_key.setdefault(new_key, []).append(prep_ev)
 
                 if (
                     plan.staging_dir.is_symlink()
@@ -2318,30 +2353,69 @@ class RelinkService:
                     m_bak = plan.staging_dir / f".dmm_relink_{op_id}_manifest.dmm_bak"
                     relink_transaction.create_entry_backup(plan.manifest_path, m_bak)
                     manifest_backups[plan.staging_dir] = (plan, m_bak)
+                    manifest_evidence_by_dir[plan.staging_dir] = (
+                        relink_transaction.capture_entry_evidence(plan.manifest_path),
+                        relink_transaction.capture_entry_evidence(m_bak),
+                    )
                 else:
                     manifest_backups[plan.staging_dir] = (plan, None)
+
+            planned_new_keys = set(live_new_keys.values())
+            for item_id, old_key in live_old_keys.items():
+                if old_key in backups_by_key and old_key not in planned_new_keys:
+                    pub_list = published_evidence_by_key.setdefault(old_key, [])
+                    if not any(ev.get("kind") == "missing" for ev in pub_list):
+                        pub_list.append({"kind": "missing"})
+
+            entry_backup_records: list[dict[str, Any]] = []
+            for entry_key, (_rd, _rr, orig, bak) in backups_by_key.items():
+                record: dict[str, Any] = {
+                    "target_path": str(orig),
+                    "backup_path": str(bak),
+                }
+                if entry_key in backup_evidence_by_key:
+                    orig_ev, bak_ev = backup_evidence_by_key[entry_key]
+                    record["original_evidence"] = orig_ev
+                    record["backup_evidence"] = bak_ev
+                if entry_key in published_evidence_by_key:
+                    record["published_evidence"] = published_evidence_by_key[entry_key]
+                entry_backup_records.append(record)
+
+            new_only_records: list[dict[str, Any]] = []
+            for entry_key, (_rd, _rr, np) in new_only_by_key.items():
+                new_rec: dict[str, Any] = {"target_path": str(np)}
+                if entry_key in new_only_evidence_by_key:
+                    new_rec["published_evidence"] = new_only_evidence_by_key[entry_key]
+                new_only_records.append(new_rec)
+
+            manifest_backup_records: list[dict[str, Any]] = []
+            for p, mbak in manifest_backups.values():
+                m_rec: dict[str, Any] = {
+                    "staging_dir": str(p.staging_dir),
+                    "staging_dir_resolved": str(plan_staging_resolved[p.staging_dir]),
+                    "manifest_path": str(p.manifest_path),
+                    "backup_path": str(mbak) if mbak is not None else None,
+                    "prior_existed": p.prior_manifest_existed,
+                }
+                if p.staging_dir in manifest_evidence_by_dir:
+                    m_orig_ev, m_bak_ev = manifest_evidence_by_dir[p.staging_dir]
+                    m_rec["original_evidence"] = m_orig_ev
+                    m_rec["backup_evidence"] = m_bak_ev
+                manifest_backup_records.append(m_rec)
 
             txn_payload = relink_transaction.build_relink_journal_payload(
                 op_id=op_id,
                 staging_dirs=[p.staging_dir for p in active_plans],
                 target_roots=list(target_roots_seen),
                 temp_files=[prep for _it, prep in prepared_by_item.values()],
-                entry_backups=[(orig, bak) for _rd, _rr, orig, bak in backups_by_key.values()],
-                new_only_targets=[np for _rd, _rr, np in new_only_by_key.values()],
-                manifest_backups=[
-                    {
-                        "staging_dir": str(p.staging_dir),
-                        "staging_dir_resolved": str(plan_staging_resolved[p.staging_dir]),
-                        "manifest_path": str(p.manifest_path),
-                        "backup_path": str(mbak) if mbak is not None else None,
-                        "prior_existed": p.prior_manifest_existed,
-                    }
-                    for p, mbak in manifest_backups.values()
-                ],
+                entry_backups=entry_backup_records,
+                new_only_targets=new_only_records,
+                manifest_backups=manifest_backup_records,
                 created_dirs=created_dirs,
                 db_rollback=_txn_ctx.db_rollback
                 if _txn_ctx is not None and _txn_ctx.db_rollback
                 else None,
+                version=2,
             )
             primary_sdir_expected = (
                 primary_sdir_expected or plan_staging_resolved[primary_staging_dir]
@@ -2514,6 +2588,8 @@ class RelinkService:
                         was_mutated=(
                             entry_key in placed_new_keys or entry_key in unlinked_old_keys
                         ),
+                        original_evidence=backup_evidence_by_key.get(entry_key, (None, None))[0],
+                        backup_evidence=backup_evidence_by_key.get(entry_key, (None, None))[1],
                     )
                     for entry_key, (
                         root_dir,
@@ -2840,7 +2916,9 @@ class RelinkService:
                 return {uid: [] for uid in unique_uids}
 
             excluded_txns = {_txn_ctx.txn_path} if _txn_ctx is not None else None
-            self.recover_interrupted_relinks(all_target_dirs, exclude_txn_paths=excluded_txns)
+            self.recover_interrupted_relinks(
+                all_target_dirs, exclude_txn_paths=excluded_txns, game_id=game_domain
+            )
 
             resolved_target_roots = self._resolve_target_roots_map(deployment_root, plugin)
             preloaded_target_manifests: dict[Path, tuple[Path, DeploymentManifest | None]] = {}

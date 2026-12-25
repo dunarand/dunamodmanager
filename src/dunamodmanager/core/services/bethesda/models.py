@@ -253,8 +253,32 @@ class LoadOrderValidationError(RuntimeError):
         self.report = report
 
 
+class IncompletePluginDiscoveryError(RuntimeError):
+    """Raised when plugin directory enumeration is incomplete, denied, or missing."""
+
+
+class PluginDecodingError(ValueError):
+    """Raised when a plugin list file contains invalid character encoding."""
+
+
+class PluginStateReadError(RuntimeError):
+    """Raised when saved activation state or explicit activation files cannot be read reliably."""
+
+
+class PendingRecoveryError(RuntimeError):
+    """Raised when an unresolved recovery ledger or diverged journal blocks publication."""
+
+    def __init__(self, message: str, ledger_paths: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.ledger_paths = ledger_paths
+
+
 __all__ = [
     "BethesdaPluginHeader",
+    "IncompletePluginDiscoveryError",
     "LoadOrderValidationError",
     "LoadOrderValidationReport",
+    "PendingRecoveryError",
+    "PluginDecodingError",
+    "PluginStateReadError",
 ]

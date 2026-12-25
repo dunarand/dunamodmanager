@@ -1,6 +1,7 @@
 """Integration tests for Troubleshooting system with synthetic game fixtures and hooks."""
 
 import zipfile
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -243,10 +244,29 @@ def mock_manager() -> MagicMock:
             "tier": "regular",
         },
     ]
-    mgr.disable_mods_batch.return_value = None
-    mgr.enable_mods_batch.return_value = None
+    enabled_ids = {m["mod_uid"] for m in installed}
+
+    def _current_mods(_game_id: str | None = None) -> list[dict[str, Any]]:
+        return [
+            {
+                **m,
+                "is_enabled": m["mod_uid"] in enabled_ids,
+                "status": "enabled" if m["mod_uid"] in enabled_ids else "disabled",
+            }
+            for m in installed
+        ]
+
+    def _enable_batch(_game_id: str, items: list[Any], **_kw: Any) -> None:
+        enabled_ids.update(str(item[0]) for item in items)
+
+    def _disable_batch(_game_id: str, items: list[Any], **_kw: Any) -> None:
+        enabled_ids.difference_update(str(item[0]) for item in items)
+
+    mgr.disable_mods_batch.side_effect = _disable_batch
+    mgr.enable_mods_batch.side_effect = _enable_batch
     mock_db.get_installed_mods.return_value = installed
     mgr.get_installed_mods.return_value = installed
+    mgr.get_local_mods.side_effect = _current_mods
     mgr.get_local_mods.return_value = installed
     mgr.get_mod_title.side_effect = lambda _gid, uid: {
         m["mod_uid"]: m["title"] for m in installed

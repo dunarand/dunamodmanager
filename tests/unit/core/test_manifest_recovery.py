@@ -149,6 +149,7 @@ def test_discovery_walks_staging_when_manifest_is_corrupt(
     manifest.write_bytes(b'{"incomplete":')
     plugin = _plugin("plugins_txt")
     plugin.deployment_root = tmp_path / "game"
+    (plugin.deployment_root / "Data").mkdir(parents=True)
     service = plugins_txt_service.PluginsTxtSyncService(
         db=None,
         deploy_order_service=Mock(
@@ -175,14 +176,18 @@ def test_rollback_failure_persists_recovery_ledger(
     target.write_text("Original.esp\n")
     plugin = _plugin("plugins_txt", plugins_txt_path=str(target), backup_retention=0)
     db = SimpleNamespace(deploy_order=Mock())
+    db.deploy_order.get_plugin_load_orders.return_value = []
     db.deploy_order.set_plugin_load_orders.side_effect = OSError(errno.EIO, "database failed")
     service = plugins_txt_service.PluginsTxtSyncService(db=db)
     monkeypatch.setattr(service, "discover_active_plugins", lambda *args, **kwargs: [])
-    monkeypatch.setattr(
-        plugins_txt_service,
-        "atomic_write_bytes",
-        Mock(side_effect=PermissionError("restore denied")),
-    )
+    real_atomic_write_bytes = plugins_txt_service.atomic_write_bytes
+
+    def fail_restore_bytes(path, data, *args, **kwargs):
+        if Path(path) == target:
+            raise PermissionError("restore denied")
+        return real_atomic_write_bytes(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(plugins_txt_service, "atomic_write_bytes", fail_restore_bytes)
     atomic_write = plugins_txt_service.atomic_write_text
     if atomic_failure:
         atomic_write = Mock(side_effect=OSError(errno.ENOSPC, "temporary write failed"))
@@ -214,6 +219,7 @@ from unittest.mock import patch
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import DeployOrderConfig
 from dunamodmanager.core.services.manifest import ManifestEntry, TxtLinesManifestWriter
+from dunamodmanager.core.utils.fs import exchange_paths
 
 target = Path(sys.argv[1])
 retention = int(sys.argv[2])
@@ -229,10 +235,10 @@ entries = [ManifestEntry(mod_uid="m1", name="New", folder_name="New", enabled=Tr
 writer = TxtLinesManifestWriter()
 real_replace = os.replace
 
-def interrupt_base_replace(src, dst):
+def interrupt_base_exchange(src, dst):
     if Path(dst) == target and point == "before_target_replace":
         os._exit(99)
-    real_replace(src, dst)
+    exchange_paths(src, dst)
     if Path(dst) == target and point == "after_target_replace":
         os._exit(99)
 
@@ -243,8 +249,8 @@ def interrupt_mid_rotation(src, dst):
 
 if point in ("before_target_replace", "after_target_replace"):
     with patch(
-        "dunamodmanager.core.services.manifest.base.os.replace",
-        side_effect=interrupt_base_replace,
+        "dunamodmanager.core.services.manifest.base.exchange_paths",
+        side_effect=interrupt_base_exchange,
     ):
         writer.write(entries, target, plugin, retention=retention)
 elif point == "mid_backup_rotation":

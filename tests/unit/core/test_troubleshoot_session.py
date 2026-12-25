@@ -377,7 +377,7 @@ def test_snapshot_restore_fallback_staging_recovery(tmp_path):
             "test_game", "missing_archive.zip", ModStatus.ENABLED
         )
         manifest_service.return_value.sync_manifest.assert_called_once_with(
-            plugin, profile_id="profile_1", raise_on_error=True
+            plugin, profile_id="profile_1", raise_on_error=True, preserve_external=True
         )
 
 
@@ -598,9 +598,17 @@ def test_bisector_engine_get_current_step_info():
     assert info.to_enable_count == 1  # "m2" needs to be enabled
     assert info.to_disable_count == 0
 
-    # Mark deployed
+    # Mark deployed and reflect the deployed mods in the manager inventory
     engine.is_step_deployed = True
     engine.currently_deployed_ids = {"aa28c91d-6eaa-5f16-9034-419d9585236d", "m2"}
+    mock_mgr.get_local_mods.return_value = [
+        {
+            "mod_uid": "aa28c91d-6eaa-5f16-9034-419d9585236d",
+            "title": "Mod 1",
+            "is_enabled": True,
+        },
+        {"mod_uid": "m2", "title": "Mod 2", "is_enabled": True},
+    ]
     info_deployed = engine.get_current_step_info()
     assert info_deployed.is_deployed is True
     assert info_deployed.to_enable_count == 0

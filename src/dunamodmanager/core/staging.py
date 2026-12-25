@@ -31,6 +31,7 @@ from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.plugins.strategies import (
     CopyStrategy,
     DeploymentStrategy,
+    DeployResult,
     HardlinkStrategy,
     IgnoreStrategy,
     SymlinkStrategy,
@@ -1207,6 +1208,19 @@ class _PathBoundary:
     missing_ancestors: tuple[Path, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class PublishedFileIdentity:
+    """Identity and content snapshot of a file published during a transaction."""
+
+    dev: int
+    ino: int
+    size: int
+    mtime_ns: int
+    mode_type: int
+    sha256: str | None = None
+    symlink_target: str | None = None
+
+
 @dataclass
 class _PreservedPath:
     path: Path
@@ -1224,6 +1238,8 @@ class _PreservedPath:
     content_backup_parent_key: tuple[int, int] | None = None
     renamed_dir_backup: bool = False
     restored_dir_inode: tuple[int, int] | None = None
+    published_identity: PublishedFileIdentity | None = None
+    require_published_match: bool = False
 
 
 class DeploymentTransaction:
@@ -1331,6 +1347,47 @@ class DeploymentTransaction:
     def add_rollback_callback(self, callback: Callable[[], None]) -> None:
         """Register an in-memory reconciliation callback invoked if this transaction rolls back."""
         self._rollback_callbacks.append(callback)
+
+    def record_published(self, path: Path, identity: PublishedFileIdentity) -> None:
+        """Record the identity and content digest of a destination published by this transaction."""
+        normalized = Path(os.path.abspath(path))
+        entry = self._paths.get(normalized)
+        if entry is not None:
+            entry.published_identity = identity
+            entry.require_published_match = True
+
+    @staticmethod
+    def _verify_published_identity(
+        path: Path, expected: PublishedFileIdentity
+    ) -> tuple[bool, str | None]:
+        """Verify live entry matches what this transaction published before removing it."""
+        try:
+            live_st = os.lstat(path)
+        except FileNotFoundError:
+            return True, None
+        except OSError as err:
+            return False, f"cannot inspect published entry {path}: {err}"
+        if stat.S_IFMT(live_st.st_mode) != expected.mode_type:
+            return False, f"published entry {path} type changed externally"
+        if (live_st.st_dev, live_st.st_ino) != (expected.dev, expected.ino):
+            return False, f"published entry {path} was replaced externally"
+        if live_st.st_size != expected.size or live_st.st_mtime_ns != expected.mtime_ns:
+            return False, f"published entry {path} was modified externally"
+        if expected.mode_type == stat.S_IFLNK and expected.symlink_target is not None:
+            try:
+                cur_target = os.readlink(path)
+            except OSError as err:
+                return False, f"cannot read published symlink {path}: {err}"
+            if cur_target != expected.symlink_target:
+                return False, f"published symlink {path} target changed externally"
+        elif expected.mode_type == stat.S_IFREG and expected.sha256 is not None:
+            try:
+                cur_sha = compute_file_sha256(path)
+            except OSError as err:
+                return False, f"cannot hash published file {path}: {err}"
+            if cur_sha != expected.sha256:
+                return False, f"published file {path} content changed externally"
+        return True, None
 
     def _pin_parent_dir(self, boundary: _PathBoundary | None) -> tuple[int, int] | None:
         """Pin an open directory descriptor for the backup parent to track relocations."""
@@ -2201,6 +2258,7 @@ class DeploymentTransaction:
         *,
         unlink_only: bool = False,
         verified_dirs: set[Path] | None = None,
+        require_published_match: bool = False,
     ) -> None:
         """Snapshot a path once, validating a supplied destination boundary."""
         path_str = os.path.abspath(path)
@@ -2222,6 +2280,8 @@ class DeploymentTransaction:
             verified_dirs.discard(path.parent)
         if path in self._paths:
             entry = self._paths[path]
+            if require_published_match:
+                entry.require_published_match = True
             if (
                 not unlink_only
                 and entry.inode is not None
@@ -2278,7 +2338,13 @@ class DeploymentTransaction:
 
         if not parent_exists:
             self._paths[path] = _PreservedPath(
-                path, None, False, None, None, dest_boundary=dest_boundary
+                path,
+                None,
+                False,
+                None,
+                None,
+                dest_boundary=dest_boundary,
+                require_published_match=require_published_match,
             )
             self._sync_durable_backup_and_journal(
                 path=path,
@@ -2297,7 +2363,13 @@ class DeploymentTransaction:
             info = os.lstat(path_str)
         except FileNotFoundError:
             self._paths[path] = _PreservedPath(
-                path, None, False, None, None, dest_boundary=dest_boundary
+                path,
+                None,
+                False,
+                None,
+                None,
+                dest_boundary=dest_boundary,
+                require_published_match=require_published_match,
             )
             self._sync_durable_backup_and_journal(
                 path=path,
@@ -2750,11 +2822,40 @@ class DeploymentTransaction:
                             ):
                                 shutil.copy2(entry.content_backup, entry.backup)
                         if entry.backup is None:
-                            if entry.path.parent.exists():
+                            if entry.published_identity is not None:
+                                match_ok, match_err = self._verify_published_identity(
+                                    entry.path, entry.published_identity
+                                )
+                                if not match_ok:
+                                    failed_boundary_paths.add(entry.path.parent)
+                                    errors.append(
+                                        f"{entry.path} (preserved external change): {match_err}"
+                                    )
+                                    continue
+                                if entry.path.parent.exists() and os.path.lexists(entry.path):
+                                    self._remove(entry.path)
+                                    if entry.directory:
+                                        self._prune_new_parents_under_removed_dir(entry.path)
+                            elif entry.require_published_match:
+                                # Nothing was published to this previously absent entry;
+                                # preserve any file created concurrently by another writer.
+                                continue
+                            elif entry.path.parent.exists():
                                 self._remove(entry.path)
                                 if entry.directory:
                                     self._prune_new_parents_under_removed_dir(entry.path)
                         else:
+                            if entry.published_identity is not None:
+                                match_ok, match_err = self._verify_published_identity(
+                                    entry.path, entry.published_identity
+                                )
+                                if not match_ok:
+                                    failed_boundary_paths.add(entry.path.parent)
+                                    errors.append(
+                                        f"{entry.path} ({self._format_entry_backups(entry)}): "
+                                        f"{match_err}"
+                                    )
+                                    continue
                             unchanged = False
                             try:
                                 self._remove(entry.path)
@@ -3025,12 +3126,19 @@ def preserve_deployment_path(
     *,
     unlink_only: bool = False,
     verified_dirs: set[Path] | None = None,
+    require_published_match: bool = False,
 ) -> None:
     """Preserve a deployment destination before modifying it."""
     journal = _deployment_transaction.get()
     if journal is None:
         raise RuntimeError("Deployment mutation requires a transaction")
-    journal.preserve(path, root, unlink_only=unlink_only, verified_dirs=verified_dirs)
+    journal.preserve(
+        path,
+        root,
+        unlink_only=unlink_only,
+        verified_dirs=verified_dirs,
+        require_published_match=require_published_match,
+    )
 
 
 class _StagingLockManager:
@@ -3191,12 +3299,14 @@ def _undeploy_record(
                 if isinstance(strat, IgnoreStrategy):
                     continue
 
+                fallback_result = DeployResult()
                 try:
                     strat.deploy(
                         src_file,
                         destination,
                         target_root_dir,
                         deployment_root_resolved=target_root_resolved,
+                        result=fallback_result,
                     )
                 except OSError as err:
                     if (
@@ -3206,11 +3316,13 @@ def _undeploy_record(
                     ):
                         raise
                     strat = plugin.get_deployment_strategy(Path(src_rel), can_hardlink=False)
+                    fallback_result = DeployResult()
                     strat.deploy(
                         src_file,
                         destination,
                         target_root_dir,
                         deployment_root_resolved=target_root_resolved,
+                        result=fallback_result,
                     )
                 provider_manifest_path = stage_dir / ".dmm_manifest.json"
                 get_manifest = getattr(conflict_service, "get_manifest", DeploymentManifest.load)
@@ -3232,11 +3344,35 @@ def _undeploy_record(
                                 if isinstance(strat, HardlinkStrategy)
                                 else "symlink"
                             )
-                            sha = compute_file_sha256(src_file) if strategy_name == "copy" else None
+                            if strategy_name == "copy":
+                                sha = (
+                                    fallback_result.sha256
+                                    if fallback_result.sha256 is not None
+                                    else compute_file_sha256(src_file)
+                                )
+                                pub_stat = (
+                                    fallback_result.dest_stat
+                                    if fallback_result.dest_stat is not None
+                                    else os.lstat(destination)
+                                )
+                                dest_dev: int | None = pub_stat.st_dev
+                                dest_ino: int | None = pub_stat.st_ino
+                                dest_size: int | None = pub_stat.st_size
+                                dest_mtime_ns: int | None = pub_stat.st_mtime_ns
+                            else:
+                                sha = None
+                                dest_dev = None
+                                dest_ino = None
+                                dest_size = None
+                                dest_mtime_ns = None
                             if (
                                 provider_record.strategy == strategy_name
                                 and provider_record.sha256 == sha
                                 and provider_record.overridden_by is None
+                                and provider_record.dest_dev == dest_dev
+                                and provider_record.dest_ino == dest_ino
+                                and provider_record.dest_size == dest_size
+                                and provider_record.dest_mtime_ns == dest_mtime_ns
                             ):
                                 break
                             # Do not mutate a manifest object held by the conflict cache.
@@ -3246,6 +3382,10 @@ def _undeploy_record(
                                 strategy=strategy_name,
                                 sha256=sha,
                                 overridden_by=None,
+                                dest_dev=dest_dev,
+                                dest_ino=dest_ino,
+                                dest_size=dest_size,
+                                dest_mtime_ns=dest_mtime_ns,
                             )
                             updated_manifest = replace(provider_manifest, deployed_files=records)
                             preserve_deployment_path(
@@ -3367,9 +3507,25 @@ def get_deployed_rel_path(
     return rel_path
 
 
-def _owns_deployed_file(record: DeploymentRecord, destination: Path, source: Path) -> bool:
+def _owns_deployed_file(
+    record: DeploymentRecord,
+    destination: Path,
+    source: Path,
+    *,
+    expected_root: Path | None = None,
+) -> bool:
     if record.strategy == "superseded":
         return False
+    if record.physical_root:
+        try:
+            recorded_root = Path(record.physical_root).resolve()
+            if expected_root is not None:
+                if expected_root.resolve() != recorded_root:
+                    return False
+            elif not destination.parent.resolve().is_relative_to(recorded_root):
+                return False
+        except OSError, ValueError:
+            return False
     try:
         dest_st = os.lstat(destination)
     except OSError:
@@ -3378,6 +3534,12 @@ def _owns_deployed_file(record: DeploymentRecord, destination: Path, source: Pat
         if not stat.S_ISREG(dest_st.st_mode):
             return False
         if not record.sha256:
+            return False
+        if (
+            record.dest_dev is not None
+            and record.dest_ino is not None
+            and (dest_st.st_dev, dest_st.st_ino) != (record.dest_dev, record.dest_ino)
+        ):
             return False
         try:
             return compute_file_sha256(destination) == record.sha256
@@ -3464,7 +3626,7 @@ def _retire_single_deployment(
     owned = (
         record.strategy != "copy" and destination.resolve() == source.resolve()
         if symlink
-        else _owns_deployed_file(record, destination, source)
+        else _owns_deployed_file(record, destination, source, expected_root=root_resolved)
     )
     if not owned:
         return False
@@ -3691,6 +3853,9 @@ class RuntimeDeploymentSwitch:
 
     target_ids: dict[str, str]
     deployed_paths: set[Path] = field(default_factory=set)
+    deployed_providers: dict[Path, str] = field(default_factory=dict)
+    preferred_winners: dict[tuple[str, str], Path] = field(default_factory=dict)
+    published: dict[Path, PublishedFileIdentity] = field(default_factory=dict)
 
     def destination_id(self, plugin: BaseGamePlugin, record: DeploymentRecord) -> str:
         if not self.target_ids:
@@ -3708,6 +3873,63 @@ class RuntimeDeploymentSwitch:
             self.destination_id(plugin, record) != record.target_root
             for record in manifest.deployed_files
         )
+
+    def verify_active_deployments(
+        self, entries: Iterable[tuple[Path, DeploymentManifest]], plugin: BaseGamePlugin
+    ) -> list[str]:
+        """Verify deployed files exist at their currently resolved physical roots."""
+        issues: list[str] = []
+        root = plugin.deployment_root
+        if root is None:
+            return ["Runtime deployment requires a configured game directory"]
+        resolved_roots: dict[str, Path] = {"game_root": root.resolve()}
+        if hasattr(plugin, "resolve_target_roots"):
+            extra = plugin.resolve_target_roots(deployment_root=root, read_only=True)
+            if isinstance(extra, dict):
+                resolved_roots.update(extra)
+        resolved_root_paths: dict[str, Path] = {
+            root_id: path.resolve() for root_id, path in resolved_roots.items()
+        }
+        for staging_dir, manifest in entries:
+            for record in manifest.deployed_files:
+                expected_id = self.destination_id(plugin, record)
+                if expected_id != record.target_root:
+                    continue
+                target_root_id = record.target_root or "game_root"
+                current_root = resolved_roots.get(target_root_id)
+                if current_root is None:
+                    issues.append(
+                        f"Deployment target root '{target_root_id}' could not be resolved "
+                        f"for '{manifest.file_name}'"
+                    )
+                    continue
+                current_root_resolved = resolved_root_paths[target_root_id]
+                if record.physical_root:
+                    recorded_root = Path(record.physical_root).resolve()
+                    if current_root_resolved != recorded_root:
+                        issues.append(
+                            f"Recorded physical root '{recorded_root}' for '{record.rel_path}' "
+                            f"({manifest.file_name}) does not match current root "
+                            f"'{current_root_resolved}'"
+                        )
+                        continue
+                if record.strategy == "superseded":
+                    continue
+                dest_path = current_root / record.rel_path
+                src_path = staging_dir / (record.source_rel_path or record.rel_path)
+                if not os.path.lexists(dest_path):
+                    issues.append(
+                        f"Missing deployed file '{dest_path}' for enabled component "
+                        f"'{manifest.file_name}'"
+                    )
+                elif not _owns_deployed_file(
+                    record, dest_path, src_path, expected_root=current_root_resolved
+                ):
+                    issues.append(
+                        f"Deployed file '{dest_path}' no longer matches managed deployment "
+                        f"for '{manifest.file_name}'"
+                    )
+        return issues
 
     def move(self, staging_dirs: Iterable[Path], plugin: BaseGamePlugin) -> None:
         root = plugin.deployment_root
@@ -3904,29 +4126,85 @@ def stage_mod(
             if not item.is_file():
                 raise FileNotFoundError(f"Staging source is missing: {item}")
 
+            allow_replace = True
             if moving is not None:
                 old_root = resolved_target_roots.get(moving.target_root)
+                old_root_resolved = resolved_target_root_paths.get(moving.target_root)
                 old_path = old_root / moving.rel_path if old_root is not None else None
                 assert runtime_switch is not None
-                if (
-                    moving.strategy == "superseded"
-                    or destination in runtime_switch.deployed_paths
-                    or (
-                        old_path is not None
-                        and os.path.lexists(old_path)
-                        and not _owns_deployed_file(moving, old_path, item)
-                    )
-                ):
+                dest_key = (target_root_id, dest_rel.as_posix().casefold())
+                preferred_winner = runtime_switch.preferred_winners.get(dest_key)
+                if destination in runtime_switch.deployed_paths:
                     records.append(
-                        replace(moving, target_root=target_root_id, strategy="superseded")
+                        replace(
+                            moving,
+                            target_root=target_root_id,
+                            strategy="superseded",
+                            overridden_by=runtime_switch.deployed_providers.get(destination),
+                            physical_root=str(target_root_resolved),
+                        )
                     )
                     continue
-                if os.path.lexists(destination) and not _owns_deployed_file(
-                    moving, destination, item
-                ):
-                    raise FileExistsError(
-                        f"Runtime deployment destination is occupied: {destination}"
+                if preferred_winner is not None and preferred_winner != mod_dir:
+                    records.append(
+                        replace(
+                            moving,
+                            target_root=target_root_id,
+                            strategy="superseded",
+                            overridden_by=preferred_winner.name,
+                            physical_root=str(target_root_resolved),
+                        )
                     )
+                    continue
+                if moving.strategy == "superseded" and preferred_winner != mod_dir:
+                    records.append(
+                        replace(
+                            moving,
+                            target_root=target_root_id,
+                            strategy="superseded",
+                        )
+                    )
+                    continue
+                if moving.physical_root and moving.strategy != "superseded":
+                    recorded_old_root = Path(moving.physical_root).resolve()
+                    if old_root_resolved is None or old_root_resolved != recorded_old_root:
+                        raise DeploymentOwnershipError(
+                            f"Recorded physical root '{recorded_old_root}' for "
+                            f"'{moving.rel_path}' no longer matches current root "
+                            f"'{old_root_resolved}'; reconcile before switching runtimes",
+                            conflicts=[old_path] if old_path is not None else [],
+                        )
+                if (
+                    moving.strategy != "superseded"
+                    and old_path is not None
+                    and os.path.lexists(old_path)
+                    and not _owns_deployed_file(
+                        moving, old_path, item, expected_root=old_root_resolved
+                    )
+                ):
+                    raise DeploymentOwnershipError(
+                        f"Cannot switch runtime for '{moving.rel_path}': existing file at "
+                        f"'{old_path}' was modified externally and does not match the "
+                        "managed deployment",
+                        conflicts=[old_path],
+                    )
+                if moving.sha256:
+                    pre_source_sha = compute_file_sha256(item)
+                    if pre_source_sha != moving.sha256:
+                        raise DeploymentOwnershipError(
+                            f"Staged source '{item}' no longer matches recorded digest for "
+                            f"'{moving.rel_path}'; reconcile before switching runtimes",
+                            conflicts=[item],
+                        )
+                if os.path.lexists(destination):
+                    if not _owns_deployed_file(
+                        moving, destination, item, expected_root=target_root_resolved
+                    ):
+                        raise FileExistsError(
+                            f"Runtime deployment destination is occupied: {destination}"
+                        )
+                else:
+                    allow_replace = False
 
             if preserve_superseded and conflict_service and game_id:
                 try:
@@ -3984,6 +4262,7 @@ def stage_mod(
                 target_root_dir,
                 unlink_only=True,
                 verified_dirs=active_verified_dirs,
+                require_published_match=not allow_replace,
             )
             if os.path.lexists(destination) and not (
                 destination.is_dir() and not destination.is_symlink()
@@ -3996,7 +4275,12 @@ def stage_mod(
                             old_rec.target_root or "game_root"
                         ) == target_root_id and old_rec.rel_path.casefold() == dest_rel_posix:
                             old_src = mod_dir / (old_rec.source_rel_path or old_rec.rel_path)
-                            if _owns_deployed_file(old_rec, destination, old_src):
+                            if _owns_deployed_file(
+                                old_rec,
+                                destination,
+                                old_src,
+                                expected_root=target_root_resolved,
+                            ):
                                 owned_by_self = True
                                 break
                 if not owned_by_self and not _has_other_manifest_provider(
@@ -4018,6 +4302,8 @@ def stage_mod(
                         transaction=_deployment_transaction.get(),
                     )
 
+            pre_source_st = os.lstat(item)
+            deploy_result = DeployResult()
             try:
                 strategy.deploy(
                     item,
@@ -4026,6 +4312,8 @@ def stage_mod(
                     deployment_root_resolved=target_root_resolved,
                     verified_dirs=active_verified_dirs,
                     source_verified=True,
+                    allow_replace=allow_replace,
+                    result=deploy_result,
                 )
             except OSError as err:
                 if (
@@ -4034,6 +4322,7 @@ def stage_mod(
                 ):
                     raise
                 strategy = plugin.get_deployment_strategy(rel_path, can_hardlink=False)
+                deploy_result = DeployResult()
                 strategy.deploy(
                     item,
                     destination,
@@ -4041,10 +4330,13 @@ def stage_mod(
                     deployment_root_resolved=target_root_resolved,
                     verified_dirs=active_verified_dirs,
                     source_verified=True,
+                    allow_replace=allow_replace,
+                    result=deploy_result,
                 )
             deployed_paths.append(destination)
             if runtime_switch is not None:
                 runtime_switch.deployed_paths.add(destination)
+                runtime_switch.deployed_providers[destination] = mod_dir.name
 
             if isinstance(strategy, CopyStrategy):
                 strat_name = "copy"
@@ -4053,7 +4345,69 @@ def stage_mod(
             else:
                 strat_name = "symlink"
 
-            sha = compute_file_sha256(item)
+            if isinstance(strategy, CopyStrategy):
+                sha = (
+                    deploy_result.sha256
+                    if deploy_result.sha256 is not None
+                    else compute_file_sha256(destination)
+                )
+            else:
+                sha = compute_file_sha256(item)
+
+            pub_stat = (
+                deploy_result.dest_stat
+                if deploy_result.dest_stat is not None
+                else os.lstat(destination)
+            )
+            pub_symlink_target = deploy_result.symlink_target
+            if pub_symlink_target is None and stat.S_ISLNK(pub_stat.st_mode):
+                pub_symlink_target = os.readlink(destination)
+            pub_identity = PublishedFileIdentity(
+                dev=pub_stat.st_dev,
+                ino=pub_stat.st_ino,
+                size=pub_stat.st_size,
+                mtime_ns=pub_stat.st_mtime_ns,
+                mode_type=stat.S_IFMT(pub_stat.st_mode),
+                sha256=sha if stat.S_ISREG(pub_stat.st_mode) else None,
+                symlink_target=pub_symlink_target,
+            )
+            if journal is not None:
+                journal.record_published(destination, pub_identity)
+            if runtime_switch is not None:
+                runtime_switch.published[destination] = pub_identity
+
+            if isinstance(strategy, CopyStrategy):
+                if (
+                    runtime_switch is not None
+                    and moving is not None
+                    and moving.sha256
+                    and sha != moving.sha256
+                ):
+                    raise DeploymentOwnershipError(
+                        f"Copied snapshot for '{item}' diverged from recorded digest",
+                        conflicts=[item],
+                    )
+                post_source_st = os.lstat(item)
+                post_source_sha = compute_file_sha256(item)
+                if post_source_sha != sha or (
+                    post_source_st.st_dev,
+                    post_source_st.st_ino,
+                ) != (pre_source_st.st_dev, pre_source_st.st_ino):
+                    raise DeploymentOwnershipError(
+                        f"Staged source '{item}' changed during copy deployment of '{dest_rel}'",
+                        conflicts=[item],
+                    )
+            elif (
+                runtime_switch is not None
+                and moving is not None
+                and moving.sha256
+                and sha != moving.sha256
+            ):
+                raise DeploymentOwnershipError(
+                    f"Staged source '{item}' changed during deployment of '{dest_rel}'",
+                    conflicts=[item],
+                )
+
             records.append(
                 DeploymentRecord(
                     rel_path=dest_rel.as_posix(),
@@ -4061,7 +4415,12 @@ def stage_mod(
                     source_rel_path=rel_path.as_posix(),
                     sha256=sha,
                     target_root=target_root_id,
-                    physical_root=str(target_root_dir.resolve()),
+                    physical_root=str(target_root_resolved),
+                    deployment_id=uuid.uuid4().hex,
+                    dest_dev=pub_stat.st_dev if strat_name == "copy" else None,
+                    dest_ino=pub_stat.st_ino if strat_name == "copy" else None,
+                    dest_size=pub_stat.st_size if strat_name == "copy" else None,
+                    dest_mtime_ns=pub_stat.st_mtime_ns if strat_name == "copy" else None,
                 )
             )
 
@@ -4093,14 +4452,27 @@ def stage_mod(
             for obs_rec in obsolete_records:
                 root_id = obs_rec.target_root or "game_root"
                 root = resolved_target_roots.get(root_id)
+                obs_root_resolved = resolved_target_root_paths.get(root_id)
                 active_root_id = runtime_selection.destination_id(plugin, obs_rec)
                 if active_root_id != root_id:
+                    if obs_rec.physical_root and obs_rec.strategy != "superseded":
+                        recorded_obs_root = Path(obs_rec.physical_root).resolve()
+                        if obs_root_resolved is None or obs_root_resolved != recorded_obs_root:
+                            raise DeploymentOwnershipError(
+                                f"Recorded physical root '{recorded_obs_root}' for "
+                                f"'{obs_rec.rel_path}' no longer matches current root "
+                                f"'{obs_root_resolved}'; refusing to remove from redirected "
+                                "directory",
+                                conflicts=[root / obs_rec.rel_path] if root is not None else [],
+                            )
                     if root is None or root == resolved_target_roots.get(active_root_id):
                         continue
                     old_path = root / obs_rec.rel_path
                     source = mod_dir / (obs_rec.source_rel_path or obs_rec.rel_path)
                     # A pack may have been replaced externally in the inactive runtime.
-                    if not _owns_deployed_file(obs_rec, old_path, source):
+                    if not _owns_deployed_file(
+                        obs_rec, old_path, source, expected_root=obs_root_resolved
+                    ):
                         continue
                 case_match_owned = False
                 if root is not None:
@@ -4304,7 +4676,9 @@ def disable_mod(
                             f"'{target_root_resolved}'"
                         )
                     source = mod_dir / (record.source_rel_path or record.rel_path)
-                    if not _owns_deployed_file(record, destination, source):
+                    if not _owns_deployed_file(
+                        record, destination, source, expected_root=target_root_resolved
+                    ):
                         if _has_other_manifest_provider(
                             target_root_resolved,
                             record.rel_path,

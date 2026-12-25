@@ -442,21 +442,35 @@ def test_startup_restore_sets_game_id_and_restores_loadout(tmp_path: Path) -> No
     module = ast.Module(body=[function], type_ignores=[])
     ast.fix_missing_locations(module)
 
-    cleared = []
+    cleared: list[str] = []
+    saved: list[bool] = []
     namespace = {
         "Any": Any,
+        "bisector_data": {},
         "snap_data": snap.to_dict(),
         "gid": "test_game",
         "session_data": {"game_id": "test_game", "snapshot": snap.to_dict()},
         "live_session": None,
         "self": SimpleNamespace(manager=mgr),
-        "clear_troubleshooting_session": lambda gid, **kwargs: cleared.append(gid),
     }
 
     exec(compile(module, str(source), "exec"), namespace)
-    result = namespace["_bg_restore"]()
+    with (
+        patch(
+            "dunamodmanager.core.troubleshooting.persistence.save_troubleshooting_session",
+            side_effect=lambda sess, *_a, **_kw: saved.append(
+                bool(sess.state.get("restore_pending"))
+            ),
+        ),
+        patch(
+            "dunamodmanager.core.troubleshooting.persistence.clear_troubleshooting_session",
+            side_effect=lambda gid, **_kw: cleared.append(gid),
+        ),
+    ):
+        result = namespace["_bg_restore"]()
 
-    # Must have read mods, restored mod to enabled, and retired recovery file
+    # Must have persisted restore_pending, restored mod to enabled, and retired recovery file
+    assert saved == [True]
     assert mgr.read_calls >= 1
     assert uid in mgr.actual_enabled
     assert result.error_count == 0
@@ -493,22 +507,36 @@ def test_startup_restore_preserves_recovery_on_error() -> None:
     module = ast.Module(body=[function], type_ignores=[])
     ast.fix_missing_locations(module)
 
-    cleared = []
+    cleared: list[str] = []
+    saved: list[bool] = []
     namespace = {
         "Any": Any,
+        "bisector_data": {},
         "snap_data": snap.to_dict(),
         "gid": "test_game",
         "session_data": {"game_id": "test_game", "snapshot": snap.to_dict()},
         "live_session": None,
         "self": SimpleNamespace(manager=mgr),
-        "clear_troubleshooting_session": lambda gid, **kwargs: cleared.append(gid),
     }
 
     exec(compile(module, str(source), "exec"), namespace)
-    result = namespace["_bg_restore"]()
+    with (
+        patch(
+            "dunamodmanager.core.troubleshooting.persistence.save_troubleshooting_session",
+            side_effect=lambda sess, *_a, **_kw: saved.append(
+                bool(sess.state.get("restore_pending"))
+            ),
+        ),
+        patch(
+            "dunamodmanager.core.troubleshooting.persistence.clear_troubleshooting_session",
+            side_effect=lambda gid, **_kw: cleared.append(gid),
+        ),
+    ):
+        result = namespace["_bg_restore"]()
 
     assert result.error_count > 0
-    # Cleared must NOT have been called!
+    # Pre-restore and post-error states must persist restore_pending; file must NOT be cleared!
+    assert saved == [True, True]
     assert cleared == []
 
 

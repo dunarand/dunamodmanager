@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
+import stat
 import tempfile
 import threading
+import time
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -22,6 +26,11 @@ from dunamodmanager.core.utils.atomic_io import (
     prepare_backup_rotation,
     reconcile_file_backups,
     snapshot_file_backups,
+)
+from dunamodmanager.core.utils.fs import (
+    compute_file_sha256,
+    exchange_paths,
+    rename_without_replacing,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,6 +54,122 @@ class ManifestStaleOperationError(ManifestSerializationError):
     """Raised when a manifest write or restore is rejected because newer content
     has already been committed to the target path.
     """
+
+    def __init__(self, message: str, *, recovery_path: Path | None = None) -> None:
+        super().__init__(message)
+        self.recovery_path = recovery_path
+
+
+@dataclass(frozen=True, slots=True)
+class ManifestRevision:
+    """Stat identity and content digest for revision-bound manifest operations."""
+
+    exists: bool
+    inode_id: tuple[int, int] | None = None
+    size: int = 0
+    mtime_ns: int = 0
+    sha256: str = ""
+    is_symlink: bool = False
+
+    def matches(self, other: ManifestRevision) -> bool:
+        """Return True when both revisions represent the same presence, inode, and bytes."""
+        if self.exists != other.exists:
+            return False
+        if not self.exists:
+            return True
+        if self.is_symlink != other.is_symlink:
+            return False
+        if self.inode_id != other.inode_id:
+            return False
+        if self.is_symlink:
+            return True
+        return self.sha256 == other.sha256
+
+
+@dataclass(frozen=True, slots=True)
+class ManifestWriteReceipt:
+    """Published manifest payload and identity returned for post-write verification."""
+
+    content: str
+    sha256: str
+    inode_id: tuple[int, int] | None = None
+
+
+def capture_manifest_revision(target_path: Path) -> ManifestRevision:
+    """Capture a target manifest's stat identity and SHA-256 without modifying it."""
+    try:
+        st_before = os.lstat(target_path)
+    except FileNotFoundError:
+        return ManifestRevision(exists=False)
+    if stat.S_ISLNK(st_before.st_mode):
+        return ManifestRevision(
+            exists=True,
+            inode_id=(st_before.st_dev, st_before.st_ino),
+            size=st_before.st_size,
+            mtime_ns=st_before.st_mtime_ns,
+            is_symlink=True,
+        )
+    digest = compute_file_sha256(target_path)
+    st_after = os.lstat(target_path)
+    if (
+        st_before.st_dev != st_after.st_dev
+        or st_before.st_ino != st_after.st_ino
+        or st_before.st_size != st_after.st_size
+        or st_before.st_mtime_ns != st_after.st_mtime_ns
+    ):
+        raise ManifestStaleOperationError(
+            f"Manifest target changed while reading revision: {target_path}"
+        )
+    return ManifestRevision(
+        exists=True,
+        inode_id=(st_after.st_dev, st_after.st_ino),
+        size=st_after.st_size,
+        mtime_ns=st_after.st_mtime_ns,
+        sha256=digest,
+    )
+
+
+def capture_manifest_snapshot(target_path: Path) -> tuple[str | None, ManifestRevision]:
+    """Read manifest UTF-8 text together with its verified stat identity and SHA-256."""
+    try:
+        st_before = os.lstat(target_path)
+    except FileNotFoundError:
+        return None, ManifestRevision(exists=False)
+    is_symlink = stat.S_ISLNK(st_before.st_mode)
+    text = target_path.read_text(encoding="utf-8")
+    digest = "" if is_symlink else compute_file_sha256(target_path)
+    st_after = os.lstat(target_path)
+    if (
+        st_before.st_dev != st_after.st_dev
+        or st_before.st_ino != st_after.st_ino
+        or st_before.st_size != st_after.st_size
+        or st_before.st_mtime_ns != st_after.st_mtime_ns
+    ):
+        raise ManifestStaleOperationError(
+            f"Manifest target changed while reading snapshot: {target_path}"
+        )
+    return (
+        text,
+        ManifestRevision(
+            exists=True,
+            inode_id=(st_after.st_dev, st_after.st_ino),
+            size=st_after.st_size,
+            mtime_ns=st_after.st_mtime_ns,
+            sha256=digest,
+            is_symlink=is_symlink,
+        ),
+    )
+
+
+def _persist_displaced_conflict(displaced_tmp: Path, target_path: Path) -> Path:
+    """Move a displaced external file to a durable sibling recovery copy."""
+    stamp = int(time.time())
+    recovery_path = target_path.with_name(
+        f"{target_path.name}.dmm.conflict.{stamp}.{uuid.uuid4().hex[:8]}"
+    )
+    os.replace(displaced_tmp, recovery_path)
+    fsync_directory(target_path.parent)
+    return recovery_path
 
 
 class _ManifestTargetState:
@@ -227,13 +352,15 @@ class BaseManifestWriter(ABC):
         entries: list[ManifestEntry],
         plugin: Any,
         existing_content: str | None = None,
+        *,
+        preserve_external_order: bool = False,
     ) -> str:
         """Generate on-disk manifest content from ordered active entries, optionally reconciling
         with existing on-disk document content.
         """
 
     @abstractmethod
-    def parse_content(self, content: str) -> list[str]:
+    def parse_content(self, content: str, plugin: Any = None) -> list[str]:
         """Parse existing on-disk manifest content into a list of entry identifier strings."""
 
     def write(
@@ -244,9 +371,43 @@ class BaseManifestWriter(ABC):
         retention: int = 5,
         generation: int | None = None,
         reconcile: bool = False,
+        expected_revision: ManifestRevision | None = None,
+        *,
+        preserve_external_order: bool = False,
     ) -> None:
         """Atomically writes serialized manifest to target_path with backup rotation
         and per-target serialization.
+        """
+        self.write_checked(
+            entries,
+            target_path,
+            plugin,
+            retention=retention,
+            generation=generation,
+            reconcile=reconcile,
+            expected_revision=expected_revision,
+            preserve_external_order=preserve_external_order,
+        )
+
+    def write_checked(
+        self,
+        entries: list[ManifestEntry],
+        target_path: Path,
+        plugin: Any,
+        retention: int = 5,
+        generation: int | None = None,
+        reconcile: bool = False,
+        expected_revision: ManifestRevision | None = None,
+        *,
+        preserve_external_order: bool = False,
+    ) -> ManifestWriteReceipt:
+        """Atomically publish a revision-bound manifest and return the published receipt.
+
+        When overwriting an existing target, uses ``exchange_paths`` so the exact displaced
+        inode is verified against the reviewed baseline; concurrent external edits are
+        restored or preserved in a durable recovery sibling before raising a conflict error.
+        When creating a new target, uses ``rename_without_replacing`` so a concurrent
+        newcomer is never overwritten.
         """
         target_path = Path(target_path)
 
@@ -263,15 +424,25 @@ class BaseManifestWriter(ABC):
             target_path.parent.mkdir(parents=True, exist_ok=True)
             reconcile_file_backups(target_path)
             existing_content: str | None = None
-            if reconcile:
-                try:
-                    target_path.lstat()
-                except FileNotFoundError:
-                    logger.debug("No existing manifest to reconcile at %s", target_path)
-                else:
-                    existing_content = target_path.read_text(encoding="utf-8")
+            baseline_rev: ManifestRevision | None = None
+            if reconcile or expected_revision is not None:
+                existing_content, current_rev = capture_manifest_snapshot(target_path)
+                if expected_revision is not None and not expected_revision.matches(current_rev):
+                    raise ManifestStaleOperationError(
+                        f"Manifest target changed before write could begin: {target_path}"
+                    )
+                baseline_rev = expected_revision if expected_revision is not None else current_rev
+            else:
+                baseline_rev = capture_manifest_revision(target_path)
 
-            content = self.generate_content(entries, plugin, existing_content=existing_content)
+            content = self.generate_content(
+                entries,
+                plugin,
+                existing_content=existing_content,
+                preserve_external_order=preserve_external_order,
+            )
+            payload = content.encode("utf-8")
+            published_sha256 = hashlib.sha256(payload).hexdigest()
 
             fd, tmp_file_str = tempfile.mkstemp(
                 dir=target_path.parent,
@@ -280,8 +451,8 @@ class BaseManifestWriter(ABC):
             )
             tmp_file = Path(tmp_file_str)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(content)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(payload)
                     f.flush()
                     os.fsync(f.fileno())
 
@@ -292,22 +463,109 @@ class BaseManifestWriter(ABC):
                         f"generation {op_gen} for {target_path}"
                     )
 
+                tmp_stat = os.lstat(tmp_file)
+                new_target_id = (tmp_stat.st_dev, tmp_stat.st_ino)
                 backup_snapshot: dict[Path, bytes] | None = None
                 rotation_plan: PendingBackupRotation | None = None
                 published = False
-                if retention > 0 and target_path.exists():
+                rotation_aborted = False
+                if retention > 0 and baseline_rev.exists:
                     backup_snapshot = snapshot_file_backups(target_path)
                     rotation_plan = prepare_backup_rotation(target_path, tmp_file, retention)
+                    if (
+                        rotation_plan is not None
+                        and rotation_plan.prior_target_id != baseline_rev.inode_id
+                    ):
+                        abort_backup_rotation(rotation_plan, restore_target=False)
+                        rotation_aborted = True
+                        raise ManifestStaleOperationError(
+                            f"Manifest target changed while preparing backup rotation: "
+                            f"{target_path}"
+                        )
 
                 try:
-                    os.replace(tmp_file, target_path)
-                    published = True
+                    if baseline_rev.exists:
+                        exchange_paths(tmp_file, target_path)
+                        published = True
+                        displaced_stat = os.lstat(tmp_file)
+                        displaced_is_link = stat.S_ISLNK(displaced_stat.st_mode)
+                        displaced_sha = "" if displaced_is_link else compute_file_sha256(tmp_file)
+                        displaced_rev = ManifestRevision(
+                            exists=True,
+                            inode_id=(displaced_stat.st_dev, displaced_stat.st_ino),
+                            size=displaced_stat.st_size,
+                            mtime_ns=displaced_stat.st_mtime_ns,
+                            sha256=displaced_sha,
+                            is_symlink=displaced_is_link,
+                        )
+                        if not baseline_rev.matches(displaced_rev):
+                            recovery_path: Path | None = None
+                            restored = False
+                            try:
+                                live_rev = capture_manifest_revision(target_path)
+                            except (OSError, ManifestStaleOperationError) as check_err:
+                                logger.warning(
+                                    "Could not verify live manifest %s during conflict "
+                                    "handling: %s",
+                                    target_path,
+                                    check_err,
+                                )
+                                live_rev = ManifestRevision(exists=False)
+                            if (
+                                live_rev.exists
+                                and not live_rev.is_symlink
+                                and live_rev.inode_id == new_target_id
+                                and live_rev.sha256 == published_sha256
+                            ):
+                                exchange_paths(tmp_file, target_path)
+                                restored = True
+                                published = False
+                                try:
+                                    swapped_back_sha = compute_file_sha256(tmp_file)
+                                except OSError as verify_err:
+                                    logger.warning(
+                                        "Failed verifying swapped-back manifest temp %s: %s",
+                                        tmp_file,
+                                        verify_err,
+                                    )
+                                    swapped_back_sha = ""
+                                if swapped_back_sha != published_sha256:
+                                    recovery_path = _persist_displaced_conflict(
+                                        tmp_file, target_path
+                                    )
+                            else:
+                                recovery_path = _persist_displaced_conflict(tmp_file, target_path)
+                            if rotation_plan is not None:
+                                abort_backup_rotation(rotation_plan, restore_target=False)
+                                rotation_aborted = True
+                            if recovery_path is not None:
+                                raise ManifestStaleOperationError(
+                                    f"Concurrent external edit detected on {target_path}; "
+                                    f"displaced content preserved at {recovery_path}",
+                                    recovery_path=recovery_path,
+                                )
+                            if restored:
+                                raise ManifestStaleOperationError(
+                                    f"Concurrent external edit detected on {target_path}; "
+                                    f"external file was restored untouched"
+                                )
+                        tmp_file.unlink(missing_ok=True)
+                    else:
+                        try:
+                            rename_without_replacing(tmp_file, target_path)
+                        except FileExistsError as exist_err:
+                            raise ManifestStaleOperationError(
+                                f"Concurrent manifest creation detected at {target_path}; "
+                                f"existing file was left untouched"
+                            ) from exist_err
+                        published = True
+
                     if rotation_plan is not None:
                         commit_backup_rotation(rotation_plan)
                     else:
                         fsync_directory(target_path.parent)
                 except Exception:
-                    if rotation_plan is not None:
+                    if rotation_plan is not None and not rotation_aborted:
                         try:
                             abort_backup_rotation(
                                 rotation_plan,
@@ -322,6 +580,11 @@ class BaseManifestWriter(ABC):
                             )
                     raise
                 state.committed_generation = max(state.committed_generation, op_gen)
+                return ManifestWriteReceipt(
+                    content=content,
+                    sha256=published_sha256,
+                    inode_id=new_target_id,
+                )
             finally:
                 if tmp_file.exists():
                     try:

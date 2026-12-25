@@ -228,7 +228,8 @@ def test_second_output_failure_restores_pruned_backup_history(
     def _fail_second_publication(src, dst) -> None:
         if dst == loadorder:
             assert target.read_bytes() == b"*BaseMaster.esm\r\n"
-            assert not target.with_name("plugins.txt.dmm.bak.5").exists()
+            # Two-phase backup rotation preserves existing slots until all outputs commit.
+            assert target.with_name("plugins.txt.dmm.bak.5").exists()
             raise failure
         real_replace(src, dst)
 
@@ -261,10 +262,11 @@ def test_publication_syncs_the_output_directory_after_replacement(
     monkeypatch.setattr(os, "fsync", _observe_fsync)
     service.sync_plugins_txt(plugin, profile_id="default")
 
-    assert after_publication == [
-        (b"*BaseMaster.esm\r\n", b"Current.esp\r\n"),
-        (b"*BaseMaster.esm\r\n", b"BaseMaster.esm\r\n"),
-    ]
+    assert (b"*BaseMaster.esm\r\n", b"Current.esp\r\n") in after_publication
+    assert (b"*BaseMaster.esm\r\n", b"BaseMaster.esm\r\n") in after_publication
+    first_idx = after_publication.index((b"*BaseMaster.esm\r\n", b"Current.esp\r\n"))
+    second_idx = after_publication.index((b"*BaseMaster.esm\r\n", b"BaseMaster.esm\r\n"))
+    assert first_idx < second_idx
 
 
 def test_stage_failure_preserves_live_lists_and_backups(

@@ -978,12 +978,16 @@ def test_troubleshooting_pane_auto_restore_on_terminal_resolution(mock_window: M
             else:
                 raise
 
+    from dunamodmanager.core.troubleshooting.session import RestoreResult
+
     with (
         patch(
             "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
             side_effect=_sync_bg,
         ),
-        patch.object(session, "restore_snapshot") as mock_restore,
+        patch.object(session, "restore_snapshot", return_value=RestoreResult(1, 0)) as mock_restore,
+        patch("dunamodmanager.core.troubleshooting.persistence.save_troubleshooting_session"),
+        patch("dunamodmanager.core.troubleshooting.persistence.clear_troubleshooting_session"),
     ):
         terminal_info = BisectorStepInfo(
             stage=BisectorStage.COMPLETE,
@@ -995,7 +999,9 @@ def test_troubleshooting_pane_auto_restore_on_terminal_resolution(mock_window: M
             resolution_title="Culprit Mod Isolated",
         )
         pane._present_bisector_step(terminal_info)
-        mock_restore.assert_called_once_with(mock_mgr)
+        mock_restore.assert_called_once_with(
+            mock_mgr, engine=None, verify_drift=True, verify_physical=True
+        )
 
     pane.cleanup()
 
