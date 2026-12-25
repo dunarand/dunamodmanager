@@ -679,7 +679,7 @@ class ModdingToolsPane(Gtk.Box):
         launch.launch(tool)
 
     def _view_tool_log(self, tool: Tool) -> None:
-        game = self.current_game
+        game = tool.game_id or self.current_game
 
         def task() -> str | None:
             path = ToolRunnerService.get_tool_log_path(game, tool.tool_id)

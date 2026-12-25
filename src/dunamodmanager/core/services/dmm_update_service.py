@@ -6,7 +6,6 @@ environment, and applying in-place updates across Git repositories and release t
 
 from __future__ import annotations
 
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -53,6 +52,7 @@ from dunamodmanager.core.utils.desktop_integration import (
     cleanup_stale_desktop_snapshots,
     refresh_desktop_integration,
 )
+from dunamodmanager.core.utils.fs import exchange_paths
 from dunamodmanager.core.utils.xdg import xdg_cache_home, xdg_data_home
 
 logger = logging.getLogger(__name__)
@@ -76,8 +76,6 @@ _UNCOMMITTED_SWAP_PHASES = frozenset(
 _RELEASE_BRANCHES = frozenset({"main", "master"})
 _MAX_RETAINED_BACKUPS = 2
 _MAX_CACHE_FUTURE_SKEW_SECONDS = 5
-_AT_FDCWD = -100
-_RENAME_EXCHANGE = 2
 _EXCHANGE_UNSUPPORTED_ERRNOS = frozenset(
     code
     for code in (
@@ -96,34 +94,13 @@ def _exchange_directories(path_a: Path, path_b: Path) -> bool:
 
     Returns True if exchanged, False if the kernel or filesystem does not support it.
     """
-    if not sys.platform.startswith("linux"):
-        return False
     try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        renameat2 = libc.renameat2
-    except OSError, AttributeError:
-        return False
-    renameat2.argtypes = [
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_uint,
-    ]
-    renameat2.restype = ctypes.c_int
-    rc = renameat2(
-        _AT_FDCWD,
-        os.fsencode(path_a),
-        _AT_FDCWD,
-        os.fsencode(path_b),
-        _RENAME_EXCHANGE,
-    )
-    if rc == 0:
-        return True
-    err = ctypes.get_errno()
-    if err in _EXCHANGE_UNSUPPORTED_ERRNOS:
-        return False
-    raise OSError(err, os.strerror(err), str(path_a), None, str(path_b))
+        exchange_paths(path_a, path_b)
+    except OSError as exc:
+        if exc.errno in _EXCHANGE_UNSUPPORTED_ERRNOS:
+            return False
+        raise
+    return True
 
 
 MOCK_SIMULATED_VERSION = "0.9.9"

@@ -749,3 +749,172 @@ def test_rollback_failure_persists_recovery_ledger(
     ledger_text = recovery_ledgers[0].read_text(encoding="utf-8")
     assert "Hardware I/O error during rollback" in ledger_text
     assert plugin.domain_name in ledger_text
+
+
+def test_second_backup_rotation_commit_failure_restores_first_file_backups(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request,
+) -> None:
+    """If commit_backup_rotation fails for loadorder.txt, plugins.txt backups un-rotate."""
+    from dunamodmanager.core.services.bethesda import plugins_txt_service as pts_mod
+
+    game_dir = tmp_path / "game"
+    data_dir = game_dir / "Data"
+    data_dir.mkdir(parents=True)
+    staging_dir = tmp_path / "staging"
+    staging_dir.mkdir(parents=True)
+
+    db = DatabaseManager(tmp_path / "test.db")
+    request.addfinalizer(db.close)
+    plugin = _create_synthetic_bethesda_plugin(
+        game_dir, staging_dir, sync_file_timestamps=False, backup_retention=3
+    )
+    (data_dir / "BaseMaster.esm").write_bytes(_build_tes4_record(flags=FLAG_MASTER))
+
+    uid1 = _create_mod_uid(db, plugin.domain_name, 1001)
+    mod1_dir = staging_dir / uid1
+    mod1_dir.mkdir()
+    (mod1_dir / "Alpha.esp").write_bytes(_build_tes4_record(flags=0))
+
+    mock_deploy_svc = MagicMock()
+    mock_deploy_svc.get_ordered_mods.return_value = [
+        {"mod_uid": uid1, "order_index": 1000, "tier": "BODY"}
+    ]
+
+    sync_svc = PluginsTxtSyncService(db=db, deploy_order_service=mock_deploy_svc)
+    sync_svc.sync_plugins_txt(plugin)
+
+    # Create a second generation so backup history already exists before failure
+    uid2 = _create_mod_uid(db, plugin.domain_name, 1002)
+    mod2_dir = staging_dir / uid2
+    mod2_dir.mkdir()
+    (mod2_dir / "Beta.esp").write_bytes(_build_tes4_record(flags=0))
+    mock_deploy_svc.get_ordered_mods.return_value = [
+        {"mod_uid": uid1, "order_index": 1000, "tier": "BODY"},
+        {"mod_uid": uid2, "order_index": 2000, "tier": "BODY"},
+    ]
+    sync_svc.sync_plugins_txt(plugin)
+
+    plugins_txt = game_dir / "plugins.txt"
+    loadorder_txt = game_dir / "loadorder.txt"
+    before_plugins = plugins_txt.read_bytes()
+    before_loadorder = loadorder_txt.read_bytes()
+    before_plugins_backups = {
+        p.name: p.read_bytes() for p in sorted(game_dir.glob("plugins.txt.dmm.bak*"))
+    }
+    assert before_plugins_backups
+
+    # Trigger a third publication where commit_backup_rotation succeeds on plugins.txt
+    # and fails on loadorder.txt.
+    uid3 = _create_mod_uid(db, plugin.domain_name, 1003)
+    mod3_dir = staging_dir / uid3
+    mod3_dir.mkdir()
+    (mod3_dir / "Gamma.esp").write_bytes(_build_tes4_record(flags=0))
+    mock_deploy_svc.get_ordered_mods.return_value = [
+        {"mod_uid": uid1, "order_index": 1000, "tier": "BODY"},
+        {"mod_uid": uid2, "order_index": 2000, "tier": "BODY"},
+        {"mod_uid": uid3, "order_index": 3000, "tier": "BODY"},
+    ]
+
+    real_commit = pts_mod.commit_backup_rotation
+
+    def _fail_second_commit(plan):
+        if plan.target_path.name == "loadorder.txt":
+            raise OSError(errno.EIO, "Simulated loadorder rotation commit failure")
+        return real_commit(plan)
+
+    monkeypatch.setattr(pts_mod, "commit_backup_rotation", _fail_second_commit)
+
+    with pytest.raises(OSError, match="Simulated loadorder rotation commit failure"):
+        sync_svc.sync_plugins_txt(plugin)
+
+    assert plugins_txt.read_bytes() == before_plugins
+    assert loadorder_txt.read_bytes() == before_loadorder
+    after_plugins_backups = {
+        p.name: p.read_bytes() for p in sorted(game_dir.glob("plugins.txt.dmm.bak*"))
+    }
+    assert after_plugins_backups == before_plugins_backups
+
+
+def test_save_revision_state_failure_restores_all_backup_generations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request,
+) -> None:
+    """If _save_revision_state fails after rotations commit, all backups are restored."""
+    game_dir = tmp_path / "game"
+    data_dir = game_dir / "Data"
+    data_dir.mkdir(parents=True)
+    staging_dir = tmp_path / "staging"
+    staging_dir.mkdir(parents=True)
+
+    db = DatabaseManager(tmp_path / "test.db")
+    request.addfinalizer(db.close)
+    plugin = _create_synthetic_bethesda_plugin(
+        game_dir, staging_dir, sync_file_timestamps=False, backup_retention=3
+    )
+    (data_dir / "BaseMaster.esm").write_bytes(_build_tes4_record(flags=FLAG_MASTER))
+
+    uid1 = _create_mod_uid(db, plugin.domain_name, 1001)
+    mod1_dir = staging_dir / uid1
+    mod1_dir.mkdir()
+    (mod1_dir / "Alpha.esp").write_bytes(_build_tes4_record(flags=0))
+
+    mock_deploy_svc = MagicMock()
+    mock_deploy_svc.get_ordered_mods.return_value = [
+        {"mod_uid": uid1, "order_index": 1000, "tier": "BODY"}
+    ]
+
+    sync_svc = PluginsTxtSyncService(db=db, deploy_order_service=mock_deploy_svc)
+    sync_svc.sync_plugins_txt(plugin)
+
+    uid2 = _create_mod_uid(db, plugin.domain_name, 1002)
+    mod2_dir = staging_dir / uid2
+    mod2_dir.mkdir()
+    (mod2_dir / "Beta.esp").write_bytes(_build_tes4_record(flags=0))
+    mock_deploy_svc.get_ordered_mods.return_value = [
+        {"mod_uid": uid1, "order_index": 1000, "tier": "BODY"},
+        {"mod_uid": uid2, "order_index": 2000, "tier": "BODY"},
+    ]
+    sync_svc.sync_plugins_txt(plugin)
+
+    plugins_txt = game_dir / "plugins.txt"
+    loadorder_txt = game_dir / "loadorder.txt"
+    before_plugins = plugins_txt.read_bytes()
+    before_loadorder = loadorder_txt.read_bytes()
+    before_plugins_backups = {
+        p.name: p.read_bytes() for p in sorted(game_dir.glob("plugins.txt.dmm.bak*"))
+    }
+    before_loadorder_backups = {
+        p.name: p.read_bytes() for p in sorted(game_dir.glob("loadorder.txt.dmm.bak*"))
+    }
+    assert before_plugins_backups
+    assert before_loadorder_backups
+
+    uid3 = _create_mod_uid(db, plugin.domain_name, 1003)
+    mod3_dir = staging_dir / uid3
+    mod3_dir.mkdir()
+    (mod3_dir / "Gamma.esp").write_bytes(_build_tes4_record(flags=0))
+    mock_deploy_svc.get_ordered_mods.return_value = [
+        {"mod_uid": uid1, "order_index": 1000, "tier": "BODY"},
+        {"mod_uid": uid2, "order_index": 2000, "tier": "BODY"},
+        {"mod_uid": uid3, "order_index": 3000, "tier": "BODY"},
+    ]
+
+    def _fail_save_revision(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "Simulated revision sidecar write failure")
+
+    monkeypatch.setattr(sync_svc, "_save_revision_state", _fail_save_revision)
+
+    with pytest.raises(OSError, match="Simulated revision sidecar write failure"):
+        sync_svc.sync_plugins_txt(plugin)
+
+    assert plugins_txt.read_bytes() == before_plugins
+    assert loadorder_txt.read_bytes() == before_loadorder
+    assert {
+        p.name: p.read_bytes() for p in sorted(game_dir.glob("plugins.txt.dmm.bak*"))
+    } == before_plugins_backups
+    assert {
+        p.name: p.read_bytes() for p in sorted(game_dir.glob("loadorder.txt.dmm.bak*"))
+    } == before_loadorder_backups

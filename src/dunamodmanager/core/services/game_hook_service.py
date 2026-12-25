@@ -45,8 +45,9 @@ class GameHookService:
 
     Hooks are required unless their IDs are explicitly made optional. Disabled
     packages are not selected, even when their staged files remain. Completion
-    means the owned process/wrapper exited zero and its output capture succeeded;
-    it does not certify a detached Windows child or a GUI workflow.
+    means the owned process/wrapper exited zero; log capture errors are logged
+    as warnings rather than failing a clean exit. It does not certify a
+    detached Windows child or a GUI workflow.
     """
 
     def __init__(self, db: DatabaseManager, runner: ToolRunnerService) -> None:
@@ -239,6 +240,12 @@ class GameHookService:
                     raise HookExecutionError("Hook execution was superseded")
                 if result.state != ProcessState.EXITED or result.returncode != 0:
                     raise HookExecutionError(result.error or f"Hook exited {result.returncode}")
+                if result.log_error:
+                    logger.warning(
+                        "Hook '%s' exited cleanly but log capture failed: %s",
+                        tool.name,
+                        result.log_error,
+                    )
                 return
         except CancelledError, TimeoutError:
             self._terminate_hook_process(tool, proc)

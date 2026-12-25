@@ -16,8 +16,8 @@ logger = logging.getLogger(__name__)
 def resolve_compatdata_override(
     launch_options: str | None, app_id: str | int | None
 ) -> Path | None:
-    """Read the compatdata assignment without executing Steam launch options."""
-    raw = os.getenv("STEAM_COMPAT_DATA_PATH")
+    """Read the compatdata assignment from Steam launch options without executing them."""
+    raw: str | None = None
     if launch_options:
         try:
             tokens = shlex.split(launch_options)
@@ -82,6 +82,7 @@ def find_proton_prefix(
             Path.home() / ".steam" / "steam",
             Path.home() / ".steam" / "root",
             Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+            Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / "data" / "Steam",
         ]
         try:
             from dunamodmanager.core.config import config

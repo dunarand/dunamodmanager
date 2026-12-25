@@ -647,3 +647,35 @@ def test_load_error_escapes_markup(tools, monkeypatch):
     dispatcher.drain()
     assert pane.stack.get_visible_child_name() == "error"
     assert "&lt;&gt;&amp;" in pane.error_status.get_description()
+
+
+def test_view_tool_log_uses_tool_game_id(tools, tmp_path, monkeypatch):
+    pane, _manager, _plugin, dispatcher, _messages = tools
+    requested: list[tuple[str, str]] = []
+    log_file = tmp_path / "tool_specific.log"
+    log_file.write_text("ok", encoding="utf-8")
+
+    def fake_get_log_path(game_id: str, tool_id: str):
+        requested.append((game_id, tool_id))
+        return log_file
+
+    opened: list[str] = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.views.modding_tools_pane.ToolRunnerService.get_tool_log_path",
+        fake_get_log_path,
+    )
+    monkeypatch.setattr("dunamodmanager.gui.views.modding_tools_pane.open_path", opened.append)
+
+    pane.current_game = "different_game"
+    tool = Tool(
+        tool_id="editor",
+        game_id="tool_owner_game",
+        name="Editor",
+        executable_path=str(tmp_path / "editor"),
+        runner_type=ToolRunnerType.NATIVE,
+    )
+    pane._view_tool_log(tool)
+    dispatcher.drain()
+
+    assert requested == [("tool_owner_game", "editor")]
+    assert opened == [str(log_file)]

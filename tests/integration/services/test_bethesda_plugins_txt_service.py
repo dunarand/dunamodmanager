@@ -276,6 +276,13 @@ def test_sync_requires_configured_outputs_before_publishing(
     deploy_order = MagicMock()
     deploy_order.get_ordered_mods.return_value = []
     service = PluginsTxtSyncService(db=isolated_db, deploy_order_service=deploy_order)
+    plugin.steam_app_id = "701101"
+    steam_root = tmp_path / "steam"
+    localconfig = steam_root / "userdata" / "1" / "config" / "localconfig.vdf"
+    localconfig.parent.mkdir(parents=True)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.steam.vdf.find_steam_roots", lambda: [steam_root]
+    )
     monkeypatch.delenv("STEAM_COMPAT_DATA_PATH", raising=False)
 
     with pytest.raises(FileNotFoundError, match="Fixture/plugins.txt"):
@@ -285,7 +292,13 @@ def test_sync_requires_configured_outputs_before_publishing(
 
     compatdata = tmp_path / "custom"
     user = compatdata / "pfx" / "drive_c" / "users" / "steamuser"
-    monkeypatch.setenv("STEAM_COMPAT_DATA_PATH", str(compatdata))
+    localconfig.write_text(
+        '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { '
+        f'"apps" {{ "{plugin.steam_app_id}" {{ '
+        f'"LaunchOptions" "STEAM_COMPAT_DATA_PATH=\\"{compatdata}\\" %command%" }} }} '
+        "} } } }",
+        encoding="utf-8",
+    )
     (compatdata / "pfx").mkdir(parents=True)
     with pytest.raises(FileNotFoundError, match="Fixture/plugins.txt"):
         service.sync_plugins_txt(plugin, profile_id="default")

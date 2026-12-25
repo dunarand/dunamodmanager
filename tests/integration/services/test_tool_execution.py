@@ -187,7 +187,11 @@ def test_proton_preflight_through_manager(execution, tmp_path, monkeypatch, miss
     tool.runner_type = ToolRunnerType.PROTON
     plugin.steam_app_id = "12345" if missing != "app" else None
     compatdata = tmp_path / "custom-compatdata"
-    monkeypatch.setenv("STEAM_COMPAT_DATA_PATH", str(compatdata))
+    service = manager.tool_runner_service.proton_service
+    service.vdf_service = MagicMock()
+    service.vdf_service.get_launch_options.return_value = (
+        f"STEAM_COMPAT_DATA_PATH={shlex.quote(str(compatdata))} %command%"
+    )
     if missing == "uninitialized":
         (compatdata / "pfx").mkdir(parents=True)
     with pytest.raises(ValueError if missing == "app" else RuntimeError):
@@ -352,12 +356,17 @@ def test_log_storage_failures_are_observable(execution, monkeypatch, stage, erro
     else:
         manager.launch_tool(plugin.game_id, tool.tool_id, tool_override=tool)
     result = runner.wait_for_tool(plugin.game_id, tool.tool_id, 5)
-    assert result.state == ProcessState.FAILED and result.error
-    assert events[-1].snapshot.state == ProcessState.FAILED
     if stage in ("open", "header"):
+        assert result.state == ProcessState.FAILED and result.error
+        assert events[-1].snapshot.state == ProcessState.FAILED
         assert result.pid is None
     else:
+        assert result.state == ProcessState.EXITED
         assert result.returncode == 0
+        assert result.error is None
+        assert result.log_error
+        assert events[-1].snapshot.state == ProcessState.EXITED
+        assert events[-1].snapshot.log_error
 
 
 def test_monitor_start_failure_reaps_dispatched_process(execution, monkeypatch):
@@ -586,8 +595,10 @@ def test_process_execution_mid_write_enospc_preserves_prior_log_bytes(
     )
     service.launch("enospc", [sys.executable, "-c", script], tmp_path, {}, log_path, "HEADER\n")
     result = service.wait("enospc", timeout=5)
+    assert result.state == ProcessState.EXITED
     assert result.returncode == 0
-    assert result.error and "No space left" in result.error
+    assert result.error is None
+    assert result.log_error and "No space left" in result.log_error
     # Header was written cleanly and prior valid snapshot wasn't truncated in place
     assert log_path.read_text(encoding="utf-8").startswith("HEADER\n")
     assert list(tmp_path.glob("*.tmp")) == []

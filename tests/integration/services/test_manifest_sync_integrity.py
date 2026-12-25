@@ -1057,3 +1057,53 @@ def test_txt_writer_preserves_leading_interleaved_and_trailing_comments() -> Non
     assert "# note before B\nB\n" in reordered
     assert reordered.endswith("# trailing note\n")
     assert writer.parse_content(reordered) == ["C", "B", "A", "X"]
+
+
+@pytest.mark.parametrize("unsupported_errno", [errno.ENOSYS, errno.EOPNOTSUPP])
+def test_write_checked_falls_back_safely_when_exchange_unsupported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsupported_errno: int
+) -> None:
+    target = tmp_path / "order.txt"
+    target.write_text("A\n", encoding="utf-8")
+    plugin = BaseGamePlugin(
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deploy_order=DeployOrderConfig(
+            enabled=True,
+            strategy="text_lines",
+            output_file="order.txt",
+        ),
+    )
+    writer = TxtLinesManifestWriter()
+    entries = [
+        ManifestEntry(mod_uid="u-a", name="A", folder_name="A", enabled=True),
+        ManifestEntry(mod_uid="u-b", name="B", folder_name="B", enabled=True),
+    ]
+
+    def _raise_unsupported(_src: Path, _dst: Path) -> None:
+        raise OSError(unsupported_errno, os.strerror(unsupported_errno))
+
+    monkeypatch.setattr(manifest_base, "exchange_paths", _raise_unsupported)
+
+    receipt = writer.write_checked(entries, target, plugin, retention=2)
+    assert target.read_text(encoding="utf-8") == receipt.content
+    assert "B" in receipt.content
+    backups = _backup_contents(target)
+    assert backups
+    assert "A\n" in backups.values()
+
+    # Concurrent external edit before fallback os.replace is rejected cleanly.
+    concurrent_entries = [
+        ManifestEntry(mod_uid="u-c", name="C", folder_name="C", enabled=True),
+    ]
+
+    def _concurrent_edit_then_unsupported(_src: Path, dst: Path) -> None:
+        dst.write_text("EXTERNAL\n", encoding="utf-8")
+        raise OSError(unsupported_errno, os.strerror(unsupported_errno))
+
+    monkeypatch.setattr(manifest_base, "exchange_paths", _concurrent_edit_then_unsupported)
+
+    with pytest.raises(ManifestStaleOperationError, match="Concurrent external edit"):
+        writer.write_checked(concurrent_entries, target, plugin, retention=2)
+    assert target.read_text(encoding="utf-8") == "EXTERNAL\n"

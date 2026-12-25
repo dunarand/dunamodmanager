@@ -26,6 +26,10 @@ from dunamodmanager.core.services.relink_transaction import (
     RELINK_TXN_PREFIX,
     replay_interrupted_relink_journals,
 )
+from dunamodmanager.core.services.tool_config_loader import (
+    ToolConfigLoader,
+    find_user_tools_yamls,
+)
 from dunamodmanager.core.staging import retire_mod_deployment
 from dunamodmanager.core.utils.strings import extract_mod_uid_from_staging_dir_name
 
@@ -554,6 +558,26 @@ def remove_game(
                 raise ValueError(f"Game storage overlaps the user configuration: {path}")
             journal.move(path, registry.overlay_loader.user_dir.resolve())
 
+        tools_yaml_roots: list[Path] = []
+        seen_roots: set[Path] = set()
+        for raw_root in (registry.overlay_loader.user_dir, config.config_dir / "plugins"):
+            try:
+                resolved_root = raw_root.resolve(strict=True)
+            except OSError:
+                continue
+            if resolved_root not in seen_roots and resolved_root.is_dir():
+                seen_roots.add(resolved_root)
+                tools_yaml_roots.append(resolved_root)
+
+        tools_yaml_targets: list[tuple[Path, Path]] = []
+        seen_tools_yamls: set[Path] = set()
+        id_keys = (plugin.domain_name, plugin.game_id)
+        for tools_root in tools_yaml_roots:
+            for tools_yaml in find_user_tools_yamls(tools_root, id_keys):
+                if tools_yaml not in seen_tools_yamls:
+                    seen_tools_yamls.add(tools_yaml)
+                    tools_yaml_targets.append((tools_yaml, tools_root))
+
         aliases = (plugin.domain_name, plugin.game_id, plugin.display_name)
         journal.begin(aliases)
         finished = False
@@ -563,6 +587,12 @@ def remove_game(
             ) as deletion_state:
                 if not deletion_state:
                     raise FileNotFoundError(f"No user configuration to remove for {domain!r}")
+                for tools_yaml, tools_root in tools_yaml_targets:
+                    if _overlaps(tools_yaml, candidates):
+                        raise ValueError(
+                            f"Game storage overlaps the user tool configuration: {tools_yaml}"
+                        )
+                    journal.move(tools_yaml, tools_root)
                 for mod_dir in mod_dirs:
                     retire_mod_deployment(
                         mod_dir,
@@ -608,4 +638,22 @@ def remove_game(
         finally:
             if not finished:
                 _recover(journal, registry, config)
-        return journal.finish(committed=True)
+        cleanup_ok = journal.finish(committed=True)
+        for tools_yaml, tools_root in tools_yaml_targets:
+            parent_dir = tools_yaml.parent
+            if (
+                parent_dir != tools_root
+                and parent_dir.is_relative_to(tools_root)
+                and not parent_dir.is_symlink()
+            ):
+                try:
+                    parent_dir.rmdir()
+                except OSError as exc:
+                    logger.debug("User plugin directory retained at %s: %s", parent_dir, exc)
+        if tools_yaml_targets:
+            ToolConfigLoader.clear_all_caches()
+        if options.staging or options.prune_database:
+            from dunamodmanager.core.services.profile_service import prune_game_staging_snapshots
+
+            prune_game_staging_snapshots(domain, data_dir=config.data_dir)
+        return cleanup_ok

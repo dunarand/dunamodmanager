@@ -34,7 +34,7 @@ from dunamodmanager.core.services.bethesda.models import (
     PluginDecodingError,
     PluginStateReadError,
 )
-from dunamodmanager.core.services.manifest.sync_service import _extract_profile_id_from_row
+from dunamodmanager.core.services.manifest.row_utils import _extract_profile_id_from_row
 from dunamodmanager.core.staging import build_staging_index, get_mod_staging_dir
 from dunamodmanager.core.utils.atomic_io import (
     PendingBackupRotation,
@@ -42,10 +42,12 @@ from dunamodmanager.core.utils.atomic_io import (
     atomic_write_json,
     atomic_write_text,
     commit_backup_rotation,
+    discard_pending_backup_rotation_after_target_rollback,
     fsync_directory,
     pending_backup_journal_path,
     prepare_backup_rotation,
     reconcile_file_backups,
+    restore_file_backups,
     snapshot_file_backups,
 )
 from dunamodmanager.core.utils.fs import atomic_write_bytes, safe_rmtree
@@ -1716,6 +1718,7 @@ class PluginsTxtSyncService:
 
             # Roll back cleanly to the coherent old generation.
             rollback_failures: list[str] = []
+            rolled_back_targets: set[Path] = set()
             for entry, state in target_states:
                 t_path = Path(str(entry["path"]))
                 existed_orig = bool(entry.get("existed_originally"))
@@ -1741,6 +1744,7 @@ class PluginsTxtSyncService:
                         else:
                             t_path.unlink(missing_ok=True)
                             fsync_directory(t_path.parent)
+                        rolled_back_targets.add(t_path)
                     except OSError as err:
                         logger.error(
                             "Failed rolling back %s during journal recovery: %s", t_path, err
@@ -1794,7 +1798,10 @@ class PluginsTxtSyncService:
                     exists, cur_id, is_link = _lstat_regular_identity(staged_p)
                     if exists and not is_link and (staged_id is None or cur_id == staged_id):
                         _safe_unlink(staged_p)
-                reconcile_file_backups(t_path)
+                if t_path in rolled_back_targets:
+                    discard_pending_backup_rotation_after_target_rollback(t_path)
+                else:
+                    reconcile_file_backups(t_path)
 
             _safe_unlink(journal_path)
             if snap_dir is not None and snap_dir.is_dir():
@@ -1895,6 +1902,11 @@ class PluginsTxtSyncService:
                     f"Recovery ledger '{ledger_path}' could not be retired: {'; '.join(errors)}",
                     ledger_paths=(str(ledger_path),),
                 )
+
+            if restore_originals:
+                for entry in data.get("targets") or []:
+                    t_path = Path(str(entry["path"]))
+                    discard_pending_backup_rotation_after_target_rollback(t_path)
 
             _safe_unlink(ledger_path)
             if snap_dir is not None and snap_dir.is_dir():
@@ -2538,6 +2550,16 @@ class PluginsTxtSyncService:
                             abort_err,
                         )
                     plan.rotation_plan = None
+                if plan.rotation_committed and plan.original_backups is not None:
+                    try:
+                        restore_file_backups(plan.path, plan.original_backups)
+                        plan.rotation_committed = False
+                    except OSError as restore_err:
+                        logger.warning(
+                            "Failed restoring backup history for %s after ownership loss: %s",
+                            plan.path,
+                            restore_err,
+                        )
                 return (
                     f"Live file '{plan.path}' changed after publication; preserving newer "
                     "contents instead of rolling back"
@@ -2551,6 +2573,9 @@ class PluginsTxtSyncService:
         if plan.rotation_plan is not None:
             abort_backup_rotation(plan.rotation_plan, restore_target=False)
             plan.rotation_plan = None
+        if plan.rotation_committed and plan.original_backups is not None:
+            restore_file_backups(plan.path, plan.original_backups)
+            plan.rotation_committed = False
         return None
 
     def _capture_timestamp_plan(

@@ -1408,3 +1408,103 @@ def test_downloads_and_deployed_without_staging_reconciles_both_statuses(game_li
     )
     assert db.get_local_file_status(domain, dl_only.name) == ModStatus.UNINSTALLED
     assert db.get_local_file_status(domain, deployed_zip.name) == ModStatus.DISABLED
+
+
+def test_remove_game_removes_user_tools_yaml_and_cleans_empty_dir(game_library):
+    from dunamodmanager.core.services.tool_config_loader import ToolConfigLoader
+
+    registry, settings, db, game = game_library
+    domain = game.domain_name
+    user_plugins = registry.overlay_loader.user_dir
+    domain_dir = user_plugins / domain
+    domain_dir.mkdir(parents=True, exist_ok=True)
+    tools_yaml = domain_dir / "tools.yaml"
+    tools_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "tools": [
+                    {
+                        "id": "custom_tool",
+                        "name": "Custom Tool",
+                        "config": {"executable_path": "bin/tool.exe"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    alias_dir = user_plugins / "testgame"
+    alias_dir.mkdir(parents=True, exist_ok=True)
+    alias_tools = alias_dir / "tools.yaml"
+    alias_tools.write_text(yaml.safe_dump({"tools": []}), encoding="utf-8")
+
+    bundled = settings.config_dir / "bundled_tools"
+    bundled.mkdir(parents=True, exist_ok=True)
+    loader = ToolConfigLoader(bundled_dir=bundled, user_dir=user_plugins)
+    loaded = loader.load_config(domain)
+    assert any(t.id == "custom_tool" for t in loaded.tools)
+
+    assert remove_game(registry, settings, db, domain, GameRemovalOptions()) is True
+    assert not tools_yaml.exists()
+    assert not alias_tools.exists()
+    assert not domain_dir.exists()
+    assert not alias_dir.exists()
+    # Loader cache was invalidated and no longer returns the removed override.
+    assert not loader.has_game_config(domain)
+    assert loader.load_config(domain).tools == []
+
+
+def test_remove_game_ignores_symlinks_escaping_user_plugins_for_tools_yaml(
+    game_library, tmp_path: Path
+):
+    registry, settings, db, game = game_library
+    domain = game.domain_name
+    user_plugins = registry.overlay_loader.user_dir
+    outside_dir = tmp_path / "outside_tools"
+    outside_dir.mkdir()
+    outside_file = outside_dir / "tools.yaml"
+    outside_file.write_text("sentinel: true\n", encoding="utf-8")
+
+    # Symlinked alias directory pointing outside user_dir
+    escaped_alias_dir = user_plugins / "testgame"
+    escaped_alias_dir.symlink_to(outside_dir)
+
+    # Regular directory with symlinked tools.yaml pointing outside user_dir
+    domain_dir = user_plugins / domain
+    domain_dir.mkdir(parents=True, exist_ok=True)
+    escaped_tools_file = domain_dir / "tools.yaml"
+    escaped_tools_file.symlink_to(outside_file)
+
+    assert remove_game(registry, settings, db, domain, GameRemovalOptions()) is True
+    assert outside_file.read_text(encoding="utf-8") == "sentinel: true\n"
+    assert escaped_alias_dir.is_symlink()
+    assert escaped_tools_file.is_symlink()
+
+
+def test_remove_game_rollback_restores_user_tools_yaml(
+    game_library, monkeypatch: pytest.MonkeyPatch
+):
+    registry, settings, db, game = game_library
+    domain = game.domain_name
+    user_plugins = registry.overlay_loader.user_dir
+    domain_dir = user_plugins / domain
+    domain_dir.mkdir(parents=True, exist_ok=True)
+    tools_yaml = domain_dir / "tools.yaml"
+    original_content = "tools: []\n"
+    tools_yaml.write_text(original_content, encoding="utf-8")
+
+    def fail_prune(_domain: str) -> None:
+        raise RuntimeError("injected prune failure")
+
+    monkeypatch.setattr(db, "prune_game", fail_prune)
+    with pytest.raises(RuntimeError, match="injected prune failure"):
+        remove_game(
+            registry,
+            settings,
+            db,
+            domain,
+            GameRemovalOptions(prune_database=True),
+        )
+
+    assert tools_yaml.exists()
+    assert tools_yaml.read_text(encoding="utf-8") == original_content

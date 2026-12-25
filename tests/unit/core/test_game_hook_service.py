@@ -332,3 +332,48 @@ def test_windows_game_root_missing_dosdevices_raises_value_error(hooks, tmp_path
     )
     with pytest.raises(ValueError, match="dosdevices"):
         expand_tool_arguments(plugin, windows)
+
+
+def test_hook_succeeds_with_warning_when_exit_zero_has_log_error(isolated_db, tmp_path, caplog):
+    from pathlib import Path
+
+    plugin = BaseGamePlugin(
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deployment_root=tmp_path,
+    )
+    tool = Tool(
+        "prepare",
+        plugin.game_id,
+        "Prepare",
+        sys.executable,
+        runner_type=ToolRunnerType.NATIVE,
+    )
+    fake_proc = Mock(pid=4321)
+    runner = Mock()
+
+    def launch_with_log_error(*args, on_state_callback=None, **kwargs):
+        assert on_state_callback is not None
+        on_state_callback(
+            ProcessSnapshot(
+                "test_game:prepare",
+                ProcessState.EXITED,
+                Path(tmp_path / "hook.log"),
+                pid=4321,
+                returncode=0,
+                error=None,
+                log_error="ENOSPC: No space left on device",
+            )
+        )
+        return fake_proc
+
+    runner.launch_tool.side_effect = launch_with_log_error
+    service = GameHookService(isolated_db, runner)
+
+    with caplog.at_level("WARNING"):
+        completed = service.run(plugin, [tool], threading.Event())
+
+    assert completed == [tool.name]
+    assert "log capture failed" in caplog.text
+    assert "ENOSPC" in caplog.text

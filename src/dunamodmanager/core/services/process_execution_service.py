@@ -74,9 +74,10 @@ class ProcessExecutionService:
     """Track only Popen children; never infer ownership of Wine servers or descendants.
 
     Output retains a bounded header and tail, with two previous runs. One monitor
-    owns each active log. Capture errors fail the observable result but continue
-    draining output and reaping the child. Call wait() for capture completion;
-    Popen.wait() alone only waits for OS process exit.
+    owns each active log. Capture errors are recorded on log_error without forcing
+    a zero-exit process into FAILED, while continuing to drain output and reap
+    the child. Call wait() for capture completion; Popen.wait() alone only waits
+    for OS process exit.
     """
 
     def __init__(self, max_log_bytes: int = 1024 * 1024, retained_logs: int = 2) -> None:
@@ -292,6 +293,7 @@ class ProcessExecutionService:
         assert proc is not None and proc.stdout is not None
         tail = bytearray()
         error: str | None = None
+        log_error: str | None = None
         detached_output = False
         post_exit_bytes = 0
         try:
@@ -307,7 +309,7 @@ class ProcessExecutionService:
                     break
                 if proc.poll() is not None:
                     post_exit_bytes += len(chunk)
-                if error is not None:
+                if log_error is not None:
                     if post_exit_bytes >= self.max_log_bytes:
                         detached_output = True
                         break
@@ -318,30 +320,36 @@ class ProcessExecutionService:
                 try:
                     _write_log_snapshot_atomic(run.snapshot.log_path, header, tail)
                 except OSError as capture_error:
-                    error = str(capture_error)
+                    log_error = str(capture_error)
                     logger.warning(
-                        "Process log capture failed for %s: %s", run.snapshot.process_key, error
+                        "Process log capture failed for %s: %s",
+                        run.snapshot.process_key,
+                        log_error,
                     )
                 if post_exit_bytes >= self.max_log_bytes:
                     detached_output = True
                     break
         except OSError as read_error:
-            error = str(read_error)
-            logger.warning("Process output read failed for %s: %s", run.snapshot.process_key, error)
+            log_error = str(read_error)
+            logger.warning(
+                "Process output read failed for %s: %s", run.snapshot.process_key, log_error
+            )
         finally:
             selector.close()
             returncode = proc.wait()
             try:
-                if error is None:
+                if log_error is None:
                     tail.extend(f"\nProcess exit code: {returncode}\n".encode())
                     limit = self.max_log_bytes - len(header)
                     del tail[: max(0, len(tail) - limit)]
                     _write_log_snapshot_atomic(run.snapshot.log_path, header, tail)
                 handle.close()
             except OSError as close_error:
-                error = str(close_error)
+                log_error = str(close_error)
                 logger.warning(
-                    "Process log completion failed for %s: %s", run.snapshot.process_key, error
+                    "Process log completion failed for %s: %s",
+                    run.snapshot.process_key,
+                    log_error,
                 )
                 try:
                     handle.close()
@@ -368,9 +376,10 @@ class ProcessExecutionService:
             with self._lock:
                 run.snapshot = replace(
                     run.snapshot,
-                    state=ProcessState.FAILED if returncode or error else ProcessState.EXITED,
+                    state=ProcessState.FAILED if (returncode or error) else ProcessState.EXITED,
                     returncode=returncode,
                     error=error,
+                    log_error=log_error,
                 )
                 run.done.set()
                 self._notify(run, run.snapshot, terminal=True)
