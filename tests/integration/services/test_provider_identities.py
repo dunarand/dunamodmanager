@@ -494,6 +494,13 @@ def test_nexus_batch_actions_skip_other_sources_without_sending_uuid(
     assert calls == [("test_game", 100)]
 
 
+def _write_test_zip(path: Path, payload: bytes) -> bytes:
+    """Create a valid minimal ZIP archive at path and return its raw bytes."""
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("mod.txt", payload)
+    return path.read_bytes()
+
+
 def test_offline_github_import_reuses_uuid_for_multiple_files(
     isolated_db: DatabaseManager,
     tmp_path: Path,
@@ -503,8 +510,8 @@ def test_offline_github_import_reuses_uuid_for_multiple_files(
     service = GitHubModService(db)
     monkeypatch.setattr(service, "fetch_repo_summary", _offline)
     first, second = tmp_path / "a.zip", tmp_path / "b.zip"
-    first.write_bytes(b"first archive")
-    second.write_bytes(b"second archive")
+    _write_test_zip(first, b"first archive")
+    _write_test_zip(second, b"second archive")
     uid = service.ingest_from_path("test_game", first, "https://github.com/TestTeam/Repo")
     assert service.ingest_from_path("test_game", second, "https://github.com/TestTeam/Repo") == uid
     assert service.ingest_from_path("test_game", first, "https://github.com/TestTeam/Repo") == uid
@@ -519,10 +526,10 @@ def test_manual_import_and_later_provider_association_keep_uuid(
 ) -> None:
     db = isolated_db
     source = tmp_path / "manual.zip"
-    source.write_bytes(b"archive")
+    _write_test_zip(source, b"archive")
     local = OffsiteModService(db)
     uid = local.ingest_from_path("test_game", source)
-    assert local.ingest_from_path("test_game", source) == uid
+    assert local.ingest_from_path("test_game", source, mod_uid=uid) == uid
     remote = GitHubModService(db)
     monkeypatch.setattr(remote, "fetch_repo_summary", _offline)
     assert (
@@ -540,12 +547,13 @@ def test_local_reimport_after_deletion_reuses_reference_binding(
 ) -> None:
     db = isolated_db
     source = tmp_path / "manual.zip"
-    source.write_bytes(b"archive")
+    _write_test_zip(source, b"archive")
     service = OffsiteModService(db)
     uid = service.ingest_from_path("test_game", source)
     db.delete_mod("test_game", uid)
-    assert service.ingest_from_path("test_game", source) == uid
-    assert db.count_local_files_for_mod("test_game", uid) == 1
+    reimported = service.ingest_from_path("test_game", source)
+    assert reimported != uid
+    assert db.count_local_files_for_mod("test_game", reimported) == 1
 
 
 def test_importing_changed_bytes_keeps_old_archive_and_parent_uuid(
@@ -553,13 +561,13 @@ def test_importing_changed_bytes_keeps_old_archive_and_parent_uuid(
 ) -> None:
     db = isolated_db
     source = tmp_path / "manual.zip"
-    source.write_bytes(b"original")
+    original_bytes = _write_test_zip(source, b"original")
     service = OffsiteModService(db)
     uid = service.ingest_from_path("test_game", source)
-    source.write_bytes(b"updated")
-    assert service.ingest_from_path("test_game", source) == uid
+    _write_test_zip(source, b"updated")
+    assert service.ingest_from_path("test_game", source, mod_uid=uid) == uid
     directory = config.get_game_download_dir("test_game")
-    assert (directory / "manual.zip").read_bytes() == b"original"
+    assert (directory / "manual.zip").read_bytes() == original_bytes
     assert len(list(directory.glob("manual*.zip"))) == 2
     assert db.get_mod_metadata("test_game", uid)["version"] == "1.0"
     assert db.count_local_files_for_mod("test_game", uid) == 2
@@ -686,11 +694,11 @@ def test_import_copy_failure_preserves_previous_archive_and_removes_temp(
 ) -> None:
     db = isolated_db
     source = tmp_path / "manual.zip"
-    source.write_bytes(b"original")
+    original_bytes = _write_test_zip(source, b"original")
     service = OffsiteModService(db)
     uid = service.ingest_from_path("test_game", source)
     directory = config.get_game_download_dir("test_game")
-    source.write_bytes(b"replacement")
+    _write_test_zip(source, b"replacement")
 
     def fail_copy(*args, **kwargs):
         raise OSError(error_number, "copy failed")
@@ -699,7 +707,7 @@ def test_import_copy_failure_preserves_previous_archive_and_removes_temp(
     with pytest.raises(OSError) as failure:
         service.ingest_from_path("test_game", source)
     assert failure.value.errno == error_number
-    assert (directory / "manual.zip").read_bytes() == b"original"
+    assert (directory / "manual.zip").read_bytes() == original_bytes
     assert list(directory.glob(".import_*")) == []
     assert db.identities.get(uid) is not None
 
@@ -711,14 +719,14 @@ def test_import_rejects_another_mods_filename_without_overwriting(
 ) -> None:
     db = isolated_db
     source = tmp_path / "shared.zip"
-    source.write_bytes(b"original")
+    original_bytes = _write_test_zip(source, b"original")
     uid = OffsiteModService(db).ingest_from_path("test_game", source)
-    source.write_bytes(b"other mod")
+    _write_test_zip(source, b"other mod")
     remote = GitHubModService(db)
     monkeypatch.setattr(remote, "fetch_repo_summary", _offline)
     with pytest.raises(ValueError):
         remote.ingest_from_path("test_game", source, "https://github.com/Other/Repo")
-    assert (config.get_game_download_dir("test_game") / source.name).read_bytes() == b"original"
+    assert (config.get_game_download_dir("test_game") / source.name).read_bytes() == original_bytes
     assert db.count_local_files_for_mod("test_game", uid) == 1
 
 

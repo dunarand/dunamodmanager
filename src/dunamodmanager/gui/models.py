@@ -125,6 +125,8 @@ class ModItem(GObject.Object):
         self.cached_issues: dict[str, Any] | None = None
 
         self._recalculate_cached_fields()
+        if not self.files and update_file_id:
+            self._update_file_id = update_file_id
 
     def invalidate_staging_cache(self) -> None:
         """Invalidate cached disk staging size, issues, and file entries."""

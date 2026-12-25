@@ -309,21 +309,33 @@ def test_manager_scan_game(tmp_path: Path, request) -> None:
 
 def test_manager_download_mod(request) -> None:
     """ModManager.download_mod queues download with URL or resolves via API."""
+    import inspect
+
+    from dunamodmanager.core.downloader import DownloadManager
+
     manager = ModManager()
     request.addfinalizer(manager.close)
     parent_1 = _mod_identity(manager.db, "test_game", "100")
     with patch("dunamodmanager.core.downloader.downloader.queue_download") as mock_queue:
         manager.download_mod("test_game", parent_1, "456", url="https://example.com/mod.zip")
-        mock_queue.assert_called_once_with(
-            game_domain="test_game",
-            mod_uid=parent_1,
-            file_id="456",
-            url="https://example.com/mod.zip",
-            expected_filename=None,
-            reference=ProviderModReference("test_game", ModSourceType.NEXUS, "100"),
-            database=manager.db,
-            download_dir=manager.config.get_game_download_dir("test_game"),
+        mock_queue.assert_called_once()
+        bound = inspect.signature(DownloadManager.queue_download).bind(
+            None, *mock_queue.call_args.args, **mock_queue.call_args.kwargs
         )
+        bound.apply_defaults()
+        assert bound.arguments["game_domain"] == "test_game"
+        assert bound.arguments["mod_uid"] == parent_1
+        assert bound.arguments["file_id"] == "456"
+        assert bound.arguments["url"] == "https://example.com/mod.zip"
+        assert bound.arguments["expected_filename"] is None
+        assert bound.arguments["reference"] == ProviderModReference(
+            "test_game", ModSourceType.NEXUS, "100"
+        )
+        assert bound.arguments["database"] is manager.db
+        assert bound.arguments["download_dir"] == manager.config.get_game_download_dir("test_game")
+        assert callable(bound.arguments["on_complete"])
+        assert callable(bound.arguments["on_progress"])
+        assert callable(bound.arguments["on_error"])
 
 
 def test_get_local_mods_no_false_positive_for_multiple_main_files(

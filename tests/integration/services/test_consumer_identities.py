@@ -49,7 +49,9 @@ def test_provider_actions_resolve_registry_and_reject_other_game(manager):
 
 
 def test_download_facade_queues_uuid_and_explicit_reference(manager, monkeypatch):
-    from dunamodmanager.core.downloader import downloader
+    import inspect
+
+    from dunamodmanager.core.downloader import DownloadManager, downloader
 
     reference = ProviderModReference("test_game", ModSourceType.NEXUS, "72")
     uid = manager.db.identities.get_or_create(reference).mod_uid
@@ -58,9 +60,13 @@ def test_download_facade_queues_uuid_and_explicit_reference(manager, monkeypatch
     monkeypatch.setattr(downloader, "queue_download", queued)
     manager.download_mod("test_game", uid, "9")
     manager.nexus_client.get_download_link.assert_called_once_with("test_game", "72", "9")
-    assert queued.call_args.kwargs["mod_uid"] == uid
-    assert queued.call_args.kwargs["reference"] == reference
-    assert queued.call_args.kwargs["file_id"] == "9"
+    bound = inspect.signature(DownloadManager.queue_download).bind(
+        None, *queued.call_args.args, **queued.call_args.kwargs
+    )
+    bound.apply_defaults()
+    assert bound.arguments["mod_uid"] == uid
+    assert bound.arguments["reference"] == reference
+    assert bound.arguments["file_id"] == "9"
     with pytest.raises(ValueError):
         manager.download_mod("other_game", uid, "9")
     assert queued.call_count == 1

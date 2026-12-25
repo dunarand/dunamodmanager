@@ -399,7 +399,12 @@ def test_delete_other_versions_aborts_when_selected_archive_missing_or_symlinked
             [],
         )
         for idx, fn in enumerate(names, start=1):
-            manager.db.save_downloaded_archive(game_domain, mod_uid, str(idx), fn, 64, f"h{idx}")
+            from dunamodmanager.core.utils.fs import compute_file_md5
+
+            path = dl_dir / fn
+            manager.db.save_downloaded_archive(
+                game_domain, mod_uid, str(idx), fn, path.stat().st_size, compute_file_md5(path)
+            )
             manager.db.save_local_file(game_domain, mod_uid, fn, "Downloaded")
         manager.db.set_active_file(game_domain, mod_uid, title, names[2])
         actual_title = manager.get_local_mods("Test Game")[0]["title"]
@@ -559,7 +564,12 @@ def test_delete_other_versions_rolls_back_on_partial_unlink_or_db_failure(
             [],
         )
         for idx, fn in enumerate(names, start=1):
-            manager.db.save_downloaded_archive(game_domain, mod_uid, str(idx), fn, 64, f"h{idx}")
+            from dunamodmanager.core.utils.fs import compute_file_md5
+
+            path = dl_dir / fn
+            manager.db.save_downloaded_archive(
+                game_domain, mod_uid, str(idx), fn, path.stat().st_size, compute_file_md5(path)
+            )
             manager.db.save_local_file(game_domain, mod_uid, fn, "Downloaded")
         manager.db.set_active_file(game_domain, mod_uid, title, names[2])
         actual_title = manager.get_local_mods("Test Game")[0]["title"]
