@@ -104,6 +104,9 @@ def test_onboarding_card_uninitialized_prefix_disables_apply(
     assert card.btn_apply_prefix is not None
     assert card.btn_apply_prefix.get_sensitive() is False
     assert card.dll_override_row is not None
+    assert isinstance(card.dll_override_row.get_parent(), Gtk.ListBox)
+    assert card.core_files_row is not None
+    assert isinstance(card.core_files_row.get_parent(), Gtk.ListBox)
     subtitle = card.dll_override_row.get_subtitle() or ""
     assert "Steam" in subtitle
 

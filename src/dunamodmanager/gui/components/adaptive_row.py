@@ -29,6 +29,10 @@ class AdaptiveActionRow(Adw.PreferencesRow):
         self.connect("notify::title", AdaptiveActionRow._sync_title)
         self.connect("notify::use-markup", AdaptiveActionRow._sync_markup)
 
+    @property
+    def text_row(self) -> Adw.ActionRow:
+        return self._text_row
+
     def _sync_title(self, *_args: object) -> None:
         self._text_row.set_title(self.get_title())
 
