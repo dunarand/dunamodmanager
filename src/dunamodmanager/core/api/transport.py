@@ -1,6 +1,5 @@
 """HTTP transport, rate limiting, anti-abuse guards, and connection handling."""
 
-import hashlib
 import json
 import logging
 import random
@@ -12,7 +11,7 @@ from typing import Any, Callable
 
 import requests
 
-from dunamodmanager.core.api.auth import get_api_key, get_oauth_tokens
+from dunamodmanager.core.api.auth import derive_credential_scope, get_api_key, get_oauth_tokens
 from dunamodmanager.core.api.constants import (
     APP_VERSION,
     USER_AGENT,
@@ -59,10 +58,10 @@ def _credential_scope() -> str:
 
 def _scope_for_credentials(tokens: dict[str, Any] | None, api_key: str | None) -> str:
     if tokens and tokens.get("access_token"):
-        identity = "oauth:" + str(tokens.get("refresh_token") or tokens["access_token"])
-    else:
-        identity = "key:" + str(api_key or "")
-    return hashlib.sha256(identity.encode()).hexdigest()
+        return derive_credential_scope(
+            "nexus_oauth", str(tokens.get("refresh_token") or tokens["access_token"])
+        )
+    return derive_credential_scope("nexus_api_key", api_key)
 
 
 def _quota_reset_timestamp(value: str) -> float:

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import base64
 import copy
-import hashlib
 import json
 import logging
 import math
 import random
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -24,7 +24,7 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
-from dunamodmanager.core.api.auth import get_github_token
+from dunamodmanager.core.api.auth import derive_credential_scope, get_github_token
 from dunamodmanager.core.archive_publication import merge_ingested_metadata
 from dunamodmanager.core.config import config
 from dunamodmanager.core.constants.app import USER_AGENT
@@ -65,6 +65,8 @@ _cooldown_lock = threading.Lock()
 _MAX_CACHE_BYTES = 64 * 1024 * 1024
 _MAX_CACHE_ENTRY_BYTES = 4 * 1024 * 1024
 _metadata_cache_lock = threading.Lock()
+_disk_cache_salts: OrderedDict[Path, bytes] = OrderedDict()
+_MAX_DISK_SALT_CACHE_ENTRIES = 8
 
 
 class GitHubRateLimitError(requests.RequestException):
@@ -157,7 +159,7 @@ class GitHubModService:
 
     @staticmethod
     def _auth_scope(headers: dict[str, str]) -> str:
-        return hashlib.sha256(headers.get("Authorization", "").encode()).hexdigest()
+        return derive_credential_scope("github", headers.get("Authorization", ""))
 
     @staticmethod
     def _cooldown_seconds(response: requests.Response) -> float:
@@ -386,6 +388,55 @@ class GitHubModService:
         encoded = re.sub(r"[ \t\r\n\f\v]", "", encoded)
         return base64.b64decode(encoded, validate=True).decode("utf-8", errors="replace").strip()
 
+    def _disk_cache_salt(self) -> bytes | None:
+        """Load or atomically initialize the per-database KDF salt for persistent ETag scopes."""
+        try:
+            root = Path(config.cache_dir) / "github"
+            db_path = (root / "metadata.sqlite3").resolve()
+            with _metadata_cache_lock:
+                cached_salt = _disk_cache_salts.get(db_path)
+                if cached_salt is not None and db_path.is_file():
+                    _disk_cache_salts.move_to_end(db_path)
+                    return cached_salt
+            root.mkdir(parents=True, exist_ok=True)
+            with (
+                closing(sqlite3.connect(db_path, timeout=1.0)) as connection,
+                connection,
+            ):
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS cache_meta "
+                    "(key TEXT PRIMARY KEY, value BLOB NOT NULL)"
+                )
+                connection.execute(
+                    "INSERT OR IGNORE INTO cache_meta (key, value) VALUES (?, ?)",
+                    ("scope_salt", secrets.token_bytes(32)),
+                )
+                row = connection.execute(
+                    "SELECT value FROM cache_meta WHERE key = ?", ("scope_salt",)
+                ).fetchone()
+                if row is None or not isinstance(row[0], bytes) or len(row[0]) < 16:
+                    return None
+                salt = row[0]
+            with _metadata_cache_lock:
+                _disk_cache_salts[db_path] = salt
+                _disk_cache_salts.move_to_end(db_path)
+                while len(_disk_cache_salts) > _MAX_DISK_SALT_CACHE_ENTRIES:
+                    _disk_cache_salts.popitem(last=False)
+            return salt
+        except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+            logger.debug("GitHub metadata disk cache salt unavailable: %s", error)
+            return None
+
+    def _disk_cache_scope(self, headers: dict[str, str]) -> str | None:
+        """Derive a persistent scope key for disk caching, or None if disk cache is unavailable."""
+        auth_header = headers.get("Authorization", "")
+        if not auth_header:
+            return "github:anonymous"
+        salt = self._disk_cache_salt()
+        if salt is None:
+            return None
+        return derive_credential_scope("github", auth_header, salt=salt)
+
     def _disk_cache(
         self,
         key: tuple[str, str],
@@ -454,11 +505,12 @@ class GitHubModService:
     def _get_metadata_page(
         self, url: str, headers: dict[str, str], *, required: bool = True, kind: str | None = None
     ) -> tuple[int, Any, str | None]:
-        key = (url, self._auth_scope(headers))
+        disk_scope = self._disk_cache_scope(headers)
+        key = (url, disk_scope if disk_scope is not None else self._auth_scope(headers))
         with self._request_lock:
             with _metadata_cache_lock:
                 cached = _metadata_cache.get(key)
-            if cached is None:
+            if cached is None and disk_scope is not None:
                 cached = self._disk_cache(key)
             if cached is not None:
                 try:
@@ -499,7 +551,8 @@ class GitHubModService:
                 etag = response.headers.get("ETag")
                 if etag:
                     value = (etag, copy.deepcopy(payload), next_url)
-                    self._disk_cache(key, value)
+                    if disk_scope is not None:
+                        self._disk_cache(key, value)
                     with _metadata_cache_lock:
                         _metadata_cache[key] = value
                         _metadata_cache.move_to_end(key)
@@ -508,7 +561,8 @@ class GitHubModService:
                 else:
                     with _metadata_cache_lock:
                         _metadata_cache.pop(key, None)
-                    self._disk_cache(key, remove=True)
+                    if disk_scope is not None:
+                        self._disk_cache(key, remove=True)
                 return 200, payload, next_url
             finally:
                 response.close()

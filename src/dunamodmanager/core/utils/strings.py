@@ -2,6 +2,7 @@
 
 import difflib
 import re
+from urllib.parse import urlsplit
 
 _EXT_REGEX = re.compile(r"\.(zip|7z|rar|tar\.gz|tar\.xz|tar\.bz2|tar)$", re.IGNORECASE)
 _VERSION_STRIP_REGEX = re.compile(
@@ -301,6 +302,35 @@ def parse_thunderstore_package_url(
                 )
 
     return None
+
+
+_DNS_HOSTNAME_REGEX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+_URL_CONTROL_OR_SPACE_REGEX = re.compile(r"[\x00-\x1f\x7f\s]")
+
+
+def is_thunderstore_url(url: str | None) -> bool:
+    """Return True when *url* targets a thunderstore.io host or ror2mm install URI."""
+    if not isinstance(url, str):
+        return False
+    cleaned = url.strip()
+    if not cleaned or _URL_CONTROL_OR_SPACE_REGEX.search(cleaned):
+        return False
+    try:
+        parts = urlsplit(cleaned)
+        _ = parts.port
+    except ValueError:
+        return False
+    scheme = parts.scheme.lower()
+    if scheme == "ror2mm":
+        return parse_thunderstore_package_url(cleaned) is not None
+    if scheme not in {"http", "https"} or parts.username is not None or parts.password is not None:
+        return False
+    host = (parts.hostname or "").lower()
+    if not _DNS_HOSTNAME_REGEX.fullmatch(host):
+        return False
+    return host == "thunderstore.io" or host.endswith(".thunderstore.io")
 
 
 def generate_external_requirement_id(

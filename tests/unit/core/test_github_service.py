@@ -37,6 +37,7 @@ def isolated_github_cache(monkeypatch, tmp_path):
 
     monkeypatch.setattr(github_service, "_metadata_cache", OrderedDict())
     monkeypatch.setattr(github_service, "_credential_cooldowns", {})
+    monkeypatch.setattr(github_service, "_disk_cache_salts", OrderedDict())
     monkeypatch.setattr(github_service.config, "cache_dir", tmp_path / "cache")
 
 
@@ -1803,3 +1804,58 @@ def test_github_refresh_retains_cached_installed_history_missing_from_upstream(
     )
     assert fresh["size_kb"] == 4
     assert fresh["category_name"] == "MAIN"
+
+
+def test_github_auth_scope_isolates_credentials_without_raw_or_unsalted_hash() -> None:
+    import hashlib
+
+    token_a = "Bearer ghp_example_alpha_token"
+    token_b = "Bearer ghp_example_beta_token"
+
+    anon_scope = GitHubModService._auth_scope({})
+    scope_a = GitHubModService._auth_scope({"Authorization": token_a})
+    scope_a_repeat = GitHubModService._auth_scope({"Authorization": token_a})
+    scope_b = GitHubModService._auth_scope({"Authorization": token_b})
+
+    assert anon_scope == "github:anonymous"
+    assert scope_a == scope_a_repeat
+    assert scope_a != anon_scope
+    assert scope_a != scope_b
+    assert token_a not in scope_a
+    assert hashlib.sha256(token_a.encode()).hexdigest() not in scope_a
+
+
+def test_github_authenticated_disk_cache_persists_across_restart_and_isolates_tokens(
+    github_http, monkeypatch
+) -> None:
+    import secrets
+
+    from dunamodmanager.core.api import auth as auth_module
+    from dunamodmanager.core.services import github_service
+
+    service, session, _sleep = github_http
+    url = "https://api.github.com/repos/org/test-repo"
+    headers_a = {"Authorization": "Bearer ghp_token_alpha"}
+    headers_b = {"Authorization": "Bearer ghp_token_beta"}
+
+    session.get.side_effect = [
+        _http_response(200, {"name": "alpha-payload"}, ETag='"etag-alpha"'),
+        _http_response(304),
+        _http_response(200, {"name": "beta-payload"}, ETag='"etag-beta"'),
+    ]
+
+    assert service._get_metadata(url, headers_a) == (200, {"name": "alpha-payload"})
+
+    # Simulate a fresh process restart with new ephemeral salt and empty in-memory caches.
+    github_service._metadata_cache.clear()
+    github_service._disk_cache_salts.clear()
+    auth_module.clear_cached_credentials()
+    monkeypatch.setattr(auth_module, "_PROCESS_SCOPE_SALT", secrets.token_bytes(32))
+
+    # Same PAT still hits persistent metadata.sqlite3 and sends If-None-Match.
+    assert service._get_metadata(url, headers_a) == (200, {"name": "alpha-payload"})
+    assert session.get.call_args_list[1].kwargs["headers"].get("If-None-Match") == '"etag-alpha"'
+
+    # A different PAT must not receive the first token's cached validator or payload.
+    assert service._get_metadata(url, headers_b) == (200, {"name": "beta-payload"})
+    assert "If-None-Match" not in session.get.call_args_list[2].kwargs["headers"]

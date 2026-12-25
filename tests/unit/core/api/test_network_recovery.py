@@ -584,3 +584,29 @@ def test_429_without_retry_after_records_shared_server_cooldown(monkeypatch, key
         assert client._request_with_backoff("GET", "/example") is ok
         assert send.call_count == 2
         assert recorded_cooldowns == [1.5]
+
+
+def test_credential_scope_isolates_auth_modes_without_raw_or_unsalted_hash() -> None:
+    import hashlib
+
+    from dunamodmanager.core.api.transport import _scope_for_credentials
+
+    api_key = "example-api-key-123"
+    oauth_tokens = {"access_token": "example-access-123", "refresh_token": "example-refresh-123"}
+
+    anon_scope = _scope_for_credentials(None, None)
+    key_scope = _scope_for_credentials(None, api_key)
+    oauth_scope = _scope_for_credentials(oauth_tokens, api_key)
+    same_refresh_scope = _scope_for_credentials(
+        {"access_token": "rotated-access-456", "refresh_token": "example-refresh-123"},
+        api_key,
+    )
+
+    assert anon_scope == "nexus_api_key:anonymous"
+    assert key_scope != anon_scope
+    assert oauth_scope != key_scope
+    assert oauth_scope == same_refresh_scope
+    assert api_key not in key_scope
+    assert "example-refresh-123" not in oauth_scope
+    assert hashlib.sha256(f"key:{api_key}".encode()).hexdigest() not in key_scope
+    assert hashlib.sha256(b"oauth:example-refresh-123").hexdigest() not in oauth_scope

@@ -248,6 +248,56 @@ def test_requirements_section_thunderstore_1click_install() -> None:
         pass
 
 
+@pytest.mark.parametrize(
+    "spoofed_url",
+    [
+        "https://evil.example/thunderstore.io/c/test_game/p/TestTeam/TestPackage/",
+        "https://evil.example/?ref=thunderstore.io",
+        "https://not-thunderstore.io/c/test_game/p/TestTeam/TestPackage/",
+        "https://thunderstore.io.evil.example/c/test_game/p/TestTeam/TestPackage/",
+        "https://thunderstore.io@evil.example/c/test_game/p/TestTeam/TestPackage/",
+        "https://evil.example\\.thunderstore.io/c/test_game/p/TestTeam/TestPackage/",
+        "https://thunderstore.io:badport/c/test_game/p/TestTeam/TestPackage/",
+        "javascript://thunderstore.io/%0aalert(1)",
+    ],
+)
+def test_requirements_section_rejects_spoofed_thunderstore_urls(spoofed_url: str) -> None:
+    """Only genuine thunderstore.io hosts expose Thunderstore install and link metadata."""
+    mock_manager = MagicMock()
+    mock_manager.db.identities.get_by_provider.return_value = None
+    mock_manager.db.get_mod_files_all.return_value = []
+    mod_item = ModItem(
+        mod_uid="578b3d3f-7db8-546e-8d6d-1153227272b8",
+        title="User Mod",
+    )
+    mock_win = MagicMock()
+    mock_win.manager = mock_manager
+
+    sec = ModRequirementsSection(
+        manager=mock_manager,
+        get_current_item=lambda: mod_item,
+        get_root_window=lambda: mock_win,
+    )
+    try:
+        untrusted_req = {
+            "req_mod_uid": "4e444f38-d3b0-53f1-8298-b58bca08cb77",
+            "req_mod_name": "External Requirement",
+            "notes": "",
+            "url": spoofed_url,
+            "is_installed": False,
+            "status": "missing",
+            "is_external": True,
+        }
+        card = sec._create_requirement_card(untrusted_req, mod_item, "test_game")
+        assert getattr(card, "btn_install_ts", None) is None
+        assert card.btn_link is not None
+        assert card.btn_link.get_tooltip_text() != translate(
+            "ui.mod_details.description_window.open_on_thunderstore"
+        )
+    finally:
+        sec.cleanup()
+
+
 def test_mod_context_menu_thunderstore() -> None:
     """Verify ModContextMenu presents Thunderstore-specific actions."""
     ts_item = ModItem(

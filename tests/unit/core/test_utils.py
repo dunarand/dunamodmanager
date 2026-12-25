@@ -27,6 +27,7 @@ from dunamodmanager.core.utils.strings import (
     canonicalize_mod_title,
     clean_title_for_grouping,
     extract_mod_uid_from_staging_dir_name,
+    is_thunderstore_url,
     parse_github_release_tag,
     parse_github_repo_url,
     parse_thunderstore_package_url,
@@ -366,6 +367,44 @@ def test_parse_thunderstore_package_url_and_id_resolution():
     assert parse_thunderstore_package_url("") is None
     assert parse_thunderstore_package_url("https://github.com/author/repo") is None
     assert parse_thunderstore_package_url("https://www.nexusmods.com/testgame/mods/100") is None
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://thunderstore.io/c/test-game/p/SampleAuthor/SamplePackage/", True),
+        ("https://THUNDERSTORE.IO/package/SampleAuthor/SamplePackage/", True),
+        ("https://community.thunderstore.io/package/SampleAuthor/SamplePackage/", True),
+        ("https://thunderstore.io:443/package/SampleAuthor/SamplePackage/", True),
+        ("http://thunderstore.io/c/test-game/", True),
+        ("ror2mm://v1/install/thunderstore.io/SampleAuthor/SamplePackage/1.2.3/", True),
+        ("https://evil.example/thunderstore.io/c/test-game/p/SampleAuthor/SamplePackage/", False),
+        ("https://evil.example/?next=https://thunderstore.io/package/a/b/", False),
+        ("https://evil-thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://thunderstore.io.evil.example/package/SampleAuthor/SamplePackage/", False),
+        ("https://thunderstore.io@evil.example/package/SampleAuthor/SamplePackage/", False),
+        ("https://user:pass@thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://evil.example\\.thunderstore.io/c/test-game/p/SampleAuthor/SamplePackage/", False),
+        ("https://evil.example\r\n.thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://evil.example\t.thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://a b.thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://evil.example%2f.thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://-bad.thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://.thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://bad..thunderstore.io/package/SampleAuthor/SamplePackage/", False),
+        ("https://thunderstore.io:badport/package/SampleAuthor/SamplePackage/", False),
+        ("https://thunderstore.io:99999/package/SampleAuthor/SamplePackage/", False),
+        ("javascript://thunderstore.io/%0aalert(1)", False),
+        ("ror2mm://v1/install/evil.example/SampleAuthor/SamplePackage/1.2.3/", False),
+        ("https://[invalid-ipv6-thunderstore.io/", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_thunderstore_url_validates_host_and_rejects_spoofed_substrings(
+    url: str | None, expected: bool
+) -> None:
+    assert is_thunderstore_url(url) is expected
 
 
 @pytest.mark.parametrize(

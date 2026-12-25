@@ -1,7 +1,9 @@
 """Unit tests for Nexus Mods OAuth 2.0 PKCE authentication and account integration."""
 
 import errno
+import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -9,12 +11,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from keyring.errors import NoKeyringError, PasswordDeleteError
 
+from dunamodmanager.core.api import auth as auth_module
 from dunamodmanager.core.api.auth import (
     _get_dev_keyring_file,
     clear_cached_credentials,
     clear_oauth_tokens,
     delete_api_key,
     delete_github_token,
+    derive_credential_scope,
     get_api_key,
     get_github_token,
     get_oauth_tokens,
@@ -477,3 +481,111 @@ def test_dev_keyring_file_ignores_empty_or_relative_xdg_config_home(
     target = _get_dev_keyring_file()
     assert target == fake_home / ".config" / "dunamodmanager" / ".dev_keyring.json"
     assert target.is_absolute()
+
+
+def test_derive_credential_scope_isolates_credentials_and_clears_memoized_secret() -> None:
+    secret_a = "sample-credential-alpha-é"
+    secret_b = "sample-credential-beta"
+
+    assert derive_credential_scope("test_ns", None) == "test_ns:anonymous"
+    assert derive_credential_scope("test_ns", "") == "test_ns:anonymous"
+
+    scope_a1 = derive_credential_scope("test_ns", secret_a)
+    scope_a2 = derive_credential_scope("test_ns", secret_a)
+    scope_b = derive_credential_scope("test_ns", secret_b)
+    scope_other_ns = derive_credential_scope("other_ns", secret_a)
+
+    assert scope_a1 == scope_a2
+    assert scope_a1 != scope_b
+    assert scope_a1 != scope_other_ns
+    assert secret_a not in scope_a1
+    assert hashlib.sha256(secret_a.encode()).hexdigest() not in scope_a1
+
+    clear_cached_credentials()
+    assert not auth_module._scope_cache
+    assert derive_credential_scope("test_ns", secret_a) == scope_a1
+
+
+def test_derive_credential_scope_does_not_cache_secret_invalidated_mid_derivation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_cached_credentials()
+    real_scrypt = hashlib.scrypt
+
+    def _scrypt_with_concurrent_clear(*args, **kwargs):
+        digest = real_scrypt(*args, **kwargs)
+        clear_cached_credentials()
+        return digest
+
+    monkeypatch.setattr(auth_module.hashlib, "scrypt", _scrypt_with_concurrent_clear)
+    scope = derive_credential_scope("race_ns", "revoked-secret")
+    assert scope.startswith("race_ns:")
+    assert not auth_module._scope_cache
+
+
+@pytest.mark.usefixtures("os_keyring")
+def test_set_oauth_tokens_rollback_error_log_uses_non_sensitive_entry_label(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from dunamodmanager.core.api.constants import (
+        KEYRING_OAUTH_ACCESS_TOKEN,
+        KEYRING_OAUTH_REFRESH_TOKEN,
+    )
+
+    caplog.set_level(logging.ERROR, logger="dunamodmanager.core.api.auth")
+    writes = 0
+
+    def _flaky_set(_service: str, username: str, _value: str) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            return
+        if username == KEYRING_OAUTH_ACCESS_TOKEN:
+            raise RuntimeError("restore failed")
+        raise RuntimeError("write failed")
+
+    with (
+        patch("keyring.get_password", side_effect=["old_access", "old_meta", "old_refresh", "new"]),
+        patch("keyring.set_password", side_effect=_flaky_set),
+    ):
+        with pytest.raises(RuntimeError, match="write failed"):
+            set_oauth_tokens("new_access", "new_refresh")
+
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "access" in messages
+    assert KEYRING_OAUTH_ACCESS_TOKEN not in messages
+    assert KEYRING_OAUTH_REFRESH_TOKEN not in messages
+
+
+@pytest.mark.usefixtures("os_keyring")
+def test_clear_oauth_tokens_debug_logs_omit_keyring_slot_names_and_backend_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from dunamodmanager.core.api.constants import (
+        KEYRING_OAUTH_ACCESS_TOKEN,
+        KEYRING_OAUTH_REFRESH_TOKEN,
+    )
+
+    caplog.set_level(logging.DEBUG, logger="dunamodmanager.core.api.auth")
+    secret_marker = "unexpected-backend-secret-value"
+
+    with patch(
+        "keyring.delete_password",
+        side_effect=[
+            PasswordDeleteError(secret_marker),
+            RuntimeError(secret_marker),
+            PasswordDeleteError(secret_marker),
+        ],
+    ):
+        with pytest.raises(RuntimeError):
+            clear_oauth_tokens()
+
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "access" in messages
+    assert "refresh" in messages
+    assert "metadata" in messages
+    assert "PasswordDeleteError" in messages
+    assert "RuntimeError" in messages
+    assert KEYRING_OAUTH_ACCESS_TOKEN not in messages
+    assert KEYRING_OAUTH_REFRESH_TOKEN not in messages
+    assert secret_marker not in messages

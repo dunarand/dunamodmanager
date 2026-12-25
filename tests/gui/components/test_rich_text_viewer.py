@@ -2314,3 +2314,38 @@ def test_single_line_overflowing_code_block_reserves_hscrollbar_space() -> None:
         assert l_nat >= s_nat + h_nat
     finally:
         win.destroy()
+
+
+def test_rich_text_parser_stacked_inline_tags_avoid_backtracking_and_preserve_non_inline_tags() -> (
+    None
+):
+    """Stacked inline tag normalization stays linear on repeated tags without over-matching."""
+    parser = RichTextParser()
+
+    # Valid stacked opening and closing inline tags hoist newlines outside the tag run.
+    assert parser.normalize("Title[b][sub]\n\nBody\n  [/sub][/b]End") == (
+        "Title\n[b][sub]Body[/sub][/b]\nEnd"
+    )
+    assert parser.normalize("Intro[strike=1]  \nLine[/strike]") == (
+        "Intro\n[strike=1]Line[/strike]"
+    )
+
+    # Non-inline tags sharing prefixes ([img], [style=...]) and multiline attrs are not hoisted.
+    assert parser.normalize("See [img]\nhttps://example.com/a.png[/img]") == (
+        "See [img]\nhttps://example.com/a.png[/img]"
+    )
+    assert parser.normalize("See [style=1]\nText") == "See [style=1]\nText"
+    assert parser.normalize("Intro[b\nfoo]\nbar") == "Intro[b\nfoo]\nbar"
+
+    # Adversarial repeated [sub], unclosed [b=/[b , and newline runs avoid backtracking stalls.
+    repeated_sub = "[sub]" * 500 + "tail"
+    assert parser.normalize(repeated_sub) == repeated_sub
+
+    repeated_unclosed_eq = "[b=" * 5000 + "tail"
+    assert parser.normalize(repeated_unclosed_eq) == repeated_unclosed_eq
+
+    repeated_unclosed_space = "[b " * 5000 + "tail"
+    assert parser.normalize(repeated_unclosed_space) == repeated_unclosed_space
+
+    repeated_newlines = "head" + ("\n " * 500) + "tail"
+    assert parser.normalize(repeated_newlines) == "head\n\n tail"

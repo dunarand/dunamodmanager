@@ -57,6 +57,14 @@ class RichTextParser:
     _RE_BLOCK_BOUNDARY = re.compile(
         r"^\s*\[/?(?:quote|code|pre|spoiler|list|table)[^\]]*\]\s*$", re.IGNORECASE
     )
+    _RE_STACKED_OPEN_INLINE_TAGS = re.compile(
+        r"((?:\[(?:b|i|u|s|strike|sub|sup)(?:[= \t][^\[\]\n]*)?\])+)((?:[ \t]*\n)+)?",
+        re.IGNORECASE,
+    )
+    _RE_STACKED_CLOSE_INLINE_TAGS = re.compile(
+        r"((?:\n[ \t]*)+)((?:\[/(?:b|i|u|s|strike|sub|sup)\])+)?",
+        re.IGNORECASE,
+    )
     _RE_LIST_LINE = re.compile(r"^(\s*)([-*+]|\d+\.)\s+(.+)$")
     _RE_MARKDOWN_BLOCK_START = re.compile(
         r"^(?:[#>]|```|(?:-{3,}|\*{3,}|_{3,}|={3,})$|"
@@ -281,17 +289,13 @@ class RichTextParser:
         )
 
         # Pull newlines outside stacked opening and closing inline formatting tags
-        s = re.sub(
-            r"((?:\[(?:b|i|u|s|strike|sub|sup)[^\]]*\])+)\s*\n+",
-            r"\n\1",
+        s = self._RE_STACKED_OPEN_INLINE_TAGS.sub(
+            lambda m: f"\n{m.group(1)}" if m.group(2) else m.group(0),
             s,
-            flags=re.IGNORECASE,
         )
-        s = re.sub(
-            r"\n+\s*((?:\[/(?:b|i|u|s|strike|sub|sup)\])+)",
-            r"\1\n",
+        s = self._RE_STACKED_CLOSE_INLINE_TAGS.sub(
+            lambda m: f"{m.group(2)}\n" if m.group(2) else m.group(0),
             s,
-            flags=re.IGNORECASE,
         )
 
         # Ensure block-level BBCode tags reside on clean line boundaries

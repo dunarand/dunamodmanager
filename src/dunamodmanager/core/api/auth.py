@@ -1,8 +1,11 @@
 import errno
 import fcntl
+import hashlib
+import hmac
 import json
 import logging
 import os
+import secrets
 import stat
 import threading
 from collections.abc import Callable, Iterator
@@ -27,13 +30,80 @@ logger = logging.getLogger(__name__)
 
 _KEYRING_THREAD_LOCK = threading.RLock()
 _credential_cache: dict[str, str] = {}
+_scope_cache: dict[tuple[str, bytes], tuple[bytes, str]] = {}
+_scope_cache_generation: int = 0
+_MAX_SCOPE_CACHE_ENTRIES: int = 8
+_PROCESS_SCOPE_SALT: bytes = secrets.token_bytes(32)
+_SCOPE_KDF_N: int = 16384
+_SCOPE_KDF_R: int = 8
+_SCOPE_KDF_P: int = 1
+_SCOPE_DKLEN: int = 32
 _KEYRING_OAUTH_METADATA = "nexus_oauth_metadata"
+_OAUTH_KEYRING_SLOTS: dict[str, str] = {
+    "access": KEYRING_OAUTH_ACCESS_TOKEN,
+    "refresh": KEYRING_OAUTH_REFRESH_TOKEN,
+    "metadata": _KEYRING_OAUTH_METADATA,
+}
+
+
+def _oauth_entry_label(slot_name: str) -> str:
+    """Return a non-sensitive diagnostic label for an OAuth keyring slot."""
+    if slot_name == KEYRING_OAUTH_ACCESS_TOKEN:
+        return "access"
+    if slot_name == KEYRING_OAUTH_REFRESH_TOKEN:
+        return "refresh"
+    if slot_name == _KEYRING_OAUTH_METADATA:
+        return "metadata"
+    return "unknown"
+
+
+def _invalidate_scope_cache() -> None:
+    """Clear memoized credential scopes under _KEYRING_THREAD_LOCK."""
+    global _scope_cache_generation
+    _scope_cache.clear()
+    _scope_cache_generation += 1
+
+
+def derive_credential_scope(
+    namespace: str,
+    secret: str | None,
+    *,
+    salt: bytes | None = None,
+) -> str:
+    """Derive an opaque scope key without retaining secrets in caller caches."""
+    if not secret:
+        return f"{namespace}:anonymous"
+    secret_bytes = secret.encode("utf-8")
+    effective_salt = _PROCESS_SCOPE_SALT if salt is None else salt
+    cache_key = (namespace, effective_salt)
+    with _KEYRING_THREAD_LOCK:
+        cached = _scope_cache.get(cache_key)
+        if cached is not None and hmac.compare_digest(cached[0], secret_bytes):
+            return cached[1]
+        generation = _scope_cache_generation
+    kdf_salt = b"dmm-scope:" + namespace.encode("utf-8") + b":" + effective_salt
+    digest = hashlib.scrypt(
+        secret_bytes,
+        salt=kdf_salt,
+        n=_SCOPE_KDF_N,
+        r=_SCOPE_KDF_R,
+        p=_SCOPE_KDF_P,
+        dklen=_SCOPE_DKLEN,
+    ).hex()
+    scope_id = f"{namespace}:{digest}"
+    with _KEYRING_THREAD_LOCK:
+        if _scope_cache_generation == generation:
+            if len(_scope_cache) >= _MAX_SCOPE_CACHE_ENTRIES and cache_key not in _scope_cache:
+                _scope_cache.pop(next(iter(_scope_cache)))
+            _scope_cache[cache_key] = (secret_bytes, scope_id)
+    return scope_id
 
 
 def clear_cached_credentials() -> None:
     """Forget resolved secrets when credentials or the keyring backend change."""
     with _KEYRING_THREAD_LOCK:
         _credential_cache.clear()
+        _invalidate_scope_cache()
 
 
 def _read_keyring_password(username: str) -> str | None:
@@ -58,12 +128,14 @@ def _read_keyring_password_live(username: str) -> str | None:
 def _store_keyring_password(username: str, password: str) -> None:
     with _KEYRING_THREAD_LOCK:
         _credential_cache.pop(username, None)
+        _invalidate_scope_cache()
         keyring.set_password(KEYRING_SERVICE, username, password)
 
 
 def _delete_keyring_password(username: str) -> None:
     with _KEYRING_THREAD_LOCK:
         _credential_cache.pop(username, None)
+        _invalidate_scope_cache()
         keyring.delete_password(KEYRING_SERVICE, username)
 
 
@@ -160,6 +232,7 @@ def _update_dev_keyring(updater: Callable[[dict[str, str]], bool | None]) -> dic
         data = _read_dev_keyring(target)
         if updater(data) is not False:
             _save_dev_keyring(data, acquire_lock=False)
+            _invalidate_scope_cache()
         return data
 
 
@@ -361,7 +434,10 @@ def set_oauth_tokens(
                     else:
                         _store_keyring_password(name, old_value)
                 except Exception:
-                    logger.error("Could not restore OAuth keyring entry %s", name)
+                    logger.error(
+                        "Could not restore OAuth keyring %s entry",
+                        _oauth_entry_label(name),
+                    )
             raise
 
 
@@ -442,17 +518,21 @@ def clear_oauth_tokens() -> None:
         return
     first_error: Exception | None = None
     with _KEYRING_THREAD_LOCK:
-        for key_name in (
-            KEYRING_OAUTH_ACCESS_TOKEN,
-            KEYRING_OAUTH_REFRESH_TOKEN,
-            _KEYRING_OAUTH_METADATA,
-        ):
+        for entry_label in ("access", "refresh", "metadata"):
             try:
-                _delete_keyring_password(key_name)
+                _delete_keyring_password(_OAUTH_KEYRING_SLOTS[entry_label])
             except PasswordDeleteError as e:
-                logger.debug("OAuth token %s not present in keyring during delete: %s", key_name, e)
+                logger.debug(
+                    "OAuth %s entry not present in keyring during delete: %s",
+                    entry_label,
+                    type(e).__name__,
+                )
             except Exception as e:
-                logger.debug("Failed deleting OAuth token %s from keyring: %s", key_name, e)
+                logger.debug(
+                    "Failed deleting OAuth %s entry from keyring: %s",
+                    entry_label,
+                    type(e).__name__,
+                )
                 if first_error is None:
                     first_error = e
     if first_error is not None:

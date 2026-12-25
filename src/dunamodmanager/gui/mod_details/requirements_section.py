@@ -9,6 +9,7 @@ from gi.repository import Adw, Gdk, GLib, Graphene, Gtk, Pango
 from dunamodmanager.core.config import config
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.utils.strings import is_thunderstore_url
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.components.search_picker import SearchPickerDialog
 from dunamodmanager.gui.constants import LOADING_INDICATOR_DELAY_MS
@@ -879,10 +880,7 @@ class ModRequirementsSection(Gtk.Box):
             card.actions_box.append(btn_jump)
             card.btn_jump = btn_jump
 
-        is_ts_req = bool(
-            r.get("source") == "thunderstore"
-            or (isinstance(r.get("url"), str) and "thunderstore.io" in str(r.get("url")))
-        )
+        is_ts_req = bool(r.get("source") == "thunderstore" or is_thunderstore_url(r.get("url")))
 
         # 2b. [Install from Thunderstore] button if missing from library
         if not is_in_lib and is_ts_req:
