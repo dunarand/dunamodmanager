@@ -219,16 +219,23 @@ class GamesSection:
             if getattr(child, "_is_game_row", False) or getattr(child, "_is_switcher_row", False):
                 connections = getattr(child, "_context_menu_connections", None)
                 if connections is not None:
+                    removed_controllers: set[Gtk.EventController] = set()
                     for controller, handler_id in connections:
-                        controller.disconnect(handler_id)
-                        child.remove_controller(controller)
+                        if handler_id and controller.handler_is_connected(handler_id):
+                            controller.disconnect(handler_id)
+                        if controller not in removed_controllers:
+                            if controller.get_widget() is child:
+                                child.remove_controller(controller)
+                            removed_controllers.add(controller)
                     delattr(child, "_context_menu_connections")
                 connection = getattr(child, "_context_menu_connection", None)
                 if connection is not None:
                     gesture, handler_id = connection
                     if connections is None:
-                        gesture.disconnect(handler_id)
-                        child.remove_controller(gesture)
+                        if handler_id and gesture.handler_is_connected(handler_id):
+                            gesture.disconnect(handler_id)
+                        if gesture.get_widget() is child:
+                            child.remove_controller(gesture)
                     delattr(child, "_context_menu_connection")
 
                 banner = getattr(child, "_banner_artwork", None)
