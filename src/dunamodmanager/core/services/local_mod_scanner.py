@@ -967,7 +967,7 @@ class LocalModScanner:
                     for tool in registered_tools
                 )
                 is_active = (
-                    (ready and status == ModStatus.ACTIVE_TOOL)
+                    (ready and (is_deployed or status == ModStatus.ACTIVE_TOOL))
                     if all_isolated
                     else (ready and is_deployed)
                 )
