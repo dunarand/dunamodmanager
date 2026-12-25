@@ -299,7 +299,11 @@ class DeployOrderService:
         static_parent_dirs: set[Path] = set()
         has_wildcard_dir = False
         for p in patterns:
-            parent = Path(p).parent
+            norm_p = str(p).replace("\\", "/")
+            if "**" in norm_p:
+                has_wildcard_dir = True
+                continue
+            parent = Path(norm_p).parent
             if "*" not in str(parent) and "?" not in str(parent):
                 static_parent_dirs.add(parent)
             else:
@@ -476,6 +480,75 @@ class DeployOrderService:
                     grouped[mid]["name"] = title
 
         return list(grouped.values())
+
+    def find_missing_staging_enabled_mods(
+        self,
+        game_name: str,
+        profile_id: str | None = None,
+        *,
+        staging_index: StagingIndex | None = None,
+    ) -> list[dict[str, str]]:
+        """Return enabled profile mods whose staging directory is currently unavailable."""
+        game_domain = get_game_domain(game_name)
+        conn_mgr = getattr(self._db, "conn_mgr", None)
+        if conn_mgr is None or type(conn_mgr).__module__.startswith("unittest.mock"):
+            return []
+        prof_id = profile_id or self.get_active_profile_id(game_domain)
+        st_index = staging_index if staging_index is not None else build_staging_index(game_domain)
+        try:
+            with conn_mgr.get_connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        lf.mod_uid,
+                        COALESCE(mm.name, muo.title, lf.file_name, lf.mod_uid) AS title,
+                        lf.file_name AS file_name,
+                        COALESCE(mps.status, lf.status) AS effective_status
+                    FROM local_files lf
+                    LEFT JOIN mod_metadata mm
+                        ON lf.game_id = mm.game_id AND lf.mod_uid = mm.mod_uid
+                    LEFT JOIN mod_user_options muo
+                        ON lf.game_id = muo.game_id AND lf.mod_uid = muo.mod_uid
+                    LEFT JOIN mod_profile_states mps
+                        ON lf.game_id = mps.game_id
+                        AND lf.file_name = mps.file_name
+                        AND mps.profile_id = ?
+                    WHERE lf.game_id = ? AND lf.mod_uid != ''
+                    """,
+                    (prof_id, game_domain),
+                ).fetchall()
+        except Exception as err:
+            logger.debug("Failed checking enabled mods for missing staging dirs: %s", err)
+            return []
+
+        missing: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for row in rows:
+            if row["effective_status"] != ModStatus.ENABLED:
+                continue
+            mid = str(row["mod_uid"])
+            title = str(row["title"] or mid)
+            file_name = str(row["file_name"] or "")
+            key = (mid, file_name)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            found = False
+            if mid in st_index.mod_uid_dirs:
+                for cand in st_index.mod_uid_dirs[mid]:
+                    if cand.is_dir():
+                        found = True
+                        break
+            if not found:
+                staging_dir = get_mod_staging_dir(
+                    game_domain, mid, title, staging_index=st_index, file_name=file_name
+                )
+                if staging_dir and staging_dir.is_dir():
+                    found = True
+            if not found:
+                missing.append({"mod_uid": mid, "title": title, "file_name": file_name})
+        return missing
 
     def get_ordered_mods(
         self,

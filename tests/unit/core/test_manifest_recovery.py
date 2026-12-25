@@ -214,6 +214,7 @@ from unittest.mock import patch
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import DeployOrderConfig
 from dunamodmanager.core.services.manifest import ManifestEntry, TxtLinesManifestWriter
+from dunamodmanager.core.utils.fs import exchange_paths
 
 target = Path(sys.argv[1])
 retention = int(sys.argv[2])
@@ -229,10 +230,10 @@ entries = [ManifestEntry(mod_uid="m1", name="New", folder_name="New", enabled=Tr
 writer = TxtLinesManifestWriter()
 real_replace = os.replace
 
-def interrupt_base_replace(src, dst):
+def interrupt_base_exchange(src, dst):
     if Path(dst) == target and point == "before_target_replace":
         os._exit(99)
-    real_replace(src, dst)
+    exchange_paths(src, dst)
     if Path(dst) == target and point == "after_target_replace":
         os._exit(99)
 
@@ -243,8 +244,8 @@ def interrupt_mid_rotation(src, dst):
 
 if point in ("before_target_replace", "after_target_replace"):
     with patch(
-        "dunamodmanager.core.services.manifest.base.os.replace",
-        side_effect=interrupt_base_replace,
+        "dunamodmanager.core.services.manifest.base.exchange_paths",
+        side_effect=interrupt_base_exchange,
     ):
         writer.write(entries, target, plugin, retention=retention)
 elif point == "mid_backup_rotation":
