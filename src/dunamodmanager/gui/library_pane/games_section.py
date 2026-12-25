@@ -602,7 +602,7 @@ class GamesSection:
             handler_id = gesture.connect("pressed", self.on_game_row_right_clicked, active_game_id)
             game_row.add_controller(gesture)
 
-            long_press = Gtk.GestureLongPress.new()
+            long_press = Gtk.GestureLongPress(touch_only=True)
             long_press_id = long_press.connect(
                 "pressed", self._on_game_row_long_pressed, active_game_id, game_row
             )
@@ -700,13 +700,14 @@ class GamesSection:
 
     def _on_game_row_long_pressed(
         self,
-        _gesture: Gtk.GestureLongPress,
+        gesture: Gtk.GestureLongPress,
         x: float,
         y: float,
         game_id: str,
         row: Gtk.ListBoxRow,
     ) -> None:
-        """Show game context menu on touch long-press."""
+        """Show game context menu on touch long-press without activating the row."""
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         resolved_game_id = getattr(row, "game_id", None) or game_id
         self._show_game_context_menu(resolved_game_id, row, coords=(x, y))
 
