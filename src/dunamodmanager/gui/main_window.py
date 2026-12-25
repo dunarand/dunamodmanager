@@ -124,10 +124,7 @@ from dunamodmanager.gui.utils.async_helpers import (
 from dunamodmanager.gui.utils.desktop import open_url
 from dunamodmanager.gui.utils.markup import make_plain_toast
 from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
-from dunamodmanager.gui.utils.scroll_touch import (
-    configure_nested_touch_scroll,
-    configure_touch_friendly_nested_scroller,
-)
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 from dunamodmanager.gui.utils.secondary_staging import (
     SecondaryStagingSuggestion,
     prepare_secondary_staging,
@@ -714,7 +711,6 @@ class MainWindow(
 
         self.side_scroll = Gtk.ScrolledWindow()
         self.side_scroll.set_child(self.details_clamp)
-        configure_nested_touch_scroll(self.side_scroll)
         self.side_scroll.set_min_content_width(MOD_DETAILS_MIN_WIDTH)
         self.side_scroll.set_hexpand(True)
         self.side_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.AUTOMATIC)

@@ -42,10 +42,7 @@ from dunamodmanager.gui.file_icons import get_file_icon_name
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape, sanitize_display_text
 from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
-from dunamodmanager.gui.utils.scroll_touch import (
-    configure_nested_touch_scroll,
-    configure_touch_friendly_nested_scroller,
-)
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 from dunamodmanager.gui.utils.text_overflow import (
     TextKind,
     configure_action_row_overflow,
@@ -627,12 +624,10 @@ class RecipeEditorDialog(Adw.Window):
         paned.set_vexpand(True)
 
         # LEFT PANE: Configuration & Mapping Builder
-        # Adw.PreferencesPage owns its own internal Gtk.ScrolledWindow; avoid wrapping
-        # it in an extra ScrolledWindow and yield touch drags to nested scrollers.
+        # Adw.PreferencesPage owns its own internal Gtk.ScrolledWindow; avoid wrapping it.
         self._left_page = Adw.PreferencesPage()
         self._left_page.set_hexpand(True)
         self._left_page.set_vexpand(True)
-        configure_nested_touch_scroll(self._left_page)
 
         # Group 1: Mod Overview & Profile Isolation
         self._overview_group = Adw.PreferencesGroup()
@@ -694,7 +689,6 @@ class RecipeEditorDialog(Adw.Window):
         right_page = Adw.PreferencesPage()
         right_page.set_hexpand(True)
         right_page.set_vexpand(True)
-        configure_nested_touch_scroll(right_page)
 
         # Status Banner Group
         self._preview_status_group = Adw.PreferencesGroup()
