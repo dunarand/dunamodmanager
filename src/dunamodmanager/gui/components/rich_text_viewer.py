@@ -46,7 +46,10 @@ from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import open_path, open_url
 from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import safe_markup_escape
-from dunamodmanager.gui.utils.scroll_touch import configure_nested_touch_scroll
+from dunamodmanager.gui.utils.scroll_touch import (
+    configure_nested_touch_scroll,
+    configure_touch_friendly_nested_scroller,
+)
 from dunamodmanager.gui.utils.text_overflow import TextKind, configure_label_overflow
 
 logger = logging.getLogger(__name__)
@@ -419,6 +422,7 @@ class CodeBlockWidget(Gtk.Frame):
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, v_policy)
         scroller.set_propagate_natural_height(True)
         scroller.set_propagate_natural_width(False)
+        configure_touch_friendly_nested_scroller(scroller)
 
         calc_height = line_count * 19 + 16
         scroller.set_max_content_height(240)

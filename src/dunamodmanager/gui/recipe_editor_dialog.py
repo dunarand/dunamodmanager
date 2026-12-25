@@ -42,7 +42,10 @@ from dunamodmanager.gui.file_icons import get_file_icon_name
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape, sanitize_display_text
 from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
-from dunamodmanager.gui.utils.scroll_touch import configure_nested_touch_scroll
+from dunamodmanager.gui.utils.scroll_touch import (
+    configure_nested_touch_scroll,
+    configure_touch_friendly_nested_scroller,
+)
 from dunamodmanager.gui.utils.text_overflow import (
     TextKind,
     configure_action_row_overflow,
@@ -801,6 +804,7 @@ class RecipeEditorDialog(Adw.Window):
         self._source_list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self._source_list_scroll.set_min_content_height(_SOURCE_ROW_HEIGHT)
         self._source_list_scroll.set_max_content_height(_SOURCE_LIST_MAX_HEIGHT)
+        configure_touch_friendly_nested_scroller(self._source_list_scroll)
         self._source_list_scroll.set_child(self._source_list_view)
         list_container.append(self._source_list_scroll)
 
