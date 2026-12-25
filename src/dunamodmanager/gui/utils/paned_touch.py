@@ -91,15 +91,41 @@ def _is_within_touch_zone(
     return abs(y - pos) <= extra_width
 
 
-def _is_interactive_target(paned: Gtk.Paned, x: float, y: float) -> bool:
+def is_interactive_target(container: Gtk.Widget, x: float, y: float) -> bool:
     """Return True when the widget picked at (x, y) is an interactive child control."""
-    target = paned.pick(x, y, Gtk.PickFlags.DEFAULT)
+    target = container.pick(x, y, Gtk.PickFlags.DEFAULT)
     widget: Gtk.Widget | None = target
-    while widget is not None and widget is not paned:
+    while widget is not None and widget is not container:
         if isinstance(widget, _INTERACTIVE_WIDGET_TYPES):
             return True
         widget = widget.get_parent()
     return False
+
+
+def has_active_modal_dialog(widget: Gtk.Widget) -> bool:
+    """Return True if the widget's hosting window currently presents a modal dialog."""
+    root = widget.get_root()
+    if root is None:
+        return False
+    get_visible_dialog = getattr(root, "get_visible_dialog", None)
+    if callable(get_visible_dialog) and get_visible_dialog() is not None:
+        return True
+    if isinstance(root, Gtk.Window):
+        toplevels = Gtk.Window.get_toplevels()
+        for idx in range(toplevels.get_n_items()):
+            win = toplevels.get_item(idx)
+            if (
+                isinstance(win, Gtk.Window)
+                and win is not root
+                and win.get_visible()
+                and win.get_modal()
+                and win.get_transient_for() is root
+            ):
+                return True
+    return False
+
+
+_is_interactive_target = is_interactive_target
 
 
 def configure_touch_safe_paned(

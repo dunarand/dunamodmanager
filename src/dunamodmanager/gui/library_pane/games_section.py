@@ -25,6 +25,7 @@ from dunamodmanager.gui.components.artwork import Artwork
 from dunamodmanager.gui.menus import build_game_context_menu
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer, run_in_background
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.paned_touch import has_active_modal_dialog, is_interactive_target
 
 logger = logging.getLogger(__name__)
 
@@ -603,6 +604,9 @@ class GamesSection:
             game_row.add_controller(gesture)
 
             long_press = Gtk.GestureLongPress(touch_only=True)
+            long_press_begin_id = long_press.connect(
+                "begin", self._on_game_row_long_press_begin, game_row
+            )
             long_press_id = long_press.connect(
                 "pressed", self._on_game_row_long_pressed, active_game_id, game_row
             )
@@ -620,6 +624,7 @@ class GamesSection:
             )
             game_row._context_menu_connections = [  # type: ignore[attr-defined]
                 (gesture, handler_id),
+                (long_press, long_press_begin_id),
                 (long_press, long_press_id),
                 (key_controller, key_handler_id),
             ]
@@ -698,6 +703,19 @@ class GamesSection:
         )
         popover.popup()
 
+    def _on_game_row_long_press_begin(
+        self,
+        gesture: Gtk.GestureLongPress,
+        sequence: Gdk.EventSequence | None,
+        row: Gtk.ListBoxRow,
+    ) -> None:
+        if has_active_modal_dialog(row):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        ok, x, y = gesture.get_point(sequence)
+        if ok and is_interactive_target(row, x, y):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+
     def _on_game_row_long_pressed(
         self,
         gesture: Gtk.GestureLongPress,
@@ -707,6 +725,9 @@ class GamesSection:
         row: Gtk.ListBoxRow,
     ) -> None:
         """Show game context menu on touch long-press without activating the row."""
+        if has_active_modal_dialog(row) or is_interactive_target(row, x, y):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         resolved_game_id = getattr(row, "game_id", None) or game_id
         self._show_game_context_menu(resolved_game_id, row, coords=(x, y))
