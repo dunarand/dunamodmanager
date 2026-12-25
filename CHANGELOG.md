@@ -9,6 +9,52 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-26
+
+### Security
+
+- **Stronger credential isolation**: Protected Nexus Mods and GitHub cache and rate-limit tracking
+  with stronger salted hashing so stored scopes cannot be linked back to credentials.
+- **Safer Thunderstore link checks**: Verified requirement links by their full address structure
+  instead of simple text matching.
+- **Cleaner OAuth and keyring logs**: Stopped writing keyring identifiers and raw backend error
+  messages to debug logs.
+- **Rich text parsing safety**: Replaced slow formatting patterns in mod descriptions with safer,
+  predictable matching so crafted text cannot stall the app.
+
+### Changed
+
+- **Faster staging, scanning & batch updates**: Speeded up installing, enabling, scanning, and
+  removing mods—especially on large modlists—by caching verified deployment state, reducing repeated
+  folder scans and disk flushes, and avoiding unnecessary database snapshots during batch changes.
+
+### Fixed
+
+- **Steam Deck & touch improvements**:
+  - Made draggable pane dividers and resizable handles much easier to tap and drag on touchscreens
+    without stealing taps from nearby controls or blocking scrolling inside inner views.
+  - Kept scrollbars visible inside nested panels, reserved space for horizontal scrollbars in code
+    blocks and tables, and placed the Wiki Help scrollbar flush with the edge of the window.
+  - Limited sidebar long-press menus to touch gestures and stopped them from firing when tapping
+    buttons or while a dialog is open.
+  - Cleared the lingering edge-scroll glow on the mod list after collapsing the details pane.
+  - Sized tall dialogs to fit within the screen, improved layout spacing in framework setup cards,
+    and made Steam launch options and transform rule IDs wrap cleanly and remain selectable.
+- **Profiles, conflicts & relink recovery**: Preserved manual edits in staged mods when switching
+  profiles, verified conflict winners more strictly, made profile exports safer against partial
+  writes, and improved matching and portability across machines.
+- **Load orders, `plugins.txt` & runtime switching**: Preserved manual load-order edits made outside
+  the app, respected the active profile during sync, hardened Bethesda `plugins.txt` discovery,
+  saving, and backup rotation, and added stronger integrity checks when switching runtime files.
+- **Library scanning, updates & storage paths**: Made library scans read-only, kept file watchers
+  working when library folders change, kept isolated tools showing as active when they have live
+  deployments, preserved update IDs and metadata sources, and validated global library folder
+  changes in the background before saving.
+- **Crash recovery, troubleshooting & external tools**: Tied troubleshooting checkpoints to the
+  active profile, deferred checkpoints cleanly on close, tightened restore checks, improved Proton
+  prefix isolation and tool cleanup, surfaced save and credential errors in the interface, localized
+  validation messages, and refined CLI exit codes.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added
