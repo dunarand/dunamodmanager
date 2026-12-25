@@ -159,8 +159,7 @@ class DeployOrderService:
         """Execute DB order mutation + optional relink atomically, restoring DB on any failure."""
         game_domain = get_game_domain(game_name)
         with self._hold_game_lock(game_domain):
-            if auto_relink:
-                self.recover_game_interrupted_relinks(game_name)
+            self.recover_game_interrupted_relinks(game_name)
 
             prior_orders: dict[str, Any] | None = None
             repo = getattr(self._db, "deploy_order", None)
@@ -181,12 +180,7 @@ class DeployOrderService:
                     },
                 )
 
-            try:
-                mutate_db_fn()
-                if auto_relink:
-                    relink_fn(txn_ctx, prior_orders)
-            except Exception as exc:
-                db_restore_failed = False
+            def _rollback_db(exc: BaseException) -> bool:
                 if (
                     prior_orders is not None
                     and repo is not None
@@ -195,7 +189,6 @@ class DeployOrderService:
                     try:
                         repo.restore_profile_orders(game_domain, prof_id, prior_orders)
                     except Exception as restore_err:
-                        db_restore_failed = True
                         logger.error(
                             "Failed restoring mod_deploy_order for %s/%s after order error: %s",
                             game_domain,
@@ -206,6 +199,18 @@ class DeployOrderService:
                             f"Database order rollback failed for {game_domain}/{prof_id}: "
                             f"{restore_err}"
                         )
+                        return True
+                return False
+
+            try:
+                with relink_transaction.active_relink_txn_scope(
+                    txn_ctx.txn_path if txn_ctx is not None else None
+                ):
+                    mutate_db_fn()
+                    if auto_relink:
+                        relink_fn(txn_ctx, prior_orders)
+            except Exception as exc:
+                db_restore_failed = _rollback_db(exc)
                 if txn_ctx is not None and not txn_ctx.retain_txn_journal and not db_restore_failed:
                     try:
                         txn_ctx.remove_journal()
@@ -219,13 +224,15 @@ class DeployOrderService:
 
             if txn_ctx is not None and not txn_ctx.entered_executor:
                 try:
-                    txn_ctx.remove_journal()
-                except (OSError, ValueError) as unlink_err:
-                    logger.warning(
-                        "Failed cleaning up completed no-op order txn journal %s: %s",
+                    txn_ctx.finalize_committed_journal()
+                except OSError as finalize_err:
+                    logger.error(
+                        "Failed finalizing DB-only order txn journal %s: %s; rolling back DB",
                         txn_ctx.txn_path,
-                        unlink_err,
+                        finalize_err,
                     )
+                    _rollback_db(finalize_err)
+                    raise
 
             if emit_event:
                 event_bus.publish(DeployOrderUpdated(game_id=game_domain, profile_id=prof_id))
@@ -969,6 +976,7 @@ class DeployOrderService:
         """Remove a mod from the deploy order table."""
         game_domain = get_game_domain(game_name)
         with self._hold_game_lock(game_domain):
+            self.recover_game_interrupted_relinks(game_name)
             prof_id = profile_id or self.get_active_profile_id(game_domain)
             self._db.deploy_order.remove_mod_order(game_domain, prof_id, str(mod_uid))
             event_bus.publish(DeployOrderUpdated(game_id=game_domain, profile_id=prof_id))
