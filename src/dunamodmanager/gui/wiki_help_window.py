@@ -270,10 +270,11 @@ class WikiHelpWindow(Adw.Window):
             base_dir=self.wiki_dir,
             on_link_clicked=self._on_doc_link_clicked,
         )
-        self.rich_container.set_margin_start(24)
-        self.rich_container.set_margin_end(24)
-        self.rich_container.set_margin_top(16)
-        self.rich_container.set_margin_bottom(24)
+        # Keep padding inside the scrollable content so the window scrollbar sits at the outer edge.
+        self.rich_container.content_box.set_margin_start(24)
+        self.rich_container.content_box.set_margin_end(24)
+        self.rich_container.content_box.set_margin_top(16)
+        self.rich_container.content_box.set_margin_bottom(24)
         self.rich_container.set_hexpand(True)
         self.rich_container.set_vexpand(True)
 

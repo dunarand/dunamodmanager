@@ -248,3 +248,38 @@ def test_wiki_topic_icons_cover_sidebar_and_fallback(tmp_path: Path):
     finally:
         win.destroy()
         WikiHelpWindow._instance = None
+
+
+def test_wiki_help_window_places_scrollbar_flush_with_content_edge(tmp_path: Path) -> None:
+    """The document scroller spans the full content pane while text stays inset inside it."""
+    from tests.async_helpers import wait_until
+
+    custom_wiki = tmp_path / "wiki"
+    custom_wiki.mkdir()
+    (custom_wiki / "Home.md").write_text("# Home\n\nBody text.", encoding="utf-8")
+    (custom_wiki / "_Sidebar.md").write_text("### Guides\n* [Home](Home.md)\n", encoding="utf-8")
+
+    win = WikiHelpWindow(wiki_dir=custom_wiki, initial_file="Home.md")
+    try:
+        win.rich_container.set_rich_text("# Home\n\nBody text.", markdown=True)
+        win.set_default_size(900, 600)
+        Gtk.Widget.set_visible(win, True)
+        scroller = win.rich_container.get_child()
+        assert isinstance(scroller, Gtk.ScrolledWindow)
+        wait_until(
+            lambda: (
+                win.get_mapped() and win.rich_container.get_width() > 0 and scroller.get_width() > 0
+            )
+        )
+
+        ok_s, s_bounds = scroller.compute_bounds(win.rich_container)
+        ok_c, c_bounds = win.rich_container.content_box.compute_bounds(win.rich_container)
+        assert ok_s and ok_c
+        assert s_bounds.origin.x == 0
+        assert s_bounds.origin.y == 0
+        assert s_bounds.size.width == win.rich_container.get_width()
+        assert c_bounds.origin.x > s_bounds.origin.x
+        assert (c_bounds.origin.x + c_bounds.size.width) < (s_bounds.origin.x + s_bounds.size.width)
+    finally:
+        win.destroy()
+        WikiHelpWindow._instance = None
