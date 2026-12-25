@@ -44,6 +44,16 @@ def _create_mock_manager():
         "p_default": {"f1.zip": {"status": ModStatus.ENABLED}},
         "p_alt": {"f2.zip": {"status": ModStatus.DISABLED}},
     }
+    mgr.profile_service.preview_profile_switch.return_value = {
+        "enable_count": 0,
+        "disable_count": 0,
+        "stage_count": 0,
+        "reorder_count": 0,
+        "to_enable": [],
+        "to_disable": [],
+        "version_changes": [],
+        "unresolved_count": 0,
+    }
     return mgr
 
 
@@ -274,10 +284,15 @@ def test_url_import_dialog():
 
 def test_confirm_and_switch_profile_diff():
     mgr = _create_mock_manager()
-    # Configure mock target states and local mods
-    mgr.profile_service.get_profile_states.return_value = {
-        "mod1.zip": {"status": ModStatus.ENABLED},
-        "mod2.zip": {"status": ModStatus.DISABLED},
+    mgr.profile_service.preview_profile_switch.return_value = {
+        "enable_count": 1,
+        "disable_count": 1,
+        "stage_count": 0,
+        "reorder_count": 0,
+        "to_enable": [("uid1", "Mod 1", "mod1.zip")],
+        "to_disable": [("uid2", "Mod 2", "mod2.zip")],
+        "version_changes": [],
+        "unresolved_count": 0,
     }
     mgr.get_local_mods.return_value = [
         {"active_file_name": "mod1.zip", "active_status": ModStatus.DISABLED},
@@ -482,8 +497,15 @@ def test_profiles_dialog_destructive_dialogs_safe_cancel_defaults():
 def test_confirm_and_switch_profile_computes_diff_and_exports_in_background(tmp_path):
     """Verify profile switch diff calculation and profile export run via run_in_background."""
     mgr = _create_mock_manager()
-    mgr.profile_service.get_profile_states.return_value = {
-        "mod1.zip": {"status": ModStatus.ENABLED},
+    mgr.profile_service.preview_profile_switch.return_value = {
+        "enable_count": 1,
+        "disable_count": 0,
+        "stage_count": 0,
+        "reorder_count": 0,
+        "to_enable": [("uid1", "Mod 1", "mod1.zip")],
+        "to_disable": [],
+        "version_changes": [],
+        "unresolved_count": 0,
     }
     mgr.get_local_mods.return_value = [
         {"active_file_name": "mod1.zip", "active_status": ModStatus.DISABLED},
@@ -507,7 +529,7 @@ def test_confirm_and_switch_profile_computes_diff_and_exports_in_background(tmp_
             manager=mgr,
         )
         # SQLite queries have not executed synchronously on the main thread yet
-        mgr.profile_service.get_profile_states.assert_not_called()
+        mgr.profile_service.preview_profile_switch.assert_not_called()
         mgr.get_local_mods.assert_not_called()
         mock_msg_dlg_cls.assert_not_called()
         assert len(bg_calls) == 1

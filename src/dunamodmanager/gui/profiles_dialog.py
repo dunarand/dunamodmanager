@@ -135,25 +135,11 @@ def confirm_and_switch_profile(
     """
 
     def _diff_task() -> tuple[int, int]:
-        target_states = manager.profile_service.get_profile_states(game_name, target_profile_id)
         local_mods = manager.get_local_mods(game_name)
-
-        enable_count = 0
-        disable_count = 0
-        for group in local_mods:
-            active_file = str(group.get("active_file_name") or "")
-            state_entry = target_states.get(active_file)
-            target_status = (
-                state_entry.get("status", ModStatus.DOWNLOADED)
-                if state_entry
-                else ModStatus.DOWNLOADED
-            )
-            current_status = str(group.get("active_status") or ModStatus.DOWNLOADED)
-            if target_status == ModStatus.ENABLED and current_status != ModStatus.ENABLED:
-                enable_count += 1
-            elif current_status == ModStatus.ENABLED and target_status != ModStatus.ENABLED:
-                disable_count += 1
-        return enable_count, disable_count
+        preview = manager.profile_service.preview_profile_switch(
+            game_name, target_profile_id, local_mods=local_mods
+        )
+        return int(preview.get("enable_count", 0)), int(preview.get("disable_count", 0))
 
     def _on_diff_loaded(counts: tuple[int, int]) -> None:
         if _is_window_closed(parent_window):
@@ -893,7 +879,9 @@ class ProfilesDialog(Adw.Window):
             target_game = self.game_name
 
             def _task() -> Path:
-                self.manager.export_profile(target_game, profile_id, export_path)
+                self.manager.profile_service.export_profile(
+                    target_game, profile_id, export_path, overwrite=False
+                )
                 return export_path
 
             def _success(saved_path: Path) -> None:
@@ -1226,8 +1214,11 @@ class UrlImportDialog(Adw.Window):
         text = self._get_text()
         try:
             links = parse_mod_links(text, filter_game=None, max_matches=1000)
-        except ValueError:
-            self.status_lbl.set_text(translate("ui.profiles.url_import.preview_limit"))
+        except ValueError as err:
+            if "too many" in str(err).lower():
+                self.status_lbl.set_text(translate("ui.profiles.url_import.preview_limit"))
+            else:
+                self.status_lbl.set_text(translate("ui.profiles.import_error", error=err))
             self.btn_import.set_sensitive(False)
             return
         count = len(links)

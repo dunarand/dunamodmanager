@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import shutil
+import stat
+import tempfile
 import threading
 import time
 import uuid
@@ -18,9 +20,9 @@ from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.deployment_lock import hold_deployment_lock
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.models import ModStatus
-from dunamodmanager.core.models.enums import ModSourceType
+from dunamodmanager.core.models.enums import ModSourceType, format_aggregate_mod_status
 from dunamodmanager.core.models.mod_component import ModComponent
-from dunamodmanager.core.models.mod_identity import ProviderModReference
+from dunamodmanager.core.models.mod_identity import ProviderModReference, normalize_mod_uid
 from dunamodmanager.core.models.recipe import StagingRecipe, recipe_content_fingerprint
 from dunamodmanager.core.plugins.models import DeploymentManifest
 from dunamodmanager.core.plugins.registry import plugin_registry
@@ -29,6 +31,15 @@ from dunamodmanager.core.services.deploy_order_service import DeployOrderService
 from dunamodmanager.core.services.load_order_sync import (
     sync_deployment_load_order,
     sync_order_manifest_files,
+)
+from dunamodmanager.core.services.profile_importers import (
+    MAX_PROFILE_INPUT,
+    MAX_PROFILE_ITEMS,
+    NATIVE_SCHEMA_VERSION_CURRENT,
+    ImportResult,
+    ProfileTranslationEngine,
+    is_unresolved_reference,
+    resolve_structured_reference,
 )
 from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
 from dunamodmanager.core.staging import (
@@ -47,9 +58,80 @@ from dunamodmanager.core.utils.atomic_io import (
     restore_file_backups,
     snapshot_file_backups,
 )
-from dunamodmanager.core.utils.fs import safe_rmtree
+from dunamodmanager.core.utils.fs import (
+    compute_file_sha256,
+    exchange_paths,
+    rename_without_replacing,
+    safe_rmtree,
+)
 
 logger = logging.getLogger(__name__)
+
+_PROVIDER_SOURCE_VALUES = frozenset(
+    {src.value for src in ModSourceType} - {ModSourceType.OFFSITE.value}
+)
+
+
+class ExportConflictError(RuntimeError):
+    """Raised when an export target changed concurrently before publication."""
+
+    def __init__(self, message: str, *, recovery_path: Path | None = None) -> None:
+        super().__init__(message)
+        self.recovery_path = recovery_path
+
+
+@dataclass(frozen=True, slots=True)
+class ExportTargetRevision:
+    """Observed generation metadata for an export destination path."""
+
+    exists: bool
+    inode_id: tuple[int, int] | None = None
+    size: int = 0
+    mtime_ns: int = 0
+    sha256: str = ""
+    is_symlink: bool = False
+
+    def matches(self, other: "ExportTargetRevision") -> bool:
+        if self.exists != other.exists:
+            return False
+        if not self.exists:
+            return True
+        return (
+            self.inode_id == other.inode_id
+            and self.size == other.size
+            and self.mtime_ns == other.mtime_ns
+            and self.sha256 == other.sha256
+            and self.is_symlink == other.is_symlink
+        )
+
+
+def capture_export_target_revision(target_path: Path) -> ExportTargetRevision:
+    """Capture the current revision identity of an export destination without following links."""
+    try:
+        st = os.lstat(target_path)
+    except FileNotFoundError:
+        return ExportTargetRevision(exists=False)
+    is_link = stat.S_ISLNK(st.st_mode)
+    if is_link or stat.S_ISDIR(st.st_mode):
+        sha = ""
+    else:
+        sha = compute_file_sha256(target_path)
+    return ExportTargetRevision(
+        exists=True,
+        inode_id=(st.st_dev, st.st_ino),
+        size=st.st_size,
+        mtime_ns=st.st_mtime_ns,
+        sha256=sha,
+        is_symlink=is_link,
+    )
+
+
+def _persist_export_conflict(displaced_tmp: Path, target_path: Path) -> Path:
+    """Preserve a displaced concurrent export file at a unique sibling path."""
+    recovery_path = target_path.with_name(f"{target_path.name}.conflict.{uuid.uuid4().hex[:8]}")
+    rename_without_replacing(displaced_tmp, recovery_path)
+    fsync_directory(target_path.parent)
+    return recovery_path
 
 
 @dataclass
@@ -274,12 +356,26 @@ class ProfileService:
                 )
         self.db.profiles.save_profile_state(get_game_domain(game_name), profile_id, states)
 
+    def _generate_profile_id(self) -> str:
+        """Generate a short candidate profile identifier."""
+        return str(uuid.uuid4())[:8]
+
+    def _create_profile_with_unique_id(self, domain: str, name: str) -> str:
+        """Insert a brand-new profile row, retrying on primary-key prefix collision."""
+        for _ in range(32):
+            candidate_id = self._generate_profile_id()
+            if self.db.profiles.insert_profile(domain, candidate_id, name):
+                return candidate_id
+            logger.debug(
+                "Profile ID collision for '%s' in game '%s'; retrying", candidate_id, domain
+            )
+        raise RuntimeError(f"Failed to allocate a unique profile ID for game '{domain}'.")
+
     def duplicate_profile(self, game_name: str, profile_id: str, new_name: str) -> str:
         """Duplicate an existing profile with a new name and return the new profile_id."""
         domain = get_game_domain(game_name)
-        new_profile_id = str(uuid.uuid4())[:8]
         with self.db.get_connection():
-            self.db.profiles.create_profile(domain, new_profile_id, new_name.strip())
+            new_profile_id = self._create_profile_with_unique_id(domain, new_name.strip())
 
             raw_states = self.db.profiles.get_profile_states(domain, profile_id)
             states = [
@@ -351,63 +447,487 @@ class ProfileService:
         logger.info(f"Duplicated profile '{profile_id}' to '{new_profile_id}' ({new_name})")
         return new_profile_id
 
-    def export_profile(self, game_name: str, profile_id: str, file_path: str | Any) -> None:
-        """Export a profile and its mod state mappings to a JSON file."""
-        profiles = self.get_profiles(game_name)
-        target_profile = next(
-            (p for p in profiles if str(p.get("profile_id")) == str(profile_id)), None
+    def _encode_export_payload(self, payload: dict[str, Any]) -> bytes:
+        """Encode export payload within importer size bounds before touching the target file."""
+        states = payload.get("states")
+        if isinstance(states, list) and len(states) > MAX_PROFILE_ITEMS:
+            raise ValueError(
+                f"Profile contains too many items ({len(states)} > {MAX_PROFILE_ITEMS})"
+            )
+        for section in ("deploy_orders", "plugin_load_orders", "overwrites", "recipes"):
+            rows = payload.get(section)
+            if isinstance(rows, list) and len(rows) > MAX_PROFILE_ITEMS:
+                raise ValueError(
+                    f"Profile section '{section}' contains too many items "
+                    f"({len(rows)} > {MAX_PROFILE_ITEMS})"
+                )
+        encoded = json.dumps(payload, indent=2).encode("utf-8")
+        if len(encoded) > MAX_PROFILE_INPUT:
+            compact = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            if len(compact) > MAX_PROFILE_INPUT:
+                raise ValueError(
+                    f"Profile export exceeds maximum importable size "
+                    f"({len(compact)} > {MAX_PROFILE_INPUT} bytes)"
+                )
+            return compact
+        return encoded
+
+    def export_profile(
+        self,
+        game_name: str,
+        profile_id: str,
+        file_path: str | Any,
+        *,
+        expected_revision: ExportTargetRevision | None = None,
+        overwrite: bool | None = None,
+    ) -> ExportTargetRevision:
+        """Export a profile snapshot to a versioned JSON file with revision-bound publication."""
+        domain = get_game_domain(game_name)
+        snapshot = self.db.profiles.get_profile_export_snapshot(
+            domain, profile_id, include_active_fallback=True
         )
-        profile_name = target_profile["name"] if target_profile else f"Profile-{profile_id}"
+        if snapshot is None:
+            raise ValueError(f"Profile '{profile_id}' does not exist for game '{domain}'.")
 
-        raw_states = self.db.profiles.get_profile_states(get_game_domain(game_name), profile_id)
-        states = [
-            {
-                "mod_uid": str(r["mod_uid"]),
-                "file_name": str(r["file_name"]),
-                "status": str(r["status"]),
-            }
-            for r in raw_states
-        ]
+        profile_row = snapshot["profile"]
+        profile_name = str(profile_row["name"])
+        states = snapshot["states"]
+        reconciled_count = int(snapshot.get("reconciled_from_active_count") or 0)
 
-        payload = {
-            "schema_version": 1,
-            "game_id": game_name,
-            "profile_id": profile_id,
+        payload: dict[str, Any] = {
+            "schema_version": NATIVE_SCHEMA_VERSION_CURRENT,
+            "game_id": domain,
+            "game_domain": domain,
+            "profile_id": str(profile_row["profile_id"]),
             "profile_name": profile_name,
             "exported_timestamp": int(time.time()),
             "states": states,
+            "deploy_orders": snapshot["deploy_orders"],
+            "plugin_load_orders": snapshot["plugin_load_orders"],
+            "overwrites": snapshot["overwrites"],
+            "recipes": snapshot["recipes"],
         }
+        if reconciled_count > 0:
+            payload["reconciled_from_active_count"] = reconciled_count
+
+        encoded_bytes = self._encode_export_payload(payload)
+        published_sha256 = hashlib.sha256(encoded_bytes).hexdigest()
 
         path = Path(file_path)
-        atomic_write_json(path, payload, indent=2)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        current_rev = capture_export_target_revision(path)
+        if expected_revision is not None:
+            if not expected_revision.matches(current_rev):
+                raise ExportConflictError(
+                    f"Export destination '{path}' changed before write could begin"
+                )
+            baseline_rev = expected_revision
+        else:
+            if overwrite is False and current_rev.exists:
+                raise ExportConflictError(
+                    f"Export destination '{path}' already exists; refusing to overwrite"
+                )
+            baseline_rev = current_rev
+
+        fd, tmp_file_str = tempfile.mkstemp(
+            dir=path.parent,
+            prefix=f".{path.name}.tmp.",
+            suffix=".tmp",
+        )
+        tmp_file = Path(tmp_file_str)
+        fd_owned = True
+        try:
+            try:
+                stream = os.fdopen(fd, "wb")
+                fd_owned = False
+                with stream:
+                    stream.write(encoded_bytes)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            finally:
+                if fd_owned:
+                    os.close(fd)
+
+            tmp_stat = os.lstat(tmp_file)
+            new_target_id = (tmp_stat.st_dev, tmp_stat.st_ino)
+            if baseline_rev.exists:
+                exchange_paths(tmp_file, path)
+                displaced_stat = os.lstat(tmp_file)
+                displaced_is_link = stat.S_ISLNK(displaced_stat.st_mode)
+                displaced_sha = "" if displaced_is_link else compute_file_sha256(tmp_file)
+                displaced_rev = ExportTargetRevision(
+                    exists=True,
+                    inode_id=(displaced_stat.st_dev, displaced_stat.st_ino),
+                    size=displaced_stat.st_size,
+                    mtime_ns=displaced_stat.st_mtime_ns,
+                    sha256=displaced_sha,
+                    is_symlink=displaced_is_link,
+                )
+                if not baseline_rev.matches(displaced_rev):
+                    recovery_path: Path | None = None
+                    try:
+                        live_rev = capture_export_target_revision(path)
+                    except OSError as check_err:
+                        logger.warning(
+                            "Could not verify live export target '%s' during conflict handling: %s",
+                            path,
+                            check_err,
+                        )
+                        live_rev = ExportTargetRevision(exists=False)
+                    if (
+                        live_rev.exists
+                        and not live_rev.is_symlink
+                        and live_rev.inode_id == new_target_id
+                        and live_rev.sha256 == published_sha256
+                    ):
+                        exchange_paths(tmp_file, path)
+                        try:
+                            swapped_back_sha = compute_file_sha256(tmp_file)
+                        except OSError as verify_err:
+                            logger.warning(
+                                "Failed verifying swapped-back export temp '%s': %s",
+                                tmp_file,
+                                verify_err,
+                            )
+                            swapped_back_sha = ""
+                        if swapped_back_sha != published_sha256:
+                            recovery_path = _persist_export_conflict(tmp_file, path)
+                    else:
+                        recovery_path = _persist_export_conflict(tmp_file, path)
+
+                    if recovery_path is not None:
+                        raise ExportConflictError(
+                            f"Concurrent external edit detected on '{path}'; "
+                            f"displaced content preserved at '{recovery_path}'",
+                            recovery_path=recovery_path,
+                        )
+                    raise ExportConflictError(
+                        f"Concurrent external edit detected on '{path}'; "
+                        f"external file was restored untouched"
+                    )
+                tmp_file.unlink(missing_ok=True)
+            else:
+                try:
+                    rename_without_replacing(tmp_file, path)
+                except FileExistsError as exist_err:
+                    raise ExportConflictError(
+                        f"Concurrent file creation detected at '{path}'; "
+                        f"existing file was left untouched"
+                    ) from exist_err
+
+            fsync_directory(path.parent)
+        finally:
+            if tmp_file.exists() or tmp_file.is_symlink():
+                try:
+                    tmp_file.unlink(missing_ok=True)
+                except OSError as cleanup_err:
+                    logger.debug("Failed cleaning up temp export '%s': %s", tmp_file, cleanup_err)
+
+        published_rev = capture_export_target_revision(path)
         logger.info("Exported profile '%s' (%d mods) to %s", profile_name, len(states), path)
+        return published_rev
+
+    def _get_archive_evidence_map(self, domain: str) -> dict[tuple[str, str], dict[str, Any]]:
+        if hasattr(self.db, "profiles") and hasattr(self.db.profiles, "get_archive_evidence_map"):
+            raw = self.db.profiles.get_archive_evidence_map(domain)
+            if isinstance(raw, dict):
+                return raw
+        return {}
+
+    def _load_import_candidates(
+        self, game_name: str, local_mods: list[dict[str, Any]] | None
+    ) -> list[dict[str, Any]]:
+        if local_mods is None:
+            if hasattr(self.db, "mods") and hasattr(self.db.mods, "get_local_file_candidates"):
+                raw_candidates = self.db.mods.get_local_file_candidates(game_name)
+            else:
+                raw_candidates = self.db.mods.get_installed_mod_summaries(game_name)
+            candidates = [dict(mod) for mod in raw_candidates]
+        else:
+            candidates = [
+                {
+                    **mod,
+                    "files": [dict(f) for f in mod["files"]]
+                    if isinstance(mod.get("files"), list)
+                    else mod.get("files"),
+                }
+                for mod in local_mods
+            ]
+        self._enrich_import_candidates(game_name, candidates)
+        return candidates
 
     def _enrich_import_candidates(self, game_name: str, local_mods: list[dict[str, Any]]) -> None:
-        for mod in local_mods:
-            identity = ProviderIdentityService(self.db).require(game_name, mod["mod_uid"])
-            mod["source"] = identity.source.value
-            mod["provider_mod_id"] = identity.provider_mod_id
-
-    def _resolve_imported_states(self, game_name: str, states: list[dict[str, Any]]) -> None:
         identity_svc = ProviderIdentityService(self.db)
+        evidence_map = self._get_archive_evidence_map(game_name)
+        for mod in local_mods:
+            mod_uid = str(mod.get("mod_uid") or "")
+            if mod_uid and (not mod.get("source") or mod.get("provider_mod_id") is None):
+                identity = identity_svc.require(game_name, mod_uid)
+                mod["source"] = identity.source.value
+                mod["provider_mod_id"] = identity.provider_mod_id
+            files = mod.get("files")
+            if isinstance(files, list) and files:
+                for f_entry in files:
+                    fn = str(f_entry.get("file_name") or "")
+                    ev = evidence_map.get((mod_uid, fn))
+                    if ev:
+                        if not f_entry.get("file_id") and ev.get("file_id"):
+                            f_entry["file_id"] = ev["file_id"]
+                        if f_entry.get("file_size") is None and ev.get("file_size") is not None:
+                            f_entry["file_size"] = ev["file_size"]
+                        if not f_entry.get("md5_hash") and ev.get("md5_hash"):
+                            f_entry["md5_hash"] = ev["md5_hash"]
+            else:
+                fn = str(mod.get("file_name") or "")
+                ev = evidence_map.get((mod_uid, fn))
+                if ev:
+                    if not mod.get("file_id") and ev.get("file_id"):
+                        mod["file_id"] = ev["file_id"]
+                    if mod.get("file_size") is None and ev.get("file_size") is not None:
+                        mod["file_size"] = ev["file_size"]
+                    if not mod.get("md5_hash") and ev.get("md5_hash"):
+                        mod["md5_hash"] = ev["md5_hash"]
+
+    def _resolve_imported_states(
+        self,
+        game_name: str,
+        states: list[dict[str, Any]],
+        *,
+        source_format: str = "",
+        local_candidates: list[dict[str, Any]] | None = None,
+    ) -> dict[str, str]:
+        identity_svc = ProviderIdentityService(self.db)
+        local_file_owners: dict[str, str] = {}
+        for mod in local_candidates or ():
+            owner_uid = str(mod.get("mod_uid") or "")
+            files = mod.get("files")
+            if isinstance(files, list) and files:
+                for f_entry in files:
+                    fn = str(f_entry.get("file_name") or "")
+                    if fn and owner_uid:
+                        local_file_owners[fn] = owner_uid
+            else:
+                fn = str(mod.get("file_name") or "")
+                if fn and owner_uid:
+                    local_file_owners[fn] = owner_uid
+
+        id_map: dict[str, str] = {}
         for state in states:
-            mod_uid = state.get("mod_uid")
+            orig_uid = str(state.pop("_original_mod_uid", None) or "")
+            requested_fn = str(state.pop("requested_file_name", None) or "")
+            was_ambiguous = bool(state.pop("ambiguous", False))
+            mod_uid = str(state.get("mod_uid") or "")
+            source = str(state.get("source") or "").strip().lower()
+            provider_mod_id = str(state.get("provider_mod_id") or "").strip()
+
+            verified_local_uid = False
             if mod_uid:
                 try:
                     identity_svc.require(game_name, mod_uid)
-                    continue
+                    verified_local_uid = True
                 except KeyError, LookupError, ValueError:
                     state["mod_uid"] = None
-            if state.get("provider_mod_id"):
-                state["mod_uid"] = self.db.identities.get_or_create(
-                    ProviderModReference(
-                        game_name, ModSourceType(state["source"]), state["provider_mod_id"]
+
+            if not verified_local_uid:
+                if provider_mod_id and source in _PROVIDER_SOURCE_VALUES:
+                    state["mod_uid"] = self.db.identities.get_or_create(
+                        ProviderModReference(game_name, ModSourceType(source), provider_mod_id)
+                    ).mod_uid
+                else:
+                    state["mod_uid"] = self.db.identities.get_or_create_offsite_reference(
+                        game_name, json.dumps(["profile_item", state.get("source"), state["name"]])
+                    ).mod_uid
+            elif (
+                source_format == "dmm"
+                and is_unresolved_reference(str(state.get("file_name") or ""))
+                and orig_uid
+                and orig_uid == mod_uid
+                and not was_ambiguous
+                and requested_fn
+                and local_file_owners.get(requested_fn) in (None, mod_uid)
+            ):
+                # Preserve exact local filename for same-database native exports
+                # where the owner identity already exists locally and no other mod owns it.
+                state["file_name"] = requested_fn
+
+            resolved_uid = str(state["mod_uid"])
+            if orig_uid:
+                id_map[orig_uid] = resolved_uid
+        return id_map
+
+    def _resolve_relationship_mod_uid(
+        self,
+        domain: str,
+        *,
+        mod_uid: str,
+        source: str,
+        provider_mod_id: str,
+        id_map: dict[str, str],
+        identity_svc: ProviderIdentityService,
+    ) -> str | None:
+        if mod_uid and mod_uid in id_map:
+            return id_map[mod_uid]
+        if mod_uid:
+            try:
+                identity_svc.require(domain, mod_uid)
+                return mod_uid
+            except KeyError, LookupError, ValueError:
+                logger.debug(
+                    "Relationship mod_uid '%s' not found locally in '%s'; trying provider ref",
+                    mod_uid,
+                    domain,
+                )
+        if provider_mod_id and source in _PROVIDER_SOURCE_VALUES:
+            return self.db.identities.get_or_create(
+                ProviderModReference(domain, ModSourceType(source), provider_mod_id)
+            ).mod_uid
+        return None
+
+    def _persist_imported_relationships(
+        self,
+        domain: str,
+        profile_id: str,
+        result: ImportResult,
+        id_map: dict[str, str],
+    ) -> None:
+        """Persist imported deploy orders, plugin load orders, overwrites, and recipes."""
+        identity_svc = ProviderIdentityService(self.db)
+
+        if result.deploy_orders and hasattr(self.db, "deploy_order"):
+            dedup_orders: dict[str, tuple[str, str, int, int]] = {}
+            for row in result.deploy_orders:
+                resolved = self._resolve_relationship_mod_uid(
+                    domain,
+                    mod_uid=str(row.get("mod_uid") or ""),
+                    source=str(row.get("source") or ""),
+                    provider_mod_id=str(row.get("provider_mod_id") or ""),
+                    id_map=id_map,
+                    identity_svc=identity_svc,
+                )
+                if resolved is None:
+                    result.warnings.append(
+                        f"Skipped deploy order entry for unresolved mod "
+                        f"'{row.get('mod_uid') or row.get('provider_mod_id')}'"
                     )
-                ).mod_uid
-            else:
-                state["mod_uid"] = self.db.identities.get_or_create_offsite_reference(
-                    game_name, json.dumps(["profile_item", state.get("source"), state["name"]])
-                ).mod_uid
+                    continue
+                dedup_orders[resolved] = (
+                    resolved,
+                    str(row.get("tier") or "BODY"),
+                    int(row.get("tier_index") or 0),
+                    int(row["order_index"]),
+                )
+            if dedup_orders:
+                self.db.deploy_order.set_batch_mod_orders(
+                    domain, profile_id, list(dedup_orders.values())
+                )
+
+        if (
+            result.plugin_load_orders
+            and hasattr(self.db, "deploy_order")
+            and hasattr(self.db.deploy_order, "set_plugin_load_orders")
+        ):
+            plugin_entries: list[tuple[str, int, int, str | None, str]] = []
+            for row in result.plugin_load_orders:
+                raw_uid = str(row.get("mod_uid") or "")
+                raw_pid = str(row.get("provider_mod_id") or "")
+                resolved_opt: str | None = None
+                if raw_uid or raw_pid:
+                    resolved_opt = self._resolve_relationship_mod_uid(
+                        domain,
+                        mod_uid=raw_uid,
+                        source=str(row.get("source") or ""),
+                        provider_mod_id=raw_pid,
+                        id_map=id_map,
+                        identity_svc=identity_svc,
+                    )
+                    if resolved_opt is None:
+                        result.warnings.append(
+                            f"Plugin load order entry '{row['plugin_name']}' imported without "
+                            f"local owner reference"
+                        )
+                plugin_entries.append(
+                    (
+                        str(row["plugin_name"]),
+                        int(row["load_index"]),
+                        1 if row.get("enabled", True) else 0,
+                        resolved_opt,
+                        str(row.get("tier") or "BODY"),
+                    )
+                )
+            if plugin_entries:
+                self.db.deploy_order.set_plugin_load_orders(domain, profile_id, plugin_entries)
+
+        if result.overwrites and hasattr(self.db, "overwrites"):
+            for row in result.overwrites:
+                dom_uid = self._resolve_relationship_mod_uid(
+                    domain,
+                    mod_uid=str(row.get("dominant_mod_uid") or ""),
+                    source=str(row.get("dominant_source") or ""),
+                    provider_mod_id=str(row.get("dominant_provider_mod_id") or ""),
+                    id_map=id_map,
+                    identity_svc=identity_svc,
+                )
+                sub_uid = self._resolve_relationship_mod_uid(
+                    domain,
+                    mod_uid=str(row.get("subordinate_mod_uid") or ""),
+                    source=str(row.get("subordinate_source") or ""),
+                    provider_mod_id=str(row.get("subordinate_provider_mod_id") or ""),
+                    id_map=id_map,
+                    identity_svc=identity_svc,
+                )
+                if dom_uid is None or sub_uid is None:
+                    result.warnings.append(
+                        "Skipped overwrite rule referencing an unresolved local identity"
+                    )
+                    continue
+                self.db.overwrites.set_mod_overwrite(
+                    domain,
+                    profile_id,
+                    dom_uid,
+                    sub_uid,
+                    dominant_component=str(row.get("dominant_component") or ""),
+                    subordinate_component=str(row.get("subordinate_component") or ""),
+                )
+
+        if result.recipes and hasattr(self.db, "recipes"):
+            for row in result.recipes:
+                resolved = self._resolve_relationship_mod_uid(
+                    domain,
+                    mod_uid=str(row.get("mod_uid") or ""),
+                    source=str(row.get("source") or ""),
+                    provider_mod_id=str(row.get("provider_mod_id") or ""),
+                    id_map=id_map,
+                    identity_svc=identity_svc,
+                )
+                if resolved is None:
+                    result.warnings.append(
+                        f"Skipped staging recipe for unresolved mod "
+                        f"'{row.get('mod_uid') or row.get('provider_mod_id')}'"
+                    )
+                    continue
+                payload = dict(row.get("recipe_data") or {})
+                payload["game_id"] = domain
+                payload["mod_uid"] = resolved
+                payload["profile_id"] = profile_id
+                payload["variant_key"] = str(row.get("variant_key") or "")
+                payload["recipe_type"] = str(row.get("recipe_type") or "file_filter")
+                if row.get("archive_hash") is not None:
+                    payload["archive_hash"] = row["archive_hash"]
+                if row.get("created_at"):
+                    payload["created_at"] = int(row["created_at"])
+                if row.get("updated_at"):
+                    payload["updated_at"] = int(row["updated_at"])
+                recipe = StagingRecipe.from_dict(payload)
+                self.db.recipes.save_recipe(recipe)
+
+    def _allocate_unique_profile_name(self, game_name: str, base_name: str) -> str:
+        existing_names = {p["name"] for p in self.get_profiles(game_name)}
+        final_name = base_name
+        counter = 1
+        while final_name in existing_names:
+            final_name = f"{base_name} ({counter})"
+            counter += 1
+        return final_name
 
     def import_profile(self, game_name: str, file_path: str | Any) -> str:
         """Import a profile from a JSON, MO2, or archive file and return the imported profile_id."""
@@ -421,35 +941,30 @@ class ProfileService:
         local_mods: list[dict[str, Any]] | None = None,
     ) -> tuple[str, Any]:
         """Import a profile from any supported format and return (profile_id, ImportResult)."""
-        from dunamodmanager.core.services.profile_importers import ProfileTranslationEngine
-
         path = Path(file_path)
         if not path.exists():
             raise FileNotFoundError(f"Profile file not found: {path}")
 
         game_name = get_game_domain(game_name)
         with self.db.get_connection():
-            if local_mods is None:
-                local_mods = self.db.mods.get_installed_mod_summaries(game_name)
-            self._enrich_import_candidates(game_name, local_mods)
-            result = ProfileTranslationEngine.detect_and_parse(path, game_name, local_mods)
-            self._resolve_imported_states(game_name, result.states)
+            candidates = self._load_import_candidates(game_name, local_mods)
+            result = ProfileTranslationEngine.detect_and_parse(path, game_name, candidates)
+            id_map = self._resolve_imported_states(
+                game_name,
+                result.states,
+                source_format=result.source_format,
+                local_candidates=candidates,
+            )
 
-            # Check existing profiles to prevent exact name collision
-            existing_names = {p["name"] for p in self.get_profiles(game_name)}
-            final_name = result.profile_name
-            counter = 1
-            while final_name in existing_names:
-                final_name = f"{result.profile_name} ({counter})"
-                counter += 1
+            final_name = self._allocate_unique_profile_name(game_name, result.profile_name)
+            result.profile_name = final_name
 
-            new_profile_id = str(uuid.uuid4())[:8]
-            self.create_profile(game_name, new_profile_id, final_name)
+            new_profile_id = self._create_profile_with_unique_id(game_name, final_name)
 
             if result.states:
-                self.db.profiles.save_profile_state(
-                    get_game_domain(game_name), new_profile_id, result.states
-                )
+                self.db.profiles.save_profile_state(game_name, new_profile_id, result.states)
+
+            self._persist_imported_relationships(game_name, new_profile_id, result, id_map)
 
         logger.info(
             "Imported profile '%s' (%s) [%s] with %d states (%d matched, %d missing) from %s",
@@ -470,33 +985,29 @@ class ProfileService:
         profile_name: str | None = None,
         local_mods: list[dict[str, Any]] | None = None,
     ) -> tuple[str, Any]:
-        """Import a profile from raw text (MO2 modlist, URL list, or mixed text)."""
-        from dunamodmanager.core.services.profile_importers import ProfileTranslationEngine
-
+        """Import a profile from raw text (MO2 modlist, URL list, or JSON)."""
         game_name = get_game_domain(game_name)
         with self.db.get_connection():
-            if local_mods is None:
-                local_mods = self.db.mods.get_installed_mod_summaries(game_name)
-            self._enrich_import_candidates(game_name, local_mods)
+            candidates = self._load_import_candidates(game_name, local_mods)
             result = ProfileTranslationEngine.detect_and_parse(
-                text, game_name, local_mods, profile_name=profile_name
+                text, game_name, candidates, profile_name=profile_name
             )
-            self._resolve_imported_states(game_name, result.states)
+            id_map = self._resolve_imported_states(
+                game_name,
+                result.states,
+                source_format=result.source_format,
+                local_candidates=candidates,
+            )
 
-            existing_names = {p["name"] for p in self.get_profiles(game_name)}
-            final_name = result.profile_name
-            counter = 1
-            while final_name in existing_names:
-                final_name = f"{result.profile_name} ({counter})"
-                counter += 1
+            final_name = self._allocate_unique_profile_name(game_name, result.profile_name)
+            result.profile_name = final_name
 
-            new_profile_id = str(uuid.uuid4())[:8]
-            self.create_profile(game_name, new_profile_id, final_name)
+            new_profile_id = self._create_profile_with_unique_id(game_name, final_name)
 
             if result.states:
-                self.db.profiles.save_profile_state(
-                    get_game_domain(game_name), new_profile_id, result.states
-                )
+                self.db.profiles.save_profile_state(game_name, new_profile_id, result.states)
+
+            self._persist_imported_relationships(game_name, new_profile_id, result, id_map)
 
         logger.info(
             "Imported profile '%s' (%s) [%s] from text with %d states (%d matched, %d missing)",
@@ -508,6 +1019,232 @@ class ProfileService:
             len(result.unmatched_mods),
         )
         return new_profile_id, result
+
+    def _enrich_local_component_candidates(
+        self, domain: str, local_mods: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Flatten local mods into component rows enriched with identity and archive evidence."""
+        evidence_map = self._get_archive_evidence_map(domain)
+        identities_repo = getattr(self.db, "identities", None)
+        identity_cache: dict[str, tuple[str, str]] = {}
+
+        def _get_identity_pair(uid: str) -> tuple[str, str]:
+            if uid in identity_cache:
+                return identity_cache[uid]
+            pair = ("", "")
+            if uid and identities_repo is not None and hasattr(identities_repo, "get"):
+                ident = identities_repo.get(uid)
+                if ident is not None and hasattr(ident, "source"):
+                    pair = (
+                        ident.source.value if hasattr(ident.source, "value") else str(ident.source),
+                        str(getattr(ident, "provider_mod_id", "") or ""),
+                    )
+            identity_cache[uid] = pair
+            return pair
+
+        flattened: list[dict[str, Any]] = []
+        for mod in local_mods:
+            mod_uid = str(mod.get("mod_uid") or "")
+            source = mod.get("source")
+            provider_mod_id = mod.get("provider_mod_id")
+            if mod_uid and (not source or provider_mod_id is None):
+                src_val, pid_val = _get_identity_pair(mod_uid)
+                if not source:
+                    source = src_val
+                if provider_mod_id is None:
+                    provider_mod_id = pid_val
+            files = mod.get("files") or [mod]
+            for f_entry in files:
+                fn = str(f_entry.get("file_name") or mod.get("active_file_name") or "")
+                if not fn or not mod_uid:
+                    continue
+                ev = evidence_map.get((mod_uid, fn), {})
+                flattened.append(
+                    {
+                        **mod,
+                        **f_entry,
+                        "mod_uid": mod_uid,
+                        "file_name": fn,
+                        "source": source or "",
+                        "provider_mod_id": provider_mod_id or "",
+                        "file_id": f_entry.get("file_id") or ev.get("file_id") or "",
+                        "file_size": (
+                            f_entry.get("file_size")
+                            if f_entry.get("file_size") is not None
+                            else ev.get("file_size")
+                        ),
+                        "md5_hash": f_entry.get("md5_hash") or ev.get("md5_hash") or "",
+                    }
+                )
+        return flattened
+
+    def _index_profile_states(
+        self,
+        domain: str,
+        profile_id: str,
+        local_mods: list[dict[str, Any]],
+        *,
+        raw_states: list[Any] | None = None,
+    ) -> tuple[dict[tuple[str, str], dict[str, Any]], int]:
+        """Index profile states by exact (mod_uid, file_name) and re-resolve structured refs."""
+        if raw_states is None:
+            rows = self.db.profiles.get_profile_states(domain, profile_id)
+            state_dicts = [dict(r) for r in rows]
+        else:
+            state_dicts = [dict(r) for r in raw_states]
+
+        by_component: dict[tuple[str, str], dict[str, Any]] = {}
+        unresolved_rows: list[dict[str, Any]] = []
+        for row in state_dicts:
+            fn = str(row.get("file_name") or "")
+            uid = str(row.get("mod_uid") or "")
+            if is_unresolved_reference(fn):
+                unresolved_rows.append(row)
+                continue
+            if uid and fn:
+                try:
+                    uid = normalize_mod_uid(uid)
+                except ValueError:
+                    uid = str(row.get("mod_uid") or "")
+                by_component[(uid, fn)] = row
+
+        unresolved_count = 0
+        if unresolved_rows:
+            candidates = self._enrich_local_component_candidates(domain, local_mods)
+            for row in unresolved_rows:
+                matched = resolve_structured_reference(row, candidates, domain)
+                if matched is not None:
+                    comp_key = (str(matched["mod_uid"]), str(matched["file_name"]))
+                    if comp_key not in by_component:
+                        by_component[comp_key] = {
+                            **row,
+                            "mod_uid": comp_key[0],
+                            "file_name": comp_key[1],
+                        }
+                else:
+                    unresolved_count += 1
+
+        return by_component, unresolved_count
+
+    def project_profile_mods(
+        self,
+        game_name: str,
+        profile_id: str,
+        mods: list[dict[str, Any]],
+        *,
+        draft_states: dict[Any, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Project saved profile states onto scanned local mods matching (mod_uid, file_name)."""
+        domain = get_game_domain(game_name)
+        state_by_component, _ = self._index_profile_states(domain, profile_id, mods)
+
+        projected: list[dict[str, Any]] = []
+        for mod in mods:
+            mod_copy = dict(mod)
+            mod_uid = str(mod_copy.get("mod_uid") or "")
+            raw_files = mod_copy.get("files", [])
+            files = [dict(f_entry) for f_entry in raw_files]
+            for f_entry in files:
+                fn = str(f_entry.get("file_name") or "")
+                if draft_states and (mod_uid, fn) in draft_states:
+                    f_entry["status"] = draft_states[(mod_uid, fn)]
+                elif draft_states and fn in draft_states:
+                    f_entry["status"] = draft_states[fn]
+                else:
+                    st = state_by_component.get((mod_uid, fn))
+                    f_entry["status"] = (
+                        st.get("status", ModStatus.DOWNLOADED) if st else ModStatus.DOWNLOADED
+                    )
+            mod_copy["files"] = files
+
+            active_fn = str(mod_copy.get("active_file_name") or "")
+            if draft_states and (mod_uid, active_fn) in draft_states:
+                mod_copy["active_status"] = draft_states[(mod_uid, active_fn)]
+            elif draft_states and active_fn in draft_states:
+                mod_copy["active_status"] = draft_states[active_fn]
+            else:
+                active_st = state_by_component.get((mod_uid, active_fn))
+                mod_copy["active_status"] = (
+                    active_st.get("status", ModStatus.DOWNLOADED)
+                    if active_st
+                    else ModStatus.DOWNLOADED
+                )
+
+            mod_copy["status"] = format_aggregate_mod_status(files)
+            projected.append(mod_copy)
+
+        return projected
+
+    def preview_profile_switch(
+        self,
+        game_name: str,
+        profile_id: str,
+        local_mods: list[dict[str, Any]] | None = None,
+        *,
+        mod_manager: Any | None = None,
+    ) -> dict[str, Any]:
+        """Preview pending profile switch changes using the same delta solver as activation."""
+        domain = get_game_domain(game_name)
+        mgr = mod_manager or self._manager
+        if local_mods is None:
+            if mgr is None:
+                raise ValueError("local_mods or manager is required to preview profile switch")
+            resolved_local_mods: list[dict[str, Any]] = list(mgr.get_local_mods(domain))
+        else:
+            resolved_local_mods = local_mods
+
+        active_prof = self.get_active_profile(domain)
+        current_pid = (
+            str(active_prof.get("profile_id") or active_prof.get("id"))
+            if active_prof
+            else "default"
+        )
+        plugin = plugin_registry.find_plugin(domain)
+        deploy_svc = getattr(mgr, "deploy_order_service", None) if mgr is not None else None
+        if deploy_svc is None:
+            deploy_svc = DeployOrderService(self.db, mgr)
+        current_orders_map = self._load_profile_order_map(
+            domain, game_name, current_pid, plugin, deploy_svc
+        )
+        target_orders_map = self._load_profile_order_map(
+            domain, game_name, profile_id, plugin, deploy_svc
+        )
+        raw_states = self.db.profiles.get_profile_states(domain, profile_id)
+        state_by_component, unresolved_count = self._index_profile_states(
+            domain, profile_id, resolved_local_mods, raw_states=raw_states
+        )
+        delta = self._compute_loadout_delta(
+            domain,
+            profile_id,
+            current_pid,
+            {},
+            resolved_local_mods,
+            plugin,
+            deploy_svc,
+            current_orders_map,
+            target_orders_map,
+            state_by_component=state_by_component,
+        )
+        active_file_by_mod = {
+            str(g.get("mod_uid") or ""): str(g.get("active_file_name") or "")
+            for g in resolved_local_mods
+        }
+        version_changes: list[tuple[str, str, str, str]] = []
+        for mod_uid, title, target_file in delta.to_enable:
+            prev_file = active_file_by_mod.get(mod_uid, "")
+            if prev_file and target_file and prev_file != target_file:
+                version_changes.append((mod_uid, title, prev_file, target_file))
+
+        return {
+            "enable_count": len(delta.to_enable),
+            "disable_count": len(delta.to_disable),
+            "stage_count": len(delta.to_stage),
+            "reorder_count": len(delta.to_reorder),
+            "to_enable": list(delta.to_enable),
+            "to_disable": list(delta.to_disable),
+            "version_changes": version_changes,
+            "unresolved_count": unresolved_count,
+        }
 
     def apply_profile_loadout(
         self,
@@ -845,8 +1582,17 @@ class ProfileService:
         deploy_svc: Any,
         current_orders_map: dict[str, tuple[str, int]],
         target_orders_map: dict[str, tuple[str, int]],
+        *,
+        state_by_component: dict[tuple[str, str], dict[str, Any]] | None = None,
     ) -> _LoadoutDelta:
         """Compute differential disable, stage, enable, and reorder lists."""
+        if state_by_component is None:
+            state_by_component, _ = self._index_profile_states(
+                domain,
+                profile_id,
+                local_mods,
+                raw_states=list(profile_states.values()) if profile_states else None,
+            )
         delta = _LoadoutDelta()
         recipes_by_mod: dict[str, list[StagingRecipe]] = {}
         for recipe in self.db.recipes.list_recipes_for_game(domain):
@@ -876,20 +1622,20 @@ class ProfileService:
             active_file = str(group.get("active_file_name") or "")
             target_file = active_file
 
-            state_entry = profile_states.get(active_file)
+            state_entry = state_by_component.get((mod_uid, active_file))
             target_status = (
                 state_entry.get("status", ModStatus.DOWNLOADED)
                 if state_entry
                 else ModStatus.DOWNLOADED
             )
-            if target_status == ModStatus.DOWNLOADED:
+            if target_status not in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL):
                 best_entry: dict[str, Any] | None = None
                 best_file = ""
                 for f_item in group.get("files", []):
                     cand_fn = str(f_item.get("file_name") or "")
                     if not cand_fn or cand_fn == active_file:
                         continue
-                    cand_state = profile_states.get(cand_fn)
+                    cand_state = state_by_component.get((mod_uid, cand_fn))
                     if not cand_state:
                         continue
                     cand_status = cand_state.get("status", ModStatus.DOWNLOADED)
@@ -984,6 +1730,7 @@ class ProfileService:
             profile_states=profile_states,
             plugin=plugin,
             delta=delta,
+            state_by_component=state_by_component,
         )
 
         return delta
@@ -998,6 +1745,7 @@ class ProfileService:
         profile_states: dict[str, Any],
         plugin: Any,
         delta: _LoadoutDelta,
+        state_by_component: dict[tuple[str, str], dict[str, Any]] | None = None,
     ) -> None:
         """Identify active mods whose effective physical overwrite winner changes on switch."""
         if (
@@ -1035,7 +1783,11 @@ class ProfileService:
             if triple in skip_triples:
                 continue
             current_status = str(group.get("active_status") or ModStatus.DOWNLOADED)
-            state_entry = profile_states.get(active_file)
+            state_entry = (
+                state_by_component.get((mod_uid, active_file))
+                if state_by_component is not None
+                else profile_states.get(active_file)
+            )
             target_status = (
                 state_entry.get("status", ModStatus.DOWNLOADED)
                 if state_entry
@@ -1954,18 +2706,22 @@ class ProfileService:
 
         plugin = plugin_registry.find_plugin(domain)
         snapshot = self._capture_loadout_snapshot(domain, game_name, profile_id, plugin, deploy_svc)
-        profile_states = self.get_profile_states(domain, profile_id)
+        raw_states = self.db.profiles.get_profile_states(domain, profile_id)
         local_mods = mod_manager.get_local_mods(domain)
+        state_by_component, _ = self._index_profile_states(
+            domain, profile_id, local_mods, raw_states=raw_states
+        )
         delta = self._compute_loadout_delta(
             domain,
             profile_id,
             snapshot.current_pid,
-            profile_states,
+            {},
             local_mods,
             plugin,
             deploy_svc,
             snapshot.current_orders_map,
             snapshot.target_orders_map,
+            state_by_component=state_by_component,
         )
 
         applied = _AppliedLoadoutChanges()

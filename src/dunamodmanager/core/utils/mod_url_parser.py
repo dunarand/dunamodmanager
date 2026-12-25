@@ -3,6 +3,7 @@
 import logging
 import re
 from dataclasses import dataclass
+from urllib.parse import parse_qs, urlsplit
 
 from dunamodmanager.core.models import ModSourceType
 from dunamodmanager.core.utils.strings import parse_github_release_tag, parse_github_repo_url
@@ -54,6 +55,42 @@ class ParsedModLink:
     original_url: str = ""
     community: str | None = None
     version: str | None = None
+
+
+def _normalize_nexus_file_id(raw_value: str | None, url: str) -> str | None:
+    """Validate and normalize a Nexus numeric file identifier."""
+    if raw_value is None:
+        return None
+    cleaned = raw_value.strip()
+    if not cleaned or not cleaned.isascii() or not cleaned.isdigit():
+        raise ValueError(f"Invalid Nexus file_id in URL: {url}")
+    normalized = cleaned.lstrip("0")
+    if not normalized:
+        raise ValueError(f"Invalid Nexus file_id in URL: {url}")
+    return normalized
+
+
+def _extract_nexus_file_id(url: str, path_file_id: str | None) -> str | None:
+    """Extract Nexus file_id from path or query string, rejecting conflicting values."""
+    path_fid = _normalize_nexus_file_id(path_file_id, url)
+    query_values: set[str] = set()
+    query = urlsplit(url).query
+    if query:
+        for key, values in parse_qs(query, keep_blank_values=True).items():
+            if key.casefold() != "file_id":
+                continue
+            for raw_val in values:
+                normalized = _normalize_nexus_file_id(raw_val, url)
+                if normalized is not None:
+                    query_values.add(normalized)
+    if len(query_values) > 1:
+        raise ValueError(f"Conflicting file_id query parameters in URL: {url}")
+    query_fid = next(iter(query_values), None)
+    if path_fid is not None and query_fid is not None and path_fid != query_fid:
+        raise ValueError(
+            f"Conflicting Nexus file_id values in URL (path={path_fid}, query={query_fid}): {url}"
+        )
+    return path_fid if path_fid is not None else query_fid
 
 
 def _extract_title_from_line(line: str, url: str) -> str | None:
@@ -124,7 +161,7 @@ def parse_mod_links(
             provider_mod_id = fields["mod_id"].lstrip("0")
             if not provider_mod_id or not provider_mod_id.isascii():
                 continue
-            file_id = fields.get("file_id")
+            file_id = _extract_nexus_file_id(url, fields.get("file_id"))
         elif source == ModSourceType.THUNDERSTORE:
             provider_mod_id = f"{fields['namespace']}/{fields['name']}"
             domain = filter_game or ""
