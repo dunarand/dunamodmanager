@@ -1,6 +1,7 @@
 """Local mod scanning and status resolution service."""
 
 import logging
+import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -74,6 +75,8 @@ class _ScanContext:
     registered_tools_map: dict[str, list[Tool]] = field(default_factory=dict)
     archive_meta_map: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     upstream_status_map: dict[str, str] = field(default_factory=dict)
+    stat_cache: dict[Path, os.stat_result] = field(default_factory=dict)
+    resolved_roots_cache: dict[str, Path] = field(default_factory=dict)
 
 
 def _is_candidate_version_ignored(ignored_rule: str | None, candidate_version: str | None) -> bool:
@@ -149,6 +152,8 @@ class LocalModScanner:
         game_name: str,
         mod_uids: list[str] | None = None,
         target_ids: list[str] | set[str] | None = None,
+        *,
+        staging_index: StagingIndex | None = None,
     ) -> _ScanContext | None:
         game_domain = get_game_domain(game_name)
         cfg = getattr(self.manager, "config", None) or config
@@ -161,7 +166,8 @@ class LocalModScanner:
             resolved_target_ids = set(target_ids) if not isinstance(target_ids, set) else target_ids
 
         download_dir_exists = download_dir.exists()
-        staging_index = build_staging_index(game_name, mod_uids=resolved_target_ids)
+        if staging_index is None:
+            staging_index = build_staging_index(game_name, mod_uids=resolved_target_ids)
 
         if not download_dir_exists and not staging_index.all_dirs and not staging_index.root_errors:
             with self.db.get_connection() as conn:
@@ -269,18 +275,34 @@ class LocalModScanner:
             )
             cat_map = {r["category_id"]: r["name"] for r in cur.fetchall()}
 
-            cur = conn.execute(
-                "SELECT mod_uid, old_file_id, new_file_id, uploaded_timestamp "
-                "FROM mod_file_updates WHERE game_id = ?",
-                (game_domain,),
-            )
+            if resolved_target_ids is not None and resolved_target_ids:
+                update_placeholders = ",".join("?" for _ in resolved_target_ids)
+                cur = conn.execute(
+                    "SELECT mod_uid, old_file_id, new_file_id, uploaded_timestamp "
+                    "FROM mod_file_updates "
+                    f"WHERE game_id = ? AND mod_uid IN ({update_placeholders})",
+                    (game_domain, *resolved_target_ids),
+                )
+            elif resolved_target_ids is not None:
+                cur = None
+            else:
+                cur = conn.execute(
+                    "SELECT mod_uid, old_file_id, new_file_id, uploaded_timestamp "
+                    "FROM mod_file_updates WHERE game_id = ?",
+                    (game_domain,),
+                )
             updates_adj: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-            for r in cur.fetchall():
+            for r in cur.fetchall() if cur is not None else ():
                 updates_adj[(str(r["mod_uid"]), str(r["old_file_id"]))].append(
                     {"new_id": str(r["new_file_id"]), "timestamp": r["uploaded_timestamp"] or 0}
                 )
 
-        user_options = self.db.get_mod_user_options(game_domain)
+        if resolved_target_ids is not None and len(resolved_target_ids) == 1:
+            user_options = self.db.get_mod_user_options(
+                game_domain, mod_uid=next(iter(resolved_target_ids))
+            )
+        else:
+            user_options = self.db.get_mod_user_options(game_domain)
         ignored_updates_map = self.db.updates.get_all_ignored_updates(game_domain)
         all_tags_map = self.db.tags.get_all_mod_tags_for_game(game_domain, include_internal=True)
         upstream_status_map = (
@@ -743,7 +765,8 @@ class LocalModScanner:
         if not matching_records:
             return None
         try:
-            actual_size = file_path.stat().st_size
+            cached_st = ctx.stat_cache.get(file_path)
+            actual_size = cached_st.st_size if cached_st is not None else file_path.stat().st_size
         except OSError as err:
             issue = f"Could not inspect archive '{file_path.name}': {err}"
             self._record_scan_issue(file_path, issue)
@@ -808,6 +831,10 @@ class LocalModScanner:
         sibling_file_count: int = 1,
         persist_status: bool = True,
         issues_out: list[str] | None = None,
+        plugin_override: Any = None,
+        deployment_root_resolved: Path | None = None,
+        resolved_roots_cache: dict[str, Path] | None = None,
+        conflict_service: Any = None,
     ) -> str:
         status = current_status or ModStatus.DOWNLOADED
         if staging_index is not None and staging_index.root_errors:
@@ -828,9 +855,21 @@ class LocalModScanner:
 
         marker_error: str | None = None
         if is_staged_on_disk:
-            if staging_index is not None and staging_dir in staging_index.unreadable_markers:
-                staged_file = None
-                marker_error = staging_index.unreadable_markers[staging_dir]
+            if staging_index is not None:
+                if staging_dir in staging_index.unreadable_markers:
+                    staged_file = None
+                    marker_error = staging_index.unreadable_markers[staging_dir]
+                else:
+                    staged_file = staging_index.staged_files.get(staging_dir)
+                    if staged_file is None:
+                        staged_file = get_staged_file_name(
+                            game_name,
+                            mod_uid_str,
+                            title,
+                            staging_dir=staging_dir,
+                            staging_index=staging_index,
+                            file_name=file_name,
+                        )
             else:
                 staged_file, marker_error = read_staging_marker(staging_dir)
                 if staged_file is None and marker_error is None:
@@ -857,7 +896,14 @@ class LocalModScanner:
         if is_staged_on_disk:
             manifest_path = staging_dir / ".dmm_manifest.json"
             try:
-                manifest = DeploymentManifest.load_strict(manifest_path)
+                from dunamodmanager.core.services.conflict_service import ConflictService
+
+                loaded = (
+                    conflict_service.get_manifest_strict(manifest_path)
+                    if isinstance(conflict_service, ConflictService)
+                    else DeploymentManifest.load_strict(manifest_path)
+                )
+                manifest = loaded if isinstance(loaded, DeploymentManifest) else None
             except DeploymentManifestError as err:
                 manifest_error = str(err)
                 msg = f"Invalid deployment manifest in '{staging_dir.name}': {err}"
@@ -866,9 +912,11 @@ class LocalModScanner:
                 if issues_out is not None:
                     issues_out.append(msg)
 
-        plugin = None
+        plugin = plugin_override
         deployment_root: Path | None = None
-        if registered_tools and any(
+        if plugin is not None:
+            deployment_root = plugin.deployment_root
+        elif registered_tools and any(
             tool.deployment_strategy == ToolDeploymentStrategy.GAME_DIRECTORY
             for tool in registered_tools
         ):
@@ -892,15 +940,22 @@ class LocalModScanner:
                 manifest_foreign_reason = (
                     f"Deployment manifest belongs to archive '{manifest.file_name}'"
                 )
-            elif (
-                manifest.deployment_root
-                and deployment_root is not None
-                and not manifest.matches_deployment_root(deployment_root)
-            ):
-                manifest_foreign_reason = (
-                    "Deployment manifest targets a different deployment root "
-                    f"('{manifest.deployment_root}')"
-                )
+            elif manifest.deployment_root and deployment_root is not None:
+                if resolved_roots_cache is not None and deployment_root_resolved is not None:
+                    rec_root = resolved_roots_cache.get(manifest.deployment_root)
+                    if rec_root is None:
+                        rec_root = Path(manifest.deployment_root).resolve()
+                        resolved_roots_cache[manifest.deployment_root] = rec_root
+                    root_matches = rec_root == deployment_root_resolved
+                else:
+                    root_matches = manifest.matches_deployment_root(deployment_root)
+                if not root_matches:
+                    manifest_foreign_reason = (
+                        "Deployment manifest targets a different deployment root "
+                        f"('{manifest.deployment_root}')"
+                    )
+                else:
+                    manifest_matches_component = True
             else:
                 manifest_matches_component = True
 
@@ -1128,23 +1183,29 @@ class LocalModScanner:
         game_name: str,
         mod_uids: list[str] | None = None,
         target_ids: list[str] | set[str] | None = None,
+        *,
+        staging_index: StagingIndex | None = None,
     ) -> list[dict[str, Any]]:
         """Refresh disk-derived statuses under the deployment owner's lock."""
         with hold_deployment_lock(game_name, manager=self.manager, db=self.db):
-            return self._scan_local_mods_locked(game_name, mod_uids, target_ids)
+            return self._scan_local_mods_locked(
+                game_name, mod_uids, target_ids, staging_index=staging_index
+            )
 
     def _scan_local_mods_locked(
         self,
         game_name: str,
         mod_uids: list[str] | None = None,
         target_ids: list[str] | set[str] | None = None,
+        *,
+        staging_index: StagingIndex | None = None,
     ) -> list[dict[str, Any]]:
         """Parses the local download directory, matches with the database,
         and returns a list of dictionaries representing installed mods.
         """
         self.last_scan_issues = []
         self.last_scan_incomplete = False
-        ctx = self._load_scan_context(game_name, mod_uids, target_ids)
+        ctx = self._load_scan_context(game_name, mod_uids, target_ids, staging_index=staging_index)
         if ctx is None:
             return []
 
@@ -1169,16 +1230,35 @@ class LocalModScanner:
                     seen_filenames.add(fn)
         elif ctx.download_dir.exists():
             try:
-                disk_files = sorted(
-                    (p for p in ctx.download_dir.iterdir() if p.is_file()),
-                    key=lambda p: p.name,
-                )
+                disk_files: list[tuple[Path, os.stat_result | None]] = []
+                with os.scandir(ctx.download_dir) as it:
+                    for entry in it:
+                        try:
+                            if not entry.is_file():
+                                continue
+                            st = entry.stat()
+                        except OSError:
+                            continue
+                        disk_files.append((ctx.download_dir / entry.name, st))
+                disk_files.sort(key=lambda item: item[0].name)
             except OSError as err:
                 self._record_scan_issue(ctx.download_dir, f"Download directory unreadable: {err}")
                 disk_files = []
-            for fp in disk_files:
+            for fp, st in disk_files:
                 candidate_entries.append((fp, False))
                 seen_filenames.add(fp.name)
+                if st is not None:
+                    ctx.stat_cache[fp] = st
+
+        scan_plugin = plugin_registry.find_plugin(ctx.game_domain)
+        scan_deployment_root_resolved = (
+            scan_plugin.deployment_root.resolve()
+            if scan_plugin is not None and scan_plugin.deployment_root is not None
+            else None
+        )
+        scan_conflict_service = (
+            getattr(self.manager, "conflict_service", None) if self.manager is not None else None
+        )
 
         mods_by_id: dict[str, dict[str, Any]] = {}
         identities_by_uid = {
@@ -1326,8 +1406,12 @@ class LocalModScanner:
                             file_path.name
                         )
                     fallback_ts = int(meta.get("updated_timestamp") or 0)
-                    if not fallback_ts and not source_missing and file_path.exists():
-                        fallback_ts = int(file_path.stat().st_mtime)
+                    if not fallback_ts and not source_missing:
+                        cached_st = ctx.stat_cache.get(file_path)
+                        if cached_st is not None:
+                            fallback_ts = int(cached_st.st_mtime)
+                        elif file_path.exists():
+                            fallback_ts = int(file_path.stat().st_mtime)
                     info = {
                         "name": meta.get("name") or file_path.stem,
                         "raw_version": raw_version,
@@ -1458,6 +1542,10 @@ class LocalModScanner:
                     sibling_file_count=len(known_files_per_uid[mod_uid_str]),
                     persist_status=file_path.name in persisted_local_files,
                     issues_out=file_issues,
+                    plugin_override=scan_plugin,
+                    deployment_root_resolved=scan_deployment_root_resolved,
+                    resolved_roots_cache=ctx.resolved_roots_cache,
+                    conflict_service=scan_conflict_service,
                 )
 
                 is_tool = bool(registered_tools)
@@ -1484,9 +1572,12 @@ class LocalModScanner:
                 )
 
                 dl_date = ""
-                if not source_missing and file_path.exists():
-                    dt_mod = datetime.fromtimestamp(file_path.stat().st_mtime)
-                    dl_date = dt_mod.isoformat()
+                if not source_missing:
+                    cached_st = ctx.stat_cache.get(file_path)
+                    if cached_st is not None:
+                        dl_date = datetime.fromtimestamp(cached_st.st_mtime).isoformat()
+                    elif file_path.exists():
+                        dl_date = datetime.fromtimestamp(file_path.stat().st_mtime).isoformat()
 
                 is_unavailable = bool(
                     is_unavailable_mod_description(mod_meta.get("description"))
@@ -1593,6 +1684,10 @@ class LocalModScanner:
         game_name: str,
         mod_uids: list[str] | None = None,
         target_ids: list[str] | set[str] | None = None,
+        *,
+        staging_index: StagingIndex | None = None,
     ) -> list[dict[str, Any]]:
         """Alias for scan_local_mods."""
-        return self.scan_local_mods(game_name, mod_uids=mod_uids, target_ids=target_ids)
+        return self.scan_local_mods(
+            game_name, mod_uids=mod_uids, target_ids=target_ids, staging_index=staging_index
+        )

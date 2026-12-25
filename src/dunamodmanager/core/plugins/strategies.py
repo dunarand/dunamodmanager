@@ -250,7 +250,7 @@ class SymlinkStrategy(DeploymentStrategy):
                 os.symlink(source, destination)
                 if result is not None:
                     result.dest_stat = os.lstat(destination)
-                    result.symlink_target = os.readlink(destination)
+                    result.symlink_target = os.fspath(source)
                 logger.debug("Created symlink: %s -> %s", destination, source)
                 return
             except FileExistsError:
@@ -263,7 +263,7 @@ class SymlinkStrategy(DeploymentStrategy):
                     _publish_link(source, destination, os.symlink)
                     if result is not None:
                         result.dest_stat = os.lstat(destination)
-                        result.symlink_target = os.readlink(destination)
+                        result.symlink_target = os.fspath(source)
                     logger.debug("Created symlink: %s -> %s", destination, source)
                 except OSError as e:
                     if e.errno == errno.EISDIR or (

@@ -404,6 +404,8 @@ class ModManager:
         target_ids: list[str] | set[str] | None = None,
         profile_id: str | None = None,
         draft_states: dict[str, str] | None = None,
+        *,
+        staging_index: Any | None = None,
     ) -> list[dict[str, Any]]:
         """Parses the local download directory, matches with the database,
 
@@ -411,9 +413,17 @@ class ModManager:
         If profile_id is specified and differs from the active profile,
         the mod statuses are projected from that profile's saved state.
         """
-        mods = self.local_mod_scanner.scan_local_mods(
-            game_name, mod_uids=mod_uids, target_ids=target_ids
-        )
+        if staging_index is not None:
+            mods = self.local_mod_scanner.scan_local_mods(
+                game_name,
+                mod_uids=mod_uids,
+                target_ids=target_ids,
+                staging_index=staging_index,
+            )
+        else:
+            mods = self.local_mod_scanner.scan_local_mods(
+                game_name, mod_uids=mod_uids, target_ids=target_ids
+            )
         from dunamodmanager.core.dev import dev_harness
 
         if dev_harness.stress_mods > 0:

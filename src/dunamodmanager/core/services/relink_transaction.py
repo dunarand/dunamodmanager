@@ -342,6 +342,35 @@ def relink_sibling_temp_path(target_path: Path, op_id: str, index: int, suffix: 
     return target_path.parent / f"{prefix}{safe_base}{suffix}"
 
 
+def _evidence_from_stat_and_hash(
+    st: os.stat_result, *, link_target: str | None = None, sha256: str | None = None
+) -> dict[str, Any]:
+    if stat.S_ISLNK(st.st_mode):
+        return {
+            "kind": "symlink",
+            "link_target": link_target,
+            "st_dev": st.st_dev,
+            "st_ino": st.st_ino,
+            "st_size": st.st_size,
+            "st_mtime_ns": st.st_mtime_ns,
+        }
+    if stat.S_ISREG(st.st_mode):
+        return {
+            "kind": "file",
+            "st_dev": st.st_dev,
+            "st_ino": st.st_ino,
+            "st_size": st.st_size,
+            "st_mtime_ns": st.st_mtime_ns,
+            "sha256": sha256,
+        }
+    return {
+        "kind": "other",
+        "st_mode": st.st_mode,
+        "st_dev": st.st_dev,
+        "st_ino": st.st_ino,
+    }
+
+
 def create_entry_backup(live_path: Path, backup_path: Path) -> None:
     """Snapshot live_path to sibling backup_path without removing live_path.
 
@@ -378,6 +407,68 @@ def create_entry_backup(live_path: Path, backup_path: Path) -> None:
             if not copy_complete:
                 backup_path.unlink(missing_ok=True)
         return
+    raise IsADirectoryError(f"Cannot back up non-file entry '{live_path}'")
+
+
+def create_entry_backup_with_evidence(
+    live_path: Path, backup_path: Path
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Snapshot live_path to backup_path and return (original_evidence, backup_evidence).
+
+    Reuses stat/readlink metadata and hashes hardlinked regular files once (or
+    streams the hash during independent copies) while recording identical evidence
+    fields to separate capture_entry_evidence calls.
+    """
+    independent_copy = _independent_backup_mode.get()
+    backup_path.unlink(missing_ok=True)
+    st = os.lstat(live_path)
+    if stat.S_ISLNK(st.st_mode):
+        link_target = os.readlink(live_path)
+        os.symlink(link_target, backup_path)
+        bak_st = os.lstat(backup_path)
+        return (
+            _evidence_from_stat_and_hash(st, link_target=link_target),
+            _evidence_from_stat_and_hash(bak_st, link_target=link_target),
+        )
+    if stat.S_ISREG(st.st_mode):
+        if not independent_copy:
+            try:
+                os.link(live_path, backup_path)
+                sha = _hash_regular_file_sha256(live_path)
+                bak_st = os.lstat(backup_path)
+                return (
+                    _evidence_from_stat_and_hash(st, sha256=sha),
+                    _evidence_from_stat_and_hash(bak_st, sha256=sha),
+                )
+            except OSError as e:
+                if e.errno not in HARDLINK_FALLBACK_ERRNOS:
+                    raise
+        copy_complete = False
+        try:
+            digest = hashlib.sha256()
+            with open(live_path, "rb") as src_fh, open(backup_path, "wb") as dst_fh:
+                while chunk := src_fh.read(_EVIDENCE_HASH_CHUNK_SIZE):
+                    digest.update(chunk)
+                    dst_fh.write(chunk)
+                if independent_copy:
+                    dst_fh.flush()
+                    os.fsync(dst_fh.fileno())
+            shutil.copystat(live_path, backup_path)
+            copy_complete = True
+        finally:
+            if not copy_complete:
+                backup_path.unlink(missing_ok=True)
+        sha = digest.hexdigest()
+        bak_st = os.lstat(backup_path)
+        bak_sha = (
+            sha
+            if (bak_st.st_dev == st.st_dev and bak_st.st_ino == st.st_ino)
+            else _hash_regular_file_sha256(backup_path)
+        )
+        return (
+            _evidence_from_stat_and_hash(st, sha256=sha),
+            _evidence_from_stat_and_hash(bak_st, sha256=bak_sha),
+        )
     raise IsADirectoryError(f"Cannot back up non-file entry '{live_path}'")
 
 
@@ -1275,6 +1366,7 @@ def replay_interrupted_relink_journals(
     conflict_service: Any | None = None,
     exclude_txn_paths: set[Path] | None = None,
     game_id: str | None = None,
+    scan_siblings: bool = True,
 ) -> int:
     """Replay leftover relink transaction and pending-DB recovery journals idempotently.
 
@@ -1296,30 +1388,54 @@ def replay_interrupted_relink_journals(
     parent_scan_errors: dict[Path, OSError] = {}
     replay_errors: list[str] = []
     recovery_paths: list[Path] = []
+    journal_prefixes = (RELINK_TXN_PREFIX, RELINK_PENDING_DB_PREFIX)
+    resolved_parents: dict[Path, Path | None] = {}
     for sdir in staging_dirs:
+        if scan_siblings:
+            parent = sdir.parent
+            if parent not in resolved_parents:
+                if parent.exists() and parent.is_dir() and not parent.is_symlink():
+                    try:
+                        resolved_parents[parent] = parent.resolve()
+                    except OSError:
+                        resolved_parents[parent] = parent
+                else:
+                    resolved_parents[parent] = None
+            parent_res = resolved_parents[parent]
+            if parent not in scanned_parents and parent_res is not None:
+                try:
+                    with os.scandir(parent) as it:
+                        for entry in it:
+                            if entry.is_dir(follow_symlinks=False):
+                                candidate_dirs.add(parent_res / entry.name)
+                    scanned_parents.add(parent)
+                    parent_scan_errors.pop(parent, None)
+                except OSError as e:
+                    logger.warning(
+                        "Failed scanning sibling staging dirs in %s for %s: %s",
+                        parent,
+                        game_label,
+                        e,
+                    )
+                    parent_scan_errors[parent] = e
+        else:
+            if sdir.is_symlink() or not sdir.is_dir():
+                continue
+            parent = sdir.parent
+            if parent not in resolved_parents:
+                try:
+                    resolved_parents[parent] = parent.resolve()
+                except OSError:
+                    resolved_parents[parent] = None
+            parent_res = resolved_parents[parent]
+            if parent_res is not None:
+                candidate_dirs.add(parent_res / sdir.name)
+                continue
+        if scan_siblings and parent_res is not None and parent in scanned_parents:
+            # Sibling scan already added every non-symlink subdirectory in parent.
+            continue
         if sdir.exists() and sdir.is_dir() and not sdir.is_symlink():
             candidate_dirs.add(sdir.resolve())
-        parent = sdir.parent
-        if (
-            parent not in scanned_parents
-            and parent.exists()
-            and parent.is_dir()
-            and not parent.is_symlink()
-        ):
-            try:
-                for entry in parent.iterdir():
-                    if entry.is_dir() and not entry.is_symlink():
-                        candidate_dirs.add(entry.resolve())
-                scanned_parents.add(parent)
-                parent_scan_errors.pop(parent, None)
-            except OSError as e:
-                logger.warning(
-                    "Failed scanning sibling staging dirs in %s for %s: %s",
-                    parent,
-                    game_label,
-                    e,
-                )
-                parent_scan_errors[parent] = e
 
     for parent, scan_err in parent_scan_errors.items():
         if parent not in scanned_parents:
@@ -1332,9 +1448,24 @@ def replay_interrupted_relink_journals(
             replay_errors.append(f"{game_label}: unreadable staging root '{parent}': {scan_err}")
 
     journal_paths: list[tuple[Path, str]] = []
-    for cdir in sorted(candidate_dirs):
+    for cdir in candidate_dirs:
+        found_in_dir: list[tuple[Path, str]] = []
         try:
-            entries = sorted(cdir.iterdir())
+            with os.scandir(cdir) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name.endswith(".json") or not name.startswith(journal_prefixes):
+                        continue
+                    kind = "txn" if name.startswith(RELINK_TXN_PREFIX) else "pending_db"
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    entry_path = cdir / name
+                    try:
+                        entry_resolved = entry_path.resolve()
+                    except OSError:
+                        entry_resolved = entry_path
+                    if entry_resolved not in excluded_resolved:
+                        found_in_dir.append((entry_path, kind))
         except OSError as e:
             logger.error(
                 "Failed listing staging dir %s for relink journals (%s): %s",
@@ -1344,22 +1475,10 @@ def replay_interrupted_relink_journals(
             )
             replay_errors.append(f"{game_label}: unreadable staging directory '{cdir}': {e}")
             continue
-        for entry in entries:
-            kind: str | None = None
-            if entry.name.startswith(RELINK_TXN_PREFIX) and entry.name.endswith(".json"):
-                kind = "txn"
-            elif entry.name.startswith(RELINK_PENDING_DB_PREFIX) and entry.name.endswith(".json"):
-                kind = "pending_db"
-            if kind is None:
-                continue
-            if entry.is_symlink() or not entry.is_file():
-                continue
-            try:
-                entry_resolved = entry.resolve()
-            except OSError:
-                entry_resolved = entry
-            if entry_resolved not in excluded_resolved:
-                journal_paths.append((entry, kind))
+        if found_in_dir:
+            journal_paths.extend(found_in_dir)
+    if len(journal_paths) > 1:
+        journal_paths.sort(key=lambda item: (str(item[0].parent), item[0].name))
 
     recovered_count = 0
     for txn_path, journal_kind in journal_paths:

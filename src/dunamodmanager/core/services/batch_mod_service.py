@@ -242,7 +242,7 @@ class BatchModService:
                 cancel_token=cancel_token,
                 progress_callback=progress_callback,
                 pending=pending,
-                snapshot_db=True,
+                snapshot_db=False,
             )
             successful = [item for item, _ in completed]
             for item, rep in completed:
@@ -566,15 +566,14 @@ class BatchModService:
                 else []
             )
             stems = get_sequential_stem_indices(directory, plugin, order_index)
+            resolved_parents_cache: dict[tuple[str, Path], Path] = {}
             for path in directory.rglob("*"):
                 if path.name.startswith(".dmm_") or not path.is_file():
                     continue
                 rel = path.relative_to(directory)
                 if (
-                    (
-                        plugin.deploy_order.uses_prefix_rename
-                        or plugin.deploy_order.is_sequential_strategy
-                    )
+                    not plugin.deploy_order.uses_prefix_rename
+                    and plugin.deploy_order.is_sequential_strategy
                     and plugin.deploy_order.is_orderable_path(rel)
                     and order_index is None
                 ):
@@ -590,7 +589,12 @@ class BatchModService:
                     root = roots.get(root_id)
                     if root is None:
                         break
-                    destination = (root / rel.parent).resolve() / rel.name
+                    cache_key = (root_id, rel.parent)
+                    resolved_parent = resolved_parents_cache.get(cache_key)
+                    if resolved_parent is None:
+                        resolved_parent = (root / rel.parent).resolve()
+                        resolved_parents_cache[cache_key] = resolved_parent
+                    destination = resolved_parent / rel.name
                     destination_paths.add(Path(str(destination).casefold()))
                 else:
                     footprints.append(destination_paths)
@@ -985,6 +989,8 @@ class BatchModService:
             and hasattr(conflict_service, "manifest_provider_index_scope")
             else nullcontext()
         )
+        failed: list[tuple[Any, Exception]] = []
+        batch_failed = False
         try:
             with manifest_index_ctx, ExitStack() as pending:
                 completed, failed = self._run_deployment_groups(
@@ -1073,9 +1079,12 @@ class BatchModService:
                             profile_id,
                             **sync_options,
                         )
+        except Exception:
+            batch_failed = True
+            raise
         finally:
             if conflict_service and hasattr(conflict_service, "clear_cache"):
-                conflict_service.clear_cache(clear_manifests=True)
+                conflict_service.clear_cache(clear_manifests=batch_failed or bool(failed))
 
         if successful:
             distinct_statuses: list[ModStatus] = []
@@ -1441,6 +1450,7 @@ class BatchModService:
             closing(ConflictService(db)) as conflict_service,
         ):
             self._recover_interrupted_relinks(game_name, db)
+            staging_index: StagingIndex | None = build_staging_index(game_name) if items else None
             with batch_deployment_worker_scope(game_domain, manager=mgr_ref, db=db):
                 for i, item in enumerate(items, 1):
                     if cancel_token and cancel_token.is_set():
@@ -1460,9 +1470,11 @@ class BatchModService:
                                 emit_events=False,
                                 trigger_cleanup=False,
                                 conflict_service=conflict_service,
+                                staging_index=staging_index,
                             )
                         successful.append(item)
                     except Exception as e:
+                        staging_index = None
                         conflict_service.clear_cache(clear_manifests=True)
                         logger.error(
                             "Failed deleting mod %s (%s): %s", title, mod_uid, e, exc_info=True
@@ -1470,16 +1482,6 @@ class BatchModService:
                         failed.append((item, e))
 
         if successful:
-            from dunamodmanager.core.services.profile_service import prune_mod_staging_snapshots
-
-            for item in successful:
-                mod_uid, title, file_name = self.extract_mod_triple(item)
-                target_mod_uid = normalize_mod_uid(mod_uid)
-                if not title:
-                    prune_mod_staging_snapshots(game_domain, target_mod_uid)
-                elif file_name:
-                    prune_mod_staging_snapshots(game_domain, target_mod_uid, file_name=file_name)
-
             if db:
                 start_deferred_cleanup_pipeline_async(db, delay_seconds=2.0, full_sweep=False)
 

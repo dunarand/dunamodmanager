@@ -733,14 +733,17 @@ def test_relink_preserves_compound_journal_when_separate_anchor_is_swapped(
     relocated = []
 
     if swap_at == "before-write":
-        create_backup = relink_transaction.create_entry_backup
+        create_backup = relink_transaction.create_entry_backup_with_evidence
 
         def backup_then_relocate(live, backup):
-            create_backup(live, backup)
+            evidence = create_backup(live, backup)
             if not relocated:
                 relocated.extend(separate_journal_anchor())
+            return evidence
 
-        monkeypatch.setattr(relink_transaction, "create_entry_backup", backup_then_relocate)
+        monkeypatch.setattr(
+            relink_transaction, "create_entry_backup_with_evidence", backup_then_relocate
+        )
     else:
 
         def relocate_during_sync(*_args):

@@ -473,3 +473,25 @@ def test_mod_details_staging_watcher_lifecycle(tmp_path: Path, monkeypatch) -> N
         assert file_for_path.call_count == 2 * len(directories)
     finally:
         pane.cleanup()
+
+
+def test_extract_zip_members_rejects_existing_destination_symlink(tmp_path: Path) -> None:
+    import zipfile
+
+    from dunamodmanager.core.archive import _extract_zip_members
+
+    archive_path = tmp_path / "payload.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("nested/item.txt", "new-content")
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("preserve", encoding="utf-8")
+    target_dir = tmp_path / "stage"
+    (target_dir / "nested").mkdir(parents=True)
+    (target_dir / "nested" / "item.txt").symlink_to(outside)
+
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            _extract_zip_members(zf, target_dir)
+
+    assert outside.read_text(encoding="utf-8") == "preserve"

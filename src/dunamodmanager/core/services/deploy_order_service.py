@@ -309,13 +309,25 @@ class DeployOrderService:
             else:
                 has_wildcard_dir = True
 
+        from dunamodmanager.core.services.conflict_service import ConflictService
+
+        conflict_service = getattr(self._manager, "conflict_service", None)
+        strict_manifest_loader = (
+            conflict_service.get_manifest_strict
+            if isinstance(conflict_service, ConflictService)
+            else None
+        )
         for target_staging in staging_dirs_to_check:
             # 1. Manifest fast-path
             manifest_path = target_staging / ".dmm_manifest.json"
-            if manifest_path.exists():
+            if os.path.lexists(manifest_path):
                 try:
-                    manifest = DeploymentManifest.load(manifest_path)
-                    if manifest and manifest.deployed_files:
+                    manifest = (
+                        strict_manifest_loader(manifest_path)
+                        if strict_manifest_loader is not None
+                        else DeploymentManifest.load(manifest_path)
+                    )
+                    if isinstance(manifest, DeploymentManifest) and manifest.deployed_files:
                         orderable = [
                             (r.source_rel_path or r.rel_path)
                             for r in manifest.deployed_files

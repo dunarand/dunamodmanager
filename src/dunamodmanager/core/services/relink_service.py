@@ -198,21 +198,30 @@ class RelinkService:
                     candidate_keys.append(str(plugin.game_id))
 
             roots: list[Path] = []
+            seen_resolved_roots: set[Path] = set()
             for key in dict.fromkeys(k for k in candidate_keys if k):
                 try:
                     root = config.get_game_staging_dir(key)
                 except Exception as err:
                     logger.debug("Failed resolving game staging dir for %s: %s", key, err)
                     continue
-                if root.exists() and root.is_dir() and not root.is_symlink() and root not in roots:
-                    roots.append(root)
+                if not root.exists() or not root.is_dir() or root.is_symlink():
+                    continue
+                try:
+                    root_resolved = root.resolve()
+                except OSError:
+                    root_resolved = root
+                if root_resolved not in seen_resolved_roots:
+                    seen_resolved_roots.add(root_resolved)
+                    roots.append(root_resolved)
 
             staging_dirs: list[Path] = []
             for root in roots:
                 try:
-                    for entry in sorted(root.iterdir()):
-                        if entry.is_dir() and not entry.is_symlink():
-                            staging_dirs.append(entry)
+                    with os.scandir(root) as it:
+                        for entry in it:
+                            if entry.is_dir(follow_symlinks=False):
+                                staging_dirs.append(root / entry.name)
                 except OSError as err:
                     logger.error(
                         "Failed listing staging root %s during recovery for game '%s': %s",
@@ -227,7 +236,9 @@ class RelinkService:
 
             if not staging_dirs:
                 return 0
-            return self.recover_interrupted_relinks(staging_dirs, game_id=game_domain)
+            return self.recover_interrupted_relinks(
+                staging_dirs, game_id=game_domain, scan_siblings=False
+            )
 
     def find_highest_base_index(
         self,
@@ -527,6 +538,7 @@ class RelinkService:
         *,
         exclude_txn_paths: set[Path] | None = None,
         game_id: str | None = None,
+        scan_siblings: bool = True,
     ) -> int:
         """Replay leftover relink journals and refresh orderable caches."""
         conflict_svc = getattr(self._manager, "conflict_service", None)
@@ -536,6 +548,7 @@ class RelinkService:
             conflict_service=conflict_svc,
             exclude_txn_paths=exclude_txn_paths,
             game_id=game_id,
+            scan_siblings=scan_siblings,
         )
         if recovered_count:
             self._order_service.clear_orderable_cache()
@@ -2205,16 +2218,16 @@ class RelinkService:
                                 with relink_transaction.independent_entry_backup_scope(
                                     use_independent
                                 ):
-                                    relink_transaction.create_entry_backup(item.old_path, bak_path)
+                                    backup_evidence_by_key[old_key] = (
+                                        relink_transaction.create_entry_backup_with_evidence(
+                                            item.old_path, bak_path
+                                        )
+                                    )
                                 backups_by_key[old_key] = (
                                     item.target_root_dir,
                                     item.target_root_resolved,
                                     item.old_path,
                                     bak_path,
-                                )
-                                backup_evidence_by_key[old_key] = (
-                                    relink_transaction.capture_entry_evidence(item.old_path),
-                                    relink_transaction.capture_entry_evidence(bak_path),
                                 )
 
                     if not item.deploy_new:
@@ -2271,16 +2284,16 @@ class RelinkService:
                             with relink_transaction.independent_entry_backup_scope(
                                 item.strategy == "copy"
                             ):
-                                relink_transaction.create_entry_backup(item.new_path, bak_path)
+                                backup_evidence_by_key[new_key] = (
+                                    relink_transaction.create_entry_backup_with_evidence(
+                                        item.new_path, bak_path
+                                    )
+                                )
                             backups_by_key[new_key] = (
                                 item.target_root_dir,
                                 item.target_root_resolved,
                                 item.new_path,
                                 bak_path,
-                            )
-                            backup_evidence_by_key[new_key] = (
-                                relink_transaction.capture_entry_evidence(item.new_path),
-                                relink_transaction.capture_entry_evidence(bak_path),
                             )
                     else:
                         new_only_by_key[new_key] = (
@@ -2331,7 +2344,21 @@ class RelinkService:
                         item.expected_sha256 is None or prep_path not in same_dir_linked
                     ):
                         item.expected_sha256 = compute_file_sha256(prep_path)
-                    prep_ev = relink_transaction.capture_entry_evidence(prep_path)
+                    if eff_strat == "symlink":
+                        prep_st = os.lstat(prep_path)
+                        prep_ev = relink_transaction._evidence_from_stat_and_hash(
+                            prep_st, link_target=os.fspath(item.src_file)
+                        )
+                    elif eff_strat == "copy" and item.expected_sha256 is not None:
+                        prep_st = os.lstat(prep_path)
+                        if stat.S_ISREG(prep_st.st_mode):
+                            prep_ev = relink_transaction._evidence_from_stat_and_hash(
+                                prep_st, sha256=item.expected_sha256
+                            )
+                        else:
+                            prep_ev = relink_transaction.capture_entry_evidence(prep_path)
+                    else:
+                        prep_ev = relink_transaction.capture_entry_evidence(prep_path)
                     if new_key in new_only_by_key:
                         new_only_evidence_by_key[new_key] = prep_ev
                     elif new_key in backups_by_key:
@@ -2351,12 +2378,12 @@ class RelinkService:
                     )
                 if plan.prior_manifest_existed and os.path.lexists(plan.manifest_path):
                     m_bak = plan.staging_dir / f".dmm_relink_{op_id}_manifest.dmm_bak"
-                    relink_transaction.create_entry_backup(plan.manifest_path, m_bak)
-                    manifest_backups[plan.staging_dir] = (plan, m_bak)
                     manifest_evidence_by_dir[plan.staging_dir] = (
-                        relink_transaction.capture_entry_evidence(plan.manifest_path),
-                        relink_transaction.capture_entry_evidence(m_bak),
+                        relink_transaction.create_entry_backup_with_evidence(
+                            plan.manifest_path, m_bak
+                        )
                     )
+                    manifest_backups[plan.staging_dir] = (plan, m_bak)
                 else:
                     manifest_backups[plan.staging_dir] = (plan, None)
 
@@ -2421,7 +2448,7 @@ class RelinkService:
                 primary_sdir_expected or plan_staging_resolved[primary_staging_dir]
             )
             relink_transaction.verify_journal_parent(txn_path, primary_sdir_expected)
-            atomic_write_json(txn_path, txn_payload, indent=2)
+            atomic_write_json(txn_path, txn_payload, indent=None)
             txn_written = True
 
             # Phase 2a: Atomically place all prepared destination entries

@@ -2968,15 +2968,18 @@ def test_recovery_scans_each_parent_once_and_restores_sibling_journals(
         json.dumps({"new_only_targets": [str(protected)]})
     )
     (roots[0] / "linked_mod").symlink_to(outside, target_is_directory=True)
-    original = Path.iterdir
+    import os
+
+    original = os.scandir
     visits = dict.fromkeys(roots, 0)
 
     def count_listings(path):
-        if path in visits:
-            visits[path] += 1
+        resolved = Path(path)
+        if resolved in visits:
+            visits[resolved] += 1
         return original(path)
 
-    monkeypatch.setattr(Path, "iterdir", count_listings)
+    monkeypatch.setattr(os, "scandir", count_listings)
     db = DatabaseManager(tmp_path / "recovery.sqlite")
     request.addfinalizer(db.close)
     service = DeployOrderService(db)
@@ -3003,18 +3006,20 @@ def test_recovery_retries_parent_listing_after_permission_error(
     partial.write_text("partial")
     journal = sibling / ".dmm_relink_txn_test.json"
     journal.write_text(json.dumps({"new_only_targets": [str(partial)]}))
-    original = Path.iterdir
+    import os
+
+    original = os.scandir
     attempts = 0
 
     def deny_first(path):
         nonlocal attempts
-        if path == root:
+        if Path(path) == root:
             attempts += 1
             if attempts == 1:
                 raise PermissionError("temporarily inaccessible staging parent")
         return original(path)
 
-    monkeypatch.setattr(Path, "iterdir", deny_first)
+    monkeypatch.setattr(os, "scandir", deny_first)
     db = DatabaseManager(tmp_path / "recovery.sqlite")
     request.addfinalizer(db.close)
     service = DeployOrderService(db)

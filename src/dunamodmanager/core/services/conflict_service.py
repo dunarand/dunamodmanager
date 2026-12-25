@@ -147,7 +147,7 @@ def parse_component_key(comp_key: str) -> tuple[str, str | None]:
 @dataclass(slots=True)
 class _ProviderIndex:
     paths: dict[str, list[dict[str, Any]]]
-    path_versions: dict[Path, tuple[int, int, int, int] | None]
+    path_versions: dict[Path, tuple[int, int, int, int, int] | None]
     dir_paths: dict[Path, set[str]] = field(default_factory=dict)
     dir_version_paths: dict[Path, list[Path]] = field(default_factory=dict)
 
@@ -155,7 +155,7 @@ class _ProviderIndex:
 @dataclass(slots=True)
 class _SiblingManifestIndex:
     staging_parent: Path
-    parent_version: tuple[int, int, int, int] | None
+    parent_version: tuple[int, int, int, int, int] | None
     by_rel: dict[str, list[tuple[Path, Path, Path | None, Any]]]
     dir_rels: dict[Path, set[str]] = field(default_factory=dict)
     dirty_dirs: dict[Path, Path] = field(default_factory=dict)
@@ -188,7 +188,9 @@ class ConflictService:
         self._manager = manager
         self._cache_lock = threading.RLock()
         self._providers_index_cache: dict[tuple[str, str], _ProviderIndex] = {}
-        self._manifest_cache: dict[Path, tuple[tuple[int, int, int, int], DeploymentManifest]] = {}
+        self._manifest_cache: dict[
+            Path, tuple[tuple[int, int, int, int, int], DeploymentManifest]
+        ] = {}
         self._active_profile_cache: dict[str, str] = {}
         self._retired_scope_counts: dict[str, int] = {}
         self._active_retired_staging_dirs: dict[str, set[Path]] = {}
@@ -278,6 +280,56 @@ class ConflictService:
         except Exception as e:
             logger.debug("Failed reading manifest in %s: %s", manifest_path, e)
             return None
+
+    def get_manifest_strict(self, manifest_path: Path) -> DeploymentManifest | None:
+        """Load a manifest strictly while reusing valid parsed entries for identical lstat identity.
+
+        Always calls os.lstat live on every invocation, rejects symlinks and non-regular
+        files, and never caches error results.
+        """
+        import stat
+
+        from dunamodmanager.core.plugins.models import DeploymentManifestError
+
+        try:
+            st = os.lstat(manifest_path)
+        except FileNotFoundError:
+            with self._cache_lock:
+                self._manifest_cache.pop(manifest_path, None)
+            return None
+        except OSError as err:
+            with self._cache_lock:
+                self._manifest_cache.pop(manifest_path, None)
+            raise DeploymentManifestError(
+                f"Deployment manifest '{manifest_path}' is unreadable: {err}"
+            ) from err
+        if stat.S_ISLNK(st.st_mode):
+            with self._cache_lock:
+                self._manifest_cache.pop(manifest_path, None)
+            raise DeploymentManifestError(
+                f"Deployment manifest '{manifest_path}' must not be a symlink"
+            )
+        if not stat.S_ISREG(st.st_mode):
+            with self._cache_lock:
+                self._manifest_cache.pop(manifest_path, None)
+            raise DeploymentManifestError(
+                f"Deployment manifest '{manifest_path}' must be a regular file"
+            )
+
+        version = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        with self._cache_lock:
+            cached = self._manifest_cache.get(manifest_path)
+            if cached is not None and cached[0] == version:
+                return cached[1]
+
+        manifest = DeploymentManifest.load_strict(manifest_path)
+        if manifest is None:
+            with self._cache_lock:
+                self._manifest_cache.pop(manifest_path, None)
+            return None
+        with self._cache_lock:
+            self._manifest_cache[manifest_path] = (version, manifest)
+        return manifest
 
     def _remove_sibling_from_manifest_index_locked(
         self, index: _SiblingManifestIndex, sibling_resolved: Path
@@ -409,27 +461,35 @@ class ConflictService:
 
     def cache_manifest(self, manifest_path: Path, manifest: DeploymentManifest) -> None:
         """Explicitly register a manifest in the cache (e.g. immediately after staging)."""
-        version = self._provider_path_version(manifest_path)
-        if version is not None:
-            with self._cache_lock:
-                self._manifest_cache[manifest_path] = (version, manifest)
-                if self._sibling_manifest_indices:
-                    sibling = manifest_path.parent
+        import stat
+
+        try:
+            st = os.lstat(manifest_path)
+        except OSError as err:
+            logger.debug("Failed lstat for manifest cache path %s: %s", manifest_path, err)
+            return
+        if not stat.S_ISREG(st.st_mode):
+            return
+        version = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        with self._cache_lock:
+            self._manifest_cache[manifest_path] = (version, manifest)
+            if self._sibling_manifest_indices:
+                sibling = manifest_path.parent
+                try:
+                    parent_key = sibling.parent.resolve()
+                except OSError:
+                    parent_key = sibling.parent
+                index = self._sibling_manifest_indices.get(parent_key)
+                if index is not None:
                     try:
-                        parent_key = sibling.parent.resolve()
+                        sibling_resolved = sibling.resolve()
                     except OSError:
-                        parent_key = sibling.parent
-                    index = self._sibling_manifest_indices.get(parent_key)
-                    if index is not None:
-                        try:
-                            sibling_resolved = sibling.resolve()
-                        except OSError:
-                            sibling_resolved = sibling
-                        self._remove_sibling_from_manifest_index_locked(index, sibling_resolved)
-                        index.dirty_dirs.pop(sibling_resolved, None)
-                        self._insert_sibling_manifest_locked(
-                            index, sibling, sibling_resolved, manifest, {}
-                        )
+                        sibling_resolved = sibling
+                    self._remove_sibling_from_manifest_index_locked(index, sibling_resolved)
+                    index.dirty_dirs.pop(sibling_resolved, None)
+                    self._insert_sibling_manifest_locked(
+                        index, sibling, sibling_resolved, manifest, {}
+                    )
 
     def invalidate_manifest(self, manifest_path: Path) -> None:
         """Evict a manifest from the cache."""
@@ -543,10 +603,10 @@ class ConflictService:
                     index.dirty_dirs[sibling_resolved] = staging_dir
 
     @staticmethod
-    def _provider_path_version(path: Path) -> tuple[int, int, int, int] | None:
+    def _provider_path_version(path: Path) -> tuple[int, int, int, int, int] | None:
         try:
             info = path.stat()
-            return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
         except FileNotFoundError:
             return None
         except OSError as err:
@@ -891,7 +951,7 @@ class ConflictService:
                 index: dict[str, list[dict[str, Any]]] = defaultdict(list)
                 dir_paths: dict[Path, set[str]] = defaultdict(set)
                 dir_version_paths: dict[Path, list[Path]] = defaultdict(list)
-                versions: dict[Path, tuple[int, int, int, int] | None] = {}
+                versions: dict[Path, tuple[int, int, int, int, int] | None] = {}
                 for mod in active_mods:
                     mid = str(mod.get("mod_uid"))
                     title = str(mod.get("title") or mod.get("name") or mid)

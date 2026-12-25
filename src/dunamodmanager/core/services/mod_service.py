@@ -2663,6 +2663,7 @@ class ModService:
         trigger_cleanup: bool = True,
         *,
         conflict_service: ConflictService | None = None,
+        staging_index: StagingIndex | None = None,
     ) -> None:
         """
         Safely deletes an entire mod (or specific mod variant if title is
@@ -2683,6 +2684,7 @@ class ModService:
                     title,
                     conflicts,
                     repair_targets_out=repair_targets,
+                    staging_index=staging_index,
                 )
         except _UnavailableRootError:
             for r_uid, r_file in repair_targets:
@@ -2717,6 +2719,7 @@ class ModService:
         conflict_service: ConflictService,
         *,
         repair_targets_out: list[tuple[str, str]] | None = None,
+        staging_index: StagingIndex | None = None,
     ) -> tuple[bool, list[str]]:
         self._validate_archive_owner(game_domain, mod_uid, "")
         plugin = plugin_registry.get_plugin(game_name)
@@ -2724,7 +2727,12 @@ class ModService:
         deployment_root_available = bool(deployment_root and deployment_root.is_dir())
         target_mod_uid = normalize_mod_uid(mod_uid)
         with conflict_service.track_provider_changes(game_domain, target_mod_uid):
-            local_mods = self._get_local_mods(game_name, mod_uids=[target_mod_uid])
+            if staging_index is not None:
+                local_mods = self._get_local_mods(
+                    game_name, mod_uids=[target_mod_uid], staging_index=staging_index
+                )
+            else:
+                local_mods = self._get_local_mods(game_name, mod_uids=[target_mod_uid])
 
         if title:
             matching_mods = [
@@ -2843,7 +2851,13 @@ class ModService:
                         clear_conflict_cache=False,
                     )
             if mod_dir.exists():
-                staging_unstage_mod(game_name, target_mod_uid, m_title, staging_dir=mod_dir)
+                staging_unstage_mod(
+                    game_name,
+                    target_mod_uid,
+                    m_title,
+                    staging_dir=mod_dir,
+                    staging_index=staging_index,
+                )
                 staging_dirs_to_clean.append(str(mod_dir))
             conflict_service.retire_staging_provider(game_domain, mod_dir)
             self.db.delete_mod_user_option(game_domain, target_mod_uid, m_title)
@@ -2860,7 +2874,13 @@ class ModService:
                     clear_conflict_cache=False,
                 )
             if mod_dir.exists():
-                staging_unstage_mod(game_name, target_mod_uid, title, staging_dir=mod_dir)
+                staging_unstage_mod(
+                    game_name,
+                    target_mod_uid,
+                    title,
+                    staging_dir=mod_dir,
+                    staging_index=staging_index,
+                )
                 staging_dirs_to_clean.append(str(mod_dir))
             conflict_service.retire_staging_provider(game_domain, mod_dir)
             self.db.delete_mod_user_option(game_domain, target_mod_uid, title)
@@ -2924,36 +2944,52 @@ class ModService:
                 is_last_variant = True
 
         if is_last_variant:
-            staging_root = self.config.get_game_staging_dir(game_name)
-            if staging_root.exists():
-                for p in list(staging_root.iterdir()):
-                    if p.is_dir() and (
+            if staging_index is not None:
+                staging_iter = [
+                    p
+                    for p in list(staging_index.all_dirs)
+                    if (
                         p.name.endswith(f"_{target_mod_uid}")
                         or p.name.startswith(f"{target_mod_uid}_")
+                    )
+                    and p.exists()
+                ]
+            else:
+                staging_root = self.config.get_game_staging_dir(game_name)
+                staging_iter = list(staging_root.iterdir()) if staging_root.exists() else []
+            for p in staging_iter:
+                if p.is_dir() and (
+                    p.name.endswith(f"_{target_mod_uid}") or p.name.startswith(f"{target_mod_uid}_")
+                ):
+                    if not deployment_root_available and self._target_requires_deployment_root(
+                        game_domain, target_mod_uid, p, ()
                     ):
-                        if not deployment_root_available and self._target_requires_deployment_root(
-                            game_domain, target_mod_uid, p, ()
-                        ):
-                            if repair_targets_out is not None:
-                                fallback_file = _read_manifest_file_name(p)
-                                if fallback_file:
-                                    repair_targets_out.append((target_mod_uid, fallback_file))
-                            raise _UnavailableRootError(
-                                f"Deployment root is unavailable for active mod "
-                                f"'{target_mod_uid}': {deployment_root}"
-                            )
-                        if deployment_root and deployment_root_available:
-                            staging_disable_mod(
-                                p,
-                                deployment_root,
-                                plugin=plugin,
-                                conflict_service=conflict_service,
-                                game_id=game_domain,
-                                clear_conflict_cache=False,
-                            )
-                        staging_unstage_mod(game_name, target_mod_uid, p.name, staging_dir=p)
-                        staging_dirs_to_clean.append(str(p))
-                        conflict_service.retire_staging_provider(game_domain, p)
+                        if repair_targets_out is not None:
+                            fallback_file = _read_manifest_file_name(p)
+                            if fallback_file:
+                                repair_targets_out.append((target_mod_uid, fallback_file))
+                        raise _UnavailableRootError(
+                            f"Deployment root is unavailable for active mod "
+                            f"'{target_mod_uid}': {deployment_root}"
+                        )
+                    if deployment_root and deployment_root_available:
+                        staging_disable_mod(
+                            p,
+                            deployment_root,
+                            plugin=plugin,
+                            conflict_service=conflict_service,
+                            game_id=game_domain,
+                            clear_conflict_cache=False,
+                        )
+                    staging_unstage_mod(
+                        game_name,
+                        target_mod_uid,
+                        p.name,
+                        staging_dir=p,
+                        staging_index=staging_index,
+                    )
+                    staging_dirs_to_clean.append(str(p))
+                    conflict_service.retire_staging_provider(game_domain, p)
             self.db.delete_mod(game_domain, target_mod_uid)
 
         self.db.enqueue_cleanup(

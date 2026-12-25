@@ -647,6 +647,22 @@ class DurableLifecycleJournal:
     ) -> None:
         self.journal_path = journal_path
         self.payload = payload
+        self._fd: int | None = None
+
+    def close(self) -> None:
+        if self._fd is not None:
+            fd = self._fd
+            self._fd = None
+            try:
+                os.close(fd)
+            except OSError as err:
+                logger.debug("Failed closing lifecycle journal fd %s: %s", self.journal_path, err)
+
+    def _ensure_fd(self) -> int:
+        if self._fd is None:
+            flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+            self._fd = os.open(self.journal_path, flags)
+        return self._fd
 
     @classmethod
     def create(
@@ -721,6 +737,7 @@ class DurableLifecycleJournal:
         return journal
 
     def _flush(self) -> None:
+        self.close()
         self.payload["updated_at"] = time.time()
         atomic_write_json(self.journal_path, self.payload, fsync=True)
 
@@ -730,8 +747,9 @@ class DurableLifecycleJournal:
         if self.journal_path.suffix != ".jsonl":
             self._flush()
             return
-        record_with_ts = {**record, "updated_at": now}
-        _append_lifecycle_journal_record(self.journal_path, record_with_ts)
+        data = _encode_journal_record({**record, "updated_at": now})
+        fd = self._ensure_fd()
+        _write_all_fsync(fd, data)
 
     def record_entry(
         self,
@@ -833,10 +851,12 @@ class DurableLifecycleJournal:
         self.release_active()
 
     def release_active(self) -> None:
+        self.close()
         with _ACTIVE_JOURNAL_PATHS_LOCK:
             _ACTIVE_JOURNAL_PATHS.discard(self.journal_path.resolve())
 
     def remove(self) -> None:
+        self.close()
         try:
             if not self.journal_path.is_symlink():
                 self.journal_path.unlink(missing_ok=True)
@@ -3224,11 +3244,9 @@ def _undeploy_record(
         else target_root_dir.resolve()
     )
     destination = target_root_dir / record.rel_path
-    if os.path.lexists(destination) and not destination.parent.resolve().is_relative_to(
-        target_root_resolved
-    ):
-        raise ValueError(
-            f"Destination path '{destination}' escapes target root '{target_root_resolved}'"
+    if os.path.lexists(destination):
+        DeploymentStrategy._validate_parent(
+            destination.parent, target_root_dir, target_root_resolved
         )
     if check_ownership and os.path.lexists(destination) and mod_dir is not None:
         source = mod_dir / (record.source_rel_path or record.rel_path)
@@ -4113,6 +4131,30 @@ def stage_mod(
     mod_dir_resolved = mod_dir.resolve()
     prefix_len = len(mod_dir_str) + 1
 
+    active_superseded_prof: str | None = None
+    has_superseded_dominants = True
+    if preserve_superseded and conflict_service and game_id:
+        try:
+            active_superseded_prof = profile_id or conflict_service.get_active_profile_id(game_id)
+            if overwrite_ancestry is None:
+                cs_db = getattr(conflict_service, "db", None)
+                overwrites_repo = getattr(cs_db, "overwrites", None) if cs_db is not None else None
+                snapshot_fn = getattr(overwrites_repo, "snapshot_ancestry", None)
+                if callable(snapshot_fn):
+                    snapshotted = snapshot_fn(
+                        game_id, active_superseded_prof, mod_uid, source_folder=mod_dir.name
+                    )
+                    if isinstance(snapshotted, OverwriteAncestry):
+                        overwrite_ancestry = snapshotted
+            if overwrite_ancestry is not None:
+                has_superseded_dominants = bool(
+                    overwrite_ancestry.for_component(
+                        game_id, active_superseded_prof or "", mod_uid, mod_dir.name
+                    )
+                )
+        except Exception as e:
+            logger.debug("Failed snapshotting supersede ancestry during staging: %s", e)
+
     sequential_stem_indices = get_sequential_stem_indices(mod_dir, plugin, order_index)
 
     for root, dirs, files in os.walk(mod_dir_str, onerror=_raise_walk_error):
@@ -4243,9 +4285,13 @@ def stage_mod(
                 else:
                     allow_replace = False
 
-            if preserve_superseded and conflict_service and game_id:
+            if preserve_superseded and conflict_service and game_id and has_superseded_dominants:
                 try:
-                    active_prof = profile_id or conflict_service.get_active_profile_id(game_id)
+                    active_prof = (
+                        active_superseded_prof
+                        if active_superseded_prof is not None
+                        else (profile_id or conflict_service.get_active_profile_id(game_id))
+                    )
                     dom_winner = None
                     if hasattr(conflict_service, "get_path_superseded_by"):
                         ancestry_kwargs = (
@@ -4339,7 +4385,7 @@ def stage_mod(
                         transaction=_deployment_transaction.get(),
                     )
 
-            pre_source_st = os.lstat(item)
+            pre_source_st = os.lstat(item) if isinstance(strategy, CopyStrategy) else None
             deploy_result = DeployResult()
             try:
                 strategy.deploy(
@@ -4359,6 +4405,8 @@ def stage_mod(
                 ):
                     raise
                 strategy = plugin.get_deployment_strategy(rel_path, can_hardlink=False)
+                if isinstance(strategy, CopyStrategy):
+                    pre_source_st = os.lstat(item)
                 deploy_result = DeployResult()
                 strategy.deploy(
                     item,
@@ -4427,9 +4475,10 @@ def stage_mod(
                 post_source_st = os.lstat(item)
                 post_source_sha = compute_file_sha256(item)
                 if post_source_sha != sha or (
-                    post_source_st.st_dev,
-                    post_source_st.st_ino,
-                ) != (pre_source_st.st_dev, pre_source_st.st_ino):
+                    pre_source_st is not None
+                    and (post_source_st.st_dev, post_source_st.st_ino)
+                    != (pre_source_st.st_dev, pre_source_st.st_ino)
+                ):
                     raise DeploymentOwnershipError(
                         f"Staged source '{item}' changed during copy deployment of '{dest_rel}'",
                         conflicts=[item],
@@ -4660,8 +4709,8 @@ def disable_mod(
     # Read manifest before creating the rollback hardlink so os.link() bumping
     # st_ctime_ns does not needlessly invalidate conflict_service's warm cache.
     manifest = (
-        conflict_service.get_manifest(manifest_path)
-        if conflict_service and hasattr(conflict_service, "get_manifest")
+        conflict_service.get_manifest_strict(manifest_path)
+        if conflict_service and hasattr(conflict_service, "get_manifest_strict")
         else DeploymentManifest.load_strict(manifest_path)
     )
     if manifest is None and os.path.lexists(manifest_path):
@@ -4707,11 +4756,9 @@ def disable_mod(
                     target_root_resolved = resolved_target_root_paths.get(
                         target_root_id, target_root_dir.resolve()
                     )
-                    if not destination.parent.resolve().is_relative_to(target_root_resolved):
-                        raise ValueError(
-                            f"Destination path '{destination}' escapes target root "
-                            f"'{target_root_resolved}'"
-                        )
+                    DeploymentStrategy._validate_parent(
+                        destination.parent, target_root_dir, target_root_resolved
+                    )
                     source = mod_dir / (record.source_rel_path or record.rel_path)
                     if not _owns_deployed_file(
                         record, destination, source, expected_root=target_root_resolved

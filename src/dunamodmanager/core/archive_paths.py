@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import TypeVar
 
 MAGIC_7Z = b"7z\xbc\xaf\x27\x1c"
@@ -22,12 +22,14 @@ def is_absolute_member_path(member_name: str) -> bool:
     stripped = member_name.strip()
     if not stripped:
         return False
-    if stripped.startswith(("/", "\\")):
+    if stripped[0] in ("/", "\\"):
         return True
-    win = PureWindowsPath(stripped)
-    if win.is_absolute() or bool(win.drive):
-        return True
-    if PurePosixPath(stripped).is_absolute():
+    if (
+        len(stripped) >= 2
+        and stripped[1] == ":"
+        and stripped[0].isascii()
+        and stripped[0].isalpha()
+    ):
         return True
     return False
 

@@ -1401,3 +1401,58 @@ def test_manifest_cache_reloads_atomic_replacement_with_preserved_mtime(temp_env
         assert second is not first
     finally:
         service.close()
+
+
+def test_get_manifest_strict_reuses_valid_entry_and_rejects_tampering(temp_env, monkeypatch):
+    from dunamodmanager.core.plugins.models import DeploymentManifestError
+
+    directory = temp_env["staging_dir"]
+    path = directory / ".dmm_manifest.json"
+    manifest = DeploymentManifest(
+        mod_uid="2df141d1-4517-5148-8259-ba73a581f972", file_name="first.zip"
+    )
+    manifest.save(path)
+    original_load_strict = DeploymentManifest.load_strict
+    parse_calls = 0
+
+    def counting_load_strict(target_path):
+        nonlocal parse_calls
+        parse_calls += 1
+        return original_load_strict(target_path)
+
+    monkeypatch.setattr(DeploymentManifest, "load_strict", counting_load_strict)
+    service = ConflictService(temp_env["db"])
+    try:
+        first = service.get_manifest_strict(path)
+        second = service.get_manifest_strict(path)
+        assert first is not None and second is first
+        assert parse_calls == 1
+
+        # In-place overwrite with invalid JSON of identical length must fail live.
+        raw = path.read_text(encoding="utf-8")
+        corrupt = "{" + "x" * max(0, len(raw) - 2) + "}"
+        path.write_text(corrupt, encoding="utf-8")
+        with pytest.raises(DeploymentManifestError):
+            service.get_manifest_strict(path)
+        with pytest.raises(DeploymentManifestError):
+            service.get_manifest_strict(path)
+
+        # Symlink replacement must be rejected live and never reuse cached data.
+        outside = directory.parent / "outside_manifest.json"
+        manifest.save(outside)
+        path.unlink()
+        path.symlink_to(outside)
+        with pytest.raises(DeploymentManifestError, match="symlink"):
+            service.get_manifest_strict(path)
+
+        # Removing the manifest clears cache and returns None.
+        path.unlink()
+        assert service.get_manifest_strict(path) is None
+
+        # cache_manifest must ignore symlinked manifest targets.
+        path.symlink_to(outside)
+        service.cache_manifest(path, manifest)
+        with pytest.raises(DeploymentManifestError, match="symlink"):
+            service.get_manifest_strict(path)
+    finally:
+        service.close()

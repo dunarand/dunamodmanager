@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import io
 import json
@@ -26,8 +27,10 @@ from dunamodmanager.core.archive_paths import (
     find_archive_member as _find_archive_member,
 )
 from dunamodmanager.core.archive_paths import (
+    is_absolute_member_path,
     normalize_member_path,
     reject_conflicting_member_destinations,
+    reject_reserved_metadata_path,
 )
 from dunamodmanager.core.archive_paths import (
     safe_extract_path as _safe_extract_path,
@@ -545,20 +548,54 @@ def _extract_zip_members(zf: zipfile.ZipFile, target_dir: Path) -> bool:
         (m.filename, m.is_dir() or m.filename.endswith(("/", "\\"))) for m in infolist
     )
     resolved_target = target_dir.resolve()
+    verified_dirs: set[Path] = {resolved_target}
+    no_follow_flag = getattr(os, "O_NOFOLLOW", 0)
+
+    def _open_nofollow(path: str, flags: int) -> int:
+        return os.open(path, flags | no_follow_flag, 0o644)
+
     has_backslashes = False
     total_size = 0
     for member in infolist:
         if "\\" in member.filename:
             has_backslashes = True
-        dest = _safe_extract_path(member.filename, target_dir, resolved_target=resolved_target)
-        if dest == resolved_target:
+        clean_name = normalize_member_path(member.filename)
+        if is_absolute_member_path(member.filename) or ".." in clean_name.split("/"):
+            raise ValueError(f"Path traversal detected: {member.filename}")
+        reject_reserved_metadata_path(clean_name)
+        if not clean_name:
             continue
+        dest = resolved_target / clean_name
         is_dir = member.is_dir() or member.filename.endswith(("/", "\\"))
         if is_dir:
-            dest.mkdir(parents=True, exist_ok=True)
+            if dest not in verified_dirs:
+                resolved_dest = dest.resolve()
+                if not resolved_dest.is_relative_to(resolved_target):
+                    raise ValueError(f"Path traversal detected: {member.filename}")
+                resolved_dest.mkdir(parents=True, exist_ok=True)
+                cur = resolved_dest
+                while cur != resolved_target and cur not in verified_dirs:
+                    verified_dirs.add(cur)
+                    cur = cur.parent
         else:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member) as source, open(dest, "wb") as target:
+            parent = dest.parent
+            if parent not in verified_dirs:
+                resolved_parent = parent.resolve()
+                if not resolved_parent.is_relative_to(resolved_target):
+                    raise ValueError(f"Path traversal detected: {member.filename}")
+                resolved_parent.mkdir(parents=True, exist_ok=True)
+                cur = resolved_parent
+                while cur != resolved_target and cur not in verified_dirs:
+                    verified_dirs.add(cur)
+                    cur = cur.parent
+                dest = resolved_parent / dest.name
+            try:
+                target_file = open(dest, "wb", opener=_open_nofollow)
+            except OSError as err:
+                if err.errno == errno.ELOOP:
+                    raise ValueError(f"Path traversal detected: {member.filename}") from err
+                raise
+            with zf.open(member) as source, target_file as target:
                 total_size = _copy_archive_stream(source.read, target, total_size)
     return has_backslashes
 

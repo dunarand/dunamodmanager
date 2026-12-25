@@ -65,6 +65,7 @@ def test_batch_delete_mods_success_and_coalescing() -> None:
             emit_events=False,
             trigger_cleanup=False,
             conflict_service=ANY,
+            staging_index=ANY,
         )
         mod_svc.delete_local_mod.assert_any_call(
             "test_game",
@@ -73,6 +74,7 @@ def test_batch_delete_mods_success_and_coalescing() -> None:
             emit_events=False,
             trigger_cleanup=False,
             conflict_service=ANY,
+            staging_index=ANY,
         )
         mod_svc.delete_local_mod.assert_any_call(
             "test_game",
@@ -81,6 +83,7 @@ def test_batch_delete_mods_success_and_coalescing() -> None:
             emit_events=False,
             trigger_cleanup=False,
             conflict_service=ANY,
+            staging_index=ANY,
         )
 
         # Deferred cleanup triggered exactly once with 2.0s delay
@@ -128,7 +131,14 @@ def test_batch_delete_mods_partial_failure() -> None:
     mod_svc._db = MagicMock()
 
     def mock_delete(
-        game, mod_uid, title=None, emit_events=True, trigger_cleanup=True, *, conflict_service=None
+        game,
+        mod_uid,
+        title=None,
+        emit_events=True,
+        trigger_cleanup=True,
+        *,
+        conflict_service=None,
+        staging_index=None,
     ):
         if mod_uid == "d34a0d78-3761-59d0-9973-9bfe5f7ed631":
             raise OSError("Permission denied")
