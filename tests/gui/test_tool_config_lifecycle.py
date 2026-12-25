@@ -708,6 +708,7 @@ def test_mod_backed_file_chooser_converts_path_and_preserves_tool_id_across_sour
         view._on_file_selected(outside_source, object())
         assert view.exe_row.get_text() == "bin/helper.exe"
         assert view.banner.get_revealed()
+        assert view.banner.get_title() == translate("ui.tool_config.error_mod_path_outside_staging")
 
         # Switching source type clears incompatible relative path and preserves tool_id.
         view.source_combo.set_selected(1)

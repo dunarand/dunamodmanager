@@ -1793,14 +1793,11 @@ class LifecycleActionsMixin(ControllerAccessMixin):
                 old_variant_key = recipe.variant_key
                 updated_recipe = replace(recipe, profile_id="")
                 if old_profile_id:
-                    with manager.staging_recipe_service.db.recipes.connection_mgr.get_connection():
-                        manager.delete_staging_recipe(
-                            domain,
-                            item_uid,
-                            profile_id=old_profile_id,
-                            variant_key=old_variant_key,
-                        )
-                        manager.save_staging_recipe(updated_recipe)
+                    manager.promote_staging_recipe_to_global(
+                        updated_recipe,
+                        delete_profile_id=old_profile_id,
+                        delete_variant_key=old_variant_key,
+                    )
                 else:
                     manager.save_staging_recipe(updated_recipe)
             return True

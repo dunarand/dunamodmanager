@@ -402,7 +402,7 @@ def test_profile_to_global_promotion_is_atomic_on_error_and_crash(
             deploy=True,
         )
 
-        # 1. Inject ENOSPC at save_staging_recipe during scope switch to global.
+        # 1. Inject ENOSPC at db.recipes.save_recipe during atomic promotion to global.
         window = MagicMock()
         ctrl = _DummyController(env.manager, window)
         item = ModItem(
@@ -412,7 +412,6 @@ def test_profile_to_global_promotion_is_atomic_on_error_and_crash(
             title=SAMPLE_TITLE,
             active_file_name=SAMPLE_ARCHIVE,
         )
-        real_save = env.manager.save_staging_recipe
 
         def _fail_enospc(_recipe):
             raise OSError(errno.ENOSPC, "No space left on device")
@@ -422,7 +421,7 @@ def test_profile_to_global_promotion_is_atomic_on_error_and_crash(
                 "dunamodmanager.gui.controllers.mod_actions.lifecycle.run_in_background",
                 side_effect=_sync_bg,
             ),
-            patch.object(env.manager, "save_staging_recipe", side_effect=_fail_enospc),
+            patch.object(env.manager.db.recipes, "save_recipe", side_effect=_fail_enospc),
         ):
             ctrl.toggle_recipe_profile_scope(TEST_GAME, item, is_profile_specific=False)
 
@@ -430,7 +429,7 @@ def test_profile_to_global_promotion_is_atomic_on_error_and_crash(
         by_scope = {r["profile_id"]: r["root_subfolder"] for r in snap["recipes"]}
         assert by_scope == {"": "A", "default": "B"}
 
-        # 2. Abrupt process exit inside save_staging_recipe must leave both rows intact.
+        # 2. Abrupt process exit inside db.recipes.save_recipe must leave both rows intact.
         crash_script = (
             "import os, sys\n"
             "from pathlib import Path\n"
@@ -460,7 +459,7 @@ def test_profile_to_global_promotion_is_atomic_on_error_and_crash(
             "ctrl = Ctrl(mgr)\n"
             "with patch('dunamodmanager.gui.controllers.mod_actions.lifecycle.run_in_background', "
             "side_effect=lambda t, s=None, e=None, **kw: t()), "
-            "patch.object(mgr, 'save_staging_recipe', side_effect=lambda _r: os._exit(99)):\n"
+            "patch.object(mgr.db.recipes, 'save_recipe', side_effect=lambda _r: os._exit(99)):\n"
             "    ctrl.toggle_recipe_profile_scope('test_game', item, is_profile_specific=False)\n"
         )
         proc = subprocess.run(
@@ -475,12 +474,9 @@ def test_profile_to_global_promotion_is_atomic_on_error_and_crash(
         assert by_scope_exit == {"": "A", "default": "B"}
 
         # 3. Retry succeeds cleanly and promotes B to global.
-        with (
-            patch(
-                "dunamodmanager.gui.controllers.mod_actions.lifecycle.run_in_background",
-                side_effect=_sync_bg,
-            ),
-            patch.object(env.manager, "save_staging_recipe", side_effect=real_save),
+        with patch(
+            "dunamodmanager.gui.controllers.mod_actions.lifecycle.run_in_background",
+            side_effect=_sync_bg,
         ):
             ctrl.toggle_recipe_profile_scope(TEST_GAME, item, is_profile_specific=False)
 

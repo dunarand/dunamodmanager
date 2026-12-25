@@ -936,3 +936,74 @@ def test_transient_legacy_timestamp_failure_restores_without_ledger(
     assert not svc.get_pending_recovery_ledgers(plugin)
     assert a_path.stat().st_mtime == pytest.approx(100.0, abs=0.01)
     assert c_path.stat().st_mtime == pytest.approx(200.0, abs=0.01)
+
+
+def test_reconcile_recovery_ledger_clears_pending_backup_journal_preserving_backups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Reconciling a recovery ledger discards its pending backup journal and keeps backups."""
+    from dunamodmanager.core.utils.atomic_io import (
+        pending_backup_journal_path,
+        prepare_backup_rotation,
+    )
+
+    db, plugin, svc, game_dir, data_dir, _ = _setup_fixture(
+        tmp_path, monkeypatch, request, backup_retention=2
+    )
+    plugins_txt = game_dir / "plugins.txt"
+    backup_zero = game_dir / "plugins.txt.dmm.bak"
+    backup_one = game_dir / "plugins.txt.dmm.bak.1"
+    distinctive = b"*A.esp\r\n*B.esp\r\n"
+    _seed_baseline(db, plugin, svc, game_dir, plugins_content=distinctive.decode("utf-8"))
+    backup_zero.write_bytes(b"BACKUP_GEN_0\r\n")
+    backup_one.write_bytes(b"BACKUP_GEN_1\r\n")
+    (data_dir / "C.esp").write_bytes(b"synthetic")
+
+    real_replace = os.replace
+    real_atomic_bytes = __import__(
+        "dunamodmanager.core.utils.atomic_io", fromlist=["atomic_write_bytes"]
+    ).atomic_write_bytes
+
+    def _fail_second_and_rollback(src, dst):
+        if Path(dst) == game_dir / "loadorder.txt":
+            raise OSError(errno.EIO, "Companion replace error")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _fail_second_and_rollback)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.bethesda.plugins_txt_service.atomic_write_bytes",
+        lambda p, d: (
+            (_ for _ in ()).throw(OSError(errno.ENOSPC, "Disk full during rollback"))
+            if Path(p) == plugins_txt
+            else real_atomic_bytes(p, d)
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="incomplete recovery"):
+        svc.sync_plugins_txt(plugin)
+
+    monkeypatch.setattr(os, "replace", real_replace)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.bethesda.plugins_txt_service.atomic_write_bytes",
+        real_atomic_bytes,
+    )
+
+    ledgers = svc.get_pending_recovery_ledgers(plugin)
+    assert len(ledgers) == 1
+
+    # Simulate an orphaned pending backup rotation journal left behind before recovery.
+    staged_target = game_dir / ".plugins.txt.staged.tmp"
+    staged_target.write_bytes(b"STAGED_TARGET\r\n")
+    plan = prepare_backup_rotation(plugins_txt, staged_target, retention=2)
+    assert plan is not None
+    journal_path = pending_backup_journal_path(plugins_txt)
+    assert journal_path.is_file()
+    assert plan.staged_backup.is_file()
+
+    assert svc.reconcile_recovery_ledger(plugin, ledgers[0], restore_originals=True) is True
+    assert not svc.get_pending_recovery_ledgers(plugin)
+    assert not journal_path.exists()
+    assert not plan.staged_backup.exists()
+    assert plugins_txt.read_bytes() == distinctive
+    assert backup_zero.read_bytes() == b"BACKUP_GEN_0\r\n"
+    assert backup_one.read_bytes() == b"BACKUP_GEN_1\r\n"

@@ -154,6 +154,46 @@ class _UnavailableRootError(FileNotFoundError):
     """Internal signal that an active mod's staging or deployment root is unavailable."""
 
 
+def _manifest_references_deployment_root(mod_dir: Path) -> bool:
+    """Return True when a staging manifest has active entries targeting deployment_root."""
+    manifest_path = mod_dir / ".dmm_manifest.json"
+    if not mod_dir.exists() or not os.path.lexists(manifest_path):
+        return False
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        logger.warning(
+            "Deployment manifest at %s is not a regular file; treating as active", manifest_path
+        )
+        return True
+    try:
+        from dunamodmanager.core.plugins.models import DeploymentManifest
+
+        manifest = DeploymentManifest.from_json(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as err:
+        logger.warning(
+            "Could not parse deployment manifest at %s; treating as active: %s", manifest_path, err
+        )
+        return True
+    return any(
+        record.strategy != "superseded" and record.target_root == "game_root"
+        for record in manifest.deployed_files
+    )
+
+
+def _read_manifest_file_name(mod_dir: Path) -> str:
+    """Best-effort read of the archive file name stored in a deployment manifest."""
+    manifest_path = mod_dir / ".dmm_manifest.json"
+    if not mod_dir.exists() or manifest_path.is_symlink() or not manifest_path.is_file():
+        return ""
+    try:
+        from dunamodmanager.core.plugins.models import DeploymentManifest
+
+        manifest = DeploymentManifest.from_json(manifest_path.read_text(encoding="utf-8"))
+        return str(manifest.file_name or "")
+    except (OSError, ValueError, TypeError) as err:
+        logger.debug("Could not read file_name from manifest at %s: %s", manifest_path, err)
+        return ""
+
+
 _active_lifecycle_snapshots: ContextVar[dict[tuple[str, str], _LifecycleSnapshot] | None] = (
     ContextVar("active_lifecycle_snapshots", default=None)
 )
@@ -2285,6 +2325,25 @@ class ModService:
             raise ValueError("Archive has ambiguous mod ownership")
         return {"mod_uid": owners.pop()} if owners else None
 
+    def _is_isolated_tool_mod(self, game_domain: str, mod_uid: str) -> bool:
+        tools = self.db.tools.get_tools_for_mod(game_domain, mod_uid)
+        return bool(tools) and all(
+            t.deployment_strategy == ToolDeploymentStrategy.ISOLATED for t in tools
+        )
+
+    def _target_requires_deployment_root(
+        self,
+        game_domain: str,
+        mod_uid: str | None,
+        mod_dir: Path,
+        statuses: Sequence[str | None],
+    ) -> bool:
+        if _manifest_references_deployment_root(mod_dir):
+            return True
+        if mod_uid and self._is_isolated_tool_mod(game_domain, normalize_mod_uid(mod_uid)):
+            return False
+        return any(s in _ACTIVE_STATUSES for s in statuses if s)
+
     def delete_local_file(
         self,
         game_name: str,
@@ -2301,9 +2360,33 @@ class ModService:
         4. If other versions remain, updates active_file_name to one of them.
         """
         game_domain = get_game_domain(game_name)
-        with self._deletion_transaction(game_name) as conflicts:
-            mod_uid = self._delete_file_locked(
-                game_name, game_domain, file_name, mod_uid, title, conflicts
+        repair_targets: list[tuple[str, str]] = []
+        try:
+            with self._deletion_transaction(game_name) as conflicts:
+                mod_uid = self._delete_file_locked(
+                    game_name,
+                    game_domain,
+                    file_name,
+                    mod_uid,
+                    title,
+                    conflicts,
+                    repair_targets_out=repair_targets,
+                )
+        except _UnavailableRootError:
+            for r_uid, r_file in repair_targets:
+                self._flag_needs_repair(
+                    game_domain,
+                    r_uid,
+                    r_file,
+                    skip_db=False,
+                    sync_profile_states=True,
+                )
+            raise
+        if mod_uid:
+            from dunamodmanager.core.services.profile_service import prune_mod_staging_snapshots
+
+            prune_mod_staging_snapshots(
+                game_domain, normalize_mod_uid(mod_uid), file_name=file_name
             )
         start_deferred_cleanup_pipeline_async(self.db, delay_seconds=0.0, full_sweep=False)
         if mod_uid:
@@ -2347,9 +2430,12 @@ class ModService:
         mod_uid: str | None,
         title: str | None,
         conflicts: ConflictService,
+        *,
+        repair_targets_out: list[tuple[str, str]] | None = None,
     ) -> str | None:
         plugin = plugin_registry.get_plugin(game_name)
         deployment_root = plugin.deployment_root
+        deployment_root_available = bool(deployment_root and deployment_root.is_dir())
 
         if mod_uid:
             self._validate_archive_owner(game_domain, mod_uid, file_name)
@@ -2380,9 +2466,18 @@ class ModService:
             )
             if staged_file == file_name:
                 mod_dir = get_mod_staging_dir(game_name, mod_uid, staged_title, file_name=file_name)
-                if mod_dir.exists() and deployment_root and deployment_root.exists():
-                    has_manifest = os.path.lexists(mod_dir / ".dmm_manifest.json")
-                    file_status = self._get_local_file_status_safe(game_domain, file_name)
+                has_manifest = mod_dir.exists() and os.path.lexists(mod_dir / ".dmm_manifest.json")
+                file_status = self._get_local_file_status_safe(game_domain, file_name)
+                if not deployment_root_available and self._target_requires_deployment_root(
+                    game_domain, mod_uid, mod_dir, [file_status]
+                ):
+                    if repair_targets_out is not None:
+                        repair_targets_out.append((normalize_mod_uid(mod_uid), file_name))
+                    raise _UnavailableRootError(
+                        f"Deployment root is unavailable for active file '{file_name}': "
+                        f"{deployment_root}"
+                    )
+                if mod_dir.exists() and deployment_root and deployment_root_available:
                     if has_manifest or file_status not in _INACTIVE_STATUSES:
                         staging_disable_mod(
                             mod_dir,
@@ -2551,6 +2646,10 @@ class ModService:
                 deleted.append(fname)
 
         if deleted:
+            from dunamodmanager.core.services.profile_service import prune_mod_staging_snapshots
+
+            for fname in deleted:
+                prune_mod_staging_snapshots(game_domain, target_mod_uid, file_name=fname)
             start_deferred_cleanup_pipeline_async(self.db, delay_seconds=0.0, full_sweep=False)
             self._publish_deletion(game_domain, target_mod_uid)
         return deleted
@@ -2574,8 +2673,36 @@ class ModService:
         4. Removes all DB records associated with this mod.
         """
         game_domain = get_game_domain(game_name)
-        with self._deletion_transaction(game_name, conflict_service) as conflicts:
-            self._delete_mod_locked(game_name, game_domain, mod_uid, title, conflicts)
+        repair_targets: list[tuple[str, str]] = []
+        try:
+            with self._deletion_transaction(game_name, conflict_service) as conflicts:
+                is_last_variant, deleted_file_names = self._delete_mod_locked(
+                    game_name,
+                    game_domain,
+                    mod_uid,
+                    title,
+                    conflicts,
+                    repair_targets_out=repair_targets,
+                )
+        except _UnavailableRootError:
+            for r_uid, r_file in repair_targets:
+                self._flag_needs_repair(
+                    game_domain,
+                    r_uid,
+                    r_file,
+                    skip_db=False,
+                    sync_profile_states=True,
+                    emit_status_event=emit_events,
+                )
+            raise
+        from dunamodmanager.core.services.profile_service import prune_mod_staging_snapshots
+
+        target_mod_uid = normalize_mod_uid(mod_uid)
+        if is_last_variant:
+            prune_mod_staging_snapshots(game_domain, target_mod_uid)
+        else:
+            for fname in deleted_file_names:
+                prune_mod_staging_snapshots(game_domain, target_mod_uid, file_name=fname)
         if trigger_cleanup:
             start_deferred_cleanup_pipeline_async(self.db, delay_seconds=2.0, full_sweep=False)
         if emit_events:
@@ -2588,10 +2715,13 @@ class ModService:
         mod_uid: str,
         title: str | None,
         conflict_service: ConflictService,
-    ) -> None:
+        *,
+        repair_targets_out: list[tuple[str, str]] | None = None,
+    ) -> tuple[bool, list[str]]:
         self._validate_archive_owner(game_domain, mod_uid, "")
         plugin = plugin_registry.get_plugin(game_name)
         deployment_root = plugin.deployment_root
+        deployment_root_available = bool(deployment_root and deployment_root.is_dir())
         target_mod_uid = normalize_mod_uid(mod_uid)
         with conflict_service.track_provider_changes(game_domain, target_mod_uid):
             local_mods = self._get_local_mods(game_name, mod_uids=[target_mod_uid])
@@ -2604,6 +2734,75 @@ class ModService:
             ]
         else:
             matching_mods = [m for m in local_mods if str(m.get("mod_uid")) == str(target_mod_uid)]
+
+        if not deployment_root_available:
+            for mod_item in matching_mods:
+                m_title = mod_item.get("title", title or "Unknown Mod")
+                active_file = mod_item.get("active_file_name")
+                mod_dir = get_mod_staging_dir(
+                    game_name, target_mod_uid, m_title, file_name=active_file
+                )
+                item_statuses = [
+                    str(f.get("status")) for f in mod_item.get("files", []) if f.get("status")
+                ]
+                active_status = (
+                    self._get_local_file_status_safe(game_domain, active_file)
+                    if active_file
+                    else None
+                )
+                if self._target_requires_deployment_root(
+                    game_domain, target_mod_uid, mod_dir, [active_status, *item_statuses]
+                ):
+                    if repair_targets_out is not None:
+                        recorded = False
+                        for f in mod_item.get("files", []):
+                            fname = f.get("file_name")
+                            if fname and f.get("status") in _ACTIVE_STATUSES:
+                                repair_targets_out.append((target_mod_uid, str(fname)))
+                                recorded = True
+                        if not recorded:
+                            fallback_file = active_file or _read_manifest_file_name(mod_dir)
+                            if fallback_file:
+                                repair_targets_out.append((target_mod_uid, str(fallback_file)))
+                    raise _UnavailableRootError(
+                        f"Deployment root is unavailable for active mod '{m_title}': "
+                        f"{deployment_root}"
+                    )
+            if title and not matching_mods:
+                mod_dir = get_mod_staging_dir(game_name, target_mod_uid, title)
+                if mod_dir.exists() and self._target_requires_deployment_root(
+                    game_domain, target_mod_uid, mod_dir, ()
+                ):
+                    if repair_targets_out is not None:
+                        fallback_file = _read_manifest_file_name(mod_dir)
+                        if fallback_file:
+                            repair_targets_out.append((target_mod_uid, fallback_file))
+                    raise _UnavailableRootError(
+                        f"Deployment root is unavailable for active mod '{title}': "
+                        f"{deployment_root}"
+                    )
+            if not title:
+                staging_root = self.config.get_game_staging_dir(game_name)
+                if staging_root.exists():
+                    for p in list(staging_root.iterdir()):
+                        if (
+                            p.is_dir()
+                            and (
+                                p.name.endswith(f"_{target_mod_uid}")
+                                or p.name.startswith(f"{target_mod_uid}_")
+                            )
+                            and self._target_requires_deployment_root(
+                                game_domain, target_mod_uid, p, ()
+                            )
+                        ):
+                            if repair_targets_out is not None:
+                                fallback_file = _read_manifest_file_name(p)
+                                if fallback_file:
+                                    repair_targets_out.append((target_mod_uid, fallback_file))
+                            raise _UnavailableRootError(
+                                f"Deployment root is unavailable for active mod "
+                                f"'{target_mod_uid}': {deployment_root}"
+                            )
 
         staging_dirs_to_clean: list[str] = []
         archives_to_clean: list[str] = []
@@ -2732,7 +2931,18 @@ class ModService:
                         p.name.endswith(f"_{target_mod_uid}")
                         or p.name.startswith(f"{target_mod_uid}_")
                     ):
-                        if deployment_root and deployment_root.exists():
+                        if not deployment_root_available and self._target_requires_deployment_root(
+                            game_domain, target_mod_uid, p, ()
+                        ):
+                            if repair_targets_out is not None:
+                                fallback_file = _read_manifest_file_name(p)
+                                if fallback_file:
+                                    repair_targets_out.append((target_mod_uid, fallback_file))
+                            raise _UnavailableRootError(
+                                f"Deployment root is unavailable for active mod "
+                                f"'{target_mod_uid}': {deployment_root}"
+                            )
+                        if deployment_root and deployment_root_available:
                             staging_disable_mod(
                                 p,
                                 deployment_root,
@@ -2758,6 +2968,8 @@ class ModService:
             },
             mod_uid=target_mod_uid if is_last_variant else None,
         )
+
+        return is_last_variant, deleted_file_names
 
     @staticmethod
     def apply_fomod_installation_transaction(

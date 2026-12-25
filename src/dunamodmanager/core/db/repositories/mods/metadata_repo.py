@@ -1,13 +1,46 @@
 """Repository for mod metadata, files, update chains, and categories."""
 
+import logging
 import sqlite3
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from dunamodmanager.core.db.connection import ConnectionManager
 from dunamodmanager.core.db.repositories.mods.local_files_repo import LocalFilesRepo
 from dunamodmanager.core.db.repositories.requirements import RequirementsRepository
 from dunamodmanager.core.models.mod_identity import normalize_game_domain, normalize_mod_uid
+
+logger = logging.getLogger(__name__)
+
+ModPurgeListener = Callable[[object, str, list[str]], None]
+_purge_listeners_lock = threading.RLock()
+_purge_listeners: list[ModPurgeListener] = []
+
+
+def register_mod_purge_listener(listener: ModPurgeListener) -> None:
+    """Register a post-commit listener invoked when mod records are purged."""
+    with _purge_listeners_lock:
+        if listener not in _purge_listeners:
+            _purge_listeners.append(listener)
+
+
+def unregister_mod_purge_listener(listener: ModPurgeListener) -> None:
+    """Remove a previously registered mod purge listener."""
+    with _purge_listeners_lock:
+        if listener in _purge_listeners:
+            _purge_listeners.remove(listener)
+
+
+def _dispatch_mod_purge_listeners(db_path: object, game_id: str, mod_uids: list[str]) -> None:
+    with _purge_listeners_lock:
+        listeners = list(_purge_listeners)
+    for listener in listeners:
+        try:
+            listener(db_path, game_id, list(mod_uids))
+        except Exception:
+            logger.exception("Mod purge listener %r failed for game=%s", listener, game_id)
+
 
 _MOD_RECORD_TABLES = (
     "mod_metadata",
@@ -87,11 +120,10 @@ def purge_mod_records_for_connection(
         from functools import partial
 
         from dunamodmanager.core.db.connection import after_commit
-        from dunamodmanager.core.services.nexus_download_fetch import notify_mods_purged
 
         after_commit(
             connection_mgr,
-            partial(notify_mods_purged, db_path, game_id, list(mod_uids)),
+            partial(_dispatch_mod_purge_listeners, db_path, game_id, list(mod_uids)),
         )
     return counts
 

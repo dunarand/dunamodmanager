@@ -542,7 +542,7 @@ def test_manual_import_and_later_provider_association_keep_uuid(
     assert db.count_local_files_for_mod("test_game", uid) == 1
 
 
-def test_local_reimport_after_deletion_reuses_reference_binding(
+def test_local_reimport_after_deletion_allocates_fresh_uid(
     isolated_db: DatabaseManager, tmp_path: Path
 ) -> None:
     db = isolated_db

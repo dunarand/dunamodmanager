@@ -21,6 +21,7 @@ from dunamodmanager.gui.utils.markup import (
 
 from .dialogs.ignored_updates import IgnoredUpdatesDialog
 from .dialogs.keyword_rule import KeywordRuleDialog
+from .persistence_feedback import save_settings_with_feedback
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,8 @@ def _save_fetch_preferences(win: Any, on_revert: Callable[[], None] | None = Non
     win_ref = _make_weak_window_ref(win)
 
     def save() -> None:
-        config.save_settings()
+        if config.save_settings() is False:
+            raise OSError("Failed to save settings")
         manager.configure_nexus_fetch_queue()
 
     def failed(error: Exception) -> None:
@@ -209,7 +211,7 @@ def build_behavior_page(win: Any) -> None:
             config.dependency_check_on_deploy = "off"
         else:
             config.dependency_check_on_deploy = "warn"
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.dep_check_combo.connect("notify::selected", _on_dep_check_changed)
     behavior_group.add(win.dep_check_combo)
@@ -224,7 +226,7 @@ def build_behavior_page(win: Any) -> None:
 
     def _on_preserve_status_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.preserve_status_on_version_change = switch.get_active()
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.preserve_status_switch.connect("notify::active", _on_preserve_status_changed)
     behavior_group.add(win.preserve_status_switch)
@@ -239,7 +241,7 @@ def build_behavior_page(win: Any) -> None:
 
     def _on_unstage_previous_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.unstage_previous_version_on_change = switch.get_active()
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.unstage_previous_switch.connect("notify::active", _on_unstage_previous_changed)
     behavior_group.add(win.unstage_previous_switch)
@@ -254,7 +256,7 @@ def build_behavior_page(win: Any) -> None:
 
     def _on_auto_switch_update_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.auto_switch_version_on_update = switch.get_active()
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.auto_switch_update_switch.connect("notify::active", _on_auto_switch_update_changed)
     behavior_group.add(win.auto_switch_update_switch)
@@ -364,7 +366,7 @@ def build_behavior_page(win: Any) -> None:
 
     def _on_auto_filter_updates_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.auto_filter_updates_on_check = switch.get_active()
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.auto_filter_updates_switch.connect("notify::active", _on_auto_filter_updates_changed)
     smart_group.add(win.auto_filter_updates_switch)
@@ -380,7 +382,7 @@ def build_behavior_page(win: Any) -> None:
 
     def _on_open_nexus_updates_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.open_nexus_updates_in_browser = switch.get_active()
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.open_nexus_updates_in_browser_switch.connect(
         "notify::active", _on_open_nexus_updates_changed
@@ -398,7 +400,7 @@ def build_behavior_page(win: Any) -> None:
 
     def _on_open_github_updates_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.open_github_updates_in_browser = switch.get_active()
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.open_github_updates_in_browser_switch.connect(
         "notify::active", _on_open_github_updates_changed
@@ -416,7 +418,7 @@ def build_behavior_page(win: Any) -> None:
 
     def _on_open_thunderstore_updates_changed(switch: Adw.SwitchRow, _pspec: Any) -> None:
         config.open_thunderstore_updates_in_browser = switch.get_active()
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.open_thunderstore_updates_in_browser_switch.connect(
         "notify::active", _on_open_thunderstore_updates_changed
@@ -449,7 +451,7 @@ def build_behavior_page(win: Any) -> None:
 
     def _on_activity_history_limit_changed(spin: Gtk.SpinButton) -> None:
         config.activity_feed_history_limit = int(spin.get_value())
-        config.save_settings()
+        save_settings_with_feedback(win)
 
     win.activity_history_limit_spin.connect("value-changed", _on_activity_history_limit_changed)
     win.activity_history_limit_row.add_suffix(win.activity_history_limit_spin)
@@ -571,26 +573,26 @@ def build_behavior_page(win: Any) -> None:
 
 def on_focus_downloads_changed(win: Any, switch: Any, param: Any) -> None:
     config.focus_downloads_on_start = switch.get_active()
-    config.save_settings()
+    save_settings_with_feedback(win)
 
 
 def on_smart_update_switch_changed(win: Any, switch: Adw.SwitchRow, param: object) -> None:
     active = switch.get_active()
     config.smart_update_enabled = active
-    config.save_settings()
+    save_settings_with_feedback(win)
     win.smart_time_row.set_sensitive(active)
 
 
 def on_smart_update_value_changed(win: Any, spin: Gtk.SpinButton) -> None:
     config.smart_update_value = int(spin.get_value())
-    config.save_settings()
+    save_settings_with_feedback(win)
 
 
 def on_smart_update_unit_changed(win: Any, dropdown: Gtk.DropDown, param: object) -> None:
     idx = dropdown.get_selected()
     if 0 <= idx < len(win.units_list):
         config.smart_update_unit = win.units_list[idx]
-        config.save_settings()
+        save_settings_with_feedback(win)
 
 
 def update_scheduled_interval_subtitle(win: Any) -> None:
@@ -634,25 +636,25 @@ def update_scheduled_interval_subtitle(win: Any) -> None:
 def on_smart_scheduled_switch_changed(win: Any, switch: Adw.SwitchRow, param: object) -> None:
     active = switch.get_active()
     config.smart_update_scheduled_enabled = active
-    config.save_settings()
+    save_settings_with_feedback(win)
     win.smart_interval_row.set_sensitive(active)
     win._update_scheduled_interval_subtitle()
 
 
 def on_smart_interval_value_changed(win: Any, spin: Gtk.SpinButton) -> None:
     config.smart_update_schedule_interval_hours = int(spin.get_value())
-    config.save_settings()
+    save_settings_with_feedback(win)
     win._update_scheduled_interval_subtitle()
 
 
 def on_smart_skip_older_switch_changed(win: Any, switch: Adw.SwitchRow, param: object) -> None:
     config.smart_update_skip_older_versions = switch.get_active()
-    config.save_settings()
+    save_settings_with_feedback(win)
 
 
 def on_smart_skip_unstaged_switch_changed(win: Any, switch: Adw.SwitchRow, param: object) -> None:
     config.smart_update_skip_unstaged = switch.get_active()
-    config.save_settings()
+    save_settings_with_feedback(win)
 
 
 def on_fetch_missing_requirements(win: Any, btn: Gtk.Button) -> None:
@@ -773,7 +775,7 @@ def rebuild_keyword_rows(win: Any) -> None:
         text = new_row.get_text().strip().lower()
         if text and text not in config.optional_dependency_keywords:
             config.optional_dependency_keywords.append(text)
-            config.save_settings()
+            save_settings_with_feedback(win)
             logger.info("Added auto-optional keyword rule: '%s'", text)
             new_row.set_text("")
             win._update_keyword_subtitle()
@@ -810,7 +812,7 @@ def rebuild_keyword_rows(win: Any) -> None:
         def _on_del(_btn: Gtk.Button, p=pat):
             if p in config.optional_dependency_keywords:
                 config.optional_dependency_keywords.remove(p)
-                config.save_settings()
+                save_settings_with_feedback(win)
                 logger.info("Removed auto-optional keyword rule: '%s'", p)
                 win._update_keyword_subtitle()
                 win._rebuild_keyword_rows()
@@ -841,7 +843,7 @@ def rebuild_keyword_rows(win: Any) -> None:
             "not mandatory",
             "for vr",
         ]
-        config.save_settings()
+        save_settings_with_feedback(win)
         logger.info("Reset auto-optional keyword rules to defaults")
         win._update_keyword_subtitle()
         win._rebuild_keyword_rows()

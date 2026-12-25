@@ -234,6 +234,129 @@ def _persistent_profile_snapshot_dir(
     )
 
 
+def _remove_contained_snapshot_dir(target: Path, base: Path) -> bool:
+    """Safely remove a snapshot directory strictly contained inside base."""
+    try:
+        base_resolved = base.resolve()
+        if not target.exists() or target.is_symlink():
+            return False
+        target_resolved = target.resolve()
+        if target_resolved == base_resolved or not target_resolved.is_relative_to(base_resolved):
+            logger.warning(
+                "Refusing to remove snapshot directory outside root: %s (root=%s)",
+                target,
+                base,
+            )
+            return False
+        safe_rmtree(target_resolved)
+        return True
+    except OSError as exc:
+        logger.warning("Failed removing profile staging snapshot directory %s: %s", target, exc)
+        return False
+
+
+def _prune_empty_snapshot_parent(directory: Path, stop_at: Path) -> None:
+    """Remove empty snapshot parent directories up to and including stop_at."""
+    try:
+        stop_resolved = stop_at.resolve()
+        current = directory
+        while True:
+            if current.is_symlink() or not current.is_dir():
+                break
+            current_resolved = current.resolve()
+            if not current_resolved.is_relative_to(stop_resolved):
+                break
+            if any(current_resolved.iterdir()):
+                break
+            current_resolved.rmdir()
+            if current_resolved == stop_resolved:
+                break
+            current = current_resolved.parent
+    except OSError as exc:
+        logger.warning("Failed pruning empty snapshot directory %s: %s", directory, exc)
+
+
+def prune_profile_staging_snapshots(
+    game_name: str, profile_id: str, *, data_dir: Path | None = None
+) -> None:
+    """Remove persisted staging snapshots for a deleted profile."""
+    domain = get_game_domain(game_name)
+    if not domain or not profile_id:
+        return
+    snapshot_base = Path(data_dir if data_dir is not None else config.data_dir) / (
+        "profile_staging_snapshots"
+    )
+    domain_dir = snapshot_base / domain
+    profile_dir = domain_dir / _hash_snapshot_key(profile_id)
+    if _remove_contained_snapshot_dir(profile_dir, snapshot_base):
+        _prune_empty_snapshot_parent(domain_dir, domain_dir)
+
+
+def prune_mod_staging_snapshots(
+    game_name: str,
+    mod_uid: str,
+    *,
+    file_name: str | None = None,
+    data_dir: Path | None = None,
+) -> None:
+    """Remove persisted staging snapshots for a deleted mod or archive across profiles."""
+    domain = get_game_domain(game_name)
+    if not domain or not mod_uid:
+        return
+    snapshot_base = Path(data_dir if data_dir is not None else config.data_dir) / (
+        "profile_staging_snapshots"
+    )
+    domain_dir = snapshot_base / domain
+    if not domain_dir.is_dir() or domain_dir.is_symlink():
+        return
+    try:
+        entries = list(domain_dir.iterdir())
+    except OSError as exc:
+        logger.warning("Failed listing profile staging snapshots in %s: %s", domain_dir, exc)
+        return
+    mod_hash = _hash_snapshot_key(str(mod_uid))
+    file_hash = _hash_snapshot_key(file_name) if file_name else None
+    for profile_dir in entries:
+        if (
+            profile_dir.is_symlink()
+            or not profile_dir.is_dir()
+            or profile_dir.name.startswith(".txn_")
+        ):
+            continue
+        mod_dir = profile_dir / mod_hash
+        if not mod_dir.exists() or mod_dir.is_symlink():
+            continue
+        if file_hash is not None:
+            file_dir = mod_dir / file_hash
+            if _remove_contained_snapshot_dir(file_dir, snapshot_base):
+                _prune_empty_snapshot_parent(mod_dir, domain_dir)
+        elif _remove_contained_snapshot_dir(mod_dir, snapshot_base):
+            _prune_empty_snapshot_parent(profile_dir, domain_dir)
+
+
+def prune_game_staging_snapshots(game_name: str, *, data_dir: Path | None = None) -> None:
+    """Remove persisted staging snapshots for a removed game, preserving active transactions."""
+    domain = get_game_domain(game_name)
+    if not domain:
+        return
+    snapshot_base = Path(data_dir if data_dir is not None else config.data_dir) / (
+        "profile_staging_snapshots"
+    )
+    domain_dir = snapshot_base / domain
+    if not domain_dir.is_dir() or domain_dir.is_symlink():
+        return
+    try:
+        entries = list(domain_dir.iterdir())
+    except OSError as exc:
+        logger.warning("Failed listing game staging snapshots in %s: %s", domain_dir, exc)
+        return
+    for entry in entries:
+        if entry.name.startswith(".txn_"):
+            continue
+        _remove_contained_snapshot_dir(entry, snapshot_base)
+    _prune_empty_snapshot_parent(domain_dir, domain_dir)
+
+
 def _copy_tree_without_manifest(src_dir: Path, dst_dir: Path) -> None:
     shutil.copytree(
         src_dir,
@@ -321,8 +444,9 @@ class ProfileService:
         self.db.profiles.rename_profile(get_game_domain(game_name), profile_id, new_name)
 
     def delete_profile(self, game_name: str, profile_id: str) -> None:
-        """Delete a profile."""
+        """Delete a profile and prune its persisted staging snapshots."""
         self.db.profiles.delete_profile(get_game_domain(game_name), profile_id)
+        prune_profile_staging_snapshots(game_name, profile_id)
 
     def update_profile_mod_state(
         self,

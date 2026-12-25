@@ -86,8 +86,7 @@ def validate_foreign_keys(conn: sqlite3.Connection) -> None:
     tables = ", ".join(sorted({entry["table"] for entry in sample}))
     raise ObservationError(
         "integrity_error",
-        f"Database foreign-key integrity check failed for table(s): {tables}. "
-        "No upgrade or deletion was performed.",
+        translate("cli.inspect.integrity_error", tables=tables),
         {"violations": sample, "truncated": truncated},
     )
 

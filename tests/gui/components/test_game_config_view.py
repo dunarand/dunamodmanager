@@ -1012,3 +1012,51 @@ def test_open_yaml_reveals_corrupt_overlay_without_saving_and_keeps_banner(
         assert corrupt_file.read_text(encoding="utf-8") == corrupt_text
     finally:
         view.dispose()
+
+
+def test_has_active_game_mods_uses_real_db_candidates_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_has_active_game_mods queries DatabaseManager.get_local_file_candidates and fails closed."""
+    from types import SimpleNamespace
+
+    from dunamodmanager.core.db.manager import DatabaseManager
+    from dunamodmanager.core.models.enums import ModStatus
+
+    db = DatabaseManager(tmp_path / "test.db")
+    monkeypatch.setattr(game_config_view.config, "staging_root", tmp_path / "staging")
+    view = GameConfigView(window=MagicMock(), manager=SimpleNamespace(db=db))
+    try:
+        assert view._has_active_game_mods("test_game", tmp_path / "game") is False
+
+        mod_uid = "00000000-0000-4000-8000-000000000042"
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO mod_identities (mod_uid, game_domain, source, provider_mod_id) "
+                "VALUES (?, ?, 'offsite', NULL)",
+                (mod_uid, "test_game"),
+            )
+            conn.execute(
+                "INSERT INTO local_files (game_id, mod_uid, file_name, status) VALUES (?, ?, ?, ?)",
+                ("test_game", mod_uid, "mod.zip", ModStatus.ENABLED),
+            )
+        assert view._has_active_game_mods("test_game", None) is True
+
+        # Database query failures fail closed (return True)
+        broken_view = GameConfigView(
+            window=MagicMock(),
+            manager=SimpleNamespace(
+                db=SimpleNamespace(
+                    get_local_file_candidates=lambda _d: (_ for _ in ()).throw(
+                        RuntimeError("db locked")
+                    )
+                )
+            ),
+        )
+        try:
+            assert broken_view._has_active_game_mods("test_game", None) is True
+        finally:
+            broken_view.dispose()
+    finally:
+        view.dispose()
+        db.close()

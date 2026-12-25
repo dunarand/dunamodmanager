@@ -1517,8 +1517,8 @@ class GameConfigView(Gtk.Box):
     def _has_active_game_mods(self, domain: str, deployment_root: Path | None) -> bool:
         try:
             db = getattr(self.manager, "db", None)
-            if db is not None and hasattr(db, "get_local_files"):
-                files = db.get_local_files(domain)
+            if db is not None and hasattr(db, "get_local_file_candidates"):
+                files = db.get_local_file_candidates(domain)
                 if isinstance(files, list) and any(
                     isinstance(f, dict)
                     and f.get("status") in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
@@ -1526,13 +1526,14 @@ class GameConfigView(Gtk.Box):
                 ):
                     return True
         except Exception as err:
-            logger.debug("Could not query active mods for %s: %s", domain, err)
+            logger.warning("Could not query active mods for %s: %s", domain, err)
+            return True
         try:
             game_staging = config.get_game_staging_dir(domain, create=False)
             return has_active_deployments(game_staging, deployment_root)
         except Exception as err:
-            logger.debug("Could not inspect staging manifests for %s: %s", domain, err)
-        return False
+            logger.warning("Could not inspect staging manifests for %s: %s", domain, err)
+            return True
 
     def _on_save(self, *, close_after: bool = False) -> None:
         if self._saving or self._reevaluating or self._plugin is None:
@@ -1581,16 +1582,16 @@ class GameConfigView(Gtk.Box):
                 app_config=config,
                 other_plugins=plugin_registry.get_all_plugins(),
             )
-            if (deployment_changed or staging_changed) and (previous.deployment_root is not None):
+            if (deployment_changed and previous.deployment_root is not None) or staging_changed:
                 if self._has_active_game_mods(updated.domain_name, previous.deployment_root):
-                    if deployment_changed:
+                    if deployment_changed and previous.deployment_root is not None:
                         raise ValueError(
-                            "Cannot change deployment directory while mods are deployed; "
-                            "disable deployed mods first"
+                            translate(
+                                "ui.game_config.validation.cannot_change_deployment_active_mods"
+                            )
                         )
                     raise ValueError(
-                        "Cannot change game staging directory while mods are deployed; "
-                        "disable deployed mods first"
+                        translate("ui.game_config.validation.cannot_change_staging_active_mods")
                     )
             if pending_icon is not None:
                 if load_icon_image(pending_icon) is None:

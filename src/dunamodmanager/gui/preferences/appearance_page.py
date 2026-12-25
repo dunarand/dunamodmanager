@@ -22,6 +22,8 @@ from dunamodmanager.gui.appearance import AppearanceController
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import make_plain_action_row, make_plain_toast
 
+from .persistence_feedback import refresh_persistence_banner
+
 if TYPE_CHECKING:
     from .window import PreferencesWindow
 
@@ -38,6 +40,7 @@ class AppearancePage:
         self._custom_rows: list[Adw.ActionRow] = []
         self._custom_themes: dict[str, tuple[str, InterfacePalette]] | None = None
         self._editor: ThemeEditor | None = None
+        self._last_failed_save: tuple[str, str | None] | None = None
 
         theme_group = Adw.PreferencesGroup(title=translate("ui.preferences.appearance.theme_group"))
         window.appearance_page.add(theme_group)
@@ -155,13 +158,25 @@ class AppearancePage:
             return
         theme_id = list(self._options)[index]
         if theme_id != self.controller.selected_id:
+            self._last_failed_save = (theme_id, None)
             self.controller.save(theme_id, self._show_save_error)
 
+    def _retry_last_save(self) -> None:
+        if self._closed or self._last_failed_save is None:
+            return
+        theme_id, edit_id = self._last_failed_save
+        self.controller.save(theme_id, self._show_save_error, edit_id=edit_id)
+
     def _show_save_error(self, error: Exception | None) -> None:
-        if error is not None and not self._closed:
-            self.window.add_toast(
-                make_plain_toast(translate("ui.preferences.appearance.save_error"))
-            )
+        if error is None:
+            self._last_failed_save = None
+            return
+        if not self._closed:
+            refresh_persistence_banner(self.window)
+            toast = make_plain_toast(translate("ui.preferences.appearance.save_error"), timeout=6)
+            toast.set_button_label(translate("ui.common.retry"))
+            toast.connect("button-clicked", lambda _t: self._retry_last_save())
+            self.window.add_toast(toast)
 
     def _open_editor(self, theme_id: str | None = None) -> None:
         if self._editor is not None:
@@ -193,8 +208,10 @@ class AppearancePage:
         def remove(_dialog: object, response: str) -> None:
             if response == "delete" and not self._closed:
                 selected = self.controller.selected_id
+                target_id = SYSTEM_THEME if selected == theme_id else selected
+                self._last_failed_save = (target_id, theme_id)
                 self.controller.save(
-                    SYSTEM_THEME if selected == theme_id else selected,
+                    target_id,
                     self._show_save_error,
                     edit_id=theme_id,
                 )
@@ -330,6 +347,7 @@ class ThemeEditor(Adw.Window):
                 self.discard()
             else:
                 self._save_failed = True
+                refresh_persistence_banner(self._page.window)
                 self._sync_controls(palette)
 
         self._page.controller.save(

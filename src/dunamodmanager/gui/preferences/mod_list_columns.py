@@ -10,6 +10,8 @@ from dunamodmanager.core.i18n import translate
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.utils.markup import make_plain_action_row, make_plain_preferences_group
 
+from .persistence_feedback import save_ui_state_with_feedback
+
 logger = logging.getLogger(__name__)
 
 
@@ -185,7 +187,7 @@ def rebuild_columns_list(win: Any) -> None:
                 if "visible_columns" not in config.ui_state:
                     config.ui_state["visible_columns"] = {}
                 config.ui_state["visible_columns"][p] = btn.get_active()
-                config.save_ui_state()
+                save_ui_state_with_feedback(win)
                 parent = win.get_transient_for()
                 if parent and hasattr(parent, "set_column_visibility"):
                     parent.set_column_visibility(p, btn.get_active())
@@ -221,7 +223,7 @@ def reorder_column_drag(win: Any, src_idx: int, dest_idx: int) -> None:
         col = saved_order.pop(src_idx)
         saved_order.insert(dest_idx, col)
         config.ui_state["columns_order"] = saved_order
-        config.save_ui_state()
+        save_ui_state_with_feedback(win)
         win._rebuild_columns_list()
         parent = win.get_transient_for()
         if parent and hasattr(parent, "reorder_columns"):

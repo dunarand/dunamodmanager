@@ -91,6 +91,8 @@ def _run(argv: Sequence[str]) -> int:
     except ObservationError as exc:
         refused = exc.code in {
             "unsupported_schema",
+            "database_recovery_required",
+            "integrity_error",
             "unknown_game",
             "game_required",
             "game_not_configured",

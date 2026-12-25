@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import threading
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +141,92 @@ def _find_game_tools_yaml(base_dir: Path, game_id: str, domain: str) -> Path | N
     return None
 
 
+def _is_contained_regular_tools_yaml(user_dir_resolved: Path, child: Path) -> Path | None:
+    """Return child / tools.yaml only when neither child nor file is a symlink escaping user_dir."""
+    if not _is_safe_segment(child.name):
+        return None
+    try:
+        child_mode = child.lstat().st_mode
+    except OSError:
+        return None
+    if not stat.S_ISDIR(child_mode):
+        return None
+    candidate = child / "tools.yaml"
+    try:
+        cand_mode = candidate.lstat().st_mode
+    except OSError:
+        return None
+    if not stat.S_ISREG(cand_mode):
+        return None
+    try:
+        cand_resolved = candidate.resolve(strict=True)
+    except OSError, ValueError:
+        return None
+    if not cand_resolved.is_relative_to(user_dir_resolved):
+        return None
+    if cand_resolved.parent.parent != user_dir_resolved:
+        return None
+    return cand_resolved
+
+
+def find_user_tools_yamls(user_dir: Path, identifiers: tuple[str, ...]) -> list[Path]:
+    """Discover user <domain>/tools.yaml files matching identifiers without following symlinks."""
+    try:
+        user_dir_resolved = user_dir.resolve(strict=True)
+    except OSError:
+        return []
+    if not user_dir_resolved.is_dir():
+        return []
+
+    from dunamodmanager.core.parser import get_game_domain
+
+    domains: set[str] = set()
+    compact_keys: set[str] = set()
+    exact_keys: set[str] = set()
+    for ident in identifiers:
+        if not ident:
+            continue
+        exact_keys.add(ident.casefold())
+        dom = get_game_domain(ident)
+        if dom:
+            domains.add(dom.casefold())
+            compact = dom.lower().replace("_", "").replace(" ", "")
+            if compact:
+                compact_keys.add(compact)
+        compact_id = ident.lower().replace("_", "").replace(" ", "")
+        if compact_id:
+            compact_keys.add(compact_id)
+
+    if not exact_keys and not domains and not compact_keys:
+        return []
+
+    try:
+        with os.scandir(user_dir_resolved) as entries:
+            children = sorted((Path(entry.path) for entry in entries), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for child in children:
+        if not _is_safe_segment(child.name):
+            continue
+        child_domain = get_game_domain(child.name).casefold()
+        child_compact = child.name.lower().replace("_", "").replace(" ", "")
+        matches = (
+            child.name.casefold() in exact_keys
+            or (child_domain and child_domain in domains)
+            or (child_compact and child_compact in compact_keys)
+        )
+        if not matches:
+            continue
+        resolved_yaml = _is_contained_regular_tools_yaml(user_dir_resolved, child)
+        if resolved_yaml is not None and resolved_yaml not in seen:
+            seen.add(resolved_yaml)
+            found.append(resolved_yaml)
+    return found
+
+
 def _file_signature(path: Path | None) -> tuple[str, int, int] | None:
     """Return (path_str, mtime_ns, size) for cache validation, or None if missing."""
     if path is None:
@@ -151,6 +240,9 @@ def _file_signature(path: Path | None) -> tuple[str, int, int] | None:
 
 class ToolConfigLoader:
     """Loads, merges, and caches game-specific and generic tools.yaml configurations."""
+
+    _instances_lock = threading.Lock()
+    _instances: weakref.WeakSet[ToolConfigLoader] = weakref.WeakSet()
 
     def __init__(
         self,
@@ -171,6 +263,16 @@ class ToolConfigLoader:
 
         self._lock = threading.RLock()
         self._cache: dict[str, tuple[tuple[tuple[str, int, int] | None, ...], ToolConfig]] = {}
+        with ToolConfigLoader._instances_lock:
+            ToolConfigLoader._instances.add(self)
+
+    @classmethod
+    def clear_all_caches(cls) -> None:
+        """Clear in-memory tool config caches across all live loader instances."""
+        with cls._instances_lock:
+            loaders = list(cls._instances)
+        for loader in loaders:
+            loader.clear_cache()
 
     def clear_cache(self) -> None:
         """Clears the in-memory tool config cache."""

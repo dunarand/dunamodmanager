@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import os
@@ -34,6 +35,15 @@ from dunamodmanager.core.utils.fs import (
 )
 
 logger = logging.getLogger(__name__)
+
+_EXCHANGE_FALLBACK_ERRNOS = frozenset(
+    {
+        errno.ENOSYS,
+        errno.EINVAL,
+        errno.EOPNOTSUPP,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+    }
+)
 
 
 class ManifestSerializationError(RuntimeError):
@@ -485,71 +495,95 @@ class BaseManifestWriter(ABC):
 
                 try:
                     if baseline_rev.exists:
-                        exchange_paths(tmp_file, target_path)
-                        published = True
-                        displaced_stat = os.lstat(tmp_file)
-                        displaced_is_link = stat.S_ISLNK(displaced_stat.st_mode)
-                        displaced_sha = "" if displaced_is_link else compute_file_sha256(tmp_file)
-                        displaced_rev = ManifestRevision(
-                            exists=True,
-                            inode_id=(displaced_stat.st_dev, displaced_stat.st_ino),
-                            size=displaced_stat.st_size,
-                            mtime_ns=displaced_stat.st_mtime_ns,
-                            sha256=displaced_sha,
-                            is_symlink=displaced_is_link,
-                        )
-                        if not baseline_rev.matches(displaced_rev):
-                            recovery_path: Path | None = None
-                            restored = False
-                            try:
-                                live_rev = capture_manifest_revision(target_path)
-                            except (OSError, ManifestStaleOperationError) as check_err:
-                                logger.warning(
-                                    "Could not verify live manifest %s during conflict "
-                                    "handling: %s",
-                                    target_path,
-                                    check_err,
-                                )
-                                live_rev = ManifestRevision(exists=False)
-                            if (
-                                live_rev.exists
-                                and not live_rev.is_symlink
-                                and live_rev.inode_id == new_target_id
-                                and live_rev.sha256 == published_sha256
-                            ):
-                                exchange_paths(tmp_file, target_path)
-                                restored = True
-                                published = False
+                        try:
+                            exchange_paths(tmp_file, target_path)
+                        except OSError as exchange_err:
+                            if exchange_err.errno not in _EXCHANGE_FALLBACK_ERRNOS:
+                                raise
+                            logger.debug(
+                                "Atomic exchange unavailable for %s (errno %s); verifying baseline "
+                                "before fallback replace",
+                                target_path,
+                                exchange_err.errno,
+                            )
+                            current_rev = capture_manifest_revision(target_path)
+                            if not baseline_rev.matches(current_rev):
+                                raise ManifestStaleOperationError(
+                                    f"Concurrent external edit detected on {target_path}; "
+                                    f"existing file was left untouched"
+                                ) from exchange_err
+                            os.replace(tmp_file, target_path)
+                            published = True
+                            fsync_directory(target_path.parent)
+                        else:
+                            published = True
+                            displaced_stat = os.lstat(tmp_file)
+                            displaced_is_link = stat.S_ISLNK(displaced_stat.st_mode)
+                            displaced_sha = (
+                                "" if displaced_is_link else compute_file_sha256(tmp_file)
+                            )
+                            displaced_rev = ManifestRevision(
+                                exists=True,
+                                inode_id=(displaced_stat.st_dev, displaced_stat.st_ino),
+                                size=displaced_stat.st_size,
+                                mtime_ns=displaced_stat.st_mtime_ns,
+                                sha256=displaced_sha,
+                                is_symlink=displaced_is_link,
+                            )
+                            if not baseline_rev.matches(displaced_rev):
+                                recovery_path: Path | None = None
+                                restored = False
                                 try:
-                                    swapped_back_sha = compute_file_sha256(tmp_file)
-                                except OSError as verify_err:
+                                    live_rev = capture_manifest_revision(target_path)
+                                except (OSError, ManifestStaleOperationError) as check_err:
                                     logger.warning(
-                                        "Failed verifying swapped-back manifest temp %s: %s",
-                                        tmp_file,
-                                        verify_err,
+                                        "Could not verify live manifest %s during conflict "
+                                        "handling: %s",
+                                        target_path,
+                                        check_err,
                                     )
-                                    swapped_back_sha = ""
-                                if swapped_back_sha != published_sha256:
+                                    live_rev = ManifestRevision(exists=False)
+                                if (
+                                    live_rev.exists
+                                    and not live_rev.is_symlink
+                                    and live_rev.inode_id == new_target_id
+                                    and live_rev.sha256 == published_sha256
+                                ):
+                                    exchange_paths(tmp_file, target_path)
+                                    restored = True
+                                    published = False
+                                    try:
+                                        swapped_back_sha = compute_file_sha256(tmp_file)
+                                    except OSError as verify_err:
+                                        logger.warning(
+                                            "Failed verifying swapped-back manifest temp %s: %s",
+                                            tmp_file,
+                                            verify_err,
+                                        )
+                                        swapped_back_sha = ""
+                                    if swapped_back_sha != published_sha256:
+                                        recovery_path = _persist_displaced_conflict(
+                                            tmp_file, target_path
+                                        )
+                                else:
                                     recovery_path = _persist_displaced_conflict(
                                         tmp_file, target_path
                                     )
-                            else:
-                                recovery_path = _persist_displaced_conflict(tmp_file, target_path)
-                            if rotation_plan is not None:
-                                abort_backup_rotation(rotation_plan, restore_target=False)
-                                rotation_aborted = True
-                            if recovery_path is not None:
-                                raise ManifestStaleOperationError(
-                                    f"Concurrent external edit detected on {target_path}; "
-                                    f"displaced content preserved at {recovery_path}",
-                                    recovery_path=recovery_path,
-                                )
-                            if restored:
-                                raise ManifestStaleOperationError(
-                                    f"Concurrent external edit detected on {target_path}; "
-                                    f"external file was restored untouched"
-                                )
-                        tmp_file.unlink(missing_ok=True)
+                                if rotation_plan is not None:
+                                    abort_backup_rotation(rotation_plan, restore_target=False)
+                                    rotation_aborted = True
+                                if recovery_path is not None:
+                                    raise ManifestStaleOperationError(
+                                        f"Concurrent external edit detected on {target_path}; "
+                                        f"displaced content preserved at {recovery_path}",
+                                        recovery_path=recovery_path,
+                                    )
+                                if restored:
+                                    raise ManifestStaleOperationError(
+                                        f"Concurrent external edit detected on {target_path}; "
+                                        f"external file was restored untouched"
+                                    )
+                            tmp_file.unlink(missing_ok=True)
                     else:
                         try:
                             rename_without_replacing(tmp_file, target_path)

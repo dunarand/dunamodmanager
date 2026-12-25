@@ -21,5 +21,6 @@ class ProcessSnapshot:
     pid: int | None = None
     returncode: int | None = None
     error: str | None = None
+    log_error: str | None = None
     tracking_scope: str = "dispatched_process"
     execution_id: str = field(default_factory=lambda: str(uuid4()))

@@ -1461,6 +1461,12 @@ class DeploymentHealthPane(Gtk.Box):
             issue_text = translate("ui.deployment_health.issue_empty_staging")
         elif issue.issue_type == "missing_deployment_root":
             issue_text = translate("ui.deployment_health.issue_missing_deployment_root")
+        elif issue.issue_type == "manifest_unreadable":
+            issue_text = translate("ui.deployment_health.issue_manifest_unreadable")
+        elif issue.issue_type == "unsupported_strategy":
+            issue_text = translate("ui.deployment_health.issue_unsupported_strategy")
+        elif issue.issue_type == "invalid_file_type":
+            issue_text = translate("ui.deployment_health.issue_invalid_file_type")
         else:
             issue_text = translate("ui.deployment_health.issue_modified_link")
         issue_label = safe_markup_escape(issue_text)

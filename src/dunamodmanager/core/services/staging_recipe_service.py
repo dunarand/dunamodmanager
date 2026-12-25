@@ -191,6 +191,20 @@ class StagingRecipeService:
             game_id, str(mod_uid), profile_id=profile_id, variant_key=variant_key
         )
 
+    def promote_recipe_to_global(
+        self,
+        recipe: StagingRecipe,
+        *,
+        delete_profile_id: str,
+        delete_variant_key: str,
+    ) -> None:
+        """Atomically replace a profile override with a global recipe."""
+        self.db.recipes.promote_recipe_to_global(
+            recipe,
+            delete_profile_id=delete_profile_id,
+            delete_variant_key=delete_variant_key,
+        )
+
     def delete_all_mod_recipes(self, game_id: str, mod_uid: str) -> int:
         """Delete all staging recipes (global + profile overrides) for a mod."""
         return self.db.delete_all_mod_staging_recipes(game_id, str(mod_uid))
@@ -267,9 +281,11 @@ class StagingRecipeService:
                 and previous
                 and previous.profile_id
             ):
-                with self.db.recipes.connection_mgr.get_connection():
-                    self.delete_recipe(game_id, mod_uid, previous.profile_id, previous.variant_key)
-                    self.save_recipe(recipe)
+                self.promote_recipe_to_global(
+                    recipe,
+                    delete_profile_id=previous.profile_id,
+                    delete_variant_key=previous.variant_key,
+                )
             else:
                 self.save_recipe(recipe)
             return result

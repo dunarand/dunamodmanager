@@ -78,6 +78,7 @@ from dunamodmanager.core.services.game_removal import GameRemovalOptions, remove
 from dunamodmanager.core.services.post_download_service import PostDownloadScheduler
 from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
 from dunamodmanager.core.services.staging_recipe_service import RecipeChangeResult
+from dunamodmanager.core.verifier import GameScanReport
 
 logger = logging.getLogger(__name__)
 
@@ -1307,9 +1308,27 @@ class ModManager:
             cancel_token=cancel_token,
         )
 
-    def repair_mod(self, game_name: str, mod_uid: str, title: str | None = None) -> bool:
+    def repair_mod(
+        self,
+        game_name: str,
+        mod_uid: str,
+        title: str | None = None,
+        *,
+        file_name: str | None = None,
+        issues: Any = None,
+        expected_profile_id: str | None = None,
+        require_enabled: bool = True,
+    ) -> bool:
         """Repair deployment for a single mod."""
-        return self.repair_service.repair_mod(game_name, mod_uid=mod_uid, title=title)
+        return self.repair_service.repair_mod(
+            game_name,
+            mod_uid=mod_uid,
+            title=title,
+            file_name=file_name,
+            issues=issues,
+            expected_profile_id=expected_profile_id,
+            require_enabled=require_enabled,
+        )
 
     def repair_mods_batch(
         self,
@@ -1317,6 +1336,8 @@ class ModManager:
         mod_uids: list[str],
         progress_callback: Callable[[int, int, str], None] | None = None,
         cancel_token: threading.Event | None = None,
+        *,
+        report: GameScanReport | None = None,
     ) -> list[str]:
         """Repair deployment for multiple mods. Returns repaired mod IDs."""
         return self.repair_service.repair_mods_batch(
@@ -1324,6 +1345,7 @@ class ModManager:
             mod_uids=mod_uids,
             progress_callback=progress_callback,
             cancel_token=cancel_token,
+            report=report,
         )
 
     def ignore_mod_repair(
@@ -2608,6 +2630,20 @@ class ModManager:
         domain = get_game_domain(game_name)
         return self.staging_recipe_service.delete_recipe(
             domain, str(mod_uid), profile_id=profile_id, variant_key=variant_key
+        )
+
+    def promote_staging_recipe_to_global(
+        self,
+        recipe: StagingRecipe,
+        *,
+        delete_profile_id: str,
+        delete_variant_key: str,
+    ) -> None:
+        """Atomically replace a profile override with a global staging recipe."""
+        self.staging_recipe_service.promote_recipe_to_global(
+            recipe,
+            delete_profile_id=delete_profile_id,
+            delete_variant_key=delete_variant_key,
         )
 
     def delete_all_mod_staging_recipes(self, game_name: str, mod_uid: str) -> int:

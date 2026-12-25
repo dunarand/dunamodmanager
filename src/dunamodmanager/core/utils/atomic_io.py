@@ -429,6 +429,19 @@ def abort_backup_rotation(
     fsync_directory(plan.target_path.parent)
 
 
+def discard_pending_backup_rotation_after_target_rollback(target_path: Path) -> bool:
+    """Abort an uncommitted pending backup rotation after the caller rolled back target_path.
+
+    Returns True when a valid pending journal was aborted and removed, False otherwise.
+    """
+    target_path = Path(target_path)
+    plan = _load_pending_backup_rotation(target_path)
+    if plan is None:
+        return False
+    abort_backup_rotation(plan, restore_target=False)
+    return True
+
+
 def reconcile_file_backups(target_path: Path) -> bool:
     """Reconcile any interrupted backup rotation journal for target_path.
 

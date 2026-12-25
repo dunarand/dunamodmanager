@@ -29,6 +29,9 @@ from dunamodmanager.core.services.manifest.metadata import (
     extract_all_mod_manifest_metadata,
     load_deployment_manifest,
 )
+from dunamodmanager.core.services.manifest.row_utils import (
+    _extract_profile_id_from_row as _extract_profile_id_from_row,
+)
 from dunamodmanager.core.services.manifest.sync_state import (
     ManifestSyncStateStore,
     resolve_sync_state_path,
@@ -119,26 +122,6 @@ class ManifestStateReport:
     incomplete_issues: tuple[str, ...] = ()
     reason: str | None = None
     error: Exception | None = None
-
-
-def _extract_profile_id_from_row(row: Any) -> str | None:
-    """Extract profile_id safely from dict, sqlite3.Row, or string values."""
-    if row is None:
-        return None
-    if isinstance(row, Mapping):
-        val = row.get("profile_id")
-        if isinstance(val, (str, int)) and not isinstance(val, bool) and str(val):
-            return str(val)
-        return None
-    if isinstance(row, sqlite3.Row):
-        if "profile_id" in row.keys():
-            val = row["profile_id"]
-            if isinstance(val, (str, int)) and not isinstance(val, bool) and str(val):
-                return str(val)
-        return None
-    if isinstance(row, str) and row:
-        return row
-    return None
 
 
 def _entry_identity_key(entry: ManifestEntry) -> str:

@@ -12,7 +12,9 @@ from dunamodmanager.core.plugins.models import DeploymentManifest, DeploymentMan
 from dunamodmanager.core.staging import (
     DeploymentOwnershipError,
     RuntimeDeploymentSwitch,
+    _deployment_transaction,
     build_staging_index,
+    recover_interrupted_lifecycle_journals,
 )
 
 
@@ -134,6 +136,8 @@ def sync_runtime_deployment(plugin: BaseGamePlugin, db: DatabaseManager) -> None
         return
     game_domain = plugin.domain_name or plugin.game_id
     with hold_deployment_lock(game_domain, db=db):
+        if _deployment_transaction.get() is None:
+            recover_interrupted_lifecycle_journals(game_domain, db=db)
         switch = RuntimeDeploymentSwitch(plugin.get_runtime_target_ids())
         if not switch.target_ids:
             return
@@ -213,4 +217,4 @@ def sync_runtime_deployment(plugin: BaseGamePlugin, db: DatabaseManager) -> None
             ordered_pending = _resolve_overwrite_order(
                 pending_entries, switch, plugin, db, game_domain
             )
-            switch.move([directory for directory, _ in ordered_pending], plugin)
+            switch.move([directory for directory, _ in ordered_pending], plugin, db=db)

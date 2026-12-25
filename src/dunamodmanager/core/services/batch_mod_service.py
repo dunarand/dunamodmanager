@@ -1470,6 +1470,16 @@ class BatchModService:
                         failed.append((item, e))
 
         if successful:
+            from dunamodmanager.core.services.profile_service import prune_mod_staging_snapshots
+
+            for item in successful:
+                mod_uid, title, file_name = self.extract_mod_triple(item)
+                target_mod_uid = normalize_mod_uid(mod_uid)
+                if not title:
+                    prune_mod_staging_snapshots(game_domain, target_mod_uid)
+                elif file_name:
+                    prune_mod_staging_snapshots(game_domain, target_mod_uid, file_name=file_name)
+
             if db:
                 start_deferred_cleanup_pipeline_async(db, delay_seconds=2.0, full_sweep=False)
 

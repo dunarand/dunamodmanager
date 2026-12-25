@@ -460,3 +460,83 @@ def test_find_proton_prefix_searches_custom_steam_libraries(
         steam_app_id="88888",
     )
     assert find_proton_prefix(plugin, allow_simulation=False) == pfx
+
+
+def test_find_proton_prefix_discovers_flatpak_data_steam(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """find_proton_prefix discovers compatdata under Flatpak Steam's data/Steam path."""
+    home = tmp_path / "home"
+    pfx = (
+        home
+        / ".var"
+        / "app"
+        / "com.valvesoftware.Steam"
+        / "data"
+        / "Steam"
+        / "steamapps"
+        / "compatdata"
+        / "99999"
+        / "pfx"
+    )
+    pfx.mkdir(parents=True)
+    game_dir = tmp_path / "test_game"
+    game_dir.mkdir()
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr("dunamodmanager.core.services.steam.vdf.find_steam_roots", lambda: [])
+    monkeypatch.delenv("STEAM_COMPAT_DATA_PATH", raising=False)
+    plugin = BaseGamePlugin(
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deployment_root=game_dir,
+        steam_app_id="99999",
+    )
+    assert find_proton_prefix(plugin, allow_simulation=False) == pfx
+
+
+def test_ambient_steam_compat_data_path_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ambient host STEAM_COMPAT_DATA_PATH is never inherited into unrelated games."""
+    from dunamodmanager.core.plugins.paths import resolve_compatdata_override
+
+    ambient = tmp_path / "ambient_compat"
+    (ambient / "pfx").mkdir(parents=True)
+    game_dir = tmp_path / "test_game"
+    game_dir.mkdir()
+    monkeypatch.setenv("STEAM_COMPAT_DATA_PATH", str(ambient))
+    monkeypatch.setattr("dunamodmanager.core.services.steam.vdf.find_steam_roots", lambda: [])
+
+    assert resolve_compatdata_override(None, "701102") is None
+
+    plugin = BaseGamePlugin(
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deployment_root=game_dir,
+        steam_app_id="701102",
+    )
+    assert find_proton_prefix(plugin, allow_simulation=False) is None
+
+    override = tmp_path / "override_compat"
+    override_pfx = override / "pfx"
+    override_pfx.mkdir(parents=True)
+    assert (
+        resolve_compatdata_override(f'STEAM_COMPAT_DATA_PATH="{override}" %command%', "701102")
+        == override
+    )
+    localconfig = tmp_path / "steam" / "userdata" / "1" / "config" / "localconfig.vdf"
+    localconfig.parent.mkdir(parents=True)
+    localconfig.write_text(
+        '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { '
+        f'"apps" {{ "701102" {{ '
+        f'"LaunchOptions" "STEAM_COMPAT_DATA_PATH=\\"{override}\\" %command%" }} }} '
+        "} } } }",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.steam.vdf.find_steam_roots", lambda: [tmp_path / "steam"]
+    )
+    assert find_proton_prefix(plugin, allow_simulation=False) == override_pfx
