@@ -40,11 +40,13 @@ def _is_scrolled_window_scrollable(scroller: Gtk.ScrolledWindow) -> bool:
 
 
 def _has_scrollable_descendant_at(outer: Gtk.ScrolledWindow, x: float, y: float) -> bool:
-    """Return True when (x, y) in outer coordinates lies inside a scrollable child scroller."""
+    """Return True when (x, y) in outer coordinates hits a scrollable child or resize handle."""
     target = outer.pick(x, y, Gtk.PickFlags.DEFAULT)
     widget: Gtk.Widget | None = target
     while widget is not None and widget is not outer:
         if isinstance(widget, Gtk.ScrolledWindow) and _is_scrolled_window_scrollable(widget):
+            return True
+        if widget.has_css_class("resizable-box-handle"):
             return True
         widget = widget.get_parent()
     return False

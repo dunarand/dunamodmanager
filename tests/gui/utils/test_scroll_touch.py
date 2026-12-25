@@ -109,3 +109,32 @@ def test_configure_nested_touch_scroll_does_not_leak_scroller() -> None:
     del scroller
     gc.collect()
     assert ref() is None
+
+
+def test_resizable_box_handle_yields_outer_touch_scroll() -> None:
+    from dunamodmanager.gui.components.resizable_box import ResizableBox
+
+    win = Adw.ApplicationWindow(default_width=500, default_height=500)
+    outer = Gtk.ScrolledWindow()
+    outer.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    configure_nested_touch_scroll(outer)
+
+    resizable = ResizableBox(Gtk.Label(label="content"), initial_height=160)
+    outer.set_child(resizable)
+    win.set_content(outer)
+    Gtk.Widget.set_visible(win, True)
+    _flush_main_context()
+
+    try:
+        ok, handle_bounds = resizable._handle.compute_bounds(outer)
+        assert ok
+        assert (
+            _has_scrollable_descendant_at(
+                outer,
+                handle_bounds.origin.x + handle_bounds.size.width / 2,
+                handle_bounds.origin.y + handle_bounds.size.height / 2,
+            )
+            is True
+        )
+    finally:
+        win.destroy()
