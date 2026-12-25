@@ -121,13 +121,9 @@ class ManifestStateReport:
     error: Exception | None = None
 
 
-def _is_mock_object(obj: Any) -> bool:
-    return type(obj).__module__.startswith("unittest.mock")
-
-
 def _extract_profile_id_from_row(row: Any) -> str | None:
     """Extract profile_id safely from dict, sqlite3.Row, or string values."""
-    if row is None or _is_mock_object(row):
+    if row is None:
         return None
     if isinstance(row, Mapping):
         val = row.get("profile_id")
@@ -216,7 +212,7 @@ class ManifestSyncService:
             return str(profile_id)
         for attr in ("profiles", "profile"):
             repo = getattr(self._db, attr, None)
-            if repo is None or _is_mock_object(repo) or not hasattr(repo, "get_active_profile"):
+            if repo is None or not hasattr(repo, "get_active_profile"):
                 continue
             try:
                 resolved = _extract_profile_id_from_row(repo.get_active_profile(domain))

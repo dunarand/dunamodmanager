@@ -10,9 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from dunamodmanager.core.constants.app import APP_NAME
 from dunamodmanager.core.utils.atomic_io import atomic_write_json
-from dunamodmanager.core.utils.xdg import xdg_state_home
 
 logger = logging.getLogger(__name__)
 
@@ -146,22 +144,17 @@ class TargetWriteRecord:
 
 
 def resolve_sync_state_path(db: Any) -> Path | None:
-    """Resolve the sidecar state file path scoped to db, or None for in-memory/mock DBs."""
+    """Resolve the sidecar state file path scoped to db, or None when unbacked by a file DB."""
     conn_mgr = getattr(db, "conn_mgr", None)
-    db_path = getattr(conn_mgr, "db_path", None) if conn_mgr is not None else None
-    if isinstance(db_path, (str, Path)):
-        raw = str(db_path).strip()
-        if not raw or raw == ":memory:":
-            return None
-        return Path(raw).resolve(strict=False).parent / _STATE_FILENAME
-    if db is None:
+    if conn_mgr is None:
         return None
-    # Mock objects or objects without a real SQLite connection manager stay in-memory.
-    if type(db).__module__.startswith("unittest.mock"):
+    db_path = getattr(conn_mgr, "db_path", None)
+    if not isinstance(db_path, (str, Path)):
         return None
-    if conn_mgr is not None and type(conn_mgr).__module__.startswith("unittest.mock"):
+    raw = str(db_path).strip()
+    if not raw or raw == ":memory:":
         return None
-    return xdg_state_home() / APP_NAME / "manifest_sync_state.json"
+    return Path(raw).resolve(strict=False).parent / _STATE_FILENAME
 
 
 class ManifestSyncStateStore:

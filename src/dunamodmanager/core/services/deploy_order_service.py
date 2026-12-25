@@ -491,7 +491,7 @@ class DeployOrderService:
         """Return enabled profile mods whose staging directory is currently unavailable."""
         game_domain = get_game_domain(game_name)
         conn_mgr = getattr(self._db, "conn_mgr", None)
-        if conn_mgr is None or type(conn_mgr).__module__.startswith("unittest.mock"):
+        if conn_mgr is None or not isinstance(getattr(conn_mgr, "db_path", None), (str, Path)):
             return []
         prof_id = profile_id or self.get_active_profile_id(game_domain)
         st_index = staging_index if staging_index is not None else build_staging_index(game_domain)
