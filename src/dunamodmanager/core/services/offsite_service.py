@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from dunamodmanager.core.api import NexusAPIClient
+from dunamodmanager.core.archive import is_archive_file_ready, validate_archive_integrity
 from dunamodmanager.core.archive_publication import (
     import_archive_to_downloads,
     merge_ingested_metadata,
@@ -83,6 +84,11 @@ class OffsiteModService:
         source = Path(source_path).resolve()
         if not source.exists():
             raise FileNotFoundError(f"Source path does not exist: {source}")
+
+        if not source.is_dir():
+            if not is_archive_file_ready(source):
+                raise ValueError(f"Archive file is not ready or currently locked: {source.name}")
+            validate_archive_integrity(source, expected_filename=source.name, verify_checksums=True)
 
         game_domain = get_game_domain(game_id)
         cfg = getattr(self.manager, "config", None) or config

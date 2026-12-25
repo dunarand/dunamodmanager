@@ -182,7 +182,9 @@
           "staging_title": "Staging",
           "select_button": "Select",
           "select_downloads_dialog": "Select Downloads Directory",
-          "select_staging_dialog": "Select Staging Directory"
+          "select_staging_dialog": "Select Staging Directory",
+          "cannot_change_downloads_active_mods": "Cannot change downloads directory while mods are deployed or downloading; disable deployed mods and finish active downloads first.",
+          "cannot_change_staging_active_mods": "Cannot change staging directory while mods are deployed; disable deployed mods first."
         },
         "steam_libraries": {
           "title": "Steam Libraries",
@@ -2906,7 +2908,11 @@
         "partial_with_updates": "{updates}. {summary}"
       },
       "mod_sync": {
-        "failed_load_mods": "Failed to load mods: {error}"
+        "failed_load_mods": "Failed to load mods: {error}",
+        "incomplete_scan_toast": {
+          "one": "1 item could not be scanned and was left unchanged.",
+          "other": "{count} items could not be scanned and were left unchanged."
+        }
       },
       "navigation": {
         "mod_not_available": "Mod is not available",
@@ -3181,7 +3187,8 @@
         "stage_detail": "\nThe session was at stage '{stage}' (Step {step} of ~{total}).",
         "restoring_toast": "Restoring initial mod loadout…",
         "discarded_toast": "Troubleshooting recovery checkpoint discarded",
-        "discard_failed_toast": "Could not discard recovery checkpoint: {error}"
+        "discard_failed_toast": "Could not discard recovery checkpoint: {error}",
+        "unknown_game": "Unknown Game"
       },
       "toasts": {
         "fetching_requirements": "Fetching mod requirements…",

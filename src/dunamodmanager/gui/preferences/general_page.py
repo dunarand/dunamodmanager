@@ -704,6 +704,61 @@ def on_select_dl_dir(win: Any, btn: Gtk.Button) -> None:
     dialog.select_folder(win, None, win.on_dl_dir_selected)
 
 
+def _has_active_deployments_for_global_roots(
+    win: Any,
+    *,
+    checking_downloads: bool,
+    checking_staging: bool,
+) -> bool:
+    """Return True if changing a global storage root would disturb active mods or downloads."""
+    from dunamodmanager.core.downloader import downloader
+    from dunamodmanager.core.models.enums import DownloadStatus, ModStatus
+    from dunamodmanager.core.plugins.models import has_active_deployments
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    if checking_downloads:
+        active_dl_statuses = {
+            DownloadStatus.QUEUED,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PAUSED,
+        }
+        for job in downloader.get_jobs():
+            if job.status in active_dl_statuses and not getattr(job, "cancelled", False):
+                return True
+
+    manager = getattr(win, "manager", None)
+    db = getattr(manager, "db", None)
+    global_staging_resolved = config.staging_root.resolve(strict=False)
+
+    for plugin in plugin_registry.get_all_plugins():
+        domain = plugin.domain_name
+        uses_global_staging = (
+            plugin.staging_root is None
+            or Path(plugin.staging_root).resolve(strict=False) == global_staging_resolved
+        )
+        if checking_staging and not uses_global_staging and not checking_downloads:
+            continue
+        if db is not None and hasattr(db, "get_local_files"):
+            try:
+                files = db.get_local_files(domain)
+                if isinstance(files, list) and any(
+                    isinstance(f, dict)
+                    and f.get("status") in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+                    for f in files
+                ):
+                    return True
+            except Exception as err:
+                logger.debug("Could not query active mods for %s: %s", domain, err)
+        if plugin.deployment_root is not None:
+            try:
+                game_staging = config.get_game_staging_dir(domain, create=False)
+                if has_active_deployments(game_staging, plugin.deployment_root):
+                    return True
+            except Exception as err:
+                logger.debug("Could not inspect staging manifests for %s: %s", domain, err)
+    return False
+
+
 def _validate_and_apply_library_root(
     win: Any,
     *,
@@ -730,6 +785,27 @@ def _validate_and_apply_library_root(
         if hasattr(win, "add_toast"):
             win.add_toast(make_plain_toast(str(err), timeout=6))
         return False
+
+    dl_changed = downloaded_mods_root is not None and (
+        downloaded_mods_root.resolve(strict=False)
+        != config.downloaded_mods_root.resolve(strict=False)
+    )
+    st_changed = staging_root is not None and (
+        staging_root.resolve(strict=False) != config.staging_root.resolve(strict=False)
+    )
+    if (dl_changed or st_changed) and _has_active_deployments_for_global_roots(
+        win, checking_downloads=dl_changed, checking_staging=st_changed
+    ):
+        key = (
+            "ui.preferences.general.directories.cannot_change_downloads_active_mods"
+            if dl_changed
+            else "ui.preferences.general.directories.cannot_change_staging_active_mods"
+        )
+        msg = translate(key)
+        logger.warning("Rejected global library root change: %s", msg)
+        if hasattr(win, "add_toast"):
+            win.add_toast(make_plain_toast(msg, timeout=6))
+        return False
     return True
 
 
@@ -739,6 +815,8 @@ def on_dl_dir_selected(
     result: Gio.AsyncResult,  # type: ignore
 ) -> None:
     """Handle the result of the downloads folder selection."""
+    from dunamodmanager.core.events import LibraryRootsChanged, event_bus
+
     try:
         folder = dialog.select_folder_finish(result)
         if folder and (folder_path := folder.get_path()):
@@ -749,6 +827,7 @@ def on_dl_dir_selected(
             config.downloaded_mods_root = path
             if _save_settings_with_feedback(win):
                 win.dl_row.set_subtitle(str(path))
+                event_bus.publish(LibraryRootsChanged())
             else:
                 config.downloaded_mods_root = previous
     except GLib.Error as e:
@@ -769,6 +848,8 @@ def on_st_dir_selected(
     result: Gio.AsyncResult,  # type: ignore
 ) -> None:
     """Handle the result of the staging folder selection."""
+    from dunamodmanager.core.events import LibraryRootsChanged, event_bus
+
     try:
         folder = dialog.select_folder_finish(result)
         if folder and (folder_path := folder.get_path()):
@@ -779,6 +860,7 @@ def on_st_dir_selected(
             config.staging_root = path
             if _save_settings_with_feedback(win):
                 win.st_row.set_subtitle(str(path))
+                event_bus.publish(LibraryRootsChanged())
             else:
                 config.staging_root = previous
     except GLib.Error as e:

@@ -1,18 +1,23 @@
 """Local mod scanning and status resolution service."""
 
 import logging
-import shutil
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from dunamodmanager.core.archive import (
+    InvalidArchiveError,
+    is_archive_file_ready,
+    validate_archive_integrity,
+)
 from dunamodmanager.core.config import config
-from dunamodmanager.core.constants.archive import MOD_PACKAGE_EXTENSIONS
+from dunamodmanager.core.constants.archive import MOD_PACKAGE_EXTENSIONS, TEMP_DOWNLOAD_SUFFIXES
 from dunamodmanager.core.db import DatabaseManager
 from dunamodmanager.core.deployment_lock import hold_deployment_lock
 from dunamodmanager.core.models.enums import (
+    DownloadStatus,
     ModSourceType,
     ModStatus,
     format_aggregate_mod_status,
@@ -26,16 +31,19 @@ from dunamodmanager.core.parser import (
     is_version_strictly_newer,
 )
 from dunamodmanager.core.plugins import plugin_registry
+from dunamodmanager.core.plugins.models import DeploymentManifest, DeploymentManifestError
 from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
 from dunamodmanager.core.services.tool_runner_service import ToolRunnerService
 from dunamodmanager.core.staging import (
     StagingIndex,
     build_staging_index,
-    disable_mod,
     extract_mod_uid_from_staging_dir_name,
     get_mod_staging_dir,
     get_staged_file_name,
+    read_staging_marker,
 )
+from dunamodmanager.core.utils.atomic_io import atomic_write_text
+from dunamodmanager.core.utils.fs import compute_file_md5
 from dunamodmanager.core.utils.strings import (
     calculate_name_similarity,
     canonicalize_mod_title,
@@ -63,6 +71,19 @@ class _ScanContext:
     target_ids: set[str] | None
     staging_index: StagingIndex | None = None
     registered_tools_map: dict[str, list[Tool]] = field(default_factory=dict)
+    archive_meta_map: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+_INSTALLED_STATUSES = frozenset(
+    {
+        ModStatus.ENABLED,
+        ModStatus.DISABLED,
+        ModStatus.STAGED,
+        ModStatus.ACTIVE_TOOL,
+        ModStatus.NEEDS_REPAIR,
+        ModStatus.CORRUPTED,
+    }
+)
 
 
 class LocalModScanner:
@@ -77,6 +98,12 @@ class LocalModScanner:
         self.db = db
         self.manager = manager
         self.extract_mod_info_fn = extract_mod_info_fn
+        self.last_scan_issues: list[dict[str, str]] = []
+        self.last_scan_incomplete: bool = False
+
+    def _record_scan_issue(self, path: Path | str, error: str) -> None:
+        self.last_scan_incomplete = True
+        self.last_scan_issues.append({"path": str(path), "error": error})
 
     def _resolve_extract_mod_info(self) -> Any:
         if self.extract_mod_info_fn:
@@ -115,15 +142,38 @@ class LocalModScanner:
         cfg = getattr(self.manager, "config", None) or config
         download_dir = cfg.get_game_download_dir(game_domain)
 
-        if not download_dir.exists():
-            return None
-
         resolved_target_ids: set[str] | None = None
         if target_ids is None and mod_uids is not None:
             resolved_target_ids = set(mod_uids)
         elif target_ids is not None:
             resolved_target_ids = set(target_ids) if not isinstance(target_ids, set) else target_ids
 
+        download_dir_exists = download_dir.exists()
+        staging_index = build_staging_index(game_name, mod_uids=resolved_target_ids)
+
+        if not download_dir_exists and not staging_index.all_dirs and not staging_index.root_errors:
+            with self.db.get_connection() as conn:
+                if resolved_target_ids is not None and resolved_target_ids:
+                    placeholders = ",".join("?" for _ in resolved_target_ids)
+                    has_installed = conn.execute(
+                        "SELECT 1 FROM local_files "
+                        f"WHERE game_id = ? AND mod_uid IN ({placeholders}) "
+                        "AND status IN ('Enabled', 'Disabled', 'Staged', 'Active Tool', "
+                        "'Needs Repair', 'Corrupted') LIMIT 1",
+                        (game_domain, *resolved_target_ids),
+                    ).fetchone()
+                else:
+                    has_installed = conn.execute(
+                        "SELECT 1 FROM local_files "
+                        "WHERE game_id = ? "
+                        "AND status IN ('Enabled', 'Disabled', 'Staged', 'Active Tool', "
+                        "'Needs Repair', 'Corrupted') LIMIT 1",
+                        (game_domain,),
+                    ).fetchone()
+            if has_installed is None:
+                return None
+
+        archive_meta_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
         with self.db.get_connection() as conn:
             if resolved_target_ids is not None:
                 placeholders = ",".join("?" for _ in resolved_target_ids)
@@ -150,19 +200,12 @@ class LocalModScanner:
                 local_status_map = {r["file_name"]: r["status"] for r in local_files_rows}
 
                 cur = conn.execute(
-                    "SELECT file_name, file_id, mod_uid FROM downloaded_archives "
-                    f"WHERE game_id = ? AND mod_uid IN ({placeholders}) "
-                    "AND COALESCE(status, 'Completed') = 'Completed'",
+                    "SELECT file_name, file_id, mod_uid, file_size, md5_hash, "
+                    "COALESCE(status, 'Completed') AS status FROM downloaded_archives "
+                    f"WHERE game_id = ? AND mod_uid IN ({placeholders})",
                     (game_domain, *resolved_target_ids),
                 )
-                archive_rows = cur.fetchall()
-                archive_file_id_map = {r["file_name"]: str(r["file_id"]) for r in archive_rows}
-                archive_mod_uid_map = {
-                    r["file_name"]: str(r["mod_uid"]) for r in archive_rows if r["mod_uid"]
-                }
-                for r in local_files_rows:
-                    if r["file_name"] not in archive_mod_uid_map and r["mod_uid"]:
-                        archive_mod_uid_map[r["file_name"]] = str(r["mod_uid"])
+                all_archive_rows = cur.fetchall()
             else:
                 cur = conn.execute(
                     "SELECT * FROM mod_metadata WHERE game_id = ?",
@@ -186,18 +229,28 @@ class LocalModScanner:
                 local_status_map = {r["file_name"]: r["status"] for r in local_files_rows}
 
                 cur = conn.execute(
-                    "SELECT file_name, file_id, mod_uid FROM downloaded_archives WHERE game_id = ? "
-                    "AND COALESCE(status, 'Completed') = 'Completed'",
+                    "SELECT file_name, file_id, mod_uid, file_size, md5_hash, "
+                    "COALESCE(status, 'Completed') AS status FROM downloaded_archives "
+                    "WHERE game_id = ?",
                     (game_domain,),
                 )
-                archive_rows = cur.fetchall()
-                archive_file_id_map = {r["file_name"]: str(r["file_id"]) for r in archive_rows}
-                archive_mod_uid_map = {
-                    r["file_name"]: str(r["mod_uid"]) for r in archive_rows if r["mod_uid"]
-                }
-                for r in local_files_rows:
-                    if r["file_name"] not in archive_mod_uid_map and r["mod_uid"]:
-                        archive_mod_uid_map[r["file_name"]] = str(r["mod_uid"])
+                all_archive_rows = cur.fetchall()
+
+            archive_rows = [r for r in all_archive_rows if r["status"] == DownloadStatus.COMPLETED]
+            for r in all_archive_rows:
+                archive_meta_map[str(r["file_name"])].append(dict(r))
+            archive_file_id_map: dict[str, str] = {}
+            archive_mod_uid_map: dict[str, str] = {}
+            for r in (*archive_rows, *all_archive_rows):
+                fn = str(r["file_name"])
+                if fn not in archive_file_id_map:
+                    archive_file_id_map[fn] = str(r["file_id"])
+                if fn not in archive_mod_uid_map and r["mod_uid"]:
+                    archive_mod_uid_map[fn] = str(r["mod_uid"])
+            for r in local_files_rows:
+                if r["file_name"] not in archive_mod_uid_map and r["mod_uid"]:
+                    archive_mod_uid_map[r["file_name"]] = str(r["mod_uid"])
+
             cur = conn.execute(
                 "SELECT category_id, name FROM game_categories WHERE game_id = ?",
                 (game_domain,),
@@ -218,7 +271,6 @@ class LocalModScanner:
         user_options = self.db.get_mod_user_options(game_domain)
         ignored_updates_map = self.db.updates.get_all_ignored_updates(game_domain)
         all_tags_map = self.db.tags.get_all_mod_tags_for_game(game_domain, include_internal=True)
-        staging_index = build_staging_index(game_name, mod_uids=resolved_target_ids)
         try:
             tools_list = self.db.tools.list_tools(game_domain)
             registered_tools_map: dict[str, list[Tool]] = defaultdict(list)
@@ -245,6 +297,7 @@ class LocalModScanner:
             target_ids=resolved_target_ids,
             staging_index=staging_index,
             registered_tools_map=registered_tools_map,
+            archive_meta_map=dict(archive_meta_map),
         )
 
     def _match_file_to_nexus_data(
@@ -641,6 +694,68 @@ class LocalModScanner:
         else:
             return "Unknown Mod"
 
+    def _reconcile_archive_content(
+        self, ctx: _ScanContext, file_path: Path, mod_uid_str: str
+    ) -> str | None:
+        """Compare a present archive against recorded size/MD5 and flag replacements."""
+        records = ctx.archive_meta_map.get(file_path.name) or []
+        matching_records = [
+            rec for rec in records if not rec.get("mod_uid") or str(rec["mod_uid"]) == mod_uid_str
+        ]
+        if not matching_records:
+            return None
+        try:
+            actual_size = file_path.stat().st_size
+        except OSError as err:
+            issue = f"Could not inspect archive '{file_path.name}': {err}"
+            self._record_scan_issue(file_path, issue)
+            return issue
+
+        actual_md5: str | None = None
+        for rec in matching_records:
+            rec_status = str(rec.get("status") or DownloadStatus.COMPLETED)
+            expected_size = int(rec.get("file_size") or 0)
+            expected_md5 = str(rec.get("md5_hash") or "").strip().lower()
+            if expected_size <= 0 and not expected_md5:
+                if rec_status != DownloadStatus.COMPLETED:
+                    return f"Archive '{file_path.name}' is marked {rec_status}"
+                continue
+            mismatch_reason: str | None = None
+            if expected_size > 0 and actual_size != expected_size:
+                mismatch_reason = (
+                    f"Archive '{file_path.name}' size changed "
+                    f"(expected {expected_size} bytes, found {actual_size} bytes)"
+                )
+            elif expected_md5:
+                try:
+                    if actual_md5 is None:
+                        actual_md5 = compute_file_md5(file_path).lower()
+                except OSError as err:
+                    issue = f"Could not hash archive '{file_path.name}': {err}"
+                    self._record_scan_issue(file_path, issue)
+                    return issue
+                if actual_md5 != expected_md5:
+                    mismatch_reason = (
+                        f"Archive '{file_path.name}' content checksum no longer matches "
+                        "its registered download record"
+                    )
+            if mismatch_reason is not None:
+                if rec_status == DownloadStatus.COMPLETED:
+                    logger.warning("%s; flagging archive record as Error", mismatch_reason)
+                    self.db.mods.update_archive_status_by_name(
+                        ctx.game_domain,
+                        file_path.name,
+                        DownloadStatus.ERROR,
+                        mod_uid=str(rec["mod_uid"]),
+                        file_id=str(rec["file_id"]),
+                    )
+                    rec["status"] = DownloadStatus.ERROR
+                self._record_scan_issue(file_path, mismatch_reason)
+                return mismatch_reason
+            if rec_status != DownloadStatus.COMPLETED:
+                return f"Archive '{file_path.name}' is marked {rec_status}"
+        return None
+
     def _resolve_staging_and_status(
         self,
         game_name: str,
@@ -651,8 +766,20 @@ class LocalModScanner:
         current_status: str,
         staging_index: StagingIndex | None = None,
         registered_tools: list[Tool] | None = None,
+        *,
+        sibling_file_count: int = 1,
+        persist_status: bool = True,
+        issues_out: list[str] | None = None,
     ) -> str:
         status = current_status or ModStatus.DOWNLOADED
+        if staging_index is not None and staging_index.root_errors:
+            root_err_msg = "; ".join(
+                f"{root}: {msg}" for root, msg in sorted(staging_index.root_errors.items())
+            )
+            if issues_out is not None:
+                issues_out.append(f"Staging root unavailable: {root_err_msg}")
+            return status
+
         staging_dir = get_mod_staging_dir(
             game_name, mod_uid_str, title, staging_index=staging_index, file_name=file_name
         )
@@ -661,29 +788,126 @@ class LocalModScanner:
         else:
             is_staged_on_disk = staging_dir.exists() and staging_dir.is_dir()
 
+        marker_error: str | None = None
         if is_staged_on_disk:
-            staged_file = get_staged_file_name(
-                game_name,
-                mod_uid_str,
-                title,
-                staging_dir=staging_dir,
-                staging_index=staging_index,
-                file_name=file_name,
-            )
-            is_deployed = (staging_dir / ".dmm_manifest.json").exists()
+            if staging_index is not None and staging_dir in staging_index.unreadable_markers:
+                staged_file = None
+                marker_error = staging_index.unreadable_markers[staging_dir]
+            else:
+                staged_file, marker_error = read_staging_marker(staging_dir)
+                if staged_file is None and marker_error is None:
+                    staged_file = get_staged_file_name(
+                        game_name,
+                        mod_uid_str,
+                        title,
+                        staging_dir=staging_dir,
+                        staging_index=staging_index,
+                        file_name=file_name,
+                    )
         else:
             staged_file = None
-            is_deployed = False
 
-        if is_staged_on_disk and (staged_file == file_name or staged_file is None):
+        if marker_error is not None:
+            msg = f"Staging marker unreadable for '{staging_dir.name}': {marker_error}"
+            self._record_scan_issue(staging_dir / ".dmm_staged", msg)
+            if issues_out is not None:
+                issues_out.append(msg)
+            return status
+
+        manifest: DeploymentManifest | None = None
+        manifest_error: str | None = None
+        if is_staged_on_disk:
+            manifest_path = staging_dir / ".dmm_manifest.json"
+            try:
+                manifest = DeploymentManifest.load_strict(manifest_path)
+            except DeploymentManifestError as err:
+                manifest_error = str(err)
+                msg = f"Invalid deployment manifest in '{staging_dir.name}': {err}"
+                logger.warning("%s", msg)
+                self._record_scan_issue(manifest_path, msg)
+                if issues_out is not None:
+                    issues_out.append(msg)
+
+        plugin = None
+        deployment_root: Path | None = None
+        if registered_tools and any(
+            tool.deployment_strategy == ToolDeploymentStrategy.GAME_DIRECTORY
+            for tool in registered_tools
+        ):
+            try:
+                plugin = plugin_registry.get_plugin(game_domain)
+            except KeyError, LookupError:
+                plugin = plugin_registry.find_plugin(game_domain)
+            deployment_root = plugin.deployment_root if plugin else None
+        elif manifest is not None or registered_tools:
+            plugin = plugin_registry.find_plugin(game_domain)
+            deployment_root = plugin.deployment_root if plugin else None
+
+        manifest_matches_component = False
+        manifest_foreign_reason: str | None = None
+        if manifest is not None:
+            if manifest.mod_uid and manifest.mod_uid != mod_uid_str:
+                manifest_foreign_reason = (
+                    f"Deployment manifest belongs to a different mod ('{manifest.mod_uid}')"
+                )
+            elif manifest.file_name and manifest.file_name != file_name:
+                manifest_foreign_reason = (
+                    f"Deployment manifest belongs to archive '{manifest.file_name}'"
+                )
+            elif (
+                manifest.deployment_root
+                and deployment_root is not None
+                and not manifest.matches_deployment_root(deployment_root)
+            ):
+                manifest_foreign_reason = (
+                    "Deployment manifest targets a different deployment root "
+                    f"('{manifest.deployment_root}')"
+                )
+            else:
+                manifest_matches_component = True
+
+        # Reconcile an unmarked staging directory only on unambiguous evidence.
+        can_claim_unmarked = False
+        if is_staged_on_disk and staged_file is None:
+            if manifest_error is not None:
+                can_claim_unmarked = False
+            elif manifest is not None and manifest.file_name:
+                can_claim_unmarked = manifest_matches_component
+            elif sibling_file_count == 1:
+                can_claim_unmarked = True
+            else:
+                msg = (
+                    f"Staging directory '{staging_dir.name}' is missing its marker "
+                    "and has multiple candidate archives"
+                )
+                self._record_scan_issue(staging_dir / ".dmm_staged", msg)
+                if issues_out is not None:
+                    issues_out.append(msg)
+                return status
+
+        owns_staging_dir = is_staged_on_disk and (
+            staged_file == file_name or (staged_file is None and can_claim_unmarked)
+        )
+        if owns_staging_dir:
+            if manifest_error is not None:
+                return status
+            if manifest_foreign_reason is not None:
+                logger.warning(
+                    "Manifest discrepancy for %s (%s): %s",
+                    file_name,
+                    staging_dir.name,
+                    manifest_foreign_reason,
+                )
+                self._record_scan_issue(staging_dir / ".dmm_manifest.json", manifest_foreign_reason)
+                if issues_out is not None:
+                    issues_out.append(manifest_foreign_reason)
+                return status
+
+            is_deployed = bool(
+                manifest is not None and manifest_matches_component and manifest.deployed_files
+            )
             if registered_tools:
                 ready = True
-                deployment_root = None
-                if any(
-                    tool.deployment_strategy == ToolDeploymentStrategy.GAME_DIRECTORY
-                    for tool in registered_tools
-                ):
-                    deployment_root = plugin_registry.get_plugin(game_domain).deployment_root
                 runner = ToolRunnerService()
                 for tool in registered_tools:
                     try:
@@ -703,22 +927,31 @@ class LocalModScanner:
                 target_status = (
                     ModStatus.ACTIVE_TOOL if (ready and is_deployed) else ModStatus.DISABLED
                 )
-                if status != target_status:
+                if status != target_status and persist_status:
                     self.db.update_local_file_status(game_domain, file_name, target_status)
                 status = target_status
             else:
                 if is_deployed:
                     if status != ModStatus.ENABLED:
                         status = ModStatus.ENABLED
-                        self.db.update_local_file_status(game_domain, file_name, ModStatus.ENABLED)
+                        if persist_status:
+                            self.db.update_local_file_status(
+                                game_domain, file_name, ModStatus.ENABLED
+                            )
                 elif status in (ModStatus.DOWNLOADED, ModStatus.STAGED):
                     status = ModStatus.DISABLED
-                    self.db.update_local_file_status(game_domain, file_name, ModStatus.DISABLED)
-            if staged_file is None:
-                try:
-                    (staging_dir / ".dmm_staged").write_text(file_name, encoding="utf-8")
-                except OSError as e:
-                    logger.debug("Failed to write .dmm_staged marker in %s: %s", staging_dir, e)
+                    if persist_status:
+                        self.db.update_local_file_status(game_domain, file_name, ModStatus.DISABLED)
+
+            if staged_file is None and can_claim_unmarked:
+                marker_path = staging_dir / ".dmm_staged"
+                if not marker_path.is_symlink():
+                    try:
+                        atomic_write_text(marker_path, file_name)
+                        if staging_index is not None:
+                            staging_index.register(staging_dir, file_name)
+                    except OSError as e:
+                        logger.debug("Failed to write .dmm_staged marker in %s: %s", staging_dir, e)
         else:
             if status in (
                 ModStatus.STAGED,
@@ -727,7 +960,8 @@ class LocalModScanner:
                 ModStatus.ACTIVE_TOOL,
             ):
                 status = ModStatus.DOWNLOADED
-                self.db.update_local_file_status(game_domain, file_name, ModStatus.DOWNLOADED)
+                if persist_status:
+                    self.db.update_local_file_status(game_domain, file_name, ModStatus.DOWNLOADED)
         return status
 
     def _finalize_mod_groups(
@@ -763,10 +997,10 @@ class LocalModScanner:
                 f for f in group["files"] if f["status"] in (ModStatus.DISABLED, ModStatus.STAGED)
             ]
 
-            active_file = group.get("active_file_name")
+            persisted_active_file = group.get("active_file_name")
             valid_files = [f["file_name"] for f in group["files"]]
 
-            if not active_file or active_file not in valid_files:
+            if not persisted_active_file or persisted_active_file not in valid_files:
                 if active_tools:
                     active_file = active_tools[0]["file_name"]
                 elif enabled:
@@ -776,99 +1010,39 @@ class LocalModScanner:
                 else:
                     active_file = group["files"][0]["file_name"]
 
-                self.db.set_active_file(game_domain, group["mod_uid"], group["title"], active_file)
-                group["active_file_name"] = active_file
-
-            # Reconcile duplicate enabled or disabled versions within this stacked item
-            if len(enabled) > 1:
-                latest_enabled = enabled[0]
-                for cand in enabled[1:]:
-                    if latest_enabled.get("is_outdated") and not cand.get("is_outdated"):
-                        latest_enabled = cand
-                    elif not latest_enabled.get("is_outdated") and cand.get("is_outdated"):
-                        continue
-                    elif is_version_strictly_newer(
-                        cand.get("local_version"), latest_enabled.get("local_version")
-                    ):
-                        latest_enabled = cand
-
-                if not active_file or active_file not in [f["file_name"] for f in enabled]:
-                    active_file = latest_enabled["file_name"]
+                if not persisted_active_file:
+                    self.db.set_active_file(
+                        game_domain, group["mod_uid"], group["title"], active_file
+                    )
                 else:
-                    active_f_item = next(
-                        (f for f in enabled if f["file_name"] == active_file), None
-                    )
-                    if active_f_item and active_f_item != latest_enabled:
-                        if active_f_item.get("is_outdated") and not latest_enabled.get(
-                            "is_outdated"
-                        ):
-                            active_file = latest_enabled["file_name"]
-                        elif is_version_strictly_newer(
-                            latest_enabled.get("local_version"), active_f_item.get("local_version")
-                        ):
-                            active_file = latest_enabled["file_name"]
-
-                self.db.set_active_file(game_domain, group["mod_uid"], group["title"], active_file)
+                    group["persisted_active_file_name"] = persisted_active_file
+                    group["selected_file_missing"] = True
                 group["active_file_name"] = active_file
+            else:
+                active_file = persisted_active_file
 
-                plugin = None
-                try:
-                    plugin = plugin_registry.get_plugin(game_domain)
-                except Exception as e:
-                    logger.debug(
-                        "get_plugin failed for %s, trying find_plugin: %s",
-                        game_domain,
-                        e,
-                    )
-                    try:
-                        plugin = plugin_registry.find_plugin(game_domain)
-                    except Exception as err:
-                        logger.debug("find_plugin failed for %s: %s", game_domain, err)
-                deployment_root = plugin.deployment_root if plugin else None
-                active_dir = get_mod_staging_dir(
-                    game_domain, group["mod_uid"], group["title"], file_name=active_file
+            group_issues: list[str] = []
+            for file_entry in group["files"]:
+                for issue in file_entry.get("inventory_issues") or ():
+                    if issue not in group_issues:
+                        group_issues.append(issue)
+
+            if len(enabled) > 1:
+                dup_names = [f["file_name"] for f in enabled]
+                group["has_duplicate_enabled"] = True
+                group["ambiguous_versions"] = dup_names
+                dup_msg = (
+                    "Multiple enabled versions detected for this mod; "
+                    "resolve explicitly before removing any staged files"
                 )
+                if dup_msg not in group_issues:
+                    group_issues.append(dup_msg)
+                self._record_scan_issue(f"{group['mod_uid']}:{group['title']}", dup_msg)
 
-                for f in enabled:
-                    if f["file_name"] != active_file:
-                        dup_fn = f["file_name"]
-                        dup_dir = get_mod_staging_dir(
-                            game_domain,
-                            group["mod_uid"],
-                            f.get("title") or group["title"],
-                            file_name=dup_fn,
-                        )
-                        if (
-                            dup_dir.exists()
-                            and (dup_dir / ".dmm_manifest.json").exists()
-                            and deployment_root
-                        ):
-                            try:
-                                disable_mod(dup_dir, deployment_root, plugin=plugin)
-                            except Exception as e:
-                                logger.warning(
-                                    "Failed undeploying duplicate enabled mod version %s: %s",
-                                    dup_fn,
-                                    e,
-                                )
-                        if dup_dir.exists() and dup_dir != active_dir:
-                            try:
-                                shutil.rmtree(dup_dir, ignore_errors=True)
-                            except Exception as e:
-                                logger.debug(
-                                    "Failed removing duplicate staging dir %s: %s",
-                                    dup_dir,
-                                    e,
-                                )
-                        self.db.update_local_file_status(game_domain, dup_fn, ModStatus.DOWNLOADED)
-                        f["status"] = ModStatus.DOWNLOADED
-
-            if len(disabled) > 1:
-                for f in disabled:
-                    if f["file_name"] != active_file:
-                        dup_fn = f["file_name"]
-                        self.db.update_local_file_status(game_domain, dup_fn, ModStatus.DOWNLOADED)
-                        f["status"] = ModStatus.DOWNLOADED
+            group["inventory_issues"] = group_issues
+            group["needs_repair"] = bool(
+                group_issues or any(f.get("needs_repair") for f in group["files"])
+            )
 
             group["status"] = format_aggregate_mod_status(group["files"])
 
@@ -918,21 +1092,43 @@ class LocalModScanner:
         """Parses the local download directory, matches with the database,
         and returns a list of dictionaries representing installed mods.
         """
+        self.last_scan_issues = []
+        self.last_scan_incomplete = False
         ctx = self._load_scan_context(game_name, mod_uids, target_ids)
         if ctx is None:
             return []
 
+        if ctx.staging_index is not None:
+            for root_path, err_msg in sorted(ctx.staging_index.root_errors.items()):
+                self._record_scan_issue(root_path, f"Staging root unreadable: {err_msg}")
+            for sdir, err_msg in sorted(ctx.staging_index.unreadable_markers.items()):
+                self._record_scan_issue(
+                    sdir / ".dmm_staged", f"Staging marker unreadable: {err_msg}"
+                )
+
+        candidate_entries: list[tuple[Path, bool]] = []
+        seen_filenames: set[str] = set()
         if ctx.target_ids is not None:
-            candidate_filenames = set(ctx.local_status_map.keys()) | set(
-                ctx.archive_mod_uid_map.keys()
+            candidate_filenames = sorted(
+                set(ctx.local_status_map.keys()) | set(ctx.archive_mod_uid_map.keys())
             )
-            candidate_files = [
-                ctx.download_dir / fn
-                for fn in candidate_filenames
-                if (ctx.download_dir / fn).is_file()
-            ]
-        else:
-            candidate_files = [p for p in ctx.download_dir.iterdir() if p.is_file()]
+            for fn in candidate_filenames:
+                fp = ctx.download_dir / fn
+                if fp.is_file():
+                    candidate_entries.append((fp, False))
+                    seen_filenames.add(fn)
+        elif ctx.download_dir.exists():
+            try:
+                disk_files = sorted(
+                    (p for p in ctx.download_dir.iterdir() if p.is_file()),
+                    key=lambda p: p.name,
+                )
+            except OSError as err:
+                self._record_scan_issue(ctx.download_dir, f"Download directory unreadable: {err}")
+                disk_files = []
+            for fp in disk_files:
+                candidate_entries.append((fp, False))
+                seen_filenames.add(fp.name)
 
         mods_by_id: dict[str, dict[str, Any]] = {}
         identities_by_uid = {
@@ -942,267 +1138,330 @@ class LocalModScanner:
             )
         }
         staged_file_owners: dict[str, set[str]] = defaultdict(set)
-        if ctx.target_ids is None and ctx.staging_index is not None:
-            for staging_dir, staged_name in ctx.staging_index.staged_files.items():
+        if ctx.staging_index is not None:
+            for staging_dir, staged_name in sorted(
+                ctx.staging_index.staged_files.items(), key=lambda item: item[0].name
+            ):
                 staged_uid = extract_mod_uid_from_staging_dir_name(staging_dir.name)
-                if staged_uid and staged_name and staged_uid in identities_by_uid:
-                    staged_file_owners[staged_name].add(staged_uid)
-        identity_service = ProviderIdentityService(self.db)
-
-        extract_fn = self._resolve_extract_mod_info()
-        for file_path in candidate_files:
-            info = extract_fn(file_path.name)
-            # Registered ownership wins even for filenames resembling another provider's IDs.
-            mod_uid_str = ctx.archive_mod_uid_map.get(file_path.name)
-            if mod_uid_str is None:
-                staged_owners = staged_file_owners.get(file_path.name)
-                if staged_owners and len(staged_owners) == 1:
-                    mod_uid_str = next(iter(staged_owners))
-            if mod_uid_str is None and info:
-                reference = ProviderModReference(
-                    ctx.game_domain, ModSourceType.NEXUS, info["provider_mod_id"]
-                )
-                mod_uid_str = self.db.identities.get_or_create(reference).mod_uid
-            if mod_uid_str is None:
-                if ctx.target_ids is not None or not file_path.name.lower().endswith(
-                    MOD_PACKAGE_EXTENSIONS
-                ):
+                if not staged_uid or not staged_name:
                     continue
-                from dunamodmanager.core.services.offsite_service import OffsiteModService
+                if ctx.target_ids is not None and staged_uid not in ctx.target_ids:
+                    continue
+                if ctx.target_ids is None and staged_uid not in identities_by_uid:
+                    continue
+                staged_file_owners[staged_name].add(staged_uid)
 
-                mod_uid_str = OffsiteModService(self.db, manager=self.manager).ingest_from_path(
-                    game_id=ctx.game_domain, source_path=file_path
+        # Include staged-only and installed missing-source components whose archive is absent.
+        for fn, status in sorted(ctx.local_status_map.items()):
+            if fn in seen_filenames:
+                continue
+            if status in _INSTALLED_STATUSES or fn in staged_file_owners:
+                candidate_entries.append((ctx.download_dir / fn, True))
+                seen_filenames.add(fn)
+        for staged_name, owners in sorted(staged_file_owners.items()):
+            if staged_name in seen_filenames or len(owners) != 1:
+                continue
+            candidate_entries.append((ctx.download_dir / staged_name, True))
+            seen_filenames.add(staged_name)
+
+        # Precompute candidate file counts per known mod UID so unmarked staging directories
+        # are never reassigned when multiple archives could own them.
+        known_files_per_uid: dict[str, set[str]] = defaultdict(set)
+        for fn, owner_uid in ctx.archive_mod_uid_map.items():
+            known_files_per_uid[owner_uid].add(fn)
+        for staged_name, owners in staged_file_owners.items():
+            if len(owners) == 1:
+                known_files_per_uid[next(iter(owners))].add(staged_name)
+
+        identity_service = ProviderIdentityService(self.db)
+        extract_fn = self._resolve_extract_mod_info()
+        persisted_local_files = set(ctx.local_status_map.keys())
+        for file_path, source_missing in candidate_entries:
+            try:
+                lower_name = file_path.name.lower()
+                is_known_file = (
+                    file_path.name in ctx.archive_mod_uid_map
+                    or file_path.name in ctx.local_status_map
+                    or file_path.name in staged_file_owners
                 )
-            identity = identities_by_uid.get(mod_uid_str)
-            if identity is None:
-                identity = identity_service.require(ctx.game_domain, mod_uid_str)
-                identities_by_uid[mod_uid_str] = identity
-            if mod_uid_str not in ctx.cached_metadata:
-                meta = self.db.get_mod_metadata(ctx.game_domain, mod_uid_str)
-                if meta:
-                    ctx.cached_metadata[mod_uid_str] = dict(meta)
-                ctx.mod_files_by_id[mod_uid_str] = [
-                    dict(row) for row in self.db.get_mod_files_all(ctx.game_domain, mod_uid_str)
-                ]
-                fid = self.db.get_file_id_by_filename(ctx.game_domain, mod_uid_str, file_path.name)
-                if fid:
-                    ctx.archive_file_id_map[file_path.name] = str(fid)
-                ctx.all_tags_map[mod_uid_str] = [
-                    dict(row)
-                    for row in self.db.tags.get_tags_for_mod(
-                        ctx.game_domain, mod_uid_str, include_internal=True
+                is_supported_pkg = lower_name.endswith(
+                    MOD_PACKAGE_EXTENSIONS
+                ) and not lower_name.endswith(TEMP_DOWNLOAD_SUFFIXES)
+
+                # Reject unsupported extensions and temporary suffixes before provider inference.
+                if not is_supported_pkg and not is_known_file:
+                    continue
+
+                info = None
+                if is_supported_pkg:
+                    try:
+                        info = extract_fn(file_path.name)
+                    except ValueError as err:
+                        msg = f"Malformed archive filename '{file_path.name}': {err}"
+                        logger.warning("%s", msg)
+                        self._record_scan_issue(file_path, msg)
+                        continue
+
+                # Registered ownership wins even for filenames resembling another provider's IDs.
+                mod_uid_str = ctx.archive_mod_uid_map.get(file_path.name)
+                if mod_uid_str is None:
+                    staged_owners = staged_file_owners.get(file_path.name)
+                    if staged_owners and len(staged_owners) == 1:
+                        mod_uid_str = next(iter(staged_owners))
+                if mod_uid_str is None and info and is_supported_pkg:
+                    reference = ProviderModReference(
+                        ctx.game_domain, ModSourceType.NEXUS, info["provider_mod_id"]
                     )
-                ]
-            meta = ctx.cached_metadata.get(mod_uid_str, {})
-            if not info or identity.source != ModSourceType.NEXUS:
-                raw_version = meta.get("version") or "1.0"
-                is_linked_nexus = identity.source == ModSourceType.NEXUS and meta.get("custom_url")
-                if identity.source == ModSourceType.THUNDERSTORE:
-                    parsed = parse_thunderstore_package_url(file_path.name)
-                    if parsed and parsed[3]:
-                        raw_version = parsed[3]
-                elif is_linked_nexus or identity.source == ModSourceType.GITHUB:
+                    mod_uid_str = self.db.identities.get_or_create(reference).mod_uid
+                if mod_uid_str is None:
+                    if source_missing or ctx.target_ids is not None or not is_supported_pkg:
+                        continue
+                    if not is_archive_file_ready(file_path):
+                        logger.debug(
+                            "Skipping unready archive during library scan: %s", file_path.name
+                        )
+                        continue
+                    try:
+                        validate_archive_integrity(
+                            file_path, expected_filename=file_path.name, verify_checksums=True
+                        )
+                    except InvalidArchiveError as err:
+                        msg = f"Invalid or incomplete archive '{file_path.name}': {err}"
+                        logger.warning("%s", msg)
+                        self._record_scan_issue(file_path, msg)
+                        continue
                     from dunamodmanager.core.services.offsite_service import OffsiteModService
 
-                    _, raw_version = OffsiteModService.parse_archive_name_heuristics(file_path.name)
-                info = {
-                    "name": meta.get("name") or file_path.stem,
-                    "raw_version": raw_version,
-                    "timestamp": int(meta.get("updated_timestamp") or file_path.stat().st_mtime),
-                }
-            if ctx.target_ids is not None and mod_uid_str not in ctx.target_ids:
-                continue
+                    mod_uid_str = OffsiteModService(self.db, manager=self.manager).ingest_from_path(
+                        game_id=ctx.game_domain, source_path=file_path
+                    )
+                    known_files_per_uid[mod_uid_str].add(file_path.name)
 
-            mod_meta = ctx.cached_metadata.get(mod_uid_str)
-            if not mod_meta:
-                continue
+                identity = identities_by_uid.get(mod_uid_str)
+                if identity is None:
+                    identity = identity_service.require(ctx.game_domain, mod_uid_str)
+                    identities_by_uid[mod_uid_str] = identity
+                if mod_uid_str not in ctx.cached_metadata:
+                    meta = self.db.get_mod_metadata(ctx.game_domain, mod_uid_str)
+                    if meta:
+                        ctx.cached_metadata[mod_uid_str] = dict(meta)
+                    ctx.mod_files_by_id[mod_uid_str] = [
+                        dict(row) for row in self.db.get_mod_files_all(ctx.game_domain, mod_uid_str)
+                    ]
+                    fid = self.db.get_file_id_by_filename(
+                        ctx.game_domain, mod_uid_str, file_path.name
+                    )
+                    if fid:
+                        ctx.archive_file_id_map[file_path.name] = str(fid)
+                    ctx.all_tags_map[mod_uid_str] = [
+                        dict(row)
+                        for row in self.db.tags.get_tags_for_mod(
+                            ctx.game_domain, mod_uid_str, include_internal=True
+                        )
+                    ]
+                meta = ctx.cached_metadata.get(mod_uid_str, {})
+                if not info or identity.source != ModSourceType.NEXUS:
+                    raw_version = meta.get("version") or "1.0"
+                    is_linked_nexus = identity.source == ModSourceType.NEXUS and meta.get(
+                        "custom_url"
+                    )
+                    if identity.source == ModSourceType.THUNDERSTORE:
+                        parsed = parse_thunderstore_package_url(file_path.name)
+                        if parsed and parsed[3]:
+                            raw_version = parsed[3]
+                    elif is_linked_nexus or identity.source == ModSourceType.GITHUB:
+                        from dunamodmanager.core.services.offsite_service import OffsiteModService
 
-            raw_v = info["raw_version"]
-            nexus_mod_name = (mod_meta.get("name") or "").strip()
-            clean_nexus = self._clean_title_for_grouping(nexus_mod_name)
-            all_files = ctx.mod_files_by_id.get(mod_uid_str, [])
+                        _, raw_version = OffsiteModService.parse_archive_name_heuristics(
+                            file_path.name
+                        )
+                    fallback_ts = int(meta.get("updated_timestamp") or 0)
+                    if not fallback_ts and not source_missing and file_path.exists():
+                        fallback_ts = int(file_path.stat().st_mtime)
+                    info = {
+                        "name": meta.get("name") or file_path.stem,
+                        "raw_version": raw_version,
+                        "timestamp": fallback_ts,
+                    }
+                if ctx.target_ids is not None and mod_uid_str not in ctx.target_ids:
+                    continue
 
-            matched_file = self._match_file_to_nexus_data(
-                all_files, file_path.name, info, ctx.archive_file_id_map
-            )
+                mod_meta = ctx.cached_metadata.get(mod_uid_str)
+                if not mod_meta:
+                    continue
 
-            cat_id = mod_meta["category_id"]
-            cat_name = ctx.cat_map.get(int(cat_id)) if cat_id else "Unknown"
+                file_issues: list[str] = []
+                if not source_missing:
+                    content_issue = self._reconcile_archive_content(ctx, file_path, mod_uid_str)
+                    if content_issue:
+                        file_issues.append(content_issue)
 
-            active_online_files = [
-                f
-                for f in all_files
-                if f.get("category_id") not in (4, 6, 7)
-                and (f.get("category_name") or "").upper()
-                not in ("OLD_VERSION", "ARCHIVED", "DELETED")
-            ]
-            all_mains = [
-                f
-                for f in active_online_files
-                if f.get("category_id") == 1 or (f.get("category_name") or "").upper() == "MAIN"
-            ]
+                raw_v = info["raw_version"]
+                nexus_mod_name = (mod_meta.get("name") or "").strip()
+                clean_nexus = self._clean_title_for_grouping(nexus_mod_name)
+                all_files = ctx.mod_files_by_id.get(mod_uid_str, [])
 
-            matched_fid = str(matched_file["file_id"]) if matched_file else ""
-            file_title = (matched_file["name"] or "") if matched_file else (info.get("name") or "")
-            latest_chain_fid = (
-                self._get_latest_chain_file_id(ctx.updates_adj, matched_fid, mod_uid_str)
-                if matched_fid
-                else ""
-            )
-
-            is_ignored = mod_uid_str in ctx.ignored_updates_map
-            is_offsite = identity.source == ModSourceType.OFFSITE
-            if is_offsite:
-                upstream_v = mod_meta.get("version") or raw_v or "1.0"
-                is_outdated = False
-                update_file_id = ""
-                local_version = upstream_v
-                title = mod_meta.get("name") or info.get("name") or file_path.stem
-            else:
-                upstream_v, is_outdated, update_file_id, local_version = self._detect_file_update(
-                    matched_file=matched_file,
-                    active_online_files=active_online_files,
-                    all_mains=all_mains,
-                    all_files=all_files,
-                    raw_v=raw_v,
-                    file_title=file_title,
-                    clean_nexus=clean_nexus,
-                    latest_chain_fid=latest_chain_fid,
-                    matched_fid=matched_fid,
-                    meta_v=mod_meta.get("version"),
-                    is_ignored=is_ignored,
+                matched_file = self._match_file_to_nexus_data(
+                    all_files, file_path.name, info, ctx.archive_file_id_map
                 )
 
-                title = self._resolve_mod_title(
-                    matched_file=matched_file,
-                    nexus_mod_name=nexus_mod_name,
-                    file_title=file_title,
-                    all_mains=all_mains,
-                    all_files=all_files,
-                    latest_chain_fid=latest_chain_fid,
-                    matched_fid=matched_fid,
+                cat_id = mod_meta["category_id"]
+                cat_name = ctx.cat_map.get(int(cat_id)) if cat_id else "Unknown"
+
+                active_online_files = [
+                    f
+                    for f in all_files
+                    if f.get("category_id") not in (4, 6, 7)
+                    and (f.get("category_name") or "").upper()
+                    not in ("OLD_VERSION", "ARCHIVED", "DELETED")
+                ]
+                all_mains = [
+                    f
+                    for f in active_online_files
+                    if f.get("category_id") == 1 or (f.get("category_name") or "").upper() == "MAIN"
+                ]
+
+                matched_fid = str(matched_file["file_id"]) if matched_file else ""
+                file_title = (
+                    (matched_file["name"] or "") if matched_file else (info.get("name") or "")
+                )
+                latest_chain_fid = (
+                    self._get_latest_chain_file_id(ctx.updates_adj, matched_fid, mod_uid_str)
+                    if matched_fid
+                    else ""
                 )
 
-            meta_ts = mod_meta["updated_timestamp"] or 0
-            max_file_ts = max((f.get("uploaded_timestamp") or 0 for f in all_files), default=0)
-            latest_ts = max(meta_ts, max_file_ts)
-            update_str = ""
-            if latest_ts:
-                dt = datetime.fromtimestamp(latest_ts)
-                update_str = dt.isoformat()
+                is_ignored = mod_uid_str in ctx.ignored_updates_map
+                is_offsite = identity.source == ModSourceType.OFFSITE
+                if is_offsite:
+                    upstream_v = mod_meta.get("version") or raw_v or "1.0"
+                    is_outdated = False
+                    update_file_id = ""
+                    local_version = upstream_v
+                    title = mod_meta.get("name") or info.get("name") or file_path.stem
+                else:
+                    upstream_v, is_outdated, update_file_id, local_version = (
+                        self._detect_file_update(
+                            matched_file=matched_file,
+                            active_online_files=active_online_files,
+                            all_mains=all_mains,
+                            all_files=all_files,
+                            raw_v=raw_v,
+                            file_title=file_title,
+                            clean_nexus=clean_nexus,
+                            latest_chain_fid=latest_chain_fid,
+                            matched_fid=matched_fid,
+                            meta_v=mod_meta.get("version"),
+                            is_ignored=is_ignored,
+                        )
+                    )
 
-            registered_tools = ctx.registered_tools_map.get(mod_uid_str, [])
-            if file_path.name not in ctx.local_status_map:
-                self.db.save_local_file(
-                    ctx.game_domain, mod_uid_str, file_path.name, ModStatus.DOWNLOADED
+                    title = self._resolve_mod_title(
+                        matched_file=matched_file,
+                        nexus_mod_name=nexus_mod_name,
+                        file_title=file_title,
+                        all_mains=all_mains,
+                        all_files=all_files,
+                        latest_chain_fid=latest_chain_fid,
+                        matched_fid=matched_fid,
+                    )
+
+                meta_ts = mod_meta["updated_timestamp"] or 0
+                max_file_ts = max((f.get("uploaded_timestamp") or 0 for f in all_files), default=0)
+                latest_ts = max(meta_ts, max_file_ts)
+                update_str = ""
+                if latest_ts:
+                    dt = datetime.fromtimestamp(latest_ts)
+                    update_str = dt.isoformat()
+
+                registered_tools = ctx.registered_tools_map.get(mod_uid_str, [])
+                if file_path.name not in ctx.local_status_map:
+                    if not source_missing:
+                        self.db.save_local_file(
+                            ctx.game_domain, mod_uid_str, file_path.name, ModStatus.DOWNLOADED
+                        )
+                        persisted_local_files.add(file_path.name)
+                    ctx.local_status_map[file_path.name] = ModStatus.DOWNLOADED
+                raw_status = ctx.local_status_map.get(file_path.name) or ModStatus.DOWNLOADED
+                known_files_per_uid[mod_uid_str].add(file_path.name)
+                status = self._resolve_staging_and_status(
+                    game_name=game_name,
+                    game_domain=ctx.game_domain,
+                    mod_uid_str=mod_uid_str,
+                    title=title,
+                    file_name=file_path.name,
+                    current_status=raw_status,
+                    staging_index=ctx.staging_index,
+                    registered_tools=registered_tools,
+                    sibling_file_count=len(known_files_per_uid[mod_uid_str]),
+                    persist_status=file_path.name in persisted_local_files,
+                    issues_out=file_issues,
                 )
-                ctx.local_status_map[file_path.name] = ModStatus.DOWNLOADED
-            raw_status = ctx.local_status_map.get(file_path.name) or ModStatus.DOWNLOADED
-            status = self._resolve_staging_and_status(
-                game_name=game_name,
-                game_domain=ctx.game_domain,
-                mod_uid_str=mod_uid_str,
-                title=title,
-                file_name=file_path.name,
-                current_status=raw_status,
-                staging_index=ctx.staging_index,
-                registered_tools=registered_tools,
-            )
 
-            is_tool = bool(registered_tools)
-            is_isolated_tool = bool(
-                registered_tools
-                and all(
-                    tool.deployment_strategy == ToolDeploymentStrategy.ISOLATED
-                    for tool in registered_tools
+                is_tool = bool(registered_tools)
+                is_isolated_tool = bool(
+                    registered_tools
+                    and all(
+                        tool.deployment_strategy == ToolDeploymentStrategy.ISOLATED
+                        for tool in registered_tools
+                    )
                 )
-            )
-            tool_strategy = (
-                ToolDeploymentStrategy.ISOLATED.value
-                if is_isolated_tool
-                else ToolDeploymentStrategy.GAME_DIRECTORY.value
-                if is_tool
-                else None
-            )
+                tool_strategy = (
+                    ToolDeploymentStrategy.ISOLATED.value
+                    if is_isolated_tool
+                    else ToolDeploymentStrategy.GAME_DIRECTORY.value
+                    if is_tool
+                    else None
+                )
 
-            group_id = f"{mod_uid_str}_{title}"
-            db_active_file = ctx.user_options.get(group_id, {}).get("active_file_name")
-            db_tags = ctx.user_options.get(group_id, {}).get("tags")
-            mod_user_tags = (
-                ctx.all_tags_map.get(mod_uid_str) or ctx.all_tags_map.get(group_id) or []
-            )
-            mod_update_ign = is_ignored
+                group_id = f"{mod_uid_str}_{title}"
+                db_active_file = ctx.user_options.get(group_id, {}).get("active_file_name")
+                db_tags = ctx.user_options.get(group_id, {}).get("tags")
+                mod_user_tags = (
+                    ctx.all_tags_map.get(mod_uid_str) or ctx.all_tags_map.get(group_id) or []
+                )
+                mod_update_ign = is_ignored
 
-            dl_date = ""
-            if file_path.exists():
-                dt_mod = datetime.fromtimestamp(file_path.stat().st_mtime)
-                dl_date = dt_mod.isoformat()
+                dl_date = ""
+                if not source_missing and file_path.exists():
+                    dt_mod = datetime.fromtimestamp(file_path.stat().st_mtime)
+                    dl_date = dt_mod.isoformat()
 
-            is_unavailable = bool(
-                is_unavailable_mod_description(mod_meta.get("description"))
-                or mod_meta.get("is_unavailable")
-            )
+                is_unavailable = bool(
+                    is_unavailable_mod_description(mod_meta.get("description"))
+                    or mod_meta.get("is_unavailable")
+                )
 
-            mod_url = identity_service.browser_url_for_identity(
-                identity, mod_meta.get("custom_url") or ""
-            )
-            f_cat_id = matched_file.get("category_id") if matched_file else None
-            f_cat_name = (matched_file.get("category_name") or "").upper() if matched_file else ""
-            is_optional_file = bool(f_cat_id == 3 or f_cat_name == "OPTIONAL")
+                mod_url = identity_service.browser_url_for_identity(
+                    identity, mod_meta.get("custom_url") or ""
+                )
+                f_cat_id = matched_file.get("category_id") if matched_file else None
+                f_cat_name = (
+                    (matched_file.get("category_name") or "").upper() if matched_file else ""
+                )
+                is_optional_file = bool(f_cat_id == 3 or f_cat_name == "OPTIONAL")
 
-            file_dict = {
-                "mod_uid": mod_uid_str,
-                "source": identity.source.value,
-                "provider_mod_id": identity.provider_mod_id,
-                "title": title,
-                "author": mod_meta["author"] or "Unknown",
-                "version": upstream_v,
-                "local_version": local_version,
-                "categories": cat_name,
-                "category_id": cat_id,
-                "description": mod_meta.get("description") or "",
-                "status": status,
-                "publish_date": "",
-                "update_date": update_str,
-                "download_date": dl_date,
-                "url": mod_url,
-                "file_name": file_path.name,
-                "file_id": matched_fid or ctx.archive_file_id_map.get(file_path.name, ""),
-                "picture_url": mod_meta["picture_url"] or "",
-                "is_outdated": is_outdated,
-                "update_file_id": update_file_id,
-                "active_file_name": db_active_file,
-                "tags": db_tags,
-                "user_tags": mod_user_tags,
-                "update_ignored": mod_update_ign,
-                "is_unavailable": is_unavailable,
-                "is_tool": is_tool,
-                "is_isolated_tool": is_isolated_tool,
-                "tool_strategy": tool_strategy,
-                "file_category_id": f_cat_id,
-                "file_category_name": f_cat_name,
-                "is_optional_file": is_optional_file,
-            }
-
-            if group_id not in mods_by_id:
-                group_status = "1 local file" if is_offsite else f"{len(all_files)} online files"
-                mods_by_id[group_id] = {
+                file_dict = {
                     "mod_uid": mod_uid_str,
                     "source": identity.source.value,
                     "provider_mod_id": identity.provider_mod_id,
                     "title": title,
                     "author": mod_meta["author"] or "Unknown",
+                    "version": upstream_v,
+                    "local_version": local_version,
                     "categories": cat_name,
                     "category_id": cat_id,
                     "description": mod_meta.get("description") or "",
-                    "status": group_status,
+                    "status": status,
                     "publish_date": "",
                     "update_date": update_str,
-                    "download_date": "",
+                    "download_date": dl_date,
                     "url": mod_url,
+                    "file_name": file_path.name,
+                    "file_id": matched_fid or ctx.archive_file_id_map.get(file_path.name, ""),
                     "picture_url": mod_meta["picture_url"] or "",
-                    "is_outdated": False,
-                    "update_file_id": "",
+                    "is_outdated": is_outdated,
+                    "update_file_id": update_file_id,
                     "active_file_name": db_active_file,
                     "tags": db_tags,
                     "user_tags": mod_user_tags,
@@ -1214,10 +1473,51 @@ class LocalModScanner:
                     "file_category_id": f_cat_id,
                     "file_category_name": f_cat_name,
                     "is_optional_file": is_optional_file,
-                    "files": [],
+                    "source_missing": source_missing,
+                    "inventory_issues": file_issues,
+                    "needs_repair": bool(file_issues),
                 }
 
-            mods_by_id[group_id]["files"].append(file_dict)
+                if group_id not in mods_by_id:
+                    group_status = (
+                        "1 local file" if is_offsite else f"{len(all_files)} online files"
+                    )
+                    mods_by_id[group_id] = {
+                        "mod_uid": mod_uid_str,
+                        "source": identity.source.value,
+                        "provider_mod_id": identity.provider_mod_id,
+                        "title": title,
+                        "author": mod_meta["author"] or "Unknown",
+                        "categories": cat_name,
+                        "category_id": cat_id,
+                        "description": mod_meta.get("description") or "",
+                        "status": group_status,
+                        "publish_date": "",
+                        "update_date": update_str,
+                        "download_date": "",
+                        "url": mod_url,
+                        "picture_url": mod_meta["picture_url"] or "",
+                        "is_outdated": False,
+                        "update_file_id": "",
+                        "active_file_name": db_active_file,
+                        "tags": db_tags,
+                        "user_tags": mod_user_tags,
+                        "update_ignored": mod_update_ign,
+                        "is_unavailable": is_unavailable,
+                        "is_tool": is_tool,
+                        "is_isolated_tool": is_isolated_tool,
+                        "tool_strategy": tool_strategy,
+                        "file_category_id": f_cat_id,
+                        "file_category_name": f_cat_name,
+                        "is_optional_file": is_optional_file,
+                        "files": [],
+                    }
+
+                mods_by_id[group_id]["files"].append(file_dict)
+            except (ValueError, UnicodeDecodeError, OSError, InvalidArchiveError) as err:
+                logger.warning("Skipping unreadable library entry %s: %s", file_path, err)
+                self._record_scan_issue(file_path, str(err))
+                continue
 
         return self._finalize_mod_groups(
             mods_by_id=mods_by_id,

@@ -11,7 +11,7 @@ gi.require_version("Adw", "1")
 from gi.repository import GLib, GObject, Gtk
 
 from dunamodmanager.core.events import ModListUpdated, event_bus
-from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.i18n import translate, translate_plural
 from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.gui.controllers.base import (
     BaseController,
@@ -182,13 +182,20 @@ class ModSyncController(BaseController):
             sort_col = "Status"
             sort_dir = int(Gtk.SortType.ASCENDING)
 
+        scan_incomplete_count = 0
+
         def _task():
+            nonlocal scan_incomplete_count
             if not game_name:
                 return []
             manager = self.manager
             mods = manager.get_local_mods(
                 game_name, profile_id=viewed_pid, draft_states=draft_states
             )
+            scanner = getattr(manager, "local_mod_scanner", None)
+            if scanner is not None and bool(getattr(scanner, "last_scan_incomplete", False)):
+                issues = getattr(scanner, "last_scan_issues", None) or ()
+                scan_incomplete_count = max(1, len(issues))
             if isinstance(mods, list):
                 return _sort_mods_for_column(mods, sort_col, sort_dir)
             return mods
@@ -210,6 +217,13 @@ class ModSyncController(BaseController):
             if draft_session is not None and draft_session.draft_states != draft_states:
                 self.load_mods_from_db(immediate=True)
                 return
+            if scan_incomplete_count > 0:
+                self.show_toast(
+                    translate_plural(
+                        "ui.controllers.mod_sync.incomplete_scan_toast",
+                        scan_incomplete_count,
+                    )
+                )
 
             # Clear focus if on column view to prevent GTK 4 jumping focus to row 0
             focus = self.window.get_focus()
@@ -334,8 +348,11 @@ class ModSyncController(BaseController):
             self._on_loaded_callbacks.clear()
             self._loading = False
             self.show_toast(translate("ui.controllers.mod_sync.failed_load_mods", error=str(err)))
+            has_existing_items = (
+                hasattr(self.window, "list_store") and self.window.list_store.get_n_items() > 0
+            )
             current_page = self.window.stack.get_visible_child_name()
-            if current_page in ("empty", "list"):
+            if current_page in ("empty", "list") and not has_existing_items:
                 self.window._update_empty_status_page(game_name)
                 self.window.stack.set_visible_child_name("empty")
 

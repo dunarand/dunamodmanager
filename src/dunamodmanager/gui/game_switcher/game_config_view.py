@@ -1674,6 +1674,11 @@ class GameConfigView(Gtk.Box):
             if self._on_saved_cb is not None:
                 self._on_saved_cb(saved_plugin)
 
+            if deployment_changed or staging_changed:
+                from dunamodmanager.core.events import LibraryRootsChanged, event_bus
+
+                event_bus.publish(LibraryRootsChanged())
+
             def _after_cover(texture: Gdk.Texture | None = None) -> None:
                 if self._disposed or generation != self._generation:
                     return

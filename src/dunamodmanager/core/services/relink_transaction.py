@@ -1693,6 +1693,7 @@ def replay_interrupted_relink_journals(
 
                 if not os.path.lexists(backup_p):
                     if _manifest_matches_original():
+                        replay_manifest_paths.append(manifest_p)
                         continue
                     restoration_errors.append(
                         f"missing manifest backup '{backup_p}' for unverified '{manifest_p}'"

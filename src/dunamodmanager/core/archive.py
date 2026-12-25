@@ -1,3 +1,4 @@
+import fcntl
 import io
 import json
 import logging
@@ -252,6 +253,28 @@ def _archive_format_for_validation(archive_path: Path, expected_filename: str | 
     if lower_name.endswith(TAR_ARCHIVE_EXTENSIONS):
         return "tar"
     return "unknown"
+
+
+def is_archive_file_ready(path: Path, *, sample_bytes: int = 16) -> bool:
+    """Return True if path is a non-empty, readable, unlocked regular file with stable size."""
+    try:
+        st_before = path.stat()
+        if not stat.S_ISREG(st_before.st_mode) or st_before.st_size <= 0:
+            return False
+        with open(path, "rb") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            try:
+                handle.read(sample_bytes)
+                st_after = os.fstat(handle.fileno())
+            finally:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError as unlock_err:
+                    logger.debug("Failed releasing shared lock on %s: %s", path, unlock_err)
+            return st_after.st_size > 0 and st_after.st_size == st_before.st_size
+    except (BlockingIOError, OSError) as err:
+        logger.debug("Archive readiness check failed for %s: %s", path, err)
+        return False
 
 
 def validate_archive_integrity(

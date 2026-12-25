@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
 
+from dunamodmanager.core.constants.archive import (
+    MOD_PACKAGE_EXTENSIONS,
+    TEMP_DOWNLOAD_SUFFIXES,
+)
 from dunamodmanager.core.game_domain import (
     _cached_get_game_domain as _cached_get_game_domain,
 )
@@ -44,8 +49,17 @@ __all__ = [
 ]
 
 
+logger = logging.getLogger(__name__)
+
+
 def extract_mod_info(filename: str) -> dict | None:
     """Extract Nexus Mods Name, ID, Version, and Timestamp from filenames."""
+    lower_name = filename.lower()
+    if not lower_name.endswith(MOD_PACKAGE_EXTENSIONS) or lower_name.endswith(
+        TEMP_DOWNLOAD_SUFFIXES
+    ):
+        return None
+
     # 1. Modern format: <Name> <ModID> <Version> <Date> <Hash>.ext
     modern_match = re.search(
         r"^(.+?)\s+(\d+)\s+([\w\.-]+)\s+(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}Z)\s+"
@@ -53,9 +67,13 @@ def extract_mod_info(filename: str) -> dict | None:
         filename,
     )
     if modern_match:
-        dt = datetime.strptime(modern_match.group(4), "%Y-%m-%dT%H-%MZ").replace(
-            tzinfo=timezone.utc
-        )
+        try:
+            dt = datetime.strptime(modern_match.group(4), "%Y-%m-%dT%H-%MZ").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError as err:
+            logger.debug("Invalid timestamp in archive filename %r: %s", filename, err)
+            return None
         return {
             "name": modern_match.group(1),
             "provider_mod_id": modern_match.group(2),

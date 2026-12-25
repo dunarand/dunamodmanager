@@ -251,6 +251,8 @@ class LocalFilesRepo:
                 SELECT
                     lf.mod_uid,
                     CASE
+                        WHEN SUM(CASE WHEN lf.status = 'Active Tool' THEN 1 ELSE 0 END) > 0
+                            THEN 'Active Tool'
                         WHEN SUM(CASE WHEN lf.status = 'Enabled' THEN 1 ELSE 0 END) > 0
                             THEN 'Enabled'
                         WHEN SUM(
@@ -282,6 +284,46 @@ class LocalFilesRepo:
             if not conn.in_transaction:
                 self.memory_cache.set(cache_key, res)
             return res
+
+    def get_local_file_candidates(self, game_id: str) -> list[dict[str, Any]]:
+        """Return component-level local file rows enriched with metadata and provider identity."""
+        domain = normalize_game_domain(game_id)
+        with self.conn_mgr.get_connection() as conn:
+            cur = conn.execute(
+                """
+                SELECT
+                    lf.mod_uid,
+                    lf.file_name,
+                    lf.status,
+                    COALESCE(mm.name, muo.title, '') AS title,
+                    COALESCE(gc.name, '') AS category_name,
+                    mi.provider_mod_id AS provider_mod_id,
+                    mi.source AS source,
+                    (
+                        SELECT da.file_id
+                        FROM downloaded_archives da
+                        WHERE da.game_id = lf.game_id
+                            AND da.mod_uid = lf.mod_uid
+                            AND da.file_name = lf.file_name
+                            AND COALESCE(da.status, 'Completed') = 'Completed'
+                        LIMIT 1
+                    ) AS file_id
+                FROM local_files lf
+                LEFT JOIN mod_metadata mm
+                    ON lf.game_id = mm.game_id AND lf.mod_uid = mm.mod_uid
+                LEFT JOIN mod_identities mi
+                    ON lf.game_id = mi.game_domain AND lf.mod_uid = mi.mod_uid
+                LEFT JOIN mod_user_options muo
+                    ON lf.game_id = muo.game_id AND lf.mod_uid = muo.mod_uid
+                    AND lf.file_name = muo.active_file_name
+                LEFT JOIN game_categories gc
+                    ON mm.game_id = gc.game_id AND mm.category_id = gc.category_id
+                WHERE lf.game_id = ? AND lf.mod_uid != ''
+                ORDER BY lf.mod_uid, lf.file_name
+                """,
+                (domain,),
+            )
+            return [dict(r) for r in cur.fetchall()]
 
     def get_game_loadout_metrics(self, game_id: str) -> dict[str, int]:
         """Get canonical loadout and file counts for a game loadout.

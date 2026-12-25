@@ -145,7 +145,11 @@ def test_local_mod_scanner_resolves_active_tool_for_isolated_mod(
     )
 
     # 1. Isolated tool: Staged on disk with active manifest -> ACTIVE_TOOL
-    (staging_dir / ".dmm_manifest.json").write_text("{}", encoding="utf-8")
+    DeploymentManifest(
+        mod_uid=tool.mod_uid,
+        file_name="example_tool.zip",
+        deployed_files=[DeploymentRecord("ExampleTool.exe", "copy")],
+    ).save(staging_dir / ".dmm_manifest.json")
     resolved = scanner._resolve_staging_and_status(
         game_name="Test Game",
         game_domain="test_game",

@@ -4849,6 +4849,40 @@ def disable_mod(
     logger.debug("Disabled mod at %s (removed %d files)", mod_dir.name, removed_count)
 
 
+def read_staging_marker(staging_dir: Path) -> tuple[str | None, str | None]:
+    """Read a staging directory's .dmm_staged marker without masking read errors.
+
+    Returns ``(file_name, None)`` when present and valid, ``(None, None)`` when absent,
+    and ``(None, error_message)`` when unreadable, invalid UTF-8, empty, or unsafe.
+    """
+    marker = staging_dir / ".dmm_staged"
+    try:
+        st = marker.lstat()
+    except FileNotFoundError:
+        return None, None
+    except OSError as err:
+        logger.warning("Failed inspecting staging marker '%s': %s", marker, err)
+        return None, str(err)
+    if stat.S_ISLNK(st.st_mode):
+        msg = "Staging marker must not be a symlink"
+        logger.warning("Invalid staging marker '%s': %s", marker, msg)
+        return None, msg
+    if not stat.S_ISREG(st.st_mode):
+        msg = "Staging marker must be a regular file"
+        logger.warning("Invalid staging marker '%s': %s", marker, msg)
+        return None, msg
+    try:
+        value = marker.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as err:
+        logger.warning("Failed reading staging marker '%s': %s", marker, err)
+        return None, str(err)
+    if not value:
+        msg = "Staging marker is empty"
+        logger.warning("Invalid staging marker '%s': %s", marker, msg)
+        return None, msg
+    return value, None
+
+
 @dataclass(slots=True)
 class StagingIndex:
     """Pre-computed thread-safe index of existing staging directories for O(1) lookups."""
@@ -4858,6 +4892,8 @@ class StagingIndex:
     all_dirs: set[Path]
     staging_root: Path
     staged_files: dict[Path, str] = field(default_factory=dict)
+    unreadable_markers: dict[Path, str] = field(default_factory=dict)
+    root_errors: dict[Path, str] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def register(self, staging_dir: Path, file_name: str | None = None) -> None:
@@ -4872,6 +4908,7 @@ class StagingIndex:
                     uid_list.append(staging_dir)
             if file_name is not None:
                 self.staged_files[staging_dir] = file_name
+                self.unreadable_markers.pop(staging_dir, None)
 
     def unregister(self, staging_dir: Path) -> None:
         """Remove an unstaged or rolled-back directory from the operation index."""
@@ -4881,6 +4918,7 @@ class StagingIndex:
                 self.exact_dirs.pop(staging_dir.name, None)
             self.all_dirs.discard(staging_dir)
             self.staged_files.pop(staging_dir, None)
+            self.unreadable_markers.pop(staging_dir, None)
             if extracted_uid and extracted_uid in self.mod_uid_dirs:
                 remaining = [p for p in self.mod_uid_dirs[extracted_uid] if p != staging_dir]
                 if remaining:
@@ -4927,28 +4965,38 @@ def build_staging_index(game_id: str, mod_uids: set[str] | None = None) -> Stagi
     mod_uid_dirs: dict[str, list[Path]] = defaultdict(list)
     all_dirs: set[Path] = set()
     staged_files: dict[Path, str] = {}
+    unreadable_markers: dict[Path, str] = {}
+    root_errors: dict[Path, str] = {}
 
     for root in roots_to_check:
         if not root.exists() or not root.is_dir():
             continue
         try:
-            for p in root.iterdir():
-                extracted_uid = extract_mod_uid_from_staging_dir_name(p.name)
-                if mod_uids is not None and extracted_uid not in mod_uids:
-                    continue
-                if p.is_dir():
-                    exact_dirs[p.name] = p
-                    all_dirs.add(p)
-                    if extracted_uid:
-                        mod_uid_dirs[extracted_uid].append(p)
-                    marker = p / ".dmm_staged"
-                    if marker.exists():
-                        try:
-                            staged_files[p] = marker.read_text(encoding="utf-8").strip()
-                        except OSError as err:
-                            logger.debug("Failed reading .dmm_staged for %s: %s", p, err)
+            entries = sorted(root.iterdir(), key=lambda entry: entry.name)
         except OSError as e:
-            logger.debug("Failed building staging index from root '%s': %s", root, e)
+            logger.warning("Failed building staging index from root '%s': %s", root, e)
+            root_errors[root] = str(e)
+            continue
+        for p in entries:
+            extracted_uid = extract_mod_uid_from_staging_dir_name(p.name)
+            if mod_uids is not None and extracted_uid not in mod_uids:
+                continue
+            try:
+                is_dir = p.is_dir()
+            except OSError as e:
+                logger.warning("Failed inspecting staging entry '%s': %s", p, e)
+                root_errors[p] = str(e)
+                continue
+            if is_dir:
+                exact_dirs[p.name] = p
+                all_dirs.add(p)
+                if extracted_uid:
+                    mod_uid_dirs[extracted_uid].append(p)
+                marker_value, marker_err = read_staging_marker(p)
+                if marker_err is not None:
+                    unreadable_markers[p] = marker_err
+                elif marker_value is not None:
+                    staged_files[p] = marker_value
 
     return StagingIndex(
         exact_dirs=exact_dirs,
@@ -4956,6 +5004,8 @@ def build_staging_index(game_id: str, mod_uids: set[str] | None = None) -> Stagi
         all_dirs=all_dirs,
         staging_root=staging_root,
         staged_files=staged_files,
+        unreadable_markers=unreadable_markers,
+        root_errors=root_errors,
     )
 
 
@@ -4966,27 +5016,27 @@ def _find_matching_staging_dir(
     safe_name: str,
     file_name: str | None = None,
     staged_files_map: dict[Path, str] | None = None,
+    unreadable_markers: dict[Path, str] | set[Path] | None = None,
 ) -> Path | None:
     if not matches:
         return None
     clean_s = safe_name.lower().replace("_", "").removesuffix(str(mod_uid))
 
-    def _get_marker(p: Path) -> str | None:
+    def _get_marker_state(p: Path) -> tuple[str | None, bool]:
+        if unreadable_markers is not None and p in unreadable_markers:
+            return None, True
         if staged_files_map is not None and p in staged_files_map:
-            return staged_files_map[p]
-        m = p / ".dmm_staged"
-        if m.exists():
-            try:
-                return m.read_text(encoding="utf-8").strip()
-            except OSError as err:
-                logger.debug("Failed reading .dmm_staged for %s: %s", p, err)
-        return None
+            return staged_files_map[p], False
+        if staged_files_map is not None:
+            return None, False
+        value, err = read_staging_marker(p)
+        return value, err is not None
 
     # 1. Exact marker match for file_name takes precedence for multi-package/variant mods
     if file_name:
         for cand in matches:
-            marker_file = _get_marker(cand)
-            if marker_file and marker_file == file_name:
+            marker_file, unreadable = _get_marker_state(cand)
+            if not unreadable and marker_file and marker_file == file_name:
                 return cand
     if not mod_name:
         return matches[0] if len(matches) == 1 else None
@@ -4994,7 +5044,9 @@ def _find_matching_staging_dir(
     for cand in matches:
         cand_stem = cand.name.lower().replace("_", "").removesuffix(str(mod_uid))
         if cand_stem == clean_s:
-            marker_file = _get_marker(cand)
+            marker_file, unreadable = _get_marker_state(cand)
+            if unreadable and file_name:
+                continue
             if not file_name or not marker_file or marker_file == file_name:
                 return cand
 
@@ -5020,7 +5072,10 @@ def get_mod_staging_dir(
                 if dir_name in staging_index.exact_dirs:
                     exact_cand = staging_index.exact_dirs[dir_name]
                     exact_marker = staging_index.staged_files.get(exact_cand)
-                    if not file_name or not exact_marker or exact_marker == file_name:
+                    exact_unreadable = exact_cand in staging_index.unreadable_markers
+                    if not file_name or (
+                        not exact_unreadable and (not exact_marker or exact_marker == file_name)
+                    ):
                         return exact_cand
 
                 matches_snap = list(staging_index.mod_uid_dirs.get(str(mod_uid), ()))
@@ -5033,15 +5088,20 @@ def get_mod_staging_dir(
                     if matches_snap
                     else {}
                 )
+                unreadable_snap = {p for p in matches_snap if p in staging_index.unreadable_markers}
                 staging_root_snap = staging_index.staging_root
         else:
             if dir_name in staging_index.exact_dirs:
                 exact_cand = staging_index.exact_dirs[dir_name]
                 exact_marker = staging_index.staged_files.get(exact_cand)
-                if not file_name or not exact_marker or exact_marker == file_name:
+                exact_unreadable = exact_cand in staging_index.unreadable_markers
+                if not file_name or (
+                    not exact_unreadable and (not exact_marker or exact_marker == file_name)
+                ):
                     return exact_cand
             matches_snap = list(staging_index.mod_uid_dirs.get(str(mod_uid), ()))
             staged_files_snap = staging_index.staged_files
+            unreadable_snap = set(staging_index.unreadable_markers)
             staging_root_snap = staging_index.staging_root
 
         cand = _find_matching_staging_dir(
@@ -5051,6 +5111,7 @@ def get_mod_staging_dir(
             safe_name=safe_name,
             file_name=file_name,
             staged_files_map=staged_files_snap,
+            unreadable_markers=unreadable_snap,
         )
         if cand is not None:
             return cand
@@ -5060,12 +5121,8 @@ def get_mod_staging_dir(
     staging_root = config.get_game_staging_dir(game_id)
     target = staging_root / dir_name
     if target.exists():
-        marker = (
-            (target / ".dmm_staged").read_text(encoding="utf-8").strip()
-            if (target / ".dmm_staged").exists()
-            else None
-        )
-        if not file_name or not marker or marker == file_name:
+        marker, marker_err = read_staging_marker(target)
+        if not file_name or (marker_err is None and (not marker or marker == file_name)):
             return target
 
     # Also check alternate roots (display name vs domain name)
@@ -5073,12 +5130,8 @@ def get_mod_staging_dir(
     for alt_root in roots_to_check:
         alt_target = alt_root / dir_name
         if alt_target.exists():
-            marker = (
-                (alt_target / ".dmm_staged").read_text(encoding="utf-8").strip()
-                if (alt_target / ".dmm_staged").exists()
-                else None
-            )
-            if not file_name or not marker or marker == file_name:
+            marker, marker_err = read_staging_marker(alt_target)
+            if not file_name or (marker_err is None and (not marker or marker == file_name)):
                 return alt_target
 
     # Fall back to matching existing directory ending with _{mod_uid}
@@ -5089,7 +5142,7 @@ def get_mod_staging_dir(
         try:
             matches.extend(
                 p
-                for p in root.iterdir()
+                for p in sorted(root.iterdir(), key=lambda entry: entry.name)
                 if p.is_dir()
                 and (p.name.endswith(f"_{mod_uid}") or p.name.startswith(f"{mod_uid}_"))
             )
@@ -5135,18 +5188,19 @@ def get_staged_file_name(
         lock = getattr(staging_index, "_lock", None)
         if lock is not None:
             with lock:
+                if staging_dir in staging_index.unreadable_markers:
+                    return None
                 cached_marker = staging_index.staged_files.get(staging_dir)
         else:
+            if staging_dir in staging_index.unreadable_markers:
+                return None
             cached_marker = staging_index.staged_files.get(staging_dir)
         if cached_marker is not None:
             return cached_marker
-    marker = staging_dir / ".dmm_staged"
-    if marker.exists():
-        try:
-            return marker.read_text(encoding="utf-8").strip()
-        except OSError as e:
-            logger.debug("Failed reading staging marker '%s': %s", marker, e)
-    return None
+    marker_value, marker_err = read_staging_marker(staging_dir)
+    if marker_err is not None:
+        return None
+    return marker_value
 
 
 @timed("fs")
