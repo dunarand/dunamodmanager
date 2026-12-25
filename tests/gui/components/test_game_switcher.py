@@ -616,6 +616,53 @@ def test_games_section_reactive_stats_updates() -> None:
         section.cleanup()
 
 
+def test_clear_game_rows_removes_shared_long_press_controller_once() -> None:
+    """Teardown disconnects all handlers on shared controllers without duplicate removal."""
+    nav_list = Gtk.ListBox()
+    row = Gtk.ListBoxRow()
+    row._is_game_row = True  # type: ignore[attr-defined]
+    row._is_switcher_row = False  # type: ignore[attr-defined]
+
+    long_press = Gtk.GestureLongPress(touch_only=True)
+    h_begin = long_press.connect("begin", lambda *_args: None)
+    h_pressed = long_press.connect("pressed", lambda *_args: None)
+    row.add_controller(long_press)
+
+    click = Gtk.GestureClick.new()
+    h_click = click.connect("pressed", lambda *_args: None)
+    row.add_controller(click)
+
+    row._context_menu_connection = (click, h_click)  # type: ignore[attr-defined]
+    row._context_menu_connections = [  # type: ignore[attr-defined]
+        (click, h_click),
+        (long_press, h_begin),
+        (long_press, h_pressed),
+    ]
+    nav_list.append(row)
+
+    removed: list[Gtk.EventController] = []
+    original_remove = row.remove_controller
+
+    def _track_remove(controller: Gtk.EventController) -> None:
+        removed.append(controller)
+        original_remove(controller)
+
+    row.remove_controller = _track_remove  # type: ignore[method-assign]
+
+    mock_window = MagicMock()
+    section = GamesSection(window=mock_window, nav_list=nav_list)
+    section._clear_game_rows()
+
+    assert not long_press.handler_is_connected(h_begin)
+    assert not long_press.handler_is_connected(h_pressed)
+    assert not click.handler_is_connected(h_click)
+    assert removed.count(long_press) == 1
+    assert removed.count(click) == 1
+    assert long_press.get_widget() is None
+    assert click.get_widget() is None
+    assert nav_list.get_first_child() is None
+
+
 def test_game_card_plain_labels_and_keyboard_long_press_context_menu(tmp_path: Path) -> None:
     """Plain GameCard labels do not double-escape ampersands, and keyboard/touch open menu."""
     from gi.repository import Gdk

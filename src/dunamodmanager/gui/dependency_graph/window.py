@@ -33,6 +33,7 @@ from dunamodmanager.gui.dependency_graph.sandbox import (
 from dunamodmanager.gui.dependency_graph.view import DependencyGraphView
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup, sanitize_display_text
+from dunamodmanager.gui.utils.window_sizing import set_clamped_default_size
 
 logger = logging.getLogger(__name__)
 
@@ -261,7 +262,14 @@ class DependencyGraphWindow(Adw.Window):
         self.actions = GraphActionsHandler(self)
 
         self.set_title(translate("ui.dependency_graph.title"))
-        self.set_default_size(1000, 680)
+        set_clamped_default_size(
+            self,
+            1000,
+            680,
+            parent=parent_window if isinstance(parent_window, Gtk.Window) else None,
+            min_width=640,
+            min_height=480,
+        )
         self.set_size_request(640, 480)
         key_controller = Gtk.EventControllerKey()
         key_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)

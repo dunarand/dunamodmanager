@@ -123,6 +123,8 @@ from dunamodmanager.gui.utils.async_helpers import (
 )
 from dunamodmanager.gui.utils.desktop import open_url
 from dunamodmanager.gui.utils.markup import make_plain_toast
+from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 from dunamodmanager.gui.utils.secondary_staging import (
     SecondaryStagingSuggestion,
     prepare_secondary_staging,
@@ -230,6 +232,7 @@ class MainWindow(
         self.set_content(self.toast_overlay)
 
         self.main_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        configure_touch_safe_paned(self.main_paned)
         self.main_paned.set_shrink_start_child(False)
         self.main_paned.set_resize_start_child(False)
         self.main_paned.set_shrink_end_child(False)
@@ -625,6 +628,7 @@ class MainWindow(
         self.stack.connect("notify::visible-child-name", self._on_stack_visible_page_changed)
         # ── List container: column_view | details_paned ───────────────────────
         self.details_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        configure_touch_safe_paned(self.details_paned)
         self.details_paned.set_resize_start_child(True)
         self.details_paned.set_shrink_start_child(True)
         self.details_paned.set_resize_end_child(False)
@@ -671,6 +675,7 @@ class MainWindow(
         setup_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         setup_scroll.set_propagate_natural_height(True)
         setup_scroll.set_max_content_height(200)
+        configure_touch_friendly_nested_scroller(setup_scroll)
         setup_scroll.set_child(self.framework_onboarding_card)
         self.framework_onboarding_card.bind_property(
             "visible", setup_scroll, "visible", GObject.BindingFlags.SYNC_CREATE

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any
 
 import gi
 
@@ -21,6 +21,7 @@ from dunamodmanager.core.services.proton.environment import (
 )
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.components.adaptive_actions import AdaptiveActions
+from dunamodmanager.gui.components.adaptive_row import AdaptiveActionRow
 from dunamodmanager.gui.components.compact_wrap_box import CompactWrapBox
 from dunamodmanager.gui.constants import SPACING_COMPACT, SPACING_NORMAL
 from dunamodmanager.gui.controllers.base import run_in_background
@@ -230,8 +231,8 @@ class FrameworkOnboardingCard(Gtk.Box):
                 self._active_rows.append(row)
 
             if idx == 0:
-                self.dll_override_row = cast(Adw.ActionRow, dll_row.text)
-                self.core_files_row = cast(Adw.ActionRow, core_row.text)
+                self.dll_override_row = dll_row.text_row
+                self.core_files_row = core_row.text_row
                 self.btn_details = details_btn
                 self.btn_copy_steam_option = copy_btn
                 self.btn_apply_prefix = apply_btn
@@ -240,13 +241,14 @@ class FrameworkOnboardingCard(Gtk.Box):
     def _build_dll_override_row(
         self,
         ev: OverrideEvaluationResult,
-    ) -> tuple[AdaptiveActions, Gtk.Button, Gtk.Button, Gtk.Button]:
+    ) -> tuple[AdaptiveActionRow, Gtk.Button, Gtk.Button, Gtk.Button]:
         rule = ev.rule
+        row = AdaptiveActionRow()
         if ev.is_linux_native:
             wrapper_name = ev.linux_wrapper_name
             if not wrapper_name:
-                row = Adw.ActionRow(
-                    title=safe_markup_escape(
+                row.set_title(
+                    safe_markup_escape(
                         translate("ui.framework_onboarding.linux_launch_wrapper_title_pending")
                     )
                 )
@@ -257,8 +259,8 @@ class FrameworkOnboardingCard(Gtk.Box):
                 row.add_prefix(icons.create_symbolic_icon(icons.WARNING, css_classes=["warning"]))
             else:
                 wrapper_cmd = f"./{wrapper_name} %command%"
-                row = Adw.ActionRow(
-                    title=safe_markup_escape(
+                row.set_title(
+                    safe_markup_escape(
                         translate(
                             "ui.framework_onboarding.linux_launch_wrapper_title",
                             wrapper=wrapper_name,
@@ -291,8 +293,8 @@ class FrameworkOnboardingCard(Gtk.Box):
                         icons.create_symbolic_icon(icons.WARNING, css_classes=["warning"])
                     )
         else:
-            row = Adw.ActionRow(
-                title=safe_markup_escape(
+            row.set_title(
+                safe_markup_escape(
                     translate(
                         "ui.framework_onboarding.dll_override_title",
                         dll=rule.target_dll,
@@ -329,15 +331,13 @@ class FrameworkOnboardingCard(Gtk.Box):
 
         row.set_subtitle(safe_markup_escape(subtitle))
 
-        actions_box = CompactWrapBox(spacing=SPACING_COMPACT)
-
         btn_details = create_labeled_icon_button(
             icons.INFORMATION,
             label=translate("ui.framework_onboarding.details_button"),
             tooltip=translate("ui.framework_onboarding.details_tooltip"),
         )
         btn_details.connect("clicked", lambda _b, item=ev: self._on_details_clicked(item))
-        actions_box.append(btn_details)
+        row.add_action(btn_details)
 
         btn_copy = create_labeled_icon_button(
             icons.COPY,
@@ -351,7 +351,7 @@ class FrameworkOnboardingCard(Gtk.Box):
         if ev.is_linux_native and not ev.linux_wrapper_name:
             btn_copy.set_sensitive(False)
         btn_copy.connect("clicked", lambda _b, item=ev: self._on_copy_clicked(item))
-        actions_box.append(btn_copy)
+        row.add_action(btn_copy)
 
         btn_apply = Gtk.Button(
             label=translate("ui.framework_onboarding.apply_prefix_button"),
@@ -387,17 +387,17 @@ class FrameworkOnboardingCard(Gtk.Box):
                 lambda b, item=ev: self._on_apply_prefix_clicked(b, item),
             )
 
-        actions_box.append(btn_apply)
-        return AdaptiveActions(row, actions_box), btn_details, btn_copy, btn_apply
+        row.add_action(btn_apply)
+        return row, btn_details, btn_copy, btn_apply
 
     def _build_core_files_row(
         self,
         ev: OverrideEvaluationResult,
-    ) -> tuple[AdaptiveActions, Gtk.Button]:
-        actions = CompactWrapBox(spacing=SPACING_COMPACT)
+    ) -> tuple[AdaptiveActionRow, Gtk.Button]:
         rule = ev.rule
-        row = Adw.ActionRow(
-            title=safe_markup_escape(
+        row = AdaptiveActionRow()
+        row.set_title(
+            safe_markup_escape(
                 translate("ui.framework_onboarding.core_files_title", name=rule.name)
             )
         )
@@ -416,14 +416,14 @@ class FrameworkOnboardingCard(Gtk.Box):
                 )
                 status_lbl.add_css_class("warning")
                 status_lbl.add_css_class("caption")
-                actions.append(status_lbl)
+                row.add_action(status_lbl)
                 btn_action = Gtk.Button(
                     label=translate("ui.framework_onboarding.core_files_installed"),
                     sensitive=False,
                     visible=False,
                 )
-                actions.append(btn_action)
-                return AdaptiveActions(row, actions), btn_action
+                row.add_action(btn_action)
+                return row, btn_action
 
             row.set_subtitle(
                 safe_markup_escape(
@@ -437,14 +437,14 @@ class FrameworkOnboardingCard(Gtk.Box):
             )
             status_lbl.add_css_class("success")
             status_lbl.add_css_class("caption")
-            actions.append(status_lbl)
+            row.add_action(status_lbl)
             btn_action = Gtk.Button(
                 label=translate("ui.framework_onboarding.core_files_installed"),
                 sensitive=False,
                 visible=False,
             )
-            actions.append(btn_action)
-            return AdaptiveActions(row, actions), btn_action
+            row.add_action(btn_action)
+            return row, btn_action
 
         row.set_subtitle(
             safe_markup_escape(
@@ -484,8 +484,8 @@ class FrameworkOnboardingCard(Gtk.Box):
                 lambda _b, url=target_url: open_url(url) if url else None,
             )
 
-        actions.append(btn_action)
-        return AdaptiveActions(row, actions), btn_action
+        row.add_action(btn_action)
+        return row, btn_action
 
     def _resolve_download_url(self, ev: OverrideEvaluationResult) -> str:
         if ev.rule.url:

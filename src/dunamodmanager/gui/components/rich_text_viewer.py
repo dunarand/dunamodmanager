@@ -46,6 +46,7 @@ from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import open_path, open_url
 from dunamodmanager.gui.utils.gtk_types import OrientationValue
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 from dunamodmanager.gui.utils.text_overflow import TextKind, configure_label_overflow
 
 logger = logging.getLogger(__name__)
@@ -393,6 +394,72 @@ class ImageBlockWidget(Gtk.Box):
         self._on_link_clicked = None
 
 
+class _AutoReserveHScrollWindow(Gtk.ScrolledWindow):
+    """ScrolledWindow that reserves non-overlay horizontal scrollbar height when overflowing.
+
+    GTK 4 does not include an AUTOMATIC horizontal scrollbar's height in vertical
+    ``measure()`` requests. On single-line code blocks or compact tables with
+    ``overlay-scrolling`` disabled, the scrollbar otherwise consumes the viewport's
+    height and hides the content behind the bar.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._reserving_hbar = False
+        self._hadj_cids: list[tuple[Gtk.Adjustment, int]] = []
+        self.connect("notify::hadjustment", self._on_hadj_replaced)
+        self.connect("destroy", self._on_destroy)
+        self._bind_hadj(self.get_hadjustment())
+
+    def _unbind_hadj(self) -> None:
+        for adj, cid in self._hadj_cids:
+            if adj.handler_is_connected(cid):
+                adj.disconnect(cid)
+        self._hadj_cids.clear()
+
+    def _bind_hadj(self, adj: Gtk.Adjustment | None) -> None:
+        if adj is None:
+            return
+        for prop in ("notify::upper", "notify::page-size"):
+            self._hadj_cids.append((adj, adj.connect(prop, self._on_hadj_bounds_changed)))
+
+    def _on_hadj_replaced(self, *_args: Any) -> None:
+        self._unbind_hadj()
+        self._bind_hadj(self.get_hadjustment())
+        self._sync_hbar_reserve()
+
+    def _on_hadj_bounds_changed(self, *_args: Any) -> None:
+        self._sync_hbar_reserve()
+
+    def _on_destroy(self, *_args: Any) -> None:
+        self._unbind_hadj()
+
+    def _needs_hbar(self) -> bool:
+        if self.get_overlay_scrolling() or self.get_policy()[0] != Gtk.PolicyType.AUTOMATIC:
+            return False
+        adj = self.get_hadjustment()
+        if adj is None or adj.get_page_size() <= 0:
+            return False
+        return (adj.get_upper() - adj.get_page_size()) > 0.5
+
+    def _sync_hbar_reserve(self) -> None:
+        needed = self._needs_hbar()
+        if needed != self._reserving_hbar:
+            self._reserving_hbar = needed
+            self.queue_resize()
+
+    def do_measure(self, orientation: OrientationValue, for_size: int) -> tuple[int, int, int, int]:
+        min_s, nat_s, _min_b, _nat_b = Gtk.ScrolledWindow.do_measure(self, orientation, for_size)
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return min_s, nat_s, -1, -1
+        if self._reserving_hbar:
+            hbar = self.get_hscrollbar()
+            if hbar is not None:
+                h_min, h_nat, _, _ = hbar.measure(Gtk.Orientation.VERTICAL, -1)
+                return min_s + h_min, nat_s + h_nat, -1, -1
+        return min_s, nat_s, -1, -1
+
+
 class CodeBlockWidget(Gtk.Frame):
     """Monospace code block widget with dedicated scrolling and theme-aware styling."""
 
@@ -413,11 +480,12 @@ class CodeBlockWidget(Gtk.Frame):
         clean_code = "\n".join(lines)
         line_count = max(1, len(lines))
 
-        scroller = Gtk.ScrolledWindow()
+        scroller = _AutoReserveHScrollWindow()
         v_policy = Gtk.PolicyType.AUTOMATIC if line_count > 10 else Gtk.PolicyType.NEVER
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, v_policy)
         scroller.set_propagate_natural_height(True)
         scroller.set_propagate_natural_width(False)
+        configure_touch_friendly_nested_scroller(scroller)
 
         calc_height = line_count * 19 + 16
         scroller.set_max_content_height(240)
@@ -553,11 +621,12 @@ class TableBlockWidget(Gtk.Frame):
         self.set_margin_top(6)
         self.set_margin_bottom(6)
 
-        scroller = Gtk.ScrolledWindow()
+        scroller = _AutoReserveHScrollWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         scroller.set_propagate_natural_height(True)
         scroller.set_propagate_natural_width(True)
         scroller.set_hexpand(True)
+        configure_touch_friendly_nested_scroller(scroller)
 
         grid = Gtk.Grid()
         grid.set_column_spacing(0)

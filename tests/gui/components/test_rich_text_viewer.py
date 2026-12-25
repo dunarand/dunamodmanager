@@ -2270,3 +2270,47 @@ def test_image_block_widgets_reclaimed_after_cleanup_and_window_destroy(tmp_path
     refs = _build_and_destroy_without_explicit_cleanup()
     reclaim_weakrefs(*refs)
     assert all(ref() is None for ref in refs)
+
+
+def test_single_line_overflowing_code_block_reserves_hscrollbar_space() -> None:
+    """A non-overlay horizontal scrollbar adds height above itself instead of hiding text."""
+    from gi.repository import Adw, Gtk
+
+    from dunamodmanager.gui.components.rich_text_viewer import CodeBlockWidget
+    from tests.async_helpers import wait_until
+
+    win = Adw.ApplicationWindow(default_width=320, default_height=300)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    long_cb = CodeBlockWidget("long_command_token " * 12)
+    short_cb = CodeBlockWidget("ok")
+    box.append(long_cb)
+    box.append(short_cb)
+    win.set_content(box)
+    try:
+        Gtk.Widget.set_visible(win, True)
+        long_scroll = long_cb.get_child()
+        short_scroll = short_cb.get_child()
+        assert isinstance(long_scroll, Gtk.ScrolledWindow)
+        assert isinstance(short_scroll, Gtk.ScrolledWindow)
+        assert long_scroll.get_overlay_scrolling() is False
+
+        hbar = long_scroll.get_hscrollbar()
+        wait_until(
+            lambda: (
+                win.get_mapped()
+                and hbar.get_mapped()
+                and long_scroll.get_hadjustment().get_page_size() > 0
+                and long_scroll.get_hadjustment().get_upper()
+                > long_scroll.get_hadjustment().get_page_size()
+            )
+        )
+
+        width = long_scroll.get_width() or 320
+        h_min, h_nat, _, _ = hbar.measure(Gtk.Orientation.VERTICAL, -1)
+        l_min, l_nat, _, _ = long_scroll.measure(Gtk.Orientation.VERTICAL, width)
+        s_min, s_nat, _, _ = short_scroll.measure(Gtk.Orientation.VERTICAL, width)
+        assert h_nat > 0
+        assert l_min >= s_min + h_min
+        assert l_nat >= s_nat + h_nat
+    finally:
+        win.destroy()

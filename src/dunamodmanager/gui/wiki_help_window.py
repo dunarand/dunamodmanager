@@ -30,6 +30,8 @@ from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.desktop import open_url
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
+from dunamodmanager.gui.utils.window_sizing import set_clamped_default_size
 from dunamodmanager.gui.wiki_icons import get_wiki_topic_icon_name
 
 logger = logging.getLogger(__name__)
@@ -141,7 +143,14 @@ class WikiHelpWindow(Adw.Window):
         self._document_generation = 0
 
         self.set_title(translate("ui.wiki.window_title"))
-        self.set_default_size(960, 680)
+        set_clamped_default_size(
+            self,
+            960,
+            680,
+            parent=transient_for if isinstance(transient_for, Gtk.Window) else None,
+            min_width=680,
+            min_height=480,
+        )
         self.set_size_request(680, 480)
         bind_escape_to_close(self)
         self.connect("close-request", self._on_close_request)
@@ -217,6 +226,7 @@ class WikiHelpWindow(Adw.Window):
 
         # ── Main Two-Pane Paned Layout ───────────────────────────────────────
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        configure_touch_safe_paned(paned)
         paned.set_shrink_start_child(False)
         paned.set_resize_start_child(False)
         paned.set_shrink_end_child(True)
@@ -260,10 +270,11 @@ class WikiHelpWindow(Adw.Window):
             base_dir=self.wiki_dir,
             on_link_clicked=self._on_doc_link_clicked,
         )
-        self.rich_container.set_margin_start(24)
-        self.rich_container.set_margin_end(24)
-        self.rich_container.set_margin_top(16)
-        self.rich_container.set_margin_bottom(24)
+        # Keep padding inside the scrollable content so the window scrollbar sits at the outer edge.
+        self.rich_container.content_box.set_margin_start(24)
+        self.rich_container.content_box.set_margin_end(24)
+        self.rich_container.content_box.set_margin_top(16)
+        self.rich_container.content_box.set_margin_bottom(24)
         self.rich_container.set_hexpand(True)
         self.rich_container.set_vexpand(True)
 

@@ -24,6 +24,7 @@ from dunamodmanager.gui.utils.mod_display import (
     mod_source_label,
     mod_status_label,
 )
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 from dunamodmanager.gui.utils.text_overflow import configure_action_row_overflow
 
 _DEFAULT_VISIBLE_RESULTS = 5
@@ -256,6 +257,7 @@ class SearchPickerRow(Adw.PreferencesRow):
         self.scrolled = Gtk.ScrolledWindow()
         self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scrolled.set_visible(False)
+        configure_touch_friendly_nested_scroller(self.scrolled)
 
         self.suggestions_list = Gtk.ListBox()
         self.suggestions_list.add_css_class("boxed-list")

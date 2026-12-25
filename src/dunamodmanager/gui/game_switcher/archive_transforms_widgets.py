@@ -51,6 +51,8 @@ from dunamodmanager.gui.utils.markup import (
     make_plain_toast,
     safe_markup_escape,
 )
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
+from dunamodmanager.gui.utils.window_sizing import clamp_size_to_monitor
 from dunamodmanager.gui.wiki_help_window import WikiHelpWindow
 
 logger = logging.getLogger(__name__)
@@ -610,6 +612,7 @@ class ArchiveTransformRuleDialog(Adw.Window):
         is_new: bool | None = None,
     ) -> None:
         creating = (rule is None) if is_new is None else is_new
+        default_w, default_h = clamp_size_to_monitor(760, 740, parent=parent)
         super().__init__(
             title=translate(
                 "ui.game_config.transforms.dialog.add_title"
@@ -617,8 +620,8 @@ class ArchiveTransformRuleDialog(Adw.Window):
                 else "ui.game_config.transforms.dialog.edit_title"
             ),
             modal=True,
-            default_width=760,
-            default_height=740,
+            default_width=default_w,
+            default_height=default_h,
         )
         if parent is not None:
             self.set_transient_for(parent)
@@ -798,17 +801,26 @@ class ArchiveTransformRuleDialog(Adw.Window):
         )
         ident_group.add(self.name_row)
 
-        self.id_row = Adw.EntryRow(
-            title=translate("ui.game_config.transforms.dialog.id_title"),
-        )
-        self.id_row.set_text(initial.id)
+        self.id_row: Adw.EntryRow | Adw.ActionRow
         if self._is_bundled_rule:
-            self.id_row.set_editable(False)
-            self.id_row.set_sensitive(False)
-        else:
-            self._persistent_handlers.append(
-                (self.id_row, self.id_row.connect("notify::text", self._on_id_changed))
+            # Display immutable bundled rule IDs in a plain selectable ActionRow
+            # rather than a read-only EntryRow to avoid Gtk.Text touch magnifier issues.
+            id_row = make_plain_action_row(
+                title=translate("ui.game_config.transforms.dialog.id_title"),
+                subtitle=initial.id,
             )
+            id_row.set_subtitle_selectable(True)
+            id_row.set_activatable(False)
+            self.id_row = id_row
+        else:
+            id_entry = Adw.EntryRow(
+                title=translate("ui.game_config.transforms.dialog.id_title"),
+            )
+            id_entry.set_text(initial.id)
+            self._persistent_handlers.append(
+                (id_entry, id_entry.connect("notify::text", self._on_id_changed))
+            )
+            self.id_row = id_entry
         ident_group.add(self.id_row)
 
         self.desc_row = Adw.EntryRow(
@@ -922,7 +934,8 @@ class ArchiveTransformRuleDialog(Adw.Window):
         self._setting_up = True
         try:
             self.name_row.set_text(tpl_rule.name)
-            self.id_row.set_text(tpl_rule.id)
+            if isinstance(self.id_row, Adw.EntryRow):
+                self.id_row.set_text(tpl_rule.id)
             self.desc_row.set_text(tpl_rule.description)
             self.unwrap_row.set_active(tpl_rule.unwrap_single_folder)
             self.enabled_row.set_active(tpl_rule.enabled)
@@ -947,7 +960,8 @@ class ArchiveTransformRuleDialog(Adw.Window):
             if name_text:
                 self._setting_up = True
                 try:
-                    self.id_row.set_text(slugify_rule_id(name_text, self._existing_ids))
+                    if isinstance(self.id_row, Adw.EntryRow):
+                        self.id_row.set_text(slugify_rule_id(name_text, self._existing_ids))
                 finally:
                     self._setting_up = False
         self._validate_live()
@@ -1189,8 +1203,13 @@ class ArchiveTransformRuleDialog(Adw.Window):
         pending_to = self._new_route_to.get_text().strip() if self._new_route_to is not None else ""
         if pending_match or pending_to:
             routes.append(ArchiveTransformMapping(match=pending_match, to=pending_to, exclude=[]))
+        rule_id = (
+            (self.id_row.get_subtitle() or "").strip()
+            if isinstance(self.id_row, Adw.ActionRow)
+            else self.id_row.get_text().strip()
+        )
         return ArchiveTransformRule(
-            id=self.id_row.get_text().strip(),
+            id=rule_id,
             name=self.name_row.get_text().strip(),
             description=self.desc_row.get_text().strip(),
             unwrap_single_folder=self.unwrap_row.get_active(),
@@ -1266,11 +1285,12 @@ class ArchiveTransformTesterDialog(Adw.Window):
         plugin: BaseGamePlugin,
         draft_rules: Sequence[ArchiveTransformRule],
     ) -> None:
+        default_w, default_h = clamp_size_to_monitor(700, 620, parent=parent)
         super().__init__(
             title=translate("ui.game_config.transforms.tester.title"),
             modal=True,
-            default_width=700,
-            default_height=620,
+            default_width=default_w,
+            default_height=default_h,
         )
         if parent is not None:
             self.set_transient_for(parent)
@@ -1684,11 +1704,12 @@ class EffectivePluginYamlDialog(Adw.Window):
         parent: Gtk.Window | None,
         plugin: BaseGamePlugin,
     ) -> None:
+        default_w, default_h = clamp_size_to_monitor(760, 640, parent=parent)
         super().__init__(
             title=translate("ui.game_config.transforms.yaml_viewer.title"),
             modal=True,
-            default_width=760,
-            default_height=640,
+            default_width=default_w,
+            default_height=default_h,
         )
         if parent is not None:
             self.set_transient_for(parent)
@@ -1844,6 +1865,7 @@ class EffectivePluginYamlDialog(Adw.Window):
         scrolled.set_vexpand(True)
         scrolled.set_hexpand(True)
         scrolled.add_css_class("card")
+        configure_touch_friendly_nested_scroller(scrolled)
         scrolled.set_child(text_view)
         page.append(scrolled)
         return page, caption

@@ -830,7 +830,7 @@ button.flat.metric-card-button:checked:active {
 
 /* ── Resizable Content Box ────────────────────────────────────────────────── */
 .resizable-box-handle {
-    min-height: 12px;
+    min-height: 20px;
     border-top: 1px solid alpha(@borders, 0.5);
     background-color: alpha(@card_bg_color, 0.35);
     border-bottom-left-radius: 6px;
@@ -856,6 +856,13 @@ button.flat.metric-card-button:checked:active {
 .resizable-box-handle:focus-visible .resizable-box-grip,
 .resizable-box-handle.resizing .resizable-box-grip {
     background-color: @accent_color;
+}
+
+/* Suppress stuck ScrolledWindow overshoot glow on the mod table while keeping
+ * kinetic scrolling and undershoot indicators intact. */
+scrolledwindow.mod-table-scroll > overshoot {
+    background-image: none;
+    box-shadow: none;
 }
 
 """

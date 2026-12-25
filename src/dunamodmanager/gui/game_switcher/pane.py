@@ -34,6 +34,7 @@ from dunamodmanager.gui.game_switcher.layout import CARD_SPACING, CARD_WIDTHS, G
 from dunamodmanager.gui.menus import build_game_context_menu
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_action_row, safe_markup_escape
+from dunamodmanager.gui.utils.paned_touch import has_active_modal_dialog, is_interactive_target
 
 if TYPE_CHECKING:
     from dunamodmanager.gui.main_window import MainWindow
@@ -196,7 +197,8 @@ class GameCard(Gtk.Box):
         right_click.connect("pressed", self._on_card_right_clicked)
         self.add_controller(right_click)
 
-        long_press = Gtk.GestureLongPress.new()
+        long_press = Gtk.GestureLongPress(touch_only=True)
+        long_press.connect("begin", self._on_card_long_press_begin)
         long_press.connect("pressed", self._on_card_long_pressed)
         self.add_controller(long_press)
         long_press.group(left_click)
@@ -429,10 +431,23 @@ class GameCard(Gtk.Box):
     def _on_card_right_clicked(self, gesture: Any, n_press: int, x: float, y: float) -> None:
         self._show_context_menu(coords=(x, y))
 
+    def _on_card_long_press_begin(
+        self, gesture: Gtk.GestureLongPress, sequence: Gdk.EventSequence | None
+    ) -> None:
+        if has_active_modal_dialog(self):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        ok, x, y = gesture.get_point(sequence)
+        if ok and is_interactive_target(self, x, y):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+
     def _on_card_long_pressed(
         self, gesture: Gtk.GestureLongPress | None, x: float, y: float
     ) -> None:
         if gesture is not None:
+            if has_active_modal_dialog(self) or is_interactive_target(self, x, y):
+                gesture.set_state(Gtk.EventSequenceState.DENIED)
+                return
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             # Grouped gestures share the claim, so cancel the pending click explicitly.
             self._left_click.reset()

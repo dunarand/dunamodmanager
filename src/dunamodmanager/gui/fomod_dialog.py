@@ -36,6 +36,7 @@ from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.image_helpers import pixbuf_to_texture
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
 from dunamodmanager.gui.utils.text_overflow import configure_action_row_overflow
 
 if TYPE_CHECKING:
@@ -220,6 +221,7 @@ class FOMODInstallerDialog(Adw.Window):
 
         # Main 45-55 proportional Paned layout
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        configure_touch_safe_paned(self.paned)
         self.paned.set_margin_top(16)
         self.paned.set_margin_bottom(16)
         self.paned.set_margin_start(16)

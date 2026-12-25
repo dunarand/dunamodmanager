@@ -35,11 +35,13 @@ from dunamodmanager.gui.utils.markup import (
 )
 from dunamodmanager.gui.utils.mod_display import EXTERNAL_OR_MISSING_STATUS
 from dunamodmanager.gui.utils.scroll_restore import ScrollRestorer
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 from dunamodmanager.gui.utils.text_overflow import (
     TextKind,
     configure_action_row_overflow,
     configure_combo_row_overflow,
 )
+from dunamodmanager.gui.utils.window_sizing import set_clamped_default_size
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +170,12 @@ class ModPropertiesWindow(Adw.Window):
             title=display_title,
         )
         self.set_title(window_title_str)
-        self.set_default_size(700, 680)
+        set_clamped_default_size(
+            self,
+            700,
+            680,
+            parent=parent if isinstance(parent, Gtk.Window) else None,
+        )
         bind_escape_to_close(self)
 
         self.toast_overlay = Adw.ToastOverlay()
@@ -942,6 +949,7 @@ class ModPropertiesWindow(Adw.Window):
         desc_scroller.set_propagate_natural_height(False)
         desc_scroller.set_hexpand(True)
         desc_scroller.set_vexpand(True)
+        configure_touch_friendly_nested_scroller(desc_scroller)
 
         desc_view = Gtk.TextView()
         desc_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -968,6 +976,7 @@ class ModPropertiesWindow(Adw.Window):
         preview_scroller.set_propagate_natural_height(False)
         preview_scroller.set_hexpand(True)
         preview_scroller.set_vexpand(True)
+        configure_touch_friendly_nested_scroller(preview_scroller)
         preview_scroller.set_child(preview_container.content_box)
         preview_vp = preview_scroller.get_child()
         if isinstance(preview_vp, Gtk.Viewport):

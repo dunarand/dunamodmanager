@@ -344,7 +344,29 @@ class MainWindowLayoutMixin:
             elif hasattr(self.list_header, "set_show_title_buttons"):
                 self.list_header.set_show_title_buttons(True)
         self._sync_right_pane_buttons()
+        self._reset_mod_table_overshoot()
         self._schedule_programmatic_position_reset()
+
+    def _reset_mod_table_overshoot(self: Any) -> None:
+        """Cancel stale horizontal deceleration and clamp offset after collapsing the right pane."""
+        col_scroll = getattr(self, "col_scroll", None)
+        if col_scroll is None:
+            return
+        if hasattr(col_scroll, "get_kinetic_scrolling") and hasattr(
+            col_scroll, "set_kinetic_scrolling"
+        ):
+            if col_scroll.get_kinetic_scrolling():
+                col_scroll.set_kinetic_scrolling(False)
+                col_scroll.set_kinetic_scrolling(True)
+        if hasattr(col_scroll, "get_hadjustment"):
+            hadj = col_scroll.get_hadjustment()
+            if hadj is not None:
+                lower = float(hadj.get_lower())
+                max_val = max(lower, float(hadj.get_upper()) - float(hadj.get_page_size()))
+                val = float(hadj.get_value())
+                clamped = max(lower, min(val, max_val))
+                if clamped != val:
+                    hadj.set_value(clamped)
 
     def _on_sidebar_toggled(self: Any, btn: Gtk.ToggleButton) -> None:
         if self._syncing_buttons:

@@ -10,7 +10,8 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gtk
+gi.require_version("Pango", "1.0")
+from gi.repository import Adw, Gdk, Gtk, Pango
 
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models.enums import OverrideStatus, ProtonPrefixState
@@ -216,10 +217,17 @@ class OverrideDetailDialog(Adw.Window):
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=SPACING_COMPACT,
         )
-        self.launch_options_entry = Gtk.Entry(
-            text=self.evaluation.merged_launch_options,
-            editable=False,
+        # Use a selectable monospace Gtk.Label rather than a read-only Gtk.Entry
+        # so long launch options wrap cleanly and avoid Gtk.Text's touch magnifier
+        # popover positioning/controller issues on touchscreens.
+        self.launch_options_entry = Gtk.Label(
+            label=self.evaluation.merged_launch_options,
+            selectable=True,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.CHAR,
+            xalign=0.0,
             hexpand=True,
+            valign=Gtk.Align.CENTER,
         )
         self.launch_options_entry.add_css_class("monospace")
         launch_box.append(self.launch_options_entry)
@@ -234,7 +242,7 @@ class OverrideDetailDialog(Adw.Window):
         self._signal_connections.append((self.btn_copy_launch_options, hid_copy))
         launch_box.append(self.btn_copy_launch_options)
 
-        launch_row = Adw.PreferencesRow()
+        launch_row = Adw.PreferencesRow(activatable=False)
         launch_row_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             margin_top=SPACING_NORMAL,

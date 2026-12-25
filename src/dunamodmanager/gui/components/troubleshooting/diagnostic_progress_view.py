@@ -20,6 +20,7 @@ from dunamodmanager.core.troubleshooting.reporter import (
     DiagnosticStageEvent,
 )
 from dunamodmanager.gui.utils.markup import safe_markup
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,7 @@ class DiagnosticProgressView(Gtk.Box):
         log_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         log_scroller.set_min_content_height(140)
         log_scroller.set_max_content_height(220)
+        configure_touch_friendly_nested_scroller(log_scroller)
 
         self.log_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.log_box.set_margin_top(8)

@@ -569,7 +569,9 @@ def test_header_accessibility_paned_timers_and_game_card_context_triggers() -> N
                     break
                 child = child.get_next_sibling()
             assert game_row is not None
-            assert len(getattr(game_row, "_context_menu_connections", [])) == 3
+            connections = getattr(game_row, "_context_menu_connections", [])
+            assert len(connections) == 4
+            assert len({controller for controller, _handler_id in connections}) == 3
 
             with patch.object(games_section, "_show_game_context_menu") as mock_menu:
                 assert (

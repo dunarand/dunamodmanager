@@ -25,6 +25,7 @@ from dunamodmanager.gui.components.artwork import Artwork
 from dunamodmanager.gui.menus import build_game_context_menu
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer, run_in_background
 from dunamodmanager.gui.utils.markup import safe_markup_escape
+from dunamodmanager.gui.utils.paned_touch import has_active_modal_dialog, is_interactive_target
 
 logger = logging.getLogger(__name__)
 
@@ -218,16 +219,23 @@ class GamesSection:
             if getattr(child, "_is_game_row", False) or getattr(child, "_is_switcher_row", False):
                 connections = getattr(child, "_context_menu_connections", None)
                 if connections is not None:
+                    removed_controllers: set[Gtk.EventController] = set()
                     for controller, handler_id in connections:
-                        controller.disconnect(handler_id)
-                        child.remove_controller(controller)
+                        if handler_id and controller.handler_is_connected(handler_id):
+                            controller.disconnect(handler_id)
+                        if controller not in removed_controllers:
+                            if controller.get_widget() is child:
+                                child.remove_controller(controller)
+                            removed_controllers.add(controller)
                     delattr(child, "_context_menu_connections")
                 connection = getattr(child, "_context_menu_connection", None)
                 if connection is not None:
                     gesture, handler_id = connection
                     if connections is None:
-                        gesture.disconnect(handler_id)
-                        child.remove_controller(gesture)
+                        if handler_id and gesture.handler_is_connected(handler_id):
+                            gesture.disconnect(handler_id)
+                        if gesture.get_widget() is child:
+                            child.remove_controller(gesture)
                     delattr(child, "_context_menu_connection")
 
                 banner = getattr(child, "_banner_artwork", None)
@@ -602,7 +610,10 @@ class GamesSection:
             handler_id = gesture.connect("pressed", self.on_game_row_right_clicked, active_game_id)
             game_row.add_controller(gesture)
 
-            long_press = Gtk.GestureLongPress.new()
+            long_press = Gtk.GestureLongPress(touch_only=True)
+            long_press_begin_id = long_press.connect(
+                "begin", self._on_game_row_long_press_begin, game_row
+            )
             long_press_id = long_press.connect(
                 "pressed", self._on_game_row_long_pressed, active_game_id, game_row
             )
@@ -620,6 +631,7 @@ class GamesSection:
             )
             game_row._context_menu_connections = [  # type: ignore[attr-defined]
                 (gesture, handler_id),
+                (long_press, long_press_begin_id),
                 (long_press, long_press_id),
                 (key_controller, key_handler_id),
             ]
@@ -698,15 +710,32 @@ class GamesSection:
         )
         popover.popup()
 
+    def _on_game_row_long_press_begin(
+        self,
+        gesture: Gtk.GestureLongPress,
+        sequence: Gdk.EventSequence | None,
+        row: Gtk.ListBoxRow,
+    ) -> None:
+        if has_active_modal_dialog(row):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        ok, x, y = gesture.get_point(sequence)
+        if ok and is_interactive_target(row, x, y):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+
     def _on_game_row_long_pressed(
         self,
-        _gesture: Gtk.GestureLongPress,
+        gesture: Gtk.GestureLongPress,
         x: float,
         y: float,
         game_id: str,
         row: Gtk.ListBoxRow,
     ) -> None:
-        """Show game context menu on touch long-press."""
+        """Show game context menu on touch long-press without activating the row."""
+        if has_active_modal_dialog(row) or is_interactive_target(row, x, y):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         resolved_game_id = getattr(row, "game_id", None) or game_id
         self._show_game_context_menu(resolved_game_id, row, coords=(x, y))
 

@@ -12,6 +12,7 @@ from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gtk  # type: ignore
 from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.gui.models import ModItem
+from dunamodmanager.gui.utils.paned_touch import has_active_modal_dialog, is_interactive_target
 
 logger = logging.getLogger(__name__)
 
@@ -380,6 +381,7 @@ class ModColumnView(Gtk.Box):
 
         # Scrolled window
         self.col_scroll = Gtk.ScrolledWindow()
+        self.col_scroll.add_css_class("mod-table-scroll")
         self.col_scroll.set_child(self.column_view)
         self.col_scroll.set_hexpand(True)
         self.col_scroll.set_vexpand(True)
@@ -392,8 +394,10 @@ class ModColumnView(Gtk.Box):
         self.column_view.add_controller(right_click_gesture)
 
         long_press = Gtk.GestureLongPress(touch_only=True)
+        long_press.connect("begin", self._on_column_view_long_press_begin)
         long_press.connect("pressed", self._on_column_view_long_press)
         self.column_view.add_controller(long_press)
+        self._long_press_gesture = long_press
 
         context_shortcuts = Gtk.ShortcutController(scope=Gtk.ShortcutScope.MANAGED)
         for trigger in ("Menu", "<Shift>F10"):
@@ -1078,7 +1082,22 @@ class ModColumnView(Gtk.Box):
     ) -> None:
         self._open_context_menu_at(x, y)
 
+    def _on_column_view_long_press_begin(
+        self, gesture: Gtk.GestureLongPress, sequence: Gdk.EventSequence | None
+    ) -> None:
+        if has_active_modal_dialog(self.column_view):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        ok, x, y = gesture.get_point(sequence)
+        if ok and is_interactive_target(self.column_view, x, y):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+
     def _on_column_view_long_press(self, gesture: Gtk.GestureLongPress, x: float, y: float) -> None:
+        if has_active_modal_dialog(self.column_view) or is_interactive_target(
+            self.column_view, x, y
+        ):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
         if self._open_context_menu_at(x, y):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
