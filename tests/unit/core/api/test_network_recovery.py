@@ -586,27 +586,46 @@ def test_429_without_retry_after_records_shared_server_cooldown(monkeypatch, key
         assert recorded_cooldowns == [1.5]
 
 
-def test_credential_scope_isolates_auth_modes_without_raw_or_unsalted_hash() -> None:
-    import hashlib
+def test_credential_scope_isolates_auth_modes_without_raw_or_unsalted_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import secrets
 
     from dunamodmanager.core.api.transport import _scope_for_credentials
 
     api_key = "example-api-key-123"
     oauth_tokens = {"access_token": "example-access-123", "refresh_token": "example-refresh-123"}
+    access_only_tokens = {"access_token": "example-access-only-789"}
 
-    anon_scope = _scope_for_credentials(None, None)
-    key_scope = _scope_for_credentials(None, api_key)
-    oauth_scope = _scope_for_credentials(oauth_tokens, api_key)
-    same_refresh_scope = _scope_for_credentials(
-        {"access_token": "rotated-access-456", "refresh_token": "example-refresh-123"},
-        api_key,
-    )
+    try:
+        anon_scope = _scope_for_credentials(None, None)
+        key_scope = _scope_for_credentials(None, api_key)
+        oauth_scope = _scope_for_credentials(oauth_tokens, api_key)
+        same_refresh_scope = _scope_for_credentials(
+            {"access_token": "rotated-access-456", "refresh_token": "example-refresh-123"},
+            api_key,
+        )
+        access_only_scope = _scope_for_credentials(access_only_tokens, api_key)
 
-    assert anon_scope == "nexus_api_key:anonymous"
-    assert key_scope != anon_scope
-    assert oauth_scope != key_scope
-    assert oauth_scope == same_refresh_scope
-    assert api_key not in key_scope
-    assert "example-refresh-123" not in oauth_scope
-    assert hashlib.sha256(f"key:{api_key}".encode()).hexdigest() not in key_scope
-    assert hashlib.sha256(b"oauth:example-refresh-123").hexdigest() not in oauth_scope
+        assert anon_scope == "nexus_api_key:anonymous"
+        assert key_scope.startswith("nexus_api_key:")
+        assert oauth_scope.startswith("nexus_oauth:")
+        assert access_only_scope.startswith("nexus_oauth:")
+        assert len(key_scope.split(":", 1)[1]) == 64
+        assert len(oauth_scope.split(":", 1)[1]) == 64
+        assert key_scope != anon_scope
+        assert oauth_scope != key_scope
+        assert oauth_scope == same_refresh_scope
+        assert access_only_scope != oauth_scope
+        assert api_key not in key_scope
+        assert "example-refresh-123" not in oauth_scope
+        assert "example-access-only-789" not in access_only_scope
+
+        # Rotating the process salt must change derived scopes, proving derivation is salted.
+        auth.clear_cached_credentials()
+        monkeypatch.setattr(auth, "_PROCESS_SCOPE_SALT", secrets.token_bytes(32))
+        assert _scope_for_credentials(None, api_key) != key_scope
+        assert _scope_for_credentials(oauth_tokens, api_key) != oauth_scope
+        assert _scope_for_credentials(access_only_tokens, api_key) != access_only_scope
+    finally:
+        auth.clear_cached_credentials()

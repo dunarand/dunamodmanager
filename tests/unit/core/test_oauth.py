@@ -483,27 +483,52 @@ def test_dev_keyring_file_ignores_empty_or_relative_xdg_config_home(
     assert target.is_absolute()
 
 
-def test_derive_credential_scope_isolates_credentials_and_clears_memoized_secret() -> None:
+def test_derive_credential_scope_isolates_credentials_and_clears_memoized_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     secret_a = "sample-credential-alpha-é"
     secret_b = "sample-credential-beta"
+    real_scrypt = hashlib.scrypt
+    scrypt_calls: list[dict[str, object]] = []
 
-    assert derive_credential_scope("test_ns", None) == "test_ns:anonymous"
-    assert derive_credential_scope("test_ns", "") == "test_ns:anonymous"
+    def _spy_scrypt(password: bytes, *, salt: bytes, n: int, r: int, p: int, dklen: int) -> bytes:
+        scrypt_calls.append({"salt": salt, "n": n, "r": r, "p": p, "dklen": dklen})
+        return real_scrypt(password, salt=salt, n=n, r=r, p=p, dklen=dklen)
 
-    scope_a1 = derive_credential_scope("test_ns", secret_a)
-    scope_a2 = derive_credential_scope("test_ns", secret_a)
-    scope_b = derive_credential_scope("test_ns", secret_b)
-    scope_other_ns = derive_credential_scope("other_ns", secret_a)
+    monkeypatch.setattr(auth_module.hashlib, "scrypt", _spy_scrypt)
+    try:
+        clear_cached_credentials()
+        assert derive_credential_scope("test_ns", None) == "test_ns:anonymous"
+        assert derive_credential_scope("test_ns", "") == "test_ns:anonymous"
+        assert not scrypt_calls
 
-    assert scope_a1 == scope_a2
-    assert scope_a1 != scope_b
-    assert scope_a1 != scope_other_ns
-    assert secret_a not in scope_a1
-    assert hashlib.sha256(secret_a.encode()).hexdigest() not in scope_a1
+        scope_a1 = derive_credential_scope("test_ns", secret_a)
+        scope_a2 = derive_credential_scope("test_ns", secret_a)
+        assert len(scrypt_calls) == 1
+        assert scrypt_calls[0]["n"] == auth_module._SCOPE_KDF_N
+        assert scrypt_calls[0]["r"] == auth_module._SCOPE_KDF_R
+        assert scrypt_calls[0]["p"] == auth_module._SCOPE_KDF_P
+        assert scrypt_calls[0]["dklen"] == auth_module._SCOPE_DKLEN
 
-    clear_cached_credentials()
-    assert not auth_module._scope_cache
-    assert derive_credential_scope("test_ns", secret_a) == scope_a1
+        scope_b = derive_credential_scope("test_ns", secret_b)
+        scope_other_ns = derive_credential_scope("other_ns", secret_a)
+        scope_salt_1 = derive_credential_scope("test_ns", secret_a, salt=b"explicit-salt-1")
+        scope_salt_2 = derive_credential_scope("test_ns", secret_a, salt=b"explicit-salt-2")
+
+        assert scope_a1 == scope_a2
+        assert scope_a1 != scope_b
+        assert scope_a1 != scope_other_ns
+        assert scope_salt_1 != scope_salt_2
+        assert scope_a1 != scope_salt_1
+        assert secret_a not in scope_a1
+        assert len(scope_a1.split(":", 1)[1]) == 64
+
+        clear_cached_credentials()
+        assert not auth_module._scope_cache
+        assert derive_credential_scope("test_ns", secret_a) == scope_a1
+        assert len(scrypt_calls) == 6
+    finally:
+        clear_cached_credentials()
 
 
 def test_derive_credential_scope_does_not_cache_secret_invalidated_mid_derivation(
@@ -527,34 +552,110 @@ def test_derive_credential_scope_does_not_cache_secret_invalidated_mid_derivatio
 def test_set_oauth_tokens_rollback_error_log_uses_non_sensitive_entry_label(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    from dunamodmanager.core.api.auth import _KEYRING_OAUTH_METADATA
     from dunamodmanager.core.api.constants import (
         KEYRING_OAUTH_ACCESS_TOKEN,
         KEYRING_OAUTH_REFRESH_TOKEN,
+        KEYRING_SERVICE,
     )
 
     caplog.set_level(logging.ERROR, logger="dunamodmanager.core.api.auth")
-    writes = 0
+    rollback_secret = "rollback-backend-secret-detail"
+    backing_store: dict[tuple[str, str], str] = {
+        (KEYRING_SERVICE, KEYRING_OAUTH_ACCESS_TOKEN): "old_access",
+        (KEYRING_SERVICE, _KEYRING_OAUTH_METADATA): "old_meta",
+        (KEYRING_SERVICE, KEYRING_OAUTH_REFRESH_TOKEN): "old_refresh",
+    }
+    rollback_raised = False
 
-    def _flaky_set(_service: str, username: str, _value: str) -> None:
-        nonlocal writes
-        writes += 1
-        if writes == 1:
+    def _flaky_set(service: str, username: str, value: str) -> None:
+        nonlocal rollback_raised
+        if username == KEYRING_OAUTH_ACCESS_TOKEN and value == "new_access":
+            backing_store[(service, username)] = value
             return
-        if username == KEYRING_OAUTH_ACCESS_TOKEN:
-            raise RuntimeError("restore failed")
-        raise RuntimeError("write failed")
+        if username == _KEYRING_OAUTH_METADATA:
+            raise RuntimeError("write failed")
+        if username == KEYRING_OAUTH_ACCESS_TOKEN and value == "old_access":
+            rollback_raised = True
+            raise RuntimeError(rollback_secret)
+        raise AssertionError(f"Unexpected set_password call for {username!r}")
 
     with (
-        patch("keyring.get_password", side_effect=["old_access", "old_meta", "old_refresh", "new"]),
+        patch("keyring.get_password", side_effect=lambda s, u: backing_store.get((s, u))),
         patch("keyring.set_password", side_effect=_flaky_set),
     ):
         with pytest.raises(RuntimeError, match="write failed"):
             set_oauth_tokens("new_access", "new_refresh")
 
+    assert rollback_raised is True
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert "access" in message
+    assert "RuntimeError" in message
+    assert KEYRING_OAUTH_ACCESS_TOKEN not in message
+    assert KEYRING_OAUTH_REFRESH_TOKEN not in message
+    assert _KEYRING_OAUTH_METADATA not in message
+    assert rollback_secret not in message
+
+
+@pytest.mark.usefixtures("os_keyring")
+def test_set_oauth_tokens_rollback_restores_previous_entries_and_deletes_new_ones() -> None:
+    from dunamodmanager.core.api.auth import _KEYRING_OAUTH_METADATA
+    from dunamodmanager.core.api.constants import (
+        KEYRING_OAUTH_ACCESS_TOKEN,
+        KEYRING_OAUTH_REFRESH_TOKEN,
+        KEYRING_SERVICE,
+    )
+
+    backing_store: dict[tuple[str, str], str] = {
+        (KEYRING_SERVICE, KEYRING_OAUTH_ACCESS_TOKEN): "old_access",
+    }
+
+    def _set_password(service: str, username: str, value: str) -> None:
+        if username == KEYRING_OAUTH_REFRESH_TOKEN:
+            raise RuntimeError("refresh write failed")
+        backing_store[(service, username)] = value
+
+    with (
+        patch("keyring.get_password", side_effect=lambda s, u: backing_store.get((s, u))),
+        patch("keyring.set_password", side_effect=_set_password),
+        patch("keyring.delete_password", side_effect=lambda s, u: backing_store.pop((s, u), None)),
+    ):
+        assert get_oauth_tokens() == {"access_token": "old_access", "refresh_token": ""}
+        with pytest.raises(RuntimeError, match="refresh write failed"):
+            set_oauth_tokens("new_access", "new_refresh", expires_at=2000, client_id="cid")
+        assert get_oauth_tokens() == {"access_token": "old_access", "refresh_token": ""}
+
+    assert backing_store == {(KEYRING_SERVICE, KEYRING_OAUTH_ACCESS_TOKEN): "old_access"}
+    assert (KEYRING_SERVICE, _KEYRING_OAUTH_METADATA) not in backing_store
+    assert (KEYRING_SERVICE, KEYRING_OAUTH_REFRESH_TOKEN) not in backing_store
+
+
+@pytest.mark.usefixtures("os_keyring")
+def test_keyring_error_debug_logs_omit_raw_backend_messages(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="dunamodmanager.core.api.auth")
+    secret_marker = "unexpected-backend-secret-value"
+
+    with patch("keyring.get_password", side_effect=RuntimeError(secret_marker)):
+        assert get_api_key() is None
+        assert get_github_token() is None
+        assert get_oauth_tokens() is None
+
+    with patch("keyring.delete_password", side_effect=PasswordDeleteError(secret_marker)):
+        delete_api_key()
+        delete_github_token()
+
+    with patch("keyring.get_password", side_effect=["tok", "ref", "{not-json-" + secret_marker]):
+        tokens = get_oauth_tokens()
+        assert tokens == {"access_token": "tok", "refresh_token": "ref"}
+
     messages = "\n".join(record.getMessage() for record in caplog.records)
-    assert "access" in messages
-    assert KEYRING_OAUTH_ACCESS_TOKEN not in messages
-    assert KEYRING_OAUTH_REFRESH_TOKEN not in messages
+    assert "RuntimeError" in messages
+    assert "PasswordDeleteError" in messages
+    assert "JSONDecodeError" in messages
+    assert secret_marker not in messages
 
 
 @pytest.mark.usefixtures("os_keyring")

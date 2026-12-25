@@ -46,17 +46,6 @@ _OAUTH_KEYRING_SLOTS: dict[str, str] = {
 }
 
 
-def _oauth_entry_label(slot_name: str) -> str:
-    """Return a non-sensitive diagnostic label for an OAuth keyring slot."""
-    if slot_name == KEYRING_OAUTH_ACCESS_TOKEN:
-        return "access"
-    if slot_name == KEYRING_OAUTH_REFRESH_TOKEN:
-        return "refresh"
-    if slot_name == _KEYRING_OAUTH_METADATA:
-        return "metadata"
-    return "unknown"
-
-
 def _invalidate_scope_cache() -> None:
     """Clear memoized credential scopes under _KEYRING_THREAD_LOCK."""
     global _scope_cache_generation
@@ -244,7 +233,7 @@ def get_api_key() -> str | None:
         key = _read_keyring_password(KEYRING_USERNAME)
         return key.strip() if key else None
     except Exception as e:
-        logger.debug("Failed reading API key from keyring: %s", e)
+        logger.debug("Failed reading API key from keyring: %s", type(e).__name__)
         return None
 
 
@@ -275,7 +264,7 @@ def delete_api_key() -> None:
     try:
         _delete_keyring_password(KEYRING_USERNAME)
     except PasswordDeleteError as e:
-        logger.debug("API key not present in keyring during delete: %s", e)
+        logger.debug("API key not present in keyring during delete: %s", type(e).__name__)
 
 
 def get_github_token() -> str | None:
@@ -287,7 +276,7 @@ def get_github_token() -> str | None:
         token = _read_keyring_password(KEYRING_GITHUB_TOKEN)
         return token.strip() if token else None
     except Exception as e:
-        logger.debug("Failed reading GitHub token from keyring: %s", e)
+        logger.debug("Failed reading GitHub token from keyring: %s", type(e).__name__)
         return None
 
 
@@ -322,7 +311,7 @@ def delete_github_token() -> None:
     try:
         _delete_keyring_password(KEYRING_GITHUB_TOKEN)
     except PasswordDeleteError as e:
-        logger.debug("GitHub token not present in keyring during delete: %s", e)
+        logger.debug("GitHub token not present in keyring during delete: %s", type(e).__name__)
 
 
 def _get_oauth_tokens_from_keyring(*, use_cache: bool) -> dict[str, Any] | None:
@@ -339,7 +328,7 @@ def _get_oauth_tokens_from_keyring(*, use_cache: bool) -> dict[str, Any] | None:
                     _credential_cache.pop(_KEYRING_OAUTH_METADATA, None)
         return _oauth_credentials(access_token, refresh_token, metadata)
     except Exception as e:
-        logger.debug("Failed reading OAuth tokens from keyring: %s", e)
+        logger.debug("Failed reading OAuth tokens from keyring: %s", type(e).__name__)
         return None
 
 
@@ -375,7 +364,7 @@ def _oauth_credentials(
                 if isinstance(client_id, str) and client_id:
                     tokens["client_id"] = client_id
         except ValueError as error:
-            logger.debug("Failed reading OAuth metadata: %s", error)
+            logger.debug("Failed reading OAuth metadata: %s", type(error).__name__)
     return tokens
 
 
@@ -405,38 +394,49 @@ def set_oauth_tokens(
         _update_dev_keyring(_update)
         return
     with _KEYRING_THREAD_LOCK:
+        entry_labels: list[str] = []
         updates: dict[str, str | None] = {}
         if access_token:
-            updates[KEYRING_OAUTH_ACCESS_TOKEN] = access_token.strip()
-            updates[_KEYRING_OAUTH_METADATA] = metadata
+            entry_labels.extend(("access", "metadata"))
+            updates["access"] = access_token.strip()
+            updates["metadata"] = metadata
         if refresh_token:
-            updates[KEYRING_OAUTH_REFRESH_TOKEN] = refresh_token.strip()
+            entry_labels.append("refresh")
+            updates["refresh"] = refresh_token.strip()
         elif access_token:
-            updates[KEYRING_OAUTH_REFRESH_TOKEN] = None
-        previous = {name: keyring.get_password(KEYRING_SERVICE, name) for name in updates}
-        attempted = []
+            entry_labels.append("refresh")
+            updates["refresh"] = None
+        previous = {
+            entry_label: keyring.get_password(KEYRING_SERVICE, _OAUTH_KEYRING_SLOTS[entry_label])
+            for entry_label in entry_labels
+        }
+        attempted: list[str] = []
         try:
-            for name, value in updates.items():
-                attempted.append(name)
-                _credential_cache.pop(name, None)
+            for entry_label in entry_labels:
+                slot = _OAUTH_KEYRING_SLOTS[entry_label]
+                value = updates[entry_label]
+                attempted.append(entry_label)
+                _credential_cache.pop(slot, None)
                 if value is not None:
-                    _store_keyring_password(name, value)
-                elif previous[name] is not None:
-                    _delete_keyring_password(name)
+                    _store_keyring_password(slot, value)
+                elif previous[entry_label] is not None:
+                    _delete_keyring_password(slot)
         except Exception:
-            for name in reversed(attempted):
+            for entry_label in reversed(attempted):
+                slot = _OAUTH_KEYRING_SLOTS[entry_label]
                 try:
-                    old_value = previous[name]
-                    if keyring.get_password(KEYRING_SERVICE, name) == old_value:
+                    old_value = previous[entry_label]
+                    if keyring.get_password(KEYRING_SERVICE, slot) == old_value:
                         continue
                     if old_value is None:
-                        _delete_keyring_password(name)
+                        _delete_keyring_password(slot)
                     else:
-                        _store_keyring_password(name, old_value)
-                except Exception:
+                        _store_keyring_password(slot, old_value)
+                except Exception as rollback_err:
                     logger.error(
-                        "Could not restore OAuth keyring %s entry",
-                        _oauth_entry_label(name),
+                        "Could not restore OAuth keyring %s entry: %s",
+                        entry_label,
+                        type(rollback_err).__name__,
                     )
             raise
 

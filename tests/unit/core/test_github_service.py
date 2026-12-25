@@ -1806,23 +1806,36 @@ def test_github_refresh_retains_cached_installed_history_missing_from_upstream(
     assert fresh["category_name"] == "MAIN"
 
 
-def test_github_auth_scope_isolates_credentials_without_raw_or_unsalted_hash() -> None:
-    import hashlib
+def test_github_auth_scope_isolates_credentials_without_raw_or_unsalted_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import secrets
+
+    from dunamodmanager.core.api import auth as auth_module
 
     token_a = "Bearer ghp_example_alpha_token"
     token_b = "Bearer ghp_example_beta_token"
 
-    anon_scope = GitHubModService._auth_scope({})
-    scope_a = GitHubModService._auth_scope({"Authorization": token_a})
-    scope_a_repeat = GitHubModService._auth_scope({"Authorization": token_a})
-    scope_b = GitHubModService._auth_scope({"Authorization": token_b})
+    try:
+        anon_scope = GitHubModService._auth_scope({})
+        scope_a = GitHubModService._auth_scope({"Authorization": token_a})
+        scope_a_repeat = GitHubModService._auth_scope({"Authorization": token_a})
+        scope_b = GitHubModService._auth_scope({"Authorization": token_b})
 
-    assert anon_scope == "github:anonymous"
-    assert scope_a == scope_a_repeat
-    assert scope_a != anon_scope
-    assert scope_a != scope_b
-    assert token_a not in scope_a
-    assert hashlib.sha256(token_a.encode()).hexdigest() not in scope_a
+        assert anon_scope == "github:anonymous"
+        assert scope_a.startswith("github:")
+        assert len(scope_a.split(":", 1)[1]) == 64
+        assert scope_a == scope_a_repeat
+        assert scope_a != anon_scope
+        assert scope_a != scope_b
+        assert token_a not in scope_a
+
+        # Rotating the process salt must change the derived scope, proving it is salted.
+        auth_module.clear_cached_credentials()
+        monkeypatch.setattr(auth_module, "_PROCESS_SCOPE_SALT", secrets.token_bytes(32))
+        assert GitHubModService._auth_scope({"Authorization": token_a}) != scope_a
+    finally:
+        auth_module.clear_cached_credentials()
 
 
 def test_github_authenticated_disk_cache_persists_across_restart_and_isolates_tokens(
