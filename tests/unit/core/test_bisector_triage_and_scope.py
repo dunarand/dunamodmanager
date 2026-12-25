@@ -109,11 +109,22 @@ def test_delete_tag_protects_internal_tags(db_manager):
 
 def test_stage_0_vanilla_crash_to_triage():
     """Verify vanilla crash leads to STAGE_0_TRIAGE with steam validate URL."""
-    mgr = MagicMock()
-    mgr.get_local_mods.return_value = [
-        {"mod_uid": "aa28c91d-6eaa-5f16-9034-419d9585236d", "title": "Mod 1", "is_enabled": True},
-        {"mod_uid": "45688498-368f-55af-bbdd-d7725b902bfc", "title": "Mod 2", "is_enabled": True},
-    ]
+    from tests.bisector_helpers import bisector_manager_mock
+
+    mgr = bisector_manager_mock(
+        [
+            {
+                "mod_uid": "aa28c91d-6eaa-5f16-9034-419d9585236d",
+                "title": "Mod 1",
+                "is_enabled": True,
+            },
+            {
+                "mod_uid": "45688498-368f-55af-bbdd-d7725b902bfc",
+                "title": "Mod 2",
+                "is_enabled": True,
+            },
+        ]
+    )
     engine = BisectorEngine(manager=mgr)
     engine.start_bisection("test_game")
     engine.deploy_current_step("test_game")
@@ -127,11 +138,22 @@ def test_stage_0_vanilla_crash_to_triage():
 
 def test_stage_0_triage_new_game_success_starts_prereq_bisect():
     """Verify Option (b) New Game boots fine routes to prerequisite discovery."""
-    mgr = MagicMock()
-    mgr.get_local_mods.return_value = [
-        {"mod_uid": "aa28c91d-6eaa-5f16-9034-419d9585236d", "title": "Mod 1", "is_enabled": True},
-        {"mod_uid": "45688498-368f-55af-bbdd-d7725b902bfc", "title": "Mod 2", "is_enabled": True},
-    ]
+    from tests.bisector_helpers import bisector_manager_mock
+
+    mgr = bisector_manager_mock(
+        [
+            {
+                "mod_uid": "aa28c91d-6eaa-5f16-9034-419d9585236d",
+                "title": "Mod 1",
+                "is_enabled": True,
+            },
+            {
+                "mod_uid": "45688498-368f-55af-bbdd-d7725b902bfc",
+                "title": "Mod 2",
+                "is_enabled": True,
+            },
+        ]
+    )
     engine = BisectorEngine(manager=mgr)
     engine.start_bisection("test_game")
     engine.deploy_current_step("test_game")
@@ -152,24 +174,27 @@ def test_stage_0_triage_new_game_success_starts_prereq_bisect():
 
 def test_prerequisite_bisection_flow_and_auto_tagging():
     """Verify prerequisite bisection discovers minimal bootable set and stamps TAG_SAVE_PREREQ."""
-    mgr = MagicMock()
-    mgr.get_local_mods.return_value = [
-        {
-            "mod_uid": "51cd1790-ec23-5205-a50d-3bef4c952674",
-            "title": "Prereq 1",
-            "is_enabled": True,
-        },
-        {
-            "mod_uid": "8b72e2ff-3e71-50f1-a66a-3a2433a01784",
-            "title": "Prereq 2",
-            "is_enabled": True,
-        },
-        {
-            "mod_uid": "cd59effc-771a-5ac1-9ed2-7219b996003b",
-            "title": "Other Mod",
-            "is_enabled": True,
-        },
-    ]
+    from tests.bisector_helpers import bisector_manager_mock
+
+    mgr = bisector_manager_mock(
+        [
+            {
+                "mod_uid": "51cd1790-ec23-5205-a50d-3bef4c952674",
+                "title": "Prereq 1",
+                "is_enabled": True,
+            },
+            {
+                "mod_uid": "8b72e2ff-3e71-50f1-a66a-3a2433a01784",
+                "title": "Prereq 2",
+                "is_enabled": True,
+            },
+            {
+                "mod_uid": "cd59effc-771a-5ac1-9ed2-7219b996003b",
+                "title": "Other Mod",
+                "is_enabled": True,
+            },
+        ]
+    )
     engine = BisectorEngine(manager=mgr)
     engine.start_bisection("testgame")
     engine.deploy_current_step("testgame")
@@ -330,10 +355,17 @@ def test_bisector_detect_steam_app_id_without_manager_and_path_fallback(tmp_path
 
     # Stage 0 triage populates steam_app_id and subsequent get_current_step_info uses cache
     scan_calls.clear()
-    mgr = MagicMock()
-    mgr.get_local_mods.return_value = [
-        {"mod_uid": "aa28c91d-6eaa-5f16-9034-419d9585236d", "title": "Mod 1", "is_enabled": True},
-    ]
+    from tests.bisector_helpers import bisector_manager_mock
+
+    mgr = bisector_manager_mock(
+        [
+            {
+                "mod_uid": "aa28c91d-6eaa-5f16-9034-419d9585236d",
+                "title": "Mod 1",
+                "is_enabled": True,
+            },
+        ]
+    )
     engine = BisectorEngine(manager=mgr)
     engine.start_bisection("test_game")
     engine.deploy_current_step("test_game")

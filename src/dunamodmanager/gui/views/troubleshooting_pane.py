@@ -44,6 +44,7 @@ from dunamodmanager.core.troubleshooting.models import (
     TroubleshootNodeType,
 )
 from dunamodmanager.core.troubleshooting.persistence import (
+    TroubleshootingCheckpointError,
     clear_troubleshooting_session,
     has_saved_troubleshooting_session,
     load_troubleshooting_session,
@@ -126,6 +127,18 @@ def _restore_checkpoint(
     game_id: str | None,
 ) -> RestoreResult:
     return session.restore_checkpoint(engine, manager, game_id)
+
+
+def _format_restore_error_toast(result: RestoreResult) -> str:
+    if result.cleanup_pending:
+        return translate("ui.troubleshooting.toasts.restore_cleanup_pending")
+    if result.conflict_reason == "profile_mismatch":
+        return translate("ui.troubleshooting.toasts.restore_conflict_profile")
+    if result.conflict_reason == "loadout_drift":
+        return translate("ui.troubleshooting.toasts.restore_conflict_drift")
+    if result.conflict_reason == "checkpoint_inconsistent":
+        return translate("ui.troubleshooting.toasts.restore_conflict_inconsistent")
+    return translate("ui.troubleshooting.toasts.restored_errors", count=result.error_count)
 
 
 class TroubleshootingPane(Gtk.Box):
@@ -510,6 +523,7 @@ class TroubleshootingPane(Gtk.Box):
         if self.active_game_id != gid:
             self._resolve_active_game_switch(gid)
         self.active_game_id = gid
+        self._checkpoint_unavailable = False
         self._operation_generation += 1
         op_gen = self._operation_generation
         self._is_initializing = True
@@ -528,6 +542,8 @@ class TroubleshootingPane(Gtk.Box):
                     and loaded[1]
                     and loaded[1].stage in (BisectorStage.COMPLETE, BisectorStage.ABORTED)
                     and loaded[0].state.get("restore_pending") is not True
+                    and loaded[0].state.get("cleanup_pending") is not True
+                    and loaded[0].state.get("reconciliation_required") is not True
                 ):
                     loaded = None
 
@@ -609,23 +625,47 @@ class TroubleshootingPane(Gtk.Box):
             logger.error(
                 "Failed loading troubleshooting session for %s: %s", gid, err, exc_info=err
             )
+            if isinstance(err, TroubleshootingCheckpointError):
+                self._checkpoint_unavailable = True
+                self.context = None
+                self.bisector_engine = None
+                self.session_manager = TroubleshootingSessionManager()
+                self._current_step_info = None
+                self._update_revert_button()
+                _show_init_error(
+                    translate("ui.troubleshooting.toasts.checkpoint_unreadable", error=str(err))
+                )
+                return
             _show_init_error(translate("ui.troubleshooting.toasts.init_failed", error=str(err)))
 
         run_in_background(_bg_init, on_success=_on_init_success, on_error=_on_init_error)
 
     def _present_resumed_session(self, step_info: BisectorStepInfo | None) -> None:
+        if self.session_manager.state.get("reconciliation_required"):
+            self._hide_banner()
+            self.stack.set_visible_child_name("empty")
+            self._show_toast(
+                translate("ui.troubleshooting.toasts.checkpoint_reconciliation_required")
+            )
+            return
+
         if step_info is not None and self.bisector_engine is not None:
             self.session_manager.state.setdefault(
                 "bisection_step_id", self.session_manager.get_current_step()
             )
             self._initial_conflict_check = self.bisector_engine.initial_conflict_check
-            if self.session_manager.state.get("restore_pending") and not step_info.is_terminal:
+            if self.session_manager.state.get("cleanup_pending") or (
+                self.session_manager.state.get("restore_pending") and not step_info.is_terminal
+            ):
                 self._current_step_info = step_info
                 self._render_non_terminal_step(step_info)
                 self._restore_before_navigation(reset=True)
             else:
                 self._present_bisector_step(step_info)
-            self._show_toast(translate("ui.troubleshooting.toasts.resumed_bisection"))
+                if step_info.deployment_drifted:
+                    self._show_toast(translate("ui.troubleshooting.toasts.step_drifted"))
+                else:
+                    self._show_toast(translate("ui.troubleshooting.toasts.resumed_bisection"))
             return
 
         current_step = self.session_manager.get_current_step()
@@ -633,7 +673,10 @@ class TroubleshootingPane(Gtk.Box):
             self._show_preflight_prompt()
         elif current_step:
             self._navigate_to_step(current_step)
-        if self.session_manager.state.get("restore_pending") and not self._is_busy:
+        if (
+            self.session_manager.state.get("cleanup_pending")
+            or self.session_manager.state.get("restore_pending")
+        ) and not self._is_busy:
             self._restore_before_navigation(reset=True)
         self._show_toast(translate("ui.troubleshooting.toasts.resumed_troubleshooting"))
 
@@ -1067,7 +1110,7 @@ class TroubleshootingPane(Gtk.Box):
 
     def _start_conflict_bisection_engine(self, candidate_ids: list[str] | None = None) -> None:
         """Instantiate bisector engine and launch conflict bisection."""
-        if not self.context or self._is_busy:
+        if not self.context or self._is_busy or getattr(self, "_checkpoint_unavailable", False):
             return
 
         exclude_tiers = getattr(self, "_pending_exclude_tiers", None)
@@ -1301,7 +1344,7 @@ class TroubleshootingPane(Gtk.Box):
 
     def _begin_stage_0_vanilla(self, initial_conflict_check: bool = True) -> None:
         """Initialize bisector engine and begin Stage 0 vanilla baseline testing."""
-        if not self.context or self._is_busy:
+        if not self.context or self._is_busy or getattr(self, "_checkpoint_unavailable", False):
             return
 
         self._initial_conflict_check = initial_conflict_check
@@ -1402,11 +1445,7 @@ class TroubleshootingPane(Gtk.Box):
                     self.bisector_engine = None
                     self._show_toast(translate("ui.troubleshooting.toasts.restored_success"))
                 else:
-                    self._show_toast(
-                        translate(
-                            "ui.troubleshooting.toasts.restored_errors", count=result.error_count
-                        )
-                    )
+                    self._show_toast(_format_restore_error_toast(result))
                 self._update_revert_button()
                 self._render_terminal_step(step_info)
 
@@ -1709,6 +1748,8 @@ class TroubleshootingPane(Gtk.Box):
             self._present_bisector_step(updated_step)
             if updated_step.is_deployed:
                 self._show_toast(translate("ui.troubleshooting.toasts.loadout_applied"))
+            elif updated_step.deployment_drifted:
+                self._show_toast(translate("ui.troubleshooting.toasts.step_drifted"))
             else:
                 failures = target_engine.deployer.last_failed_items
                 error = "; ".join(str(exc) for _, exc in failures) or str(
@@ -1739,7 +1780,7 @@ class TroubleshootingPane(Gtk.Box):
 
     def _on_skip_to_bisection(self, initial_conflict_check: bool | None = None) -> None:
         """Skip baseline verification phases directly to Stage 2 candidate bisection."""
-        if not self.context or self._is_busy:
+        if not self.context or self._is_busy or getattr(self, "_checkpoint_unavailable", False):
             return
         if initial_conflict_check is not None:
             self._initial_conflict_check = initial_conflict_check
@@ -2322,9 +2363,7 @@ class TroubleshootingPane(Gtk.Box):
             if not _is_current():
                 return
             if result.error_count:
-                self._show_toast(
-                    translate("ui.troubleshooting.toasts.restored_errors", count=result.error_count)
-                )
+                self._show_toast(_format_restore_error_toast(result))
                 self._update_revert_button()
                 return
             self.bisector_engine = None
@@ -2438,12 +2477,7 @@ class TroubleshootingPane(Gtk.Box):
             ):
                 return
             if result.error_count:
-                self._show_toast(
-                    translate(
-                        "ui.troubleshooting.toasts.restored_errors",
-                        count=result.error_count,
-                    )
-                )
+                self._show_toast(_format_restore_error_toast(result))
                 self._update_revert_button()
                 return
 

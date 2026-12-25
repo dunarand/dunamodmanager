@@ -2141,23 +2141,80 @@ class MainWindow(
         """Check if an incomplete troubleshooting bisection was interrupted by app exit/crash."""
         from dunamodmanager.core.troubleshooting.persistence import (
             list_saved_troubleshooting_sessions,
+            list_unreadable_troubleshooting_sessions,
         )
 
-        def _loaded(sessions: list[dict[str, Any]]) -> None:
-            remaining = iter(sessions)
+        def _scan_sessions() -> tuple[list[dict[str, Any]], list[Any]]:
+            sessions = list_saved_troubleshooting_sessions()
+            unreadable = list_unreadable_troubleshooting_sessions()
+            return sessions, unreadable
+
+        def _loaded(payload: tuple[list[dict[str, Any]], list[Any]]) -> None:
+            sessions, unreadable = payload
+            items: list[tuple[str, Any]] = [("session", data) for data in sessions]
+            items.extend(("unreadable", status) for status in unreadable)
+            remaining = iter(items)
 
             def _present_next() -> None:
                 if getattr(self, "_subscriptions_cleaned", False) is True:
                     return
-                data = next(remaining, None)
-                if data is not None:
+                entry = next(remaining, None)
+                if entry is None:
+                    return
+                kind, data = entry
+                if kind == "unreadable":
+                    MainWindow._present_unreadable_troubleshooting_checkpoint(
+                        self, data, _present_next
+                    )
+                else:
                     MainWindow._present_troubleshooting_recovery(self, data, _present_next)
 
             _present_next()
 
         if not getattr(self, "_subscriptions_cleaned", False):
-            run_in_background(list_saved_troubleshooting_sessions, _loaded)
+            run_in_background(_scan_sessions, _loaded)
         return False
+
+    def _present_unreadable_troubleshooting_checkpoint(
+        self, status: Any, present_next: Callable[[], None]
+    ) -> None:
+        gid = getattr(status, "game_id", "") or ""
+        plugin = (
+            (plugin_registry.find_plugin(gid) or plugin_registry.get_plugin(gid)) if gid else None
+        )
+        game_title = (
+            (getattr(plugin, "display_name", "") or getattr(plugin, "game_id", "") or str(gid))
+            if plugin is not None
+            else (gid or "Unknown Game")
+        )
+        error_text = getattr(status, "error", "") or ""
+        dialog = Adw.AlertDialog(
+            heading=translate("ui.main_window.bisection_restore.unreadable_heading"),
+            body=translate(
+                "ui.main_window.bisection_restore.unreadable_body",
+                title=game_title,
+                error=error_text,
+            ),
+        )
+        dialog.add_response("defer", translate("ui.main_window.bisection_restore.decide_later"))
+        dialog.add_response("retry", translate("ui.main_window.bisection_restore.retry_read"))
+        dialog.set_default_response("defer")
+        dialog.set_close_response("defer")
+
+        def _on_response(_dlg: Adw.AlertDialog, response: str) -> None:
+            if getattr(self, "_subscriptions_cleaned", False) is True:
+                return
+            if response == "retry":
+                if gid:
+                    self.on_game_selected(gid)
+                if hasattr(self, "navigation") and self.navigation:
+                    self.navigation.switch_to_troubleshoot()
+                if hasattr(self, "troubleshoot_pane") and self.troubleshoot_pane:
+                    self.troubleshoot_pane.load_for_active_game(gid, force=True)
+            present_next()
+
+        dialog.connect("response", _on_response)
+        dialog.present(self)
 
     def _present_troubleshooting_recovery(
         self, data: dict[str, Any], present_next: Callable[[], None]
@@ -2170,7 +2227,12 @@ class MainWindow(
             getattr(plugin, "display_name", "") or getattr(plugin, "game_id", "") or str(gid)
         )
 
+        session_data = data.get("session") or {}
+        session_state = session_data.get("state") or {}
         bisector_data = data.get("bisector") or {}
+        cleanup_pending = session_state.get("cleanup_pending") is True
+        restore_pending = session_state.get("restore_pending") is True
+        reconciliation_required = session_state.get("reconciliation_required") is True
         step_num = bisector_data.get("step_number", 0)
         total_steps = bisector_data.get("total_estimated_steps", 0)
         stage_str = bisector_data.get("stage", "")
@@ -2184,32 +2246,76 @@ class MainWindow(
                 total=total_steps,
             )
 
-        body = translate(
-            "ui.main_window.bisection_restore.dialog_body",
-            title=game_title,
-            detail=detail,
-        )
+        if cleanup_pending:
+            heading = translate("ui.main_window.bisection_restore.cleanup_pending_heading")
+            body = translate(
+                "ui.main_window.bisection_restore.cleanup_pending_body",
+                title=game_title,
+            )
+        elif reconciliation_required:
+            heading = translate("ui.main_window.bisection_restore.reconciliation_heading")
+            body = translate(
+                "ui.main_window.bisection_restore.reconciliation_body",
+                title=game_title,
+            )
+        elif restore_pending:
+            heading = translate("ui.main_window.bisection_restore.restore_pending_heading")
+            body = translate(
+                "ui.main_window.bisection_restore.restore_pending_body",
+                title=game_title,
+            )
+        else:
+            heading = translate("ui.main_window.bisection_restore.dialog_heading")
+            body = translate(
+                "ui.main_window.bisection_restore.dialog_body",
+                title=game_title,
+                detail=detail,
+            )
 
-        dialog = Adw.AlertDialog(
-            heading=translate("ui.main_window.bisection_restore.dialog_heading"),
-            body=body,
-        )
-        dialog.add_response(
-            "discard", translate("ui.main_window.bisection_restore.discard_session")
-        )
-        dialog.add_response(
-            "restore", translate("ui.main_window.bisection_restore.restore_initial")
-        )
-        dialog.add_response(
-            "resume", translate("ui.main_window.bisection_restore.resume_bisection")
-        )
-        dialog.set_response_appearance("restore", Adw.ResponseAppearance.DESTRUCTIVE)
-        dialog.set_response_appearance("resume", Adw.ResponseAppearance.SUGGESTED)
-        dialog.set_default_response("resume")
-        dialog.set_close_response("discard")
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        dialog.add_response("defer", translate("ui.main_window.bisection_restore.decide_later"))
+        if cleanup_pending:
+            dialog.add_response(
+                "restore", translate("ui.main_window.bisection_restore.finish_cleanup")
+            )
+            dialog.set_response_appearance("restore", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("restore")
+        elif reconciliation_required:
+            dialog.add_response(
+                "resume", translate("ui.main_window.bisection_restore.resume_bisection")
+            )
+            dialog.set_default_response("defer")
+        elif restore_pending:
+            dialog.add_response(
+                "discard", translate("ui.main_window.bisection_restore.discard_session")
+            )
+            dialog.add_response(
+                "restore", translate("ui.main_window.bisection_restore.finish_restore")
+            )
+            dialog.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.set_response_appearance("restore", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("restore")
+        else:
+            dialog.add_response(
+                "discard", translate("ui.main_window.bisection_restore.discard_session")
+            )
+            dialog.add_response(
+                "restore", translate("ui.main_window.bisection_restore.restore_initial")
+            )
+            dialog.add_response(
+                "resume", translate("ui.main_window.bisection_restore.resume_bisection")
+            )
+            dialog.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.set_response_appearance("restore", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_response_appearance("resume", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("resume")
+        dialog.set_close_response("defer")
 
         def _on_response(_dlg: Adw.AlertDialog, response: str) -> None:
             if getattr(self, "_subscriptions_cleaned", False) is True:
+                return
+            if response == "defer":
+                present_next()
                 return
             if response == "resume":
                 if gid:
@@ -2226,8 +2332,6 @@ class MainWindow(
 
             elif response == "restore":
                 self.show_toast(translate("ui.main_window.bisection_restore.restoring_toast"))
-                session_data = data.get("session") or {}
-                snap_data = session_data.get("snapshot")
                 pane = getattr(self, "troubleshoot_pane", None)
                 live_session = getattr(pane, "session_manager", None)
                 if live_session is not None and live_session.game_id != gid:
@@ -2236,21 +2340,18 @@ class MainWindow(
                 def _bg_restore() -> Any:
                     from dunamodmanager.core.troubleshooting.bisector import BisectorEngine
                     from dunamodmanager.core.troubleshooting.session import (
-                        RestoreResult,
                         TroubleshootingSessionManager,
                     )
 
                     mgr = TroubleshootingSessionManager.from_dict(session_data)
                     mgr.game_id = gid
-                    if isinstance(snap_data, dict):
-                        res = mgr.restore_snapshot(self.manager)
-                    elif bisector_data:
-                        engine = BisectorEngine.from_dict(bisector_data, manager=self.manager)
-                        res = RestoreResult(0, 0 if engine.abort_bisection(gid) else 1)
-                    else:
-                        res = RestoreResult(0, 1)
+                    engine = (
+                        BisectorEngine.from_dict(bisector_data, manager=self.manager)
+                        if isinstance(bisector_data, dict) and bisector_data
+                        else None
+                    )
+                    res = mgr.restore_checkpoint(engine, self.manager, gid)
                     if res and getattr(res, "error_count", 0) == 0:
-                        clear_troubleshooting_session(gid, session=live_session)
                         if live_session is not None:
                             live_session.end_session(restore=False)
                     return res
@@ -2258,7 +2359,24 @@ class MainWindow(
                 def _on_restore_success(res: Any) -> None:
                     if getattr(self, "_subscriptions_cleaned", False) is True:
                         return
-                    if res and getattr(res, "error_count", 0) > 0:
+                    conflict_reason = getattr(res, "conflict_reason", None)
+                    if getattr(res, "cleanup_pending", False):
+                        self.show_toast(
+                            translate("ui.troubleshooting.toasts.restore_cleanup_pending")
+                        )
+                    elif conflict_reason == "profile_mismatch":
+                        self.show_toast(
+                            translate("ui.troubleshooting.toasts.restore_conflict_profile")
+                        )
+                    elif conflict_reason == "loadout_drift":
+                        self.show_toast(
+                            translate("ui.troubleshooting.toasts.restore_conflict_drift")
+                        )
+                    elif conflict_reason == "checkpoint_inconsistent":
+                        self.show_toast(
+                            translate("ui.troubleshooting.toasts.restore_conflict_inconsistent")
+                        )
+                    elif res and getattr(res, "error_count", 0) > 0:
                         self.show_toast(
                             translate(
                                 "ui.troubleshooting.toasts.restored_errors", count=res.error_count
@@ -2306,7 +2424,19 @@ class MainWindow(
                     self.show_toast(translate("ui.main_window.bisection_restore.discarded_toast"))
                     present_next()
 
-                run_in_background(_bg_discard, _on_discard_done, lambda _: present_next())
+                def _on_discard_error(err: Exception) -> None:
+                    if getattr(self, "_subscriptions_cleaned", False) is True:
+                        return
+                    logger.error("Failed discarding troubleshooting checkpoint: %s", err)
+                    self.show_toast(
+                        translate(
+                            "ui.main_window.bisection_restore.discard_failed_toast",
+                            error=err,
+                        )
+                    )
+                    present_next()
+
+                run_in_background(_bg_discard, _on_discard_done, _on_discard_error)
 
         dialog.connect("response", _on_response)
         dialog.present(self)

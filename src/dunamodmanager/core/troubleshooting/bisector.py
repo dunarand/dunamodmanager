@@ -243,12 +243,177 @@ class BisectorEngine:
             culprit_title=culprit_title,
         )
 
+    def _reconcile_step_deployment(
+        self,
+        game_id: str | None = None,
+        *,
+        allow_disk_probe: bool = True,
+        check_step_target: bool = True,
+    ) -> tuple[bool, str | None, list[str], set[str] | None]:
+        """Reconcile active profile, enabled files, and deployed files against the step target."""
+        gid = game_id or self.game_id
+        if not allow_disk_probe or not self.manager or not gid:
+            return (
+                bool(
+                    self.is_step_deployed and not self.deployment_failed and not self.drift_detected
+                ),
+                self.drift_reason,
+                list(self.unexpected_mod_uids),
+                None,
+            )
+
+        from dunamodmanager.core.troubleshooting.session import (
+            _has_profile_store,
+            collect_live_mod_state,
+            get_active_profile_id,
+            verify_expected_deployed_files,
+        )
+
+        if self.profile_id:
+            current_profile = get_active_profile_id(self.manager, gid)
+            if current_profile != self.profile_id and (
+                current_profile is not None or _has_profile_store(self.manager)
+            ):
+                return False, "profile_mismatch", [], None
+
+        if not hasattr(self.manager, "get_local_mods"):
+            return True, None, [], None
+
+        try:
+            enabled_map, unresolved = collect_live_mod_state(gid, self.manager, self.staging_index)
+        except Exception as err:
+            logger.debug("Could not verify live mod state for %s: %s", gid, err)
+            return False, "state_unreadable", [], None
+
+        live_uids = set(enabled_map.keys()) | unresolved
+        if not check_step_target:
+            return True, None, [], live_uids
+
+        target_uids = set(self.current_test_group)
+        unexpected = sorted(live_uids - target_uids)
+        if unexpected:
+            return False, "unexpected_enabled_mod", unexpected, live_uids
+
+        missing = sorted(target_uids - live_uids)
+        if missing:
+            return False, "missing_step_mod", missing, live_uids
+
+        expected_files_to_verify: list[tuple[str, str, str]] = []
+        for uid in sorted(target_uids):
+            active_files = enabled_map.get(uid, {})
+            expected_items = list(self.mod_active_items.get(uid) or ())
+            if not expected_items and uid in self.mod_metadata:
+                expected_items = [self.mod_metadata[uid]]
+            expected_names = {
+                str(item[2])
+                for item in expected_items
+                if isinstance(item, (tuple, list)) and len(item) >= 3 and item[2]
+            }
+            if expected_names and active_files and set(active_files.keys()) != expected_names:
+                return False, "file_variant_mismatch", [uid], live_uids
+            for item in expected_items:
+                if isinstance(item, (tuple, list)) and len(item) >= 3 and item[2]:
+                    expected_files_to_verify.append((str(item[0]), str(item[1]), str(item[2])))
+
+        if expected_files_to_verify:
+            repairable, discrepancies = verify_expected_deployed_files(
+                gid, self.manager, expected_files_to_verify, self.staging_index
+            )
+            bad_uids = sorted(
+                {uid for uid, _, _, _ in repairable} | {uid for uid, _ in discrepancies}
+            )
+            if bad_uids:
+                return False, "deployment_file_mismatch", bad_uids, live_uids
+
+        return True, None, [], live_uids
+
     def deploy_current_step(self, game_id: str | None = None) -> BisectorStepInfo:
         """Deploy the current step's mod configuration to the game directory."""
         gid = game_id or self.game_id
         if gid:
-            success = self.apply_deployment(gid, to_deploy_ids=self.current_test_group)
-            self.is_step_deployed = success
+            ok, reason, bad_uids, live_uids = self._reconcile_step_deployment(
+                gid, allow_disk_probe=True, check_step_target=False
+            )
+            if not ok:
+                self.is_step_deployed = False
+                self.deployment_failed = True
+                self.drift_detected = True
+                self.drift_reason = reason
+                self.unexpected_mod_uids = list(bad_uids)
+                return BisectorStepInfo(
+                    stage=self.stage,
+                    step_number=self.step_number,
+                    total_steps=self.total_estimated_steps,
+                    deployed_mod_uids=set(self.current_test_group),
+                    deployed_mod_names=self._get_mod_titles(self.current_test_group),
+                    deployed_mod_entries=self._get_mod_entries(self.current_test_group),
+                    candidate_pool_size=len(self.candidates),
+                    prompt_title=self._get_step_prompt_title(),
+                    prompt_message=self._get_step_prompt_message(deployed=False),
+                    is_deployed=False,
+                    to_enable_count=len(self.current_test_group),
+                    to_disable_count=0,
+                    can_go_back=self.can_step_back(),
+                    save_prereq_ids=sorted(list(self.save_prereq_ids)),
+                    steam_app_id=self._detect_steam_app_id(gid),
+                    deployment_drifted=True,
+                    drift_reason=reason,
+                    unexpected_mod_uids=list(bad_uids),
+                )
+
+            if live_uids is not None:
+                allowed_before_deploy = (
+                    (self.currently_deployed_ids | self.current_test_group)
+                    if (self.is_step_deployed or self.drift_detected)
+                    else (
+                        self.initial_active_ids
+                        | self.currently_deployed_ids
+                        | self.current_test_group
+                    )
+                )
+                unexpected_external = sorted(live_uids - allowed_before_deploy)
+                if unexpected_external:
+                    self.is_step_deployed = False
+                    self.deployment_failed = True
+                    self.drift_detected = True
+                    self.drift_reason = "unexpected_enabled_mod"
+                    self.unexpected_mod_uids = unexpected_external
+                    return BisectorStepInfo(
+                        stage=self.stage,
+                        step_number=self.step_number,
+                        total_steps=self.total_estimated_steps,
+                        deployed_mod_uids=set(self.current_test_group),
+                        deployed_mod_names=self._get_mod_titles(self.current_test_group),
+                        deployed_mod_entries=self._get_mod_entries(self.current_test_group),
+                        candidate_pool_size=len(self.candidates),
+                        prompt_title=self._get_step_prompt_title(),
+                        prompt_message=self._get_step_prompt_message(deployed=False),
+                        is_deployed=False,
+                        to_enable_count=len(self.current_test_group - live_uids),
+                        to_disable_count=len(live_uids - self.current_test_group),
+                        can_go_back=self.can_step_back(),
+                        save_prereq_ids=sorted(list(self.save_prereq_ids)),
+                        steam_app_id=self._detect_steam_app_id(gid),
+                        deployment_drifted=True,
+                        drift_reason="unexpected_enabled_mod",
+                        unexpected_mod_uids=unexpected_external,
+                    )
+
+            success = self.apply_deployment(
+                gid, to_deploy_ids=self.current_test_group, live_enabled_ids=live_uids
+            )
+            if success:
+                verified, v_reason, v_bad, _ = self._reconcile_step_deployment(
+                    gid, allow_disk_probe=True, check_step_target=True
+                )
+                self.is_step_deployed = verified
+                self.drift_detected = not verified
+                self.drift_reason = v_reason
+                self.unexpected_mod_uids = list(v_bad)
+                if not verified:
+                    self.deployment_failed = True
+            else:
+                self.is_step_deployed = False
         else:
             self.is_step_deployed = False
 
@@ -271,6 +436,9 @@ class BisectorEngine:
             can_go_back=self.can_step_back(),
             save_prereq_ids=sorted(list(self.save_prereq_ids)),
             steam_app_id=self._detect_steam_app_id(gid) if gid else None,
+            deployment_drifted=bool(self.drift_detected),
+            drift_reason=self.drift_reason,
+            unexpected_mod_uids=list(self.unexpected_mod_uids),
         )
 
     def get_current_step_info(self, *, allow_disk_probe: bool = True) -> BisectorStepInfo:
@@ -279,8 +447,41 @@ class BisectorEngine:
             return self._isolate_culprit(self.culprit_mod_uid, allow_disk_probe=allow_disk_probe)
 
         deployed = self.is_step_deployed
-        to_enable_ids = self.current_test_group - self.currently_deployed_ids
-        to_disable_ids = self.currently_deployed_ids - self.current_test_group
+        drifted = bool(self.drift_detected)
+        drift_reason = self.drift_reason
+        unexpected_uids = list(self.unexpected_mod_uids)
+        live_uids: set[str] | None = None
+
+        if (
+            allow_disk_probe
+            and self.stage not in (BisectorStage.COMPLETE, BisectorStage.ABORTED)
+            and (self.is_step_deployed or self.drift_detected)
+            and self.game_id
+            and self.manager
+        ):
+            verified, v_reason, v_bad, live_uids = self._reconcile_step_deployment(
+                self.game_id, allow_disk_probe=True, check_step_target=True
+            )
+            if not verified:
+                deployed = False
+                drifted = True
+                drift_reason = v_reason
+                unexpected_uids = list(v_bad)
+                self.is_step_deployed = False
+                self.drift_detected = True
+                self.drift_reason = v_reason
+                self.unexpected_mod_uids = list(v_bad)
+            else:
+                drifted = False
+                drift_reason = None
+                unexpected_uids = []
+                self.drift_detected = False
+                self.drift_reason = None
+                self.unexpected_mod_uids = []
+
+        effective_deployed_ids = live_uids if live_uids is not None else self.currently_deployed_ids
+        to_enable_ids = self.current_test_group - effective_deployed_ids
+        to_disable_ids = effective_deployed_ids - self.current_test_group
         deployed_entries = self._get_mod_entries(
             self.current_test_group, allow_disk_probe=allow_disk_probe
         )
@@ -344,6 +545,9 @@ class BisectorEngine:
                 for m in (self.conflict_pair or self.conflict_minimal_set)
             ],
             bisection_mode=self.bisection_mode,
+            deployment_drifted=drifted,
+            drift_reason=drift_reason,
+            unexpected_mod_uids=unexpected_uids,
         )
 
     # ── Scope Discovery & Candidate Management ─────────────────────────────
@@ -782,6 +986,12 @@ class BisectorEngine:
             depends_on=effective_depends_on,
             path_patterns=effective_path_patterns,
         )
+        from dunamodmanager.core.troubleshooting.session import get_active_profile_id
+
+        self.profile_id = get_active_profile_id(self.manager, game_id)
+        self.drift_detected = False
+        self.drift_reason = None
+        self.unexpected_mod_uids = []
 
         if self.bisection_mode == "conflict":
             return self._conflict_strategy.start(
@@ -864,18 +1074,51 @@ class BisectorEngine:
             else any(row["stage"] == BisectorStage.STAGE_2_BISECTION for row in self.history)
         )
 
-        success = self.apply_deployment(game_id, to_deploy_ids=self.current_test_group)
-        self.is_step_deployed = bool(success)
+        _, _, _, live_uids = self._reconcile_step_deployment(
+            game_id, allow_disk_probe=True, check_step_target=False
+        )
+        success = self.apply_deployment(
+            game_id,
+            to_deploy_ids=self.current_test_group,
+            live_enabled_ids=live_uids,
+        )
+        if success:
+            verified, v_reason, v_bad, _ = self._reconcile_step_deployment(
+                game_id, allow_disk_probe=True, check_step_target=True
+            )
+            self.is_step_deployed = verified
+            self.drift_detected = not verified
+            self.drift_reason = v_reason
+            self.unexpected_mod_uids = list(v_bad)
+        else:
+            self.is_step_deployed = False
 
         return self.get_current_step_info()
 
     def record_outcome(self, game_id: str, crashed: bool) -> BisectorStepInfo:
         """Record user test outcome and advance the state machine."""
+        if getattr(self, "drift_detected", False):
+            raise RuntimeError(
+                "Cannot record outcome: the active loadout drifted from the expected test step. "
+                "Reconcile the loadout before submitting an outcome."
+            )
         if getattr(self, "deployment_failed", False):
             raise RuntimeError(
                 "Cannot record outcome: step deployment failed or is incomplete. "
                 "Resolve deployment errors before submitting an outcome."
             )
+        if self.is_step_deployed or self.auto_deploy:
+            verified, v_reason, v_bad, _ = self._reconcile_step_deployment(
+                game_id, allow_disk_probe=True, check_step_target=True
+            )
+            if not verified:
+                self.is_step_deployed = False
+                self.drift_detected = True
+                self.drift_reason = v_reason
+                self.unexpected_mod_uids = list(v_bad)
+                raise RuntimeError(
+                    f"Cannot record outcome: active loadout does not match this step ({v_reason})."
+                )
 
         self.history.append(
             {
@@ -1911,12 +2154,24 @@ class BisectorEngine:
             depends_on=effective_depends_on,
             path_patterns=effective_path_patterns,
         )
+        from dunamodmanager.core.troubleshooting.session import get_active_profile_id
+
+        self.profile_id = get_active_profile_id(self.manager, game_id)
+        self.drift_detected = False
+        self.drift_reason = None
+        self.unexpected_mod_uids = []
         self.stage = BisectorStage.STAGE_2_BISECTION
         self.step_number = 1
         self.total_estimated_steps = self._estimate_total_steps()
         return self._run_next_bisection_round(game_id)
 
-    def apply_deployment(self, game_id: str, to_deploy_ids: set[str]) -> bool:
+    def apply_deployment(
+        self,
+        game_id: str,
+        to_deploy_ids: set[str],
+        *,
+        live_enabled_ids: set[str] | None = None,
+    ) -> bool:
         """Apply active mod configuration strictly by linking or unlinking files.
         Returns True if deployment succeeded completely, False otherwise.
         """
@@ -1928,6 +2183,7 @@ class BisectorEngine:
             mod_metadata=self.mod_metadata,
             mod_active_items=self.mod_active_items,
             staging_index=self.staging_index,
+            live_enabled_ids=live_enabled_ids,
         )
         success = not getattr(self.deployer, "has_failure", False)
         self.deployment_failed = not success

@@ -11,12 +11,62 @@ from dunamodmanager.core.troubleshooting.models import ResolutionActionType, Tro
 from tests.bisector_helpers import dependency_service_mock
 
 
-def _create_mock_manager(mods: list[dict[str, str | bool]]) -> MagicMock:
-    """Helper to configure mock ModManager for bisection tests."""
+def _create_mock_manager(mods: list[dict[str, object]]) -> MagicMock:
+    """Helper to configure a stateful mock ModManager for bisection tests."""
+    from dunamodmanager.core.models.enums import (
+        ModStatus,
+        get_mod_active_file_name,
+        is_mod_dict_enabled,
+    )
+
     mgr = MagicMock()
-    mgr.get_local_mods.return_value = mods
-    mgr.enable_mods_batch.return_value = BatchResult([], [])
-    mgr.disable_mods_batch.return_value = BatchResult([], [])
+    enabled_keys: set[tuple[str, str]] = {
+        (str(m["mod_uid"]), get_mod_active_file_name(m)) for m in mods if is_mod_dict_enabled(m)
+    }
+
+    def _local_mods(_game_id: str) -> list[dict[str, object]]:
+        snapshot: list[dict[str, object]] = []
+        for mod in mods:
+            uid = str(mod["mod_uid"])
+            fname = get_mod_active_file_name(mod)
+            is_en = (uid, fname) in enabled_keys
+            copy = dict(mod)
+            if "is_enabled" in copy:
+                copy["is_enabled"] = is_en
+            if "active_status" in copy:
+                copy["active_status"] = ModStatus.ENABLED if is_en else ModStatus.DISABLED
+            if "status" in copy:
+                copy["status"] = "1 Enabled" if is_en else "1 Disabled"
+            if isinstance(copy.get("files"), list):
+                copy["files"] = [
+                    {
+                        **f,
+                        "status": (
+                            ModStatus.ENABLED
+                            if (uid, str(f.get("file_name") or "")) in enabled_keys
+                            else ModStatus.DISABLED
+                        ),
+                    }
+                    if isinstance(f, dict)
+                    else f
+                    for f in copy["files"]
+                ]
+            snapshot.append(copy)
+        return snapshot
+
+    def _enable(_game_id: str, items: list[tuple[str, str, str]], **_kw: object) -> BatchResult:
+        for item in items:
+            enabled_keys.add((str(item[0]), str(item[2]) if len(item) > 2 else ""))
+        return BatchResult(items, [])
+
+    def _disable(_game_id: str, items: list[tuple[str, str, str]], **_kw: object) -> BatchResult:
+        for item in items:
+            enabled_keys.discard((str(item[0]), str(item[2]) if len(item) > 2 else ""))
+        return BatchResult(items, [])
+
+    mgr.get_local_mods.side_effect = _local_mods
+    mgr.enable_mods_batch.side_effect = _enable
+    mgr.disable_mods_batch.side_effect = _disable
     return mgr
 
 

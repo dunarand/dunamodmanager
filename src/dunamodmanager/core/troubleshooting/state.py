@@ -150,6 +150,9 @@ class BisectorStepInfo:
     conflicting_mod_uids: list[str] = field(default_factory=list)
     conflicting_mod_titles: list[str] = field(default_factory=list)
     bisection_mode: str = "culprit"
+    deployment_drifted: bool = False
+    drift_reason: str | None = None
+    unexpected_mod_uids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize step info to dictionary."""
@@ -182,6 +185,9 @@ class BisectorStepInfo:
             "conflicting_mod_uids": list(self.conflicting_mod_uids),
             "conflicting_mod_titles": list(self.conflicting_mod_titles),
             "bisection_mode": self.bisection_mode,
+            "deployment_drifted": self.deployment_drifted,
+            "drift_reason": self.drift_reason,
+            "unexpected_mod_uids": list(self.unexpected_mod_uids),
         }
 
 
@@ -190,6 +196,7 @@ class BisectorState:
     """Encapsulates mutable state for the bisection search engine."""
 
     game_id: str = ""
+    profile_id: str | None = None
     stage: BisectorStage = BisectorStage.STAGE_0_VANILLA
     bisection_mode: str = "culprit"
     initial_conflict_check: bool = True
@@ -232,11 +239,15 @@ class BisectorState:
     conflict_confirm_phase: str = ""
     conflict_pair: tuple[str, ...] = field(default_factory=tuple)
     filter_rules: dict[str, Any] = field(default_factory=dict)
+    drift_detected: bool = False
+    drift_reason: str | None = None
+    unexpected_mod_uids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize state to a JSON-safe dictionary."""
         return {
             "game_id": self.game_id,
+            "profile_id": self.profile_id,
             "stage": self.stage.value,
             "bisection_mode": self.bisection_mode,
             "initial_conflict_check": self.initial_conflict_check,
@@ -315,8 +326,13 @@ class BisectorState:
             else ()
         )
 
+        raw_profile_id = d.get("profile_id")
+        if raw_profile_id is not None and not isinstance(raw_profile_id, str):
+            raise ValueError("Invalid profile_id in bisector state")
+
         return cls(
             game_id=str(d.get("game_id", "")),
+            profile_id=raw_profile_id or None,
             stage=stage,
             bisection_mode=str(d.get("bisection_mode", "culprit")),
             initial_conflict_check=bool(d.get("initial_conflict_check", True)),
