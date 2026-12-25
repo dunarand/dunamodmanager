@@ -7,6 +7,7 @@ from gi.repository import Adw, Gtk
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate
+from dunamodmanager.gui.preferences.persistence_feedback import save_settings_with_feedback
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ class KeywordRuleDialog(Adw.Window):
                 config.optional_dependency_keywords[idx] = new_text
             elif new_text not in config.optional_dependency_keywords:
                 config.optional_dependency_keywords.append(new_text)
-            config.save_settings()
+            save_settings_with_feedback(parent)
             logger.info(
                 "Updated auto-optional keyword rule '%s' -> '%s'",
                 old_pat,

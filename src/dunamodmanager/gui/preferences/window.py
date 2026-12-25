@@ -3,13 +3,15 @@
 import logging
 from typing import Any
 
-from gi.repository import Adw, Gio, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.appearance import AppearanceController
+from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
+from dunamodmanager.gui.utils.markup import make_plain_toast
 
 from . import behavior_page, general_page, logging_page, mod_list_columns, reset_page
 from .appearance_page import AppearancePage
@@ -54,6 +56,8 @@ class PreferencesWindow(Adw.Window):
         self._owns_appearance = appearance is None
         self._appearance_controls: AppearancePage | None = None
         self._closed = False
+        self._persistence_action_in_flight = False
+        self._unsub_persistence: Any = None
         if manager is not None:
             self.manager = manager
         else:
@@ -79,6 +83,9 @@ class PreferencesWindow(Adw.Window):
         )
         self._header_bar.set_title_widget(self._view_switcher)
         self._toolbar_view.add_top_bar(self._header_bar)
+        self._persistence_banner = Adw.Banner(revealed=False)
+        self._persistence_banner.connect("button-clicked", self._on_persistence_banner_clicked)
+        self._toolbar_view.add_top_bar(self._persistence_banner)
         self._toolbar_view.set_content(self._view_stack)
         self._toast_overlay.set_child(self._toolbar_view)
         self.set_content(self._toast_overlay)
@@ -123,6 +130,10 @@ class PreferencesWindow(Adw.Window):
 
         self._build_general_page()
         self._view_stack.connect("notify::visible-child", self._on_visible_page_changed)
+        self._unsub_persistence = config.add_persistence_listener(
+            self._on_persistence_state_changed
+        )
+        self._refresh_persistence_banner()
 
     def add(self, page: Adw.PreferencesPage) -> None:
         """Add a preferences page to the view stack."""
@@ -140,6 +151,73 @@ class PreferencesWindow(Adw.Window):
     def add_toast(self, toast: Adw.Toast) -> None:
         """Display a toast in the window's toast overlay."""
         self._toast_overlay.add_toast(toast)
+
+    def _on_persistence_state_changed(self) -> None:
+        GLib.idle_add(self._refresh_persistence_banner)
+
+    def _refresh_persistence_banner(self) -> bool:
+        if self._closed:
+            return GLib.SOURCE_REMOVE
+        if config.settings_load_failed or config.state.load_failed:
+            self._persistence_banner.set_title(
+                translate("ui.preferences.persistence.load_failed_banner")
+            )
+            self._persistence_banner.set_button_label(
+                translate("ui.preferences.persistence.reload_button")
+            )
+            self._persistence_banner.set_revealed(True)
+        elif config.get_persistence_errors():
+            self._persistence_banner.set_title(
+                translate("ui.preferences.persistence.save_failed_banner")
+            )
+            self._persistence_banner.set_button_label(translate("ui.common.retry"))
+            self._persistence_banner.set_revealed(True)
+        else:
+            self._persistence_banner.set_revealed(False)
+        return GLib.SOURCE_REMOVE
+
+    def _on_persistence_banner_clicked(self, _banner: Adw.Banner) -> None:
+        if self._closed or self._persistence_action_in_flight:
+            return
+        self._persistence_action_in_flight = True
+        is_reload = config.settings_load_failed or config.state.load_failed
+
+        def _task() -> bool:
+            if is_reload:
+                return config.reload_after_persistence_error()
+            return config.retry_failed_saves()
+
+        def _on_done(ok: bool) -> None:
+            self._persistence_action_in_flight = False
+            if self._closed:
+                return
+            self._refresh_persistence_banner()
+            if is_reload:
+                key = (
+                    "ui.preferences.persistence.reload_succeeded_toast"
+                    if ok
+                    else "ui.preferences.persistence.reload_failed_toast"
+                )
+                self.add_toast(make_plain_toast(translate(key)))
+            elif not ok:
+                self.add_toast(
+                    make_plain_toast(translate("ui.preferences.persistence.retry_failed_toast"))
+                )
+
+        def _on_error(err: Exception) -> None:
+            self._persistence_action_in_flight = False
+            logger.error("Preferences persistence recovery action failed: %s", err, exc_info=True)
+            if self._closed:
+                return
+            self._refresh_persistence_banner()
+            key = (
+                "ui.preferences.persistence.reload_failed_toast"
+                if is_reload
+                else "ui.preferences.persistence.retry_failed_toast"
+            )
+            self.add_toast(make_plain_toast(translate(key)))
+
+        run_in_background(_task, _on_done, _on_error)
 
     def _on_visible_page_changed(self, _win: Any, _pspec: Any) -> None:
         """Constructs preference pages on demand when their tab becomes active."""
@@ -164,6 +242,9 @@ class PreferencesWindow(Adw.Window):
         if self._closed:
             return False
         self._closed = True
+        if self._unsub_persistence is not None:
+            self._unsub_persistence()
+            self._unsub_persistence = None
         if self._appearance_controls is not None:
             self._appearance_controls.close()
         if self._owns_appearance and self._appearance_controller is not None:

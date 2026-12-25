@@ -344,3 +344,20 @@ def test_cli_unhandled_exception_sanitizes_secrets(capsys):
     captured = capsys.readouterr()
     assert secret_token not in captured.err
     assert "[REDACTED]" in captured.err
+
+
+@pytest.mark.parametrize("error_code", ["database_recovery_required", "integrity_error"])
+def test_cli_refuses_database_recovery_and_integrity_errors(error_code: str, capsys) -> None:
+    from dunamodmanager.cli import run
+    from dunamodmanager.cli.output import ExitCode
+    from dunamodmanager.core.observation import ObservationError
+
+    with patch(
+        "dunamodmanager.cli.commands.inspect.handle",
+        side_effect=ObservationError(error_code, "Refused", {"detail": "synthetic"}),
+    ):
+        exit_code = run(["game", "list", "--json"])
+
+    assert exit_code == ExitCode.REFUSED == 3
+    captured = capsys.readouterr()
+    assert error_code in captured.out

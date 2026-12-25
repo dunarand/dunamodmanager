@@ -1,6 +1,7 @@
 """General preferences page builder and event handlers."""
 
 import logging
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,23 +20,23 @@ from dunamodmanager.gui.utils.markup import (
     make_plain_toast,
 )
 
+from .persistence_feedback import save_settings_with_feedback
+
 logger = logging.getLogger(__name__)
 
 
 def _save_settings_with_feedback(win: Any) -> bool:
     """Persist settings and show a retryable toast when saving fails or is blocked."""
-    saved = config.save_settings()
-    if saved is not False:
-        return True
-    if hasattr(win, "add_toast"):
-        toast = make_plain_toast(
-            translate("ui.preferences.general.save_failed_toast"),
-            timeout=6,
-        )
-        toast.set_button_label(translate("ui.common.retry"))
-        toast.connect("button-clicked", lambda _t: _save_settings_with_feedback(win))
-        win.add_toast(toast)
-    return False
+    return save_settings_with_feedback(win)
+
+
+def _make_weak_ref(obj: Any) -> Callable[[], Any]:
+    if obj is None:
+        return lambda: None
+    try:
+        return weakref.ref(obj)
+    except TypeError:
+        return lambda: obj
 
 
 def build_general_page(win: Any) -> None:
@@ -536,9 +537,37 @@ def on_api_key_changed(win: Any, entry: Adw.PasswordEntryRow, pspec: Any) -> Non
                 refresh_account_card(win)
 
         if pending:
-            run_in_background(lambda: manager.save_api_key(pending), _on_done, None)
+
+            def _on_save_error(err: Exception) -> None:
+                logger.error("Failed to save Nexus Mods API key: %s", err)
+                if not getattr(win, "_closed", False) and hasattr(win, "add_toast"):
+                    win.add_toast(
+                        make_plain_toast(
+                            translate(
+                                "ui.preferences.general.nexus_api.api_key_save_failed",
+                                error=str(err),
+                            ),
+                            timeout=6,
+                        )
+                    )
+
+            run_in_background(lambda: manager.save_api_key(pending), _on_done, _on_save_error)
         else:
-            run_in_background(manager.delete_api_key, _on_done, None)
+
+            def _on_delete_error(err: Exception) -> None:
+                logger.error("Failed to remove Nexus Mods API key: %s", err)
+                if not getattr(win, "_closed", False) and hasattr(win, "add_toast"):
+                    win.add_toast(
+                        make_plain_toast(
+                            translate(
+                                "ui.preferences.general.nexus_api.api_key_delete_failed",
+                                error=str(err),
+                            ),
+                            timeout=6,
+                        )
+                    )
+
+            run_in_background(manager.delete_api_key, _on_done, _on_delete_error)
         return GLib.SOURCE_REMOVE
 
     win._api_key_debounce_id = GLib.timeout_add(350, _debounce_save)
@@ -565,9 +594,37 @@ def on_github_token_changed(win: Any, entry: Adw.PasswordEntryRow, _pspec: Any) 
             return GLib.SOURCE_REMOVE
         manager = win.manager
         if pending:
-            run_in_background(lambda: manager.set_github_token(pending), None, None)
+
+            def _on_gh_save_error(err: Exception) -> None:
+                logger.error("Failed to save GitHub token: %s", err)
+                if not getattr(win, "_closed", False) and hasattr(win, "add_toast"):
+                    win.add_toast(
+                        make_plain_toast(
+                            translate(
+                                "ui.preferences.general.github_api.token_save_failed",
+                                error=str(err),
+                            ),
+                            timeout=6,
+                        )
+                    )
+
+            run_in_background(lambda: manager.set_github_token(pending), None, _on_gh_save_error)
         else:
-            run_in_background(manager.delete_github_token, None, None)
+
+            def _on_gh_delete_error(err: Exception) -> None:
+                logger.error("Failed to remove GitHub token: %s", err)
+                if not getattr(win, "_closed", False) and hasattr(win, "add_toast"):
+                    win.add_toast(
+                        make_plain_toast(
+                            translate(
+                                "ui.preferences.general.github_api.token_delete_failed",
+                                error=str(err),
+                            ),
+                            timeout=6,
+                        )
+                    )
+
+            run_in_background(manager.delete_github_token, None, _on_gh_delete_error)
         return GLib.SOURCE_REMOVE
 
     win._github_token_debounce_id = GLib.timeout_add(350, _debounce_save)
@@ -615,6 +672,10 @@ def cleanup_and_flush_general_page(win: Any, *, close_manager_after: bool = Fals
     if not pending_ops:
         return False
 
+    parent_ref = _make_weak_ref(
+        win.get_transient_for() if hasattr(win, "get_transient_for") else None
+    )
+
     def _flush_all() -> None:
         try:
             for op in pending_ops:
@@ -623,7 +684,21 @@ def cleanup_and_flush_general_page(win: Any, *, close_manager_after: bool = Fals
             if close_manager_after and manager is not None:
                 manager.close()
 
-    run_in_background(_flush_all, None, None)
+    def _on_flush_error(err: Exception) -> None:
+        logger.error("Failed to flush pending credential changes on Preferences close: %s", err)
+        parent = parent_ref()
+        if parent is None or getattr(parent, "_closed", False):
+            return
+        message = translate(
+            "ui.preferences.general.credentials_flush_failed",
+            error=str(err),
+        )
+        if hasattr(parent, "add_toast"):
+            parent.add_toast(make_plain_toast(message, timeout=6))
+        elif hasattr(parent, "show_toast"):
+            parent.show_toast(message)
+
+    run_in_background(_flush_all, None, _on_flush_error)
     return close_manager_after
 
 

@@ -118,8 +118,17 @@
         "reset": "Reset",
         "appearance": "Appearance"
       },
+      "persistence": {
+        "load_failed_banner": "A configuration or state file could not be loaded. Saving is paused to protect your data.",
+        "save_failed_banner": "Some preferences or window state changes could not be saved to disk.",
+        "reload_button": "Reload",
+        "reload_succeeded_toast": "Reloaded configuration and state.",
+        "reload_failed_toast": "Could not reload configuration. Repair the file and try again.",
+        "retry_failed_toast": "Could not save changes. Check file permissions or free disk space and try again."
+      },
       "general": {
         "save_failed_toast": "Could not save preferences. Check file permissions or repair settings and retry.",
+        "credentials_flush_failed": "Failed to save pending credential changes: {error}",
         "nexus_api": {
           "title": "Nexus Mods API",
           "description": "Authenticate with Nexus Mods to access mod metadata, version updates, and premium high-speed downloads.",
@@ -160,7 +169,9 @@
           "disconnect_confirm_heading": "Disconnect Nexus Mods Account?",
           "disconnect_confirm_body": "This will remove your saved Nexus Mods API key and OAuth credentials from the system keyring.",
           "disconnect_confirm_action": "Disconnect",
-          "disconnect_failed": "Failed to disconnect Nexus Mods account: {error}"
+          "disconnect_failed": "Failed to disconnect Nexus Mods account: {error}",
+          "api_key_save_failed": "Failed to save Nexus Mods API key: {error}",
+          "api_key_delete_failed": "Failed to remove Nexus Mods API key: {error}"
         },
         "app_updates": {
           "title": "Application Updates",
@@ -184,7 +195,20 @@
           "select_downloads_dialog": "Select Downloads Directory",
           "select_staging_dialog": "Select Staging Directory",
           "cannot_change_downloads_active_mods": "Cannot change downloads directory while mods are deployed or downloading; disable deployed mods and finish active downloads first.",
-          "cannot_change_staging_active_mods": "Cannot change staging directory while mods are deployed; disable deployed mods first."
+          "cannot_change_staging_active_mods": "Cannot change staging directory while mods are deployed; disable deployed mods first.",
+          "validation": {
+            "downloads_not_absolute": "Downloads directory must be an absolute path: '{path}'",
+            "staging_not_absolute": "Staging directory must be an absolute path: '{path}'",
+            "downloads_staging_overlap": "Download storage and staging storage must not overlap",
+            "downloads_config_overlap": "Download storage must not overlap the configuration directory",
+            "staging_config_overlap": "Staging storage must not overlap the configuration directory",
+            "downloads_data_overlap": "Download storage must not equal or contain the data directory",
+            "staging_data_overlap": "Staging storage must not equal or contain the data directory",
+            "downloads_game_deployment_overlap": "Download storage overlaps deployment root for '{game}'",
+            "staging_game_deployment_overlap": "Staging storage overlaps deployment root for '{game}'",
+            "downloads_game_staging_overlap": "Download storage overlaps staging root for '{game}'",
+            "staging_game_staging_overlap": "Global staging storage overlaps staging root for '{game}'"
+          }
         },
         "steam_libraries": {
           "title": "Steam Libraries",
@@ -234,7 +258,9 @@
           "description": "Optional Personal Access Token (PAT) for GitHub release lookups and update checks. Raises the API limit from 60 to 5,000 requests per hour (shared across your tokens). Use a fine-grained PAT with public repositories read-only access and no extra permissions. Stored locally in your OS keyring.",
           "pat_title": "Personal Access Token",
           "get_token_btn": "Create Token",
-          "get_token_tooltip": "Create a fine-grained GitHub token with public repositories read-only access and no extra permissions"
+          "get_token_tooltip": "Create a fine-grained GitHub token with public repositories read-only access and no extra permissions",
+          "token_save_failed": "Failed to save GitHub token: {error}",
+          "token_delete_failed": "Failed to remove GitHub token: {error}"
         }
       },
       "behavior": {
@@ -1301,6 +1327,7 @@
       "error_name_empty": "Tool name cannot be empty.",
       "error_exe_empty": "Executable path cannot be empty.",
       "error_mod_empty": "Please select an installed mod from the search picker.",
+      "error_mod_path_outside_staging": "Selected executable must be inside the mod's staging or deployment directory.",
       "source_external_dir": "External Tool Directory",
       "browse_exe_btn": "Browse…",
       "source_external": "External Standalone Binary",
@@ -1874,6 +1901,25 @@
       "more_actions_tooltip": "More game actions",
       "saved_toast": "Saved configuration for {name}",
       "save_failed_toast": "Could not save the game configuration.",
+      "validation": {
+        "cannot_change_deployment_active_mods": "Cannot change deployment directory while mods are deployed; disable deployed mods first.",
+        "cannot_change_staging_active_mods": "Cannot change game staging directory while mods are deployed; disable deployed mods first.",
+        "deployment_not_absolute": "Deployment directory must be an absolute path: '{path}'",
+        "staging_not_absolute": "Game staging directory must be an absolute path: '{path}'",
+        "deployment_staging_overlap": "Deployment directory and game staging directory must not overlap",
+        "deployment_downloads_overlap": "Deployment directory must not overlap download storage",
+        "deployment_global_staging_overlap": "Deployment directory must not overlap staging storage",
+        "deployment_config_overlap": "Deployment directory must not overlap configuration storage",
+        "deployment_data_overlap": "Deployment directory must not equal or contain the data directory",
+        "staging_downloads_overlap": "Game staging directory must not overlap download storage",
+        "staging_global_staging_overlap": "Game staging directory must not equal or contain global staging storage",
+        "staging_config_overlap": "Game staging directory must not overlap configuration storage",
+        "staging_data_overlap": "Game staging directory must not equal or contain the data directory",
+        "deployment_other_game_overlap": "Deployment directory overlaps game '{game}'",
+        "deployment_other_staging_overlap": "Deployment directory overlaps staging directory for '{game}'",
+        "staging_other_deployment_overlap": "Game staging directory overlaps deployment directory for '{game}'",
+        "staging_other_staging_overlap": "Game staging directory overlaps staging directory for '{game}'"
+      },
       "status_bundled": "Bundled Plugin",
       "status_bundled_customized": "Bundled Plugin (Customized)",
       "status_custom": "Custom Profile",
@@ -2377,6 +2423,9 @@
       "issue_missing_staging": "Mod staging directory is missing",
       "issue_empty_staging": "Mod staging directory contains no deployable files",
       "issue_missing_deployment_root": "Game deployment directory is missing or not configured",
+      "issue_manifest_unreadable": "Deployment manifest could not be read",
+      "issue_unsupported_strategy": "Unsupported deployment strategy",
+      "issue_invalid_file_type": "Unexpected file type at deployed location",
       "winner_set_toast": "Updated overwrite priority: {dominant} overwrites {subordinate}",
       "mod_disabled_toast": "Disabled mod: {mod}",
       "mod_repaired_toast": "Repaired deployment for: {mod}",
@@ -3863,6 +3912,8 @@
     "inspect": {
       "invalid_configuration": "A configuration file is malformed or has invalid values. The original was preserved.",
       "unsupported_schema": "The database schema is unsupported. No initialization or migration was performed.",
+      "database_recovery_required": "Database file is {state} but recovery sidecar(s) exist ({sidecars}): {path}. Refusing to open or initialize so recovery artifacts remain untouched. Restore the database file or inspect the sidecars before retrying.",
+      "integrity_error": "Database foreign-key integrity check failed for table(s): {tables}. No upgrade or deletion was performed. Repair the orphaned records or restore a backup before retrying.",
       "database_missing": "The application database does not exist. No database was created.",
       "database_error": "The database could not be read.",
       "query_timeout": "The database operation exceeded its time limit.",

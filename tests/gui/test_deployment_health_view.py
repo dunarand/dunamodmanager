@@ -319,7 +319,14 @@ def test_deployment_health_pane_repair_all() -> None:
 
 @pytest.mark.parametrize(
     "mod_issue_type",
-    ["missing_staging", "empty_staging", "missing_deployment_root"],
+    [
+        "missing_staging",
+        "empty_staging",
+        "missing_deployment_root",
+        "manifest_unreadable",
+        "unsupported_strategy",
+        "invalid_file_type",
+    ],
 )
 def test_deployment_health_repairs_and_ignores_only_the_target_mod(mod_issue_type: str) -> None:
     game_id = "test_game"

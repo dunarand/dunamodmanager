@@ -14,7 +14,7 @@ import os
 import stat
 import threading
 import weakref
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,7 +27,7 @@ from dunamodmanager.core.constants.paths import (
     SETTINGS_FILENAME,
     STAGING_DIR_NAME,
 )
-from dunamodmanager.core.i18n import set_locale
+from dunamodmanager.core.i18n import set_locale, translate
 from dunamodmanager.core.state import StateManager
 from dunamodmanager.core.utils.atomic_io import atomic_write_json
 from dunamodmanager.core.utils.dict_overlay import (
@@ -50,6 +50,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _status_locks_guard = threading.Lock()
 _status_locks: weakref.WeakKeyDictionary["AppConfig", threading.Lock] = weakref.WeakKeyDictionary()
+_listener_states: weakref.WeakKeyDictionary[
+    "AppConfig", tuple[threading.Lock, list[Callable[[], None]]]
+] = weakref.WeakKeyDictionary()
 
 
 def _get_status_lock(cfg: "AppConfig") -> threading.Lock:
@@ -60,6 +63,18 @@ def _get_status_lock(cfg: "AppConfig") -> threading.Lock:
             lock = threading.Lock()
             _status_locks[cfg] = lock
         return lock
+
+
+def _get_listener_state(
+    cfg: "AppConfig",
+) -> tuple[threading.Lock, list[Callable[[], None]]]:
+    """Return the lock and listener list associated with cfg."""
+    with _status_locks_guard:
+        entry = _listener_states.get(cfg)
+        if entry is None:
+            entry = (threading.Lock(), [])
+            _listener_states[cfg] = entry
+        return entry
 
 
 def _is_single_path_segment(name: str) -> bool:
@@ -96,39 +111,71 @@ def validate_library_roots(
 ) -> None:
     """Validate that global download and staging roots are absolute and disjoint."""
     if not downloaded_mods_root.is_absolute():
-        raise ValueError(f"downloaded_mods_root must be an absolute path: '{downloaded_mods_root}'")
+        raise ValueError(
+            translate(
+                "ui.preferences.general.directories.validation.downloads_not_absolute",
+                path=downloaded_mods_root,
+            )
+        )
     if not staging_root.is_absolute():
-        raise ValueError(f"staging_root must be an absolute path: '{staging_root}'")
+        raise ValueError(
+            translate(
+                "ui.preferences.general.directories.validation.staging_not_absolute",
+                path=staging_root,
+            )
+        )
     if paths_overlap(downloaded_mods_root, staging_root):
-        raise ValueError("Download storage and staging storage must not overlap")
+        raise ValueError(
+            translate("ui.preferences.general.directories.validation.downloads_staging_overlap")
+        )
     if config_dir is not None:
         if paths_overlap(downloaded_mods_root, config_dir):
-            raise ValueError("Download storage must not overlap the configuration directory")
+            raise ValueError(
+                translate("ui.preferences.general.directories.validation.downloads_config_overlap")
+            )
         if paths_overlap(staging_root, config_dir):
-            raise ValueError("Staging storage must not overlap the configuration directory")
+            raise ValueError(
+                translate("ui.preferences.general.directories.validation.staging_config_overlap")
+            )
     if data_dir is not None:
         if _is_equal_or_ancestor(downloaded_mods_root, data_dir):
-            raise ValueError("Download storage must not equal or contain the data directory")
+            raise ValueError(
+                translate("ui.preferences.general.directories.validation.downloads_data_overlap")
+            )
         if _is_equal_or_ancestor(staging_root, data_dir):
-            raise ValueError("Staging storage must not equal or contain the data directory")
+            raise ValueError(
+                translate("ui.preferences.general.directories.validation.staging_data_overlap")
+            )
     for plugin in plugins:
         if plugin.deployment_root is not None:
             if paths_overlap(downloaded_mods_root, plugin.deployment_root):
                 raise ValueError(
-                    f"Download storage overlaps deployment root for '{plugin.display_name}'"
+                    translate(
+                        "ui.preferences.general.directories.validation.downloads_game_deployment_overlap",
+                        game=plugin.display_name,
+                    )
                 )
             if paths_overlap(staging_root, plugin.deployment_root):
                 raise ValueError(
-                    f"Staging storage overlaps deployment root for '{plugin.display_name}'"
+                    translate(
+                        "ui.preferences.general.directories.validation.staging_game_deployment_overlap",
+                        game=plugin.display_name,
+                    )
                 )
         if plugin.staging_root is not None:
             if paths_overlap(downloaded_mods_root, plugin.staging_root):
                 raise ValueError(
-                    f"Download storage overlaps staging root for '{plugin.display_name}'"
+                    translate(
+                        "ui.preferences.general.directories.validation.downloads_game_staging_overlap",
+                        game=plugin.display_name,
+                    )
                 )
             if _is_equal_or_ancestor(plugin.staging_root, staging_root):
                 raise ValueError(
-                    f"Global staging storage overlaps staging root for '{plugin.display_name}'"
+                    translate(
+                        "ui.preferences.general.directories.validation.staging_game_staging_overlap",
+                        game=plugin.display_name,
+                    )
                 )
 
 
@@ -142,11 +189,13 @@ def validate_game_paths(
     dep_root = plugin.deployment_root
     stg_root = plugin.staging_root
     if dep_root is not None and not Path(dep_root).is_absolute():
-        raise ValueError(f"deployment_root must be an absolute path: '{dep_root}'")
+        raise ValueError(
+            translate("ui.game_config.validation.deployment_not_absolute", path=dep_root)
+        )
     if stg_root is not None and not Path(stg_root).is_absolute():
-        raise ValueError(f"staging_root must be an absolute path: '{stg_root}'")
+        raise ValueError(translate("ui.game_config.validation.staging_not_absolute", path=stg_root))
     if dep_root is not None and stg_root is not None and paths_overlap(dep_root, stg_root):
-        raise ValueError("Deployment directory and game staging directory must not overlap")
+        raise ValueError(translate("ui.game_config.validation.deployment_staging_overlap"))
 
     if app_config is not None:
         dl_root = app_config.downloaded_mods_root
@@ -155,34 +204,34 @@ def validate_game_paths(
         data_dir = app_config.data_dir
         if dep_root is not None:
             if isinstance(dl_root, (Path, str)) and paths_overlap(dep_root, dl_root):
-                raise ValueError("Deployment directory must not overlap download storage")
+                raise ValueError(
+                    translate("ui.game_config.validation.deployment_downloads_overlap")
+                )
             if isinstance(global_stg, (Path, str)) and paths_overlap(dep_root, global_stg):
-                raise ValueError("Deployment directory must not overlap staging storage")
+                raise ValueError(
+                    translate("ui.game_config.validation.deployment_global_staging_overlap")
+                )
             if isinstance(cfg_dir, (Path, str)) and paths_overlap(dep_root, cfg_dir):
-                raise ValueError("Deployment directory must not overlap configuration storage")
+                raise ValueError(translate("ui.game_config.validation.deployment_config_overlap"))
             if isinstance(data_dir, (Path, str)) and _is_equal_or_ancestor(
                 Path(dep_root), Path(data_dir)
             ):
-                raise ValueError(
-                    "Deployment directory must not equal or contain the data directory"
-                )
+                raise ValueError(translate("ui.game_config.validation.deployment_data_overlap"))
         if stg_root is not None:
             if isinstance(dl_root, (Path, str)) and paths_overlap(stg_root, dl_root):
-                raise ValueError("Game staging directory must not overlap download storage")
+                raise ValueError(translate("ui.game_config.validation.staging_downloads_overlap"))
             if isinstance(global_stg, (Path, str)) and _is_equal_or_ancestor(
                 Path(stg_root), Path(global_stg)
             ):
                 raise ValueError(
-                    "Game staging directory must not equal or contain global staging storage"
+                    translate("ui.game_config.validation.staging_global_staging_overlap")
                 )
             if isinstance(cfg_dir, (Path, str)) and paths_overlap(stg_root, cfg_dir):
-                raise ValueError("Game staging directory must not overlap configuration storage")
+                raise ValueError(translate("ui.game_config.validation.staging_config_overlap"))
             if isinstance(data_dir, (Path, str)) and _is_equal_or_ancestor(
                 Path(stg_root), Path(data_dir)
             ):
-                raise ValueError(
-                    "Game staging directory must not equal or contain the data directory"
-                )
+                raise ValueError(translate("ui.game_config.validation.staging_data_overlap"))
 
     domain_key = plugin.domain_name.strip().lower()
     for other in other_plugins:
@@ -190,22 +239,35 @@ def validate_game_paths(
             continue
         if dep_root is not None and other.deployment_root is not None:
             if paths_overlap(dep_root, other.deployment_root):
-                raise ValueError(f"Deployment directory overlaps game '{other.display_name}'")
+                raise ValueError(
+                    translate(
+                        "ui.game_config.validation.deployment_other_game_overlap",
+                        game=other.display_name,
+                    )
+                )
         if dep_root is not None and other.staging_root is not None:
             if paths_overlap(dep_root, other.staging_root):
                 raise ValueError(
-                    f"Deployment directory overlaps staging directory for '{other.display_name}'"
+                    translate(
+                        "ui.game_config.validation.deployment_other_staging_overlap",
+                        game=other.display_name,
+                    )
                 )
         if stg_root is not None and other.deployment_root is not None:
             if paths_overlap(stg_root, other.deployment_root):
                 raise ValueError(
-                    f"Game staging directory overlaps deployment directory "
-                    f"for '{other.display_name}'"
+                    translate(
+                        "ui.game_config.validation.staging_other_deployment_overlap",
+                        game=other.display_name,
+                    )
                 )
         if stg_root is not None and other.staging_root is not None:
             if paths_overlap(stg_root, other.staging_root):
                 raise ValueError(
-                    f"Game staging directory overlaps staging directory for '{other.display_name}'"
+                    translate(
+                        "ui.game_config.validation.staging_other_staging_overlap",
+                        game=other.display_name,
+                    )
                 )
 
 
@@ -335,6 +397,7 @@ class AppConfig:
         self._settings_dirty = False
         self._last_settings_save_error: Exception | None = None
         self._settings_save_generation = 0
+        self.state.add_persistence_listener(self._notify_persistence_listeners)
 
         if not read_only:
             self._ensure_dirs()
@@ -395,6 +458,34 @@ class AppConfig:
     def last_state_save_error(self) -> Exception | None:
         """Return the last unresolved persistence error for state.json, if any."""
         return self.state.last_save_error
+
+    def add_persistence_listener(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Register a listener invoked on settings or state persistence changes."""
+        lock, listeners = _get_listener_state(self)
+        with lock:
+            if callback not in listeners:
+                listeners.append(callback)
+        return lambda: self.remove_persistence_listener(callback)
+
+    def remove_persistence_listener(self, callback: Callable[[], None]) -> None:
+        """Unregister a previously registered persistence listener."""
+        lock, listeners = _get_listener_state(self)
+        with lock:
+            try:
+                listeners.remove(callback)
+            except ValueError:
+                return
+
+    def _notify_persistence_listeners(self) -> None:
+        """Invoke registered persistence listeners outside config and state locks."""
+        lock, listeners = _get_listener_state(self)
+        with lock:
+            snapshot = list(listeners)
+        for callback in snapshot:
+            try:
+                callback()
+            except Exception as err:
+                logger.error("Configuration persistence listener failed: %s", err, exc_info=True)
 
     def get_persistence_errors(self) -> dict[Path, Exception]:
         """Return unresolved persistence errors keyed by target file path."""
@@ -597,7 +688,12 @@ class AppConfig:
 
     def load_settings(self) -> None:
         """Load overrides; a failed load blocks writes until a successful reload."""
+        should_notify = False
         with self._appearance_save_lock, self._save_lock, self.state._lock:
+            prev_load_failed = self._settings_load_failed
+            with _get_status_lock(self):
+                prev_dirty = self._settings_dirty
+                prev_error = self._last_settings_save_error
             if self.state.persistence_queue is not None:
                 try:
                     self.state.persistence_queue.flush()
@@ -608,7 +704,51 @@ class AppConfig:
                     )
             self._bundled_defaults_cache = None
             self._load_settings()
+            with _get_status_lock(self):
+                should_notify = (
+                    self._settings_dirty != prev_dirty
+                    or self._last_settings_save_error is not prev_error
+                    or self._settings_load_failed != prev_load_failed
+                )
+        if should_notify:
+            self._notify_persistence_listeners()
+        self.state.load_state()
+
+    def reload_after_persistence_error(self) -> bool:
+        """Reload only the configuration or state files whose last load failed."""
+        if self.read_only:
+            raise PermissionError("read-only configuration")
+        settings_notify = False
+        reload_state = False
+        with self._appearance_save_lock, self._save_lock, self.state._lock:
+            reload_settings = self._settings_load_failed
+            reload_state = self.state.load_failed
+            if reload_settings:
+                prev_load_failed = self._settings_load_failed
+                with _get_status_lock(self):
+                    prev_dirty = self._settings_dirty
+                    prev_error = self._last_settings_save_error
+                if self.state.persistence_queue is not None:
+                    try:
+                        self.state.persistence_queue.flush()
+                    except Exception as err:
+                        logger.warning(
+                            "Background persistence flush failed before reloading settings: %s",
+                            err,
+                        )
+                self._bundled_defaults_cache = None
+                self._load_settings()
+                with _get_status_lock(self):
+                    settings_notify = (
+                        self._settings_dirty != prev_dirty
+                        or self._last_settings_save_error is not prev_error
+                        or self._settings_load_failed != prev_load_failed
+                    )
+        if settings_notify:
+            self._notify_persistence_listeners()
+        if reload_state:
             self.state.load_state()
+        return (not self.settings_load_failed) and (not self.state.load_failed)
 
     def _load_settings(self) -> None:
         if self.read_only:
@@ -775,6 +915,8 @@ class AppConfig:
                             self.settings_path,
                         )
                 self._appearance_saving = True
+            should_notify = False
+            deferred_notify = False
             try:
                 if confirmation is None:
                     atomic_write_json(self.settings_path, delta, indent=4, lock=self._save_lock)
@@ -785,10 +927,14 @@ class AppConfig:
                     self.custom_themes = custom_themes
                     if not self._settings_save_deferred:
                         with _get_status_lock(self):
+                            should_notify = self._settings_dirty or (
+                                self._last_settings_save_error is not None
+                            )
                             self._settings_dirty = False
                             self._last_settings_save_error = None
             except Exception as err:
                 with _get_status_lock(self):
+                    should_notify = self._last_settings_save_error is not err
                     self._last_settings_save_error = err
                 raise
             finally:
@@ -796,34 +942,48 @@ class AppConfig:
                     self._appearance_saving = False
                     if self._settings_save_deferred:
                         self._settings_save_deferred = False
-                        self._save_settings_snapshot()
+                        _, deferred_notify, _ = self._save_settings_snapshot()
+                if should_notify or deferred_notify:
+                    self._notify_persistence_listeners()
 
-    def _write_settings_sync(self, delta: dict[str, Any]) -> bool:
+    def _write_settings_sync(self, delta: dict[str, Any], *, notify: bool = True) -> bool:
         try:
             atomic_write_json(self.settings_path, delta, indent=4, lock=self._save_lock)
         except OSError as e:
             logger.error("Failed to save settings to %s: %s", self.settings_path, e, exc_info=True)
             with _get_status_lock(self):
+                changed = (not self._settings_dirty) or (self._last_settings_save_error is not e)
                 self._settings_dirty = True
                 self._last_settings_save_error = e
+            if notify and changed:
+                self._notify_persistence_listeners()
             return False
         with _get_status_lock(self):
+            changed = self._settings_dirty or (self._last_settings_save_error is not None)
             self._settings_dirty = False
             self._last_settings_save_error = None
+        if notify and changed:
+            self._notify_persistence_listeners()
         return True
 
     def save_settings(self) -> bool:
         """Save settings to JSON atomically as a sparse delta diff against bundled defaults."""
         if self.read_only:
             raise PermissionError("read-only configuration")
+        settings_notify = False
         with self._save_lock, self.state._lock:
             if self._settings_load_failed:
                 with _get_status_lock(self):
+                    prev_dirty = self._settings_dirty
+                    prev_error = self._last_settings_save_error
                     self._settings_dirty = True
                     if self._last_settings_save_error is None:
                         self._last_settings_save_error = OSError(
                             "settings must be loaded successfully before saving"
                         )
+                    settings_notify = (not prev_dirty) or (
+                        self._last_settings_save_error is not prev_error
+                    )
                 logger.error(
                     "Refusing to overwrite settings after a failed load from %s; "
                     "repair the file and reload settings before saving",
@@ -837,45 +997,99 @@ class AppConfig:
                     self._settings_dirty = True
                 settings_ok = True
             else:
-                settings_ok = self._save_settings_snapshot()
+                settings_ok, settings_notify, _ = self._save_settings_snapshot()
+        try:
+            state_ok = self.state.save_state()
+        except OSError as e:
+            logger.error("Failed to save state during save_settings: %s", e, exc_info=True)
+            state_ok = False
+        if settings_notify:
+            self._notify_persistence_listeners()
+        return settings_ok and state_ok
 
+    def retry_failed_saves(self) -> bool:
+        """Retry unresolved settings and state saves, waiting for confirmation when queued."""
+        if self.read_only:
+            raise PermissionError("read-only configuration")
+        settings_ok = True
+        settings_notify = False
+        settings_confirmation = None
+        if self.settings_load_failed:
+            settings_ok = False
+        elif self.settings_dirty or self.last_settings_save_error is not None:
+            with self._appearance_save_lock, self._save_lock, self.state._lock:
+                if self._settings_load_failed:
+                    settings_ok = False
+                else:
+                    settings_ok, settings_notify, settings_confirmation = (
+                        self._save_settings_snapshot(confirm=True)
+                    )
+        if settings_notify:
+            self._notify_persistence_listeners()
+        if settings_confirmation is not None:
             try:
-                state_ok = self.state.save_state()
-            except OSError as e:
-                logger.error("Failed to save state during save_settings: %s", e, exc_info=True)
-                state_ok = False
-            return settings_ok and state_ok
+                settings_confirmation.result()
+            except Exception as err:
+                logger.error("Retry save for settings %s failed: %s", self.settings_path, err)
+                settings_ok = False
 
-    def _save_settings_snapshot(self) -> bool:
+        if self.state.load_failed:
+            state_ok = False
+        elif self.state_dirty or self.last_state_save_error is not None:
+            state_ok = self.state.retry_save()
+        else:
+            state_ok = True
+        return settings_ok and state_ok
+
+    def _save_settings_snapshot(self, *, confirm: bool = False) -> tuple[bool, bool, Any]:
         """Write ordinary settings with the config and state locks held."""
         delta = self._settings_delta(self._to_current_settings_dict())
         snapshot = copy.deepcopy(delta)
         with _get_status_lock(self):
+            prev_dirty = self._settings_dirty
+            prev_error = self._last_settings_save_error
             self._settings_save_generation += 1
             gen = self._settings_save_generation
             self._settings_dirty = True
         queue = self.state.persistence_queue
         if queue is None:
-            return self._write_settings_sync(snapshot)
+            ok = self._write_settings_sync(snapshot, notify=False)
+            with _get_status_lock(self):
+                notify = (
+                    self._settings_dirty != prev_dirty
+                    or self._last_settings_save_error is not prev_error
+                )
+            return ok, notify, None
 
         def _on_success() -> None:
+            changed = False
             with _get_status_lock(self):
                 if gen == self._settings_save_generation:
+                    changed = self._settings_dirty or (self._last_settings_save_error is not None)
                     self._settings_dirty = False
                     self._last_settings_save_error = None
+            if changed:
+                self._notify_persistence_listeners()
 
         def _on_error(err: Exception) -> None:
+            changed = False
             with _get_status_lock(self):
                 if gen == self._settings_save_generation:
+                    changed = (not self._settings_dirty) or (
+                        self._last_settings_save_error is not err
+                    )
                     self._settings_dirty = True
                     self._last_settings_save_error = err
+            if changed:
+                self._notify_persistence_listeners()
 
         try:
-            queue.submit(
+            confirmation = queue.submit(
                 self.settings_path,
                 build_snapshot=lambda: snapshot,
                 on_success=_on_success,
                 on_error=_on_error,
+                confirm=confirm,
                 coalesce=True,
             )
         except RuntimeError as e:
@@ -884,17 +1098,25 @@ class AppConfig:
                     "Persistence queue is closed; saving settings synchronously to %s",
                     self.settings_path,
                 )
-                return self._write_settings_sync(snapshot)
+                ok = self._write_settings_sync(snapshot, notify=False)
+                with _get_status_lock(self):
+                    notify = (
+                        self._settings_dirty != prev_dirty
+                        or self._last_settings_save_error is not prev_error
+                    )
+                return ok, notify, None
             logger.error("Failed to save settings to %s: %s", self.settings_path, e, exc_info=True)
             with _get_status_lock(self):
+                notify = self._last_settings_save_error is not e
                 self._last_settings_save_error = e
-            return False
+            return False, notify, None
         except OSError as e:
             logger.error("Failed to save settings to %s: %s", self.settings_path, e, exc_info=True)
             with _get_status_lock(self):
+                notify = self._last_settings_save_error is not e
                 self._last_settings_save_error = e
-            return False
-        return True
+            return False, notify, None
+        return True, False, confirmation
 
 
 if TYPE_CHECKING:

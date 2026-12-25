@@ -16,6 +16,7 @@ from dunamodmanager.core.constants.database import (
     SQLITE_CONNECTION_TIMEOUT_SEC,
 )
 from dunamodmanager.core.db.timing import TimedConnection
+from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.observation import ObservationError
 
 logger = logging.getLogger(__name__)
@@ -60,8 +61,12 @@ def check_database_recovery_sidecars(db_path: Path) -> None:
     sidecar_names = ", ".join(path.name for path in sidecars)
     raise ObservationError(
         "database_recovery_required",
-        f"Database file is {db_state} but recovery sidecar(s) exist ({sidecar_names}): "
-        f"{db_path}. Refusing to open or initialize so recovery artifacts remain untouched.",
+        translate(
+            "cli.inspect.database_recovery_required",
+            state=db_state,
+            sidecars=sidecar_names,
+            path=db_path,
+        ),
         {
             "path": str(db_path),
             "state": db_state,

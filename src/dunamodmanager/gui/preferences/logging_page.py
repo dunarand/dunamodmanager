@@ -8,6 +8,8 @@ from dunamodmanager.core import logger
 from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate, translate_plural
 
+from .persistence_feedback import save_settings_with_feedback
+
 
 def build_logging_page(win: Any) -> None:
     """Builds the Logging preferences page lazily."""
@@ -74,7 +76,7 @@ def build_logging_page(win: Any) -> None:
 
 def on_debug_memory_changed(win: Any, switch: Adw.SwitchRow, param: object) -> None:
     config.debug_memory = switch.get_active()
-    config.save_settings()
+    save_settings_with_feedback(win)
     logger.set_debug_memory_enabled(config.debug_memory)
 
 
@@ -94,5 +96,5 @@ def on_log_retention_changed(win: Any, combo: Adw.ComboRow, param: object) -> No
     mapping: dict[int, int | str] = {0: 1, 1: 5, 2: 10, 3: "all"}
     val = mapping.get(idx, 5)
     config.log_retention = val
-    config.save_settings()
+    save_settings_with_feedback(win)
     logger.prune_old_logs(val)

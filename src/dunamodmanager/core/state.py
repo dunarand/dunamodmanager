@@ -11,6 +11,7 @@ import logging
 import math
 import threading
 import weakref
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,9 @@ _persistence_locks_guard = threading.Lock()
 _persistence_locks: weakref.WeakKeyDictionary["StateManager", threading.Lock] = (
     weakref.WeakKeyDictionary()
 )
+_listener_states: weakref.WeakKeyDictionary[
+    "StateManager", tuple[threading.Lock, list[Callable[[], None]]]
+] = weakref.WeakKeyDictionary()
 
 
 def _get_persistence_lock(manager: "StateManager") -> threading.Lock:
@@ -37,6 +41,18 @@ def _get_persistence_lock(manager: "StateManager") -> threading.Lock:
             lock = threading.Lock()
             _persistence_locks[manager] = lock
         return lock
+
+
+def _get_listener_state(
+    manager: "StateManager",
+) -> tuple[threading.Lock, list[Callable[[], None]]]:
+    """Return the lock and listener list associated with manager."""
+    with _persistence_locks_guard:
+        entry = _listener_states.get(manager)
+        if entry is None:
+            entry = (threading.Lock(), [])
+            _listener_states[manager] = entry
+        return entry
 
 
 XDG_STATE_HOME = xdg_state_home()
@@ -132,18 +148,52 @@ class StateManager:
         data["ui_state"] = copy.deepcopy(ui_state)
         return data
 
-    def _write_state_sync(self, data: dict[str, Any]) -> bool:
+    def add_persistence_listener(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Register a listener invoked after persistence error, recovery, or reload changes."""
+        lock, listeners = _get_listener_state(self)
+        with lock:
+            if callback not in listeners:
+                listeners.append(callback)
+        return lambda: self.remove_persistence_listener(callback)
+
+    def remove_persistence_listener(self, callback: Callable[[], None]) -> None:
+        """Unregister a previously registered persistence listener."""
+        lock, listeners = _get_listener_state(self)
+        with lock:
+            try:
+                listeners.remove(callback)
+            except ValueError:
+                return
+
+    def _notify_persistence_listeners(self) -> None:
+        """Invoke registered persistence listeners outside state and persistence locks."""
+        lock, listeners = _get_listener_state(self)
+        with lock:
+            snapshot = list(listeners)
+        for callback in snapshot:
+            try:
+                callback()
+            except Exception as err:
+                logger.error("State persistence listener failed: %s", err, exc_info=True)
+
+    def _write_state_sync(self, data: dict[str, Any], *, notify: bool = True) -> bool:
         try:
             atomic_write_json(self.state_path, data, indent=4, lock=self._lock)
         except OSError as e:
             logger.error("Failed to save state to %s: %s", self.state_path, e, exc_info=True)
             with _get_persistence_lock(self):
+                changed = (not self._state_dirty) or (self._last_save_error is not e)
                 self._state_dirty = True
                 self._last_save_error = e
+            if notify and changed:
+                self._notify_persistence_listeners()
             return False
         with _get_persistence_lock(self):
+            changed = self._state_dirty or (self._last_save_error is not None)
             self._state_dirty = False
             self._last_save_error = None
+        if notify and changed:
+            self._notify_persistence_listeners()
         return True
 
     def load_state(self) -> None:
@@ -166,7 +216,12 @@ class StateManager:
             self.ui_state = ui
             self._extra_state = extra
             return
+        should_notify = False
         with self._lock:
+            prev_load_failed = self._state_load_failed
+            with _get_persistence_lock(self):
+                prev_dirty = self._state_dirty
+                prev_error = self._last_save_error
             if self.persistence_queue is not None:
                 try:
                     self.persistence_queue.flush()
@@ -210,77 +265,140 @@ class StateManager:
                 with _get_persistence_lock(self):
                     self._last_save_error = e
                 logger.error("Failed to load state from %s: %s", self.state_path, e, exc_info=True)
+            with _get_persistence_lock(self):
+                new_dirty = self._state_dirty
+                new_error = self._last_save_error
+            should_notify = (
+                new_dirty != prev_dirty
+                or new_error is not prev_error
+                or self._state_load_failed != prev_load_failed
+            )
+        if should_notify:
+            self._notify_persistence_listeners()
 
-    def save_state(self) -> bool:
-        """Persist dynamic runtime state atomically to state.json."""
+    def _save_state_impl(self, *, confirm: bool = False) -> bool:
         if self.read_only:
             raise PermissionError("read-only state")
+        should_notify = False
+        result = True
+        confirmation = None
         with self._lock:
             if self._state_load_failed:
                 with _get_persistence_lock(self):
+                    prev_dirty = self._state_dirty
+                    prev_error = self._last_save_error
                     self._state_dirty = True
                     if self._last_save_error is None:
                         self._last_save_error = ValueError(
                             "Cannot overwrite state after a failed load"
                         )
+                    should_notify = (not prev_dirty) or (self._last_save_error is not prev_error)
                 logger.error(
                     "Refusing to overwrite state after a failed load from %s; "
                     "repair the file and reload state before saving",
                     self.state_path,
                 )
-                return False
-            active_snapshot = self.active_game_id
-            timestamp_snapshot = self.last_update_check_timestamp
-            ui_snapshot = copy.deepcopy(self.ui_state)
-            data = self._build_snapshot(active_snapshot, timestamp_snapshot, ui_snapshot)
-            _validate_json_serializable(data)
-            with _get_persistence_lock(self):
-                self._save_generation += 1
-                gen = self._save_generation
-                self._state_dirty = True
-            queue = self.persistence_queue
-            if queue is None:
-                return self._write_state_sync(data)
-
-            def _on_success() -> None:
+                result = False
+            else:
+                active_snapshot = self.active_game_id
+                timestamp_snapshot = self.last_update_check_timestamp
+                ui_snapshot = copy.deepcopy(self.ui_state)
+                data = self._build_snapshot(active_snapshot, timestamp_snapshot, ui_snapshot)
+                _validate_json_serializable(data)
                 with _get_persistence_lock(self):
-                    if gen == self._save_generation:
-                        self._state_dirty = False
-                        self._last_save_error = None
+                    prev_dirty = self._state_dirty
+                    prev_error = self._last_save_error
+                    self._save_generation += 1
+                    gen = self._save_generation
+                    self._state_dirty = True
+                queue = self.persistence_queue
+                if queue is None:
+                    result = self._write_state_sync(data, notify=False)
+                    with _get_persistence_lock(self):
+                        should_notify = (
+                            self._state_dirty != prev_dirty
+                            or self._last_save_error is not prev_error
+                        )
+                else:
 
-            def _on_error(err: Exception) -> None:
-                with _get_persistence_lock(self):
-                    if gen == self._save_generation:
-                        self._state_dirty = True
-                        self._last_save_error = err
+                    def _on_success() -> None:
+                        changed = False
+                        with _get_persistence_lock(self):
+                            if gen == self._save_generation:
+                                changed = self._state_dirty or (self._last_save_error is not None)
+                                self._state_dirty = False
+                                self._last_save_error = None
+                        if changed:
+                            self._notify_persistence_listeners()
 
+                    def _on_error(err: Exception) -> None:
+                        changed = False
+                        with _get_persistence_lock(self):
+                            if gen == self._save_generation:
+                                changed = (not self._state_dirty) or (
+                                    self._last_save_error is not err
+                                )
+                                self._state_dirty = True
+                                self._last_save_error = err
+                        if changed:
+                            self._notify_persistence_listeners()
+
+                    try:
+                        confirmation = queue.submit(
+                            self.state_path,
+                            build_snapshot=lambda: self._build_snapshot(
+                                active_snapshot, timestamp_snapshot, ui_snapshot
+                            ),
+                            on_success=_on_success,
+                            on_error=_on_error,
+                            confirm=confirm,
+                            coalesce=True,
+                        )
+                    except RuntimeError as e:
+                        if queue.closed:
+                            logger.warning(
+                                "Persistence queue is closed; saving state synchronously to %s",
+                                self.state_path,
+                            )
+                            result = self._write_state_sync(data, notify=False)
+                            with _get_persistence_lock(self):
+                                should_notify = (
+                                    self._state_dirty != prev_dirty
+                                    or self._last_save_error is not prev_error
+                                )
+                        else:
+                            logger.error(
+                                "Failed to save state to %s: %s", self.state_path, e, exc_info=True
+                            )
+                            with _get_persistence_lock(self):
+                                should_notify = self._last_save_error is not e
+                                self._last_save_error = e
+                            result = False
+                    except OSError as e:
+                        logger.error(
+                            "Failed to save state to %s: %s", self.state_path, e, exc_info=True
+                        )
+                        with _get_persistence_lock(self):
+                            should_notify = self._last_save_error is not e
+                            self._last_save_error = e
+                        result = False
+        if should_notify:
+            self._notify_persistence_listeners()
+        if confirm and confirmation is not None:
             try:
-                queue.submit(
-                    self.state_path,
-                    build_snapshot=lambda: self._build_snapshot(
-                        active_snapshot, timestamp_snapshot, ui_snapshot
-                    ),
-                    on_success=_on_success,
-                    on_error=_on_error,
-                    coalesce=True,
-                )
-            except RuntimeError as e:
-                if queue.closed:
-                    logger.warning(
-                        "Persistence queue is closed; saving state synchronously to %s",
-                        self.state_path,
-                    )
-                    return self._write_state_sync(data)
-                logger.error("Failed to save state to %s: %s", self.state_path, e, exc_info=True)
-                with _get_persistence_lock(self):
-                    self._last_save_error = e
+                confirmation.result()
+            except Exception as err:
+                logger.error("Retry save for state %s failed: %s", self.state_path, err)
                 return False
-            except OSError as e:
-                logger.error("Failed to save state to %s: %s", self.state_path, e, exc_info=True)
-                with _get_persistence_lock(self):
-                    self._last_save_error = e
-                return False
-            return True
+        return result
+
+    def save_state(self) -> bool:
+        """Persist dynamic runtime state atomically to state.json."""
+        return self._save_state_impl(confirm=False)
+
+    def retry_save(self) -> bool:
+        """Retry saving runtime state and wait for durable confirmation when queued."""
+        return self._save_state_impl(confirm=True)
 
     def flush_background_persistence(self) -> None:
         """Drain pending writes before releasing the writer, serializing new saves."""

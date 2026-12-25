@@ -545,7 +545,9 @@ class ToolConfigView(Gtk.Box):
                     if is_mod:
                         rel_path = self._resolve_mod_relative_path(path)
                         if rel_path is None:
-                            self._show_feedback(translate("ui.tool_config.error_mod_empty"))
+                            self._show_feedback(
+                                translate("ui.tool_config.error_mod_path_outside_staging")
+                            )
                             return
                         self.banner.set_revealed(False)
                         self.exe_row.set_text(rel_path)

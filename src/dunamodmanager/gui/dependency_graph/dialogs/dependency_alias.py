@@ -178,6 +178,8 @@ class DependencyAliasDialog(OwnedManagerDialogMixin, Adw.Window):
                             )
                         if is_uuid:
                             ident = ident_repo.get(raw_id)
+                            if ident is not None:
+                                return ident.mod_uid
                     if not ident and hasattr(ident_repo, "get_by_provider_id"):
                         ident_by_prov = ident_repo.get_by_provider_id(game_domain, raw_id)
                         if ident_by_prov:
