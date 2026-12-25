@@ -563,6 +563,7 @@ class TableBlockWidget(Gtk.Frame):
         scroller.set_propagate_natural_height(True)
         scroller.set_propagate_natural_width(True)
         scroller.set_hexpand(True)
+        configure_touch_friendly_nested_scroller(scroller)
 
         grid = Gtk.Grid()
         grid.set_column_spacing(0)

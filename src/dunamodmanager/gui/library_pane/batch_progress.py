@@ -17,6 +17,7 @@ from dunamodmanager.core.events import DownloadQueueChanged, event_bus
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.utils.formatting import format_speed
 from dunamodmanager.gui import symbolic_icons as icons
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 from dunamodmanager.gui.utils.text_overflow import TextKind, configure_label_overflow
 
 logger = logging.getLogger(__name__)
@@ -274,6 +275,7 @@ class BatchProgressWidget(Gtk.Revealer):
         self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroller.set_max_content_height(120)
         self.scroller.set_propagate_natural_height(True)
+        configure_touch_friendly_nested_scroller(self.scroller)
         progress_card.append(self.scroller)
 
         self.tasks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)

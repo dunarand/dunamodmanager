@@ -34,8 +34,8 @@ def configure_nested_touch_scroll(widget: Gtk.Widget) -> Gtk.ScrolledWindow | No
 
 
 def configure_touch_friendly_nested_scroller(scroller: Gtk.ScrolledWindow) -> None:
-    """No-op hook preserving default GTK 4 scrollbar appearance on nested scrollers."""
-    del scroller
+    """Keep a nested Gtk.ScrolledWindow's scrollbars permanently visible with default styling."""
+    scroller.set_overlay_scrolling(False)
 
 
 __all__ = [

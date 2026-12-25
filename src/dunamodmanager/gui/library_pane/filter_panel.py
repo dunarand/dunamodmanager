@@ -27,6 +27,7 @@ from dunamodmanager.gui.library_pane.filter_matcher import contextual_counts, ma
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.mod_display import mod_source_label
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +218,7 @@ class FilterPanel(Gtk.Box):
         self.sql_scroll.set_min_content_height(85)
         self.sql_scroll.set_propagate_natural_height(True)
         self.sql_scroll.add_css_class("card")
+        configure_touch_friendly_nested_scroller(self.sql_scroll)
         self.sql_scroll.set_child(self.sql_text_view)
         sql_content_box.append(self.sql_scroll)
 
@@ -1371,6 +1373,7 @@ class FilterPanel(Gtk.Box):
         templates_scroll = Gtk.ScrolledWindow()
         templates_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         templates_scroll.set_vexpand(True)
+        configure_touch_friendly_nested_scroller(templates_scroll)
 
         templates_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         templates_box.set_margin_top(4)
@@ -1473,6 +1476,7 @@ class FilterPanel(Gtk.Box):
         schema_scroll = Gtk.ScrolledWindow()
         schema_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         schema_scroll.set_vexpand(True)
+        configure_touch_friendly_nested_scroller(schema_scroll)
 
         schema_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         schema_box.set_margin_top(4)

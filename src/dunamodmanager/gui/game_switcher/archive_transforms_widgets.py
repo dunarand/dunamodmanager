@@ -51,6 +51,7 @@ from dunamodmanager.gui.utils.markup import (
     make_plain_toast,
     safe_markup_escape,
 )
+from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
 from dunamodmanager.gui.utils.window_sizing import clamp_size_to_monitor
 from dunamodmanager.gui.wiki_help_window import WikiHelpWindow
 
@@ -1864,6 +1865,7 @@ class EffectivePluginYamlDialog(Adw.Window):
         scrolled.set_vexpand(True)
         scrolled.set_hexpand(True)
         scrolled.add_css_class("card")
+        configure_touch_friendly_nested_scroller(scrolled)
         scrolled.set_child(text_view)
         page.append(scrolled)
         return page, caption

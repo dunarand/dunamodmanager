@@ -124,7 +124,10 @@ from dunamodmanager.gui.utils.async_helpers import (
 from dunamodmanager.gui.utils.desktop import open_url
 from dunamodmanager.gui.utils.markup import make_plain_toast
 from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
-from dunamodmanager.gui.utils.scroll_touch import configure_nested_touch_scroll
+from dunamodmanager.gui.utils.scroll_touch import (
+    configure_nested_touch_scroll,
+    configure_touch_friendly_nested_scroller,
+)
 from dunamodmanager.gui.utils.secondary_staging import (
     SecondaryStagingSuggestion,
     prepare_secondary_staging,
@@ -675,6 +678,7 @@ class MainWindow(
         setup_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         setup_scroll.set_propagate_natural_height(True)
         setup_scroll.set_max_content_height(200)
+        configure_touch_friendly_nested_scroller(setup_scroll)
         setup_scroll.set_child(self.framework_onboarding_card)
         self.framework_onboarding_card.bind_property(
             "visible", setup_scroll, "visible", GObject.BindingFlags.SYNC_CREATE

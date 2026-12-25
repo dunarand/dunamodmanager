@@ -35,7 +35,10 @@ from dunamodmanager.gui.utils.markup import (
 )
 from dunamodmanager.gui.utils.mod_display import EXTERNAL_OR_MISSING_STATUS
 from dunamodmanager.gui.utils.scroll_restore import ScrollRestorer
-from dunamodmanager.gui.utils.scroll_touch import configure_nested_touch_scroll
+from dunamodmanager.gui.utils.scroll_touch import (
+    configure_nested_touch_scroll,
+    configure_touch_friendly_nested_scroller,
+)
 from dunamodmanager.gui.utils.text_overflow import (
     TextKind,
     configure_action_row_overflow,
@@ -951,6 +954,7 @@ class ModPropertiesWindow(Adw.Window):
         desc_scroller.set_propagate_natural_height(False)
         desc_scroller.set_hexpand(True)
         desc_scroller.set_vexpand(True)
+        configure_touch_friendly_nested_scroller(desc_scroller)
 
         desc_view = Gtk.TextView()
         desc_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -978,6 +982,7 @@ class ModPropertiesWindow(Adw.Window):
         preview_scroller.set_hexpand(True)
         preview_scroller.set_vexpand(True)
         configure_nested_touch_scroll(preview_scroller)
+        configure_touch_friendly_nested_scroller(preview_scroller)
         preview_scroller.set_child(preview_container.content_box)
         preview_vp = preview_scroller.get_child()
         if isinstance(preview_vp, Gtk.Viewport):
