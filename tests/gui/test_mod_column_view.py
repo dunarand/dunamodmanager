@@ -180,7 +180,21 @@ def test_table_context_menu_targets_the_focused_or_touched_mod(monkeypatch, trig
         controllers = list(table.observe_controllers())
         if trigger == "long-press":
             gesture = next(c for c in controllers if isinstance(c, Gtk.GestureLongPress))
-            found, bounds = button.compute_bounds(table)
+            # Long-pressing an interactive control inside the row is intentionally denied.
+            found_btn, btn_bounds = button.compute_bounds(table)
+            assert found_btn
+            gesture.emit(
+                "pressed",
+                btn_bounds.get_x() + btn_bounds.get_width() / 2,
+                btn_bounds.get_y() + btn_bounds.get_height() / 2,
+            )
+            assert opened == []
+
+            # Long-pressing the row's non-interactive title label opens the context menu.
+            title_label = next(
+                lbl for lbl in find_widgets(table, Gtk.Label) if lbl.get_text() == item.title
+            )
+            found, bounds = title_label.compute_bounds(table)
             assert found
             gesture.emit(
                 "pressed",
