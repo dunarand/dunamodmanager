@@ -78,12 +78,6 @@ class MainWindowLayoutMixin:
             except Exception as e:
                 logger.debug("Failed to remove restore details idle source: %s", e)
             self._restore_details_idle_id = 0
-        if getattr(self, "_clear_header_state_idle_id", 0) != 0:
-            try:
-                GLib.source_remove(self._clear_header_state_idle_id)
-            except Exception as e:
-                logger.debug("Failed to remove header state clear idle source: %s", e)
-            self._clear_header_state_idle_id = 0
         map_handler_id = getattr(self, "_details_paned_map_handler_id", 0)
         if map_handler_id != 0:
             paned = getattr(self, "details_paned", None)
@@ -351,8 +345,6 @@ class MainWindowLayoutMixin:
                 self.list_header.set_show_title_buttons(True)
         self._sync_right_pane_buttons()
         self._reset_mod_table_overshoot()
-        self._clear_header_transient_states()
-        self._schedule_header_state_clear()
         self._schedule_programmatic_position_reset()
 
     def _reset_mod_table_overshoot(self: Any) -> None:
@@ -375,49 +367,6 @@ class MainWindowLayoutMixin:
                 clamped = max(lower, min(val, max_val))
                 if clamped != val:
                     hadj.set_value(clamped)
-
-    def _schedule_header_state_clear(self: Any) -> None:
-        prev_id = getattr(self, "_clear_header_state_idle_id", 0)
-        if prev_id != 0:
-            try:
-                GLib.source_remove(prev_id)
-            except Exception as e:
-                logger.debug("Failed removing header state clear idle source: %s", e)
-            self._clear_header_state_idle_id = 0
-
-        def _run() -> bool:
-            self._clear_header_state_idle_id = 0
-            self._clear_header_transient_states()
-            return False
-
-        self._clear_header_state_idle_id = GLib.idle_add(_run)
-
-    def _clear_header_transient_states(self: Any) -> None:
-        """Clear stuck focus/prelight flags left when header buttons shift on collapse."""
-        if hasattr(self, "get_focus") and hasattr(self, "set_focus"):
-            focus = self.get_focus()
-            list_header = getattr(self, "list_header", None)
-            if focus is not None and list_header is not None:
-                if focus is list_header or focus.is_ancestor(list_header):
-                    self.set_focus(None)
-        for attr in ("list_header", "right_header"):
-            header = getattr(self, attr, None)
-            if header is None:
-                continue
-            stack: list[Gtk.Widget] = [header]
-            while stack:
-                widget = stack.pop()
-                if isinstance(widget, Gtk.Button):
-                    widget.unset_state_flags(
-                        Gtk.StateFlags.PRELIGHT
-                        | Gtk.StateFlags.ACTIVE
-                        | Gtk.StateFlags.FOCUS_VISIBLE
-                        | Gtk.StateFlags.FOCUSED
-                    )
-                child = widget.get_first_child()
-                while child is not None:
-                    stack.append(child)
-                    child = child.get_next_sibling()
 
     def _on_sidebar_toggled(self: Any, btn: Gtk.ToggleButton) -> None:
         if self._syncing_buttons:
