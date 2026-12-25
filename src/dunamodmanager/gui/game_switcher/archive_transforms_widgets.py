@@ -51,6 +51,7 @@ from dunamodmanager.gui.utils.markup import (
     make_plain_toast,
     safe_markup_escape,
 )
+from dunamodmanager.gui.utils.window_sizing import clamp_size_to_monitor
 from dunamodmanager.gui.wiki_help_window import WikiHelpWindow
 
 logger = logging.getLogger(__name__)
@@ -610,6 +611,7 @@ class ArchiveTransformRuleDialog(Adw.Window):
         is_new: bool | None = None,
     ) -> None:
         creating = (rule is None) if is_new is None else is_new
+        default_w, default_h = clamp_size_to_monitor(760, 740, parent=parent)
         super().__init__(
             title=translate(
                 "ui.game_config.transforms.dialog.add_title"
@@ -617,8 +619,8 @@ class ArchiveTransformRuleDialog(Adw.Window):
                 else "ui.game_config.transforms.dialog.edit_title"
             ),
             modal=True,
-            default_width=760,
-            default_height=740,
+            default_width=default_w,
+            default_height=default_h,
         )
         if parent is not None:
             self.set_transient_for(parent)
@@ -1266,11 +1268,12 @@ class ArchiveTransformTesterDialog(Adw.Window):
         plugin: BaseGamePlugin,
         draft_rules: Sequence[ArchiveTransformRule],
     ) -> None:
+        default_w, default_h = clamp_size_to_monitor(700, 620, parent=parent)
         super().__init__(
             title=translate("ui.game_config.transforms.tester.title"),
             modal=True,
-            default_width=700,
-            default_height=620,
+            default_width=default_w,
+            default_height=default_h,
         )
         if parent is not None:
             self.set_transient_for(parent)
@@ -1684,11 +1687,12 @@ class EffectivePluginYamlDialog(Adw.Window):
         parent: Gtk.Window | None,
         plugin: BaseGamePlugin,
     ) -> None:
+        default_w, default_h = clamp_size_to_monitor(760, 640, parent=parent)
         super().__init__(
             title=translate("ui.game_config.transforms.yaml_viewer.title"),
             modal=True,
-            default_width=760,
-            default_height=640,
+            default_width=default_w,
+            default_height=default_h,
         )
         if parent is not None:
             self.set_transient_for(parent)

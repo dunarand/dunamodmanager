@@ -41,6 +41,7 @@ from dunamodmanager.gui.utils.text_overflow import (
     configure_action_row_overflow,
     configure_combo_row_overflow,
 )
+from dunamodmanager.gui.utils.window_sizing import set_clamped_default_size
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +170,12 @@ class ModPropertiesWindow(Adw.Window):
             title=display_title,
         )
         self.set_title(window_title_str)
-        self.set_default_size(700, 680)
+        set_clamped_default_size(
+            self,
+            700,
+            680,
+            parent=parent if isinstance(parent, Gtk.Window) else None,
+        )
         bind_escape_to_close(self)
 
         self.toast_overlay = Adw.ToastOverlay()

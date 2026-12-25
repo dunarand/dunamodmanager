@@ -49,6 +49,7 @@ from dunamodmanager.gui.utils.text_overflow import (
     configure_combo_row_overflow,
     configure_label_overflow,
 )
+from dunamodmanager.gui.utils.window_sizing import set_clamped_default_size
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ class RecipeEditorDialog(Adw.Window):
 
         title_str = translate("ui.recipe_editor.title", title=mod_item.title)
         self.set_title(title_str)
-        self.set_default_size(980, 700)
+        set_clamped_default_size(self, 980, 700, parent=parent)
         bind_escape_to_close(self)
 
         self._is_destroyed: bool = False
