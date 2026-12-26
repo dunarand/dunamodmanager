@@ -46,6 +46,7 @@ from dunamodmanager.core.plugins.starters import (
 )
 from dunamodmanager.core.services.game_removal import GameRemovalOptions
 from dunamodmanager.core.services.staging_recipe_service import ArchiveTransformReevaluationSummary
+from dunamodmanager.core.steam import find_steam_app_artwork
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.cache.texture_cache import texture_cache
 from dunamodmanager.gui.components.game_icon import GameIcon
@@ -1008,7 +1009,7 @@ class GameConfigView(Gtk.Box):
             else "generic"
         )
 
-        def _task() -> tuple[BaseGamePlugin, str, BaseGamePlugin | None] | None:
+        def _task() -> tuple[BaseGamePlugin, str, BaseGamePlugin | None, Path | None] | None:
             if not path.is_dir():
                 return None
             detected = detect_game_plugin_data(path)
@@ -1030,9 +1031,16 @@ class GameConfigView(Gtk.Box):
                     display_name=detected.display_name or slug,
                     deployment_root=path,
                 )
-            return (detected, suggested_tpl, starter_plugin)
+            local_cover = (
+                find_steam_app_artwork(detected.steam_app_id, prefer_high_resolution=True)
+                if detected.steam_app_id
+                else None
+            )
+            return (detected, suggested_tpl, starter_plugin, local_cover)
 
-        def _done(result: tuple[BaseGamePlugin, str, BaseGamePlugin | None] | None) -> None:
+        def _done(
+            result: tuple[BaseGamePlugin, str, BaseGamePlugin | None, Path | None] | None,
+        ) -> None:
             if (
                 self._disposed
                 or not self._creating
@@ -1050,7 +1058,7 @@ class GameConfigView(Gtk.Box):
                 self._update_save_button_sensitivity()
                 return
 
-            detected, suggested_tpl, starter_plugin = result
+            detected, suggested_tpl, starter_plugin, local_cover = result
             self._draft_deployment_root = path
             was_setting = self._setting_up
             self._setting_up = True
@@ -1078,6 +1086,10 @@ class GameConfigView(Gtk.Box):
                 if self._plugin is not None:
                     self._plugin = replace(
                         self._plugin,
+                        domain_name=self.domain_slug_row.get_text().strip().lower()
+                        or detected.domain_name,
+                        steam_app_id=self.steam_id_row.get_text().strip() or None,
+                        exe_names=self._parsed_exe_names(),
                         target_roots=dict(rules_source.target_roots),
                         deploy_order=deepcopy(rules_source.deploy_order),
                         proxy_overrides=list(rules_source.proxy_overrides),
@@ -1090,6 +1102,16 @@ class GameConfigView(Gtk.Box):
                     )
                 self._apply_plugin_rules_and_capabilities(rules_source)
                 self._refresh_directory_rows()
+                self._refresh_icon_row()
+                if self.cover_source_row.get_selected() == 0:
+                    if not self._create_steam_edited:
+                        if local_cover is not None:
+                            self._load_local_cover_preview(local_cover)
+                        else:
+                            self._set_cover_preview_texture(None)
+                    else:
+                        steam_id = self.steam_id_row.get_text().strip() or None
+                        self._preview_local_steam_cover(steam_id)
                 self.engine_logs_group.refresh_resolutions()
                 self.mod_logs_group.refresh_resolutions()
             finally:
@@ -1212,6 +1234,9 @@ class GameConfigView(Gtk.Box):
             return
         if self._creating:
             self._create_steam_edited = True
+            self._refresh_icon_row()
+            if self.cover_source_row.get_selected() == 0:
+                self._preview_local_steam_cover(self.steam_id_row.get_text().strip() or None)
         self._on_field_changed()
 
     def _on_nexus_domain_changed(self, *_args: Any) -> None:
@@ -1580,6 +1605,35 @@ class GameConfigView(Gtk.Box):
             "cover",
         )
 
+    def _preview_local_steam_cover(self, steam_app_id: str | None) -> None:
+        """Preview local Steam librarycache artwork without touching disk caches or network."""
+        self._cover_generation += 1
+        ticket = self._cover_generation
+        if not steam_app_id:
+            self._set_cover_preview_texture(None)
+            return
+
+        def _read_local() -> bytes | None:
+            local = find_steam_app_artwork(steam_app_id, prefer_high_resolution=True)
+            if local is not None and local.is_file():
+                return local.read_bytes()
+            return None
+
+        def _loaded(data: bytes | None) -> None:
+            if self._disposed or ticket != self._cover_generation:
+                return
+            if not data:
+                self._set_cover_preview_texture(None)
+                return
+            try:
+                tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+                self._set_cover_preview_texture(tex)
+            except Exception as err:
+                logger.debug("Could not decode local Steam cover preview: %s", err)
+                self._set_cover_preview_texture(None)
+
+        run_in_background(_read_local, _loaded, lambda _err: _loaded(None))
+
     def _load_local_cover_preview(self, path: Path) -> None:
         self._cover_generation += 1
         ticket = self._cover_generation
@@ -1759,6 +1813,8 @@ class GameConfigView(Gtk.Box):
         if self._setting_up:
             return
         self._refresh_cover_rows()
+        if self._creating and self.cover_source_row.get_selected() == 0:
+            self._preview_local_steam_cover(self.steam_id_row.get_text().strip() or None)
         self._on_field_changed()
 
     # ── Pickers ──────────────────────────────────────────────────────────────

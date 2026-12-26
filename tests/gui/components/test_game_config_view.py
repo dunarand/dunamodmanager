@@ -1167,3 +1167,47 @@ def test_game_config_view_create_mode_auto_suggests_template_without_overwriting
         assert view.template_row.get_selected() == STARTER_TYPES.index("unreal-engine")
     finally:
         view.dispose()
+
+
+def test_game_config_view_create_mode_previews_local_steam_artwork_before_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Create mode previews local Steam artwork and icon once Steam App ID is detected."""
+    import base64
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+
+    game_dir = tmp_path / "Synthetic Steam Game"
+    game_dir.mkdir()
+    cover_file = tmp_path / "library_hero.png"
+    cover_file.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        )
+    )
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path",
+        lambda _: {"appid": "777888", "name": "Synthetic Steam Game"},
+    )
+    monkeypatch.setattr(
+        game_config_view,
+        "find_steam_app_artwork",
+        lambda app_id, **_kwargs: cover_file if str(app_id) == "777888" else None,
+    )
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        with patch.object(view._game_icon, "load") as icon_load:
+            view.setup_new_game(initial_path=game_dir)
+
+            preview_child = view.cover_preview_box.get_first_child()
+            assert isinstance(preview_child, game_config_view._FixedCoverPicture)
+            assert preview_child.get_paintable() is not None
+            assert icon_load.call_count >= 1
+            last_loaded_plugin = icon_load.call_args.args[0]
+            assert last_loaded_plugin.steam_app_id == "777888"
+            assert last_loaded_plugin.deployment_root == game_dir
+    finally:
+        view.dispose()
