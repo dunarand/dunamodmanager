@@ -7,6 +7,7 @@ on:
       - "src/dunamodmanager/translations/**"
       - "src/dunamodmanager/configs/plugins/**/translations/**"
       - "docs/terminology.yaml"
+      - "docs/terminology/**"
   schedule:
     - cron: "0 4 * * *"
   workflow_dispatch:
@@ -47,7 +48,7 @@ jobs:
           python scripts/i18n.py sync --revision "$HEAD_SHA" --summary-file sync-summary.md
           python scripts/terminology.py --write
           python scripts/i18n.py audit --strict
-          if [ -n "$(git status --porcelain -- src/dunamodmanager/translations src/dunamodmanager/configs/plugins docs/wiki/Glossary.md)" ]; then
+          if [ -n "$(git status --porcelain -- src/dunamodmanager/translations src/dunamodmanager/configs/plugins docs/wiki/Glossary.md docs/wiki/locales)" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -64,6 +65,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$BRANCH"
           git add -- src/dunamodmanager/translations src/dunamodmanager/configs/plugins docs/wiki/Glossary.md
+          if [ -d docs/wiki/locales ]; then
+            git add -- docs/wiki/locales
+          fi
           git commit -m "chore(i18n): synchronize translation catalogs"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
           git fetch origin "$BRANCH" || true

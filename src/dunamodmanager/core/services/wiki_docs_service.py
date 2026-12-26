@@ -41,6 +41,7 @@ LOCALES_DIR_NAME = "locales"
 NAVIGATION_FILENAME = "navigation.json"
 MANIFEST_FILENAME = "manifest.json"
 MANIFEST_VERSION = 1
+GENERATED_PAGE_IDS: frozenset[str] = frozenset({"Glossary"})
 
 
 def _slugify_id(text: str) -> str:
@@ -123,6 +124,7 @@ class HelpLocaleValidation:
     outdated: tuple[str, ...]
     withdrawn: tuple[str, ...]
     missing: tuple[str, ...]
+    generated: tuple[str, ...] = ()
 
 
 class WikiDocsService:
@@ -570,13 +572,16 @@ class WikiDocsService:
                 anchor=anchor,
             )
 
-        current_digest = hashlib.sha256(
-            english_content.replace("\r\n", "\n").encode("utf-8")
-        ).hexdigest()
-        reviewed_digest = (
-            manifest_entry.get("english_sha256") if isinstance(manifest_entry, dict) else None
-        )
-        status = "current" if reviewed_digest == current_digest else "outdated"
+        if page_id in GENERATED_PAGE_IDS:
+            status = "current"
+        else:
+            current_digest = hashlib.sha256(
+                english_content.replace("\r\n", "\n").encode("utf-8")
+            ).hexdigest()
+            reviewed_digest = (
+                manifest_entry.get("english_sha256") if isinstance(manifest_entry, dict) else None
+            )
+            status = "current" if reviewed_digest == current_digest else "outdated"
 
         return ResolvedWikiPage(
             page_id=page_id,
@@ -682,6 +687,9 @@ class WikiDocsService:
             for p in sorted(wiki_root.glob("*.md"))
             if p.is_file() and not p.name.startswith(("_", "."))
         }
+        manual_english_pages = {
+            pid: p for pid, p in english_pages.items() if pid not in GENERATED_PAGE_IDS
+        }
         english_digests = {pid: cls.english_digest(p) for pid, p in english_pages.items()}
         english_anchors = {
             pid: cls.extract_anchors(p.read_text(encoding="utf-8"))
@@ -703,11 +711,14 @@ class WikiDocsService:
             current: list[str] = []
             outdated: list[str] = []
             withdrawn: list[str] = []
+            generated: list[str] = []
 
             if not valid_locale(loc) or loc == DEFAULT_LOCALE:
                 errors.append(f"Invalid Help locale directory name: {loc!r}")
                 results.append(
-                    HelpLocaleValidation(loc, tuple(errors), (), (), (), tuple(english_pages))
+                    HelpLocaleValidation(
+                        loc, tuple(errors), (), (), (), tuple(manual_english_pages)
+                    )
                 )
                 continue
 
@@ -717,7 +728,9 @@ class WikiDocsService:
             except OSError as exc:
                 errors.append(f"Cannot resolve locale directory {loc}: {exc}")
                 results.append(
-                    HelpLocaleValidation(loc, tuple(errors), (), (), (), tuple(english_pages))
+                    HelpLocaleValidation(
+                        loc, tuple(errors), (), (), (), tuple(manual_english_pages)
+                    )
                 )
                 continue
 
@@ -727,7 +740,9 @@ class WikiDocsService:
             ):
                 errors.append(f"Locale directory escapes docs/wiki/locales/: {loc}")
                 results.append(
-                    HelpLocaleValidation(loc, tuple(errors), (), (), (), tuple(english_pages))
+                    HelpLocaleValidation(
+                        loc, tuple(errors), (), (), (), tuple(manual_english_pages)
+                    )
                 )
                 continue
 
@@ -797,7 +812,12 @@ class WikiDocsService:
                             errors.append(f"{loc}/{MANIFEST_FILENAME}: 'pages' must be an object")
                         else:
                             for pid, entry in mdata["pages"].items():
-                                if pid not in english_pages:
+                                if pid in GENERATED_PAGE_IDS:
+                                    errors.append(
+                                        f"{loc}/{MANIFEST_FILENAME}: generated page '{pid}' "
+                                        "is managed by terminology tooling"
+                                    )
+                                elif pid not in english_pages:
                                     errors.append(
                                         f"{loc}/{MANIFEST_FILENAME}: unknown page ID '{pid}'"
                                     )
@@ -856,10 +876,14 @@ class WikiDocsService:
                 if not text.strip():
                     errors.append(f"{loc}/{entry.name}: empty translated page")
                     continue
-                present_pages.add(pid)
                 translated_contents[pid] = text
                 translated_anchors[pid] = cls.extract_anchors(text)
 
+                if pid in GENERATED_PAGE_IDS:
+                    generated.append(pid)
+                    continue
+
+                present_pages.add(pid)
                 meta = manifest_pages.get(pid, {})
                 if meta.get("withdrawn") is True:
                     withdrawn.append(pid)
@@ -900,7 +924,7 @@ class WikiDocsService:
                                 f"(missing anchor '#{fragment}')"
                             )
 
-            missing = sorted(set(english_pages) - present_pages)
+            missing = sorted(set(manual_english_pages) - present_pages)
             results.append(
                 HelpLocaleValidation(
                     locale=loc,
@@ -909,6 +933,7 @@ class WikiDocsService:
                     outdated=tuple(sorted(outdated)),
                     withdrawn=tuple(sorted(withdrawn)),
                     missing=tuple(missing),
+                    generated=tuple(sorted(generated)),
                 )
             )
         return results

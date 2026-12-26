@@ -315,3 +315,38 @@ def test_fork_pr_and_dashboard_workflows_isolate_privileged_jobs() -> None:
     for step in dashboard["jobs"]["dashboard"]["steps"]:
         if "run" in step:
             assert "${{" not in step["run"]
+
+
+def test_dashboard_help_totals_exclude_generated_glossary(
+    report_workspace: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
+
+    src = report_workspace["src"]
+    wiki = src.parent / "docs" / "wiki"
+    wiki.mkdir(parents=True)
+    home = wiki / "Home.md"
+    home.write_text("# Home\n", encoding="utf-8")
+    guide = wiki / "Guide.md"
+    guide.write_text("# Guide\n", encoding="utf-8")
+    (wiki / "Glossary.md").write_text("# Glossary\n", encoding="utf-8")
+
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "Home.md").write_text("# Startseite\n", encoding="utf-8")
+    (de_dir / "Glossary.md").write_text("# Glossar\n", encoding="utf-8")
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {"Home": {"english_sha256": WikiDocsService.english_digest(home)}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert i18n.main(["dashboard", "--path", str(src), "--revision", "rev-1"]) == 0
+    md = capsys.readouterr().out
+    # Only Home and Guide are manual Help pages (1/2 = 50.0%); Glossary is excluded.
+    assert "| `de-DE` | Help | 50.0% (1/2) | 50.0% (1/2) | 1 | 0 | 1 | 0 |" in md

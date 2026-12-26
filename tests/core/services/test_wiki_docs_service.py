@@ -345,3 +345,79 @@ def test_validate_localized_wiki_checks_assets_anchors_and_containment(tmp_path:
     assert "broken link" in joined
     assert "broken anchor" in joined
     assert "no matching English page" in joined
+
+
+def test_generated_glossary_resolves_current_and_is_excluded_from_manual_help_queues(
+    tmp_path: Path,
+):
+    import json
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    home = wiki / "Home.md"
+    home.write_text("# Home\n", encoding="utf-8")
+    guide = wiki / "Guide.md"
+    guide.write_text("# Guide\n", encoding="utf-8")
+    glossary = wiki / "Glossary.md"
+    glossary.write_text("# Glossary\n\n## Staging\n\n[Staging guide](Guide.md)\n", encoding="utf-8")
+
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "Home.md").write_text("# Startseite\n", encoding="utf-8")
+    (de_dir / "Glossary.md").write_text(
+        "# Glossar\n\n## Bereitstellung\n\n[Bereitstellung-Leitfaden](Guide.md)\n",
+        encoding="utf-8",
+    )
+    (de_dir / "navigation.json").write_text(
+        json.dumps({"pages": {"Glossary": "Glossar"}}), encoding="utf-8"
+    )
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {"Home": {"english_sha256": WikiDocsService.english_digest(home)}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Generated localized Glossary resolves as current without needing a manifest.json entry.
+    resolved_glossary = WikiDocsService.resolve_page(wiki, "Glossary.md", locale="de-DE")
+    assert resolved_glossary is not None
+    assert resolved_glossary.status == "current"
+    assert resolved_glossary.resolved_locale == "de-DE"
+    assert "# Glossar" in resolved_glossary.content
+
+    # Validation tracks Glossary under generated, NOT current/outdated/missing (no double-counting).
+    reports = WikiDocsService.validate_localized_wiki(wiki)
+    assert len(reports) == 1
+    rep = reports[0]
+    assert rep.errors == ()
+    assert rep.current == ("Home",)
+    assert rep.outdated == ()
+    assert rep.missing == ("Guide",)
+    assert rep.generated == ("Glossary",)
+
+    # Even when a locale has no localized Glossary.md, Glossary is not queued in missing.
+    (de_dir / "Glossary.md").unlink()
+    rep_no_glossary = WikiDocsService.validate_localized_wiki(wiki)[0]
+    assert rep_no_glossary.missing == ("Guide",)
+    assert rep_no_glossary.generated == ()
+
+    # Tracking generated Glossary in manual manifest.json is rejected.
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {
+                    "Home": {"english_sha256": WikiDocsService.english_digest(home)},
+                    "Glossary": {"english_sha256": WikiDocsService.english_digest(glossary)},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_bad = WikiDocsService.validate_localized_wiki(wiki)[0]
+    assert any("generated page 'Glossary'" in err for err in rep_bad.errors)

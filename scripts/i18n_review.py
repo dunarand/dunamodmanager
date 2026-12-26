@@ -93,6 +93,18 @@ def load_terminology_registry(docs_dir: Path) -> dict[str, dict[str, Any]]:
     return terminology.load_registry(docs_dir)
 
 
+def load_locale_terminology(
+    docs_dir: Path,
+    locale: str,
+    registry: Mapping[str, Mapping[str, Any]] | None = None,
+) -> terminology.LocaleTerminology | None:
+    """Load optional validated locale companion terminology, returning None if absent."""
+    resolved_registry = registry if registry is not None else load_terminology_registry(docs_dir)
+    if not resolved_registry:
+        return None
+    return terminology.load_locale_companion(docs_dir, locale, resolved_registry)
+
+
 def _message_text(value: freshness.MessageValue) -> str:
     if isinstance(value, str):
         return value
@@ -102,12 +114,17 @@ def _message_text(value: freshness.MessageValue) -> str:
 def find_relevant_terms(
     english_value: freshness.MessageValue,
     registry: Mapping[str, Mapping[str, Any]],
-) -> tuple[dict[str, str], ...]:
-    """Find terminology registry concepts referenced in an English message."""
+    *,
+    locale_terminology: terminology.LocaleTerminology | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Find terminology registry concepts referenced in an English message.
+
+    Matches English concepts only; sentence translation stays independent of term lookup.
+    """
     if not registry:
         return ()
     haystack = _message_text(english_value).casefold()
-    matches: list[dict[str, str]] = []
+    matches: list[dict[str, Any]] = []
     for concept_id in sorted(registry):
         entry = registry[concept_id]
         candidates = [entry["term"], *entry.get("avoid", ())]
@@ -121,12 +138,21 @@ def find_relevant_terms(
                 matched = True
                 break
         if matched:
+            resolved = terminology.resolve_locale_term(concept_id, entry, locale_terminology)
             matches.append(
                 {
                     "id": concept_id,
-                    "term": str(entry["term"]),
-                    "definition": str(entry["definition"]),
-                    "guidance": str(entry["guidance"]),
+                    "term": resolved.english_term,
+                    "english_term": resolved.english_term,
+                    "preferred_term": resolved.preferred_term,
+                    "definition": resolved.definition,
+                    "guidance": resolved.guidance,
+                    "english_guidance": resolved.english_guidance,
+                    "locale_guidance": resolved.locale_guidance,
+                    "status": resolved.status,
+                    "fallback": resolved.fallback,
+                    "stale": resolved.stale,
+                    "stale_reason": resolved.stale_reason,
                 }
             )
     return tuple(matches)
@@ -148,7 +174,7 @@ class PendingItem:
     source_fingerprint: str
     translation_fingerprint: str | None
     usage: tuple[dict[str, Any], ...]
-    terms: tuple[dict[str, str], ...]
+    terms: tuple[dict[str, Any], ...]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -208,6 +234,33 @@ def format_message_value(value: freshness.MessageValue) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _format_term_summary(term: Mapping[str, Any], *, style: str) -> str:
+    english_term = str(term.get("english_term") or term["term"])
+    preferred_term = str(term.get("preferred_term") or english_term)
+    guidance = str(term["guidance"])
+    is_fallback = bool(
+        term.get("fallback", preferred_term == english_term and not term.get("locale_guidance"))
+    )
+    is_stale = bool(term.get("stale", False))
+
+    if style == "report":
+        if is_fallback:
+            return f"{english_term} [English fallback] ({guidance})"
+        stale_tag = " [stale guidance]" if is_stale else ""
+        return f"{english_term} -> {preferred_term}{stale_tag} ({guidance})"
+
+    if style == "preview":
+        if is_fallback:
+            return f"**{english_term}** [English fallback]: {guidance}"
+        stale_tag = " [stale guidance]" if is_stale else ""
+        return f"**{english_term}** -> **{preferred_term}**{stale_tag}: {guidance}"
+
+    if is_fallback:
+        return f"Term [{english_term}]: {guidance} [English fallback]"
+    stale_tag = " [stale guidance]" if is_stale else ""
+    return f"Term [{english_term} -> {preferred_term}]{stale_tag}: {guidance}"
+
+
 def render_pending_report(locale: str, items: Sequence[PendingItem]) -> str:
     """Format pending missing/outdated items grouped by owner for terminal display."""
     if not items:
@@ -246,7 +299,7 @@ def render_pending_report(locale: str, items: Sequence[PendingItem]) -> str:
                 extra = f" (+{len(item.usage) - 3} more)" if len(item.usage) > 3 else ""
                 lines.append(f"      Usage:            {locs}{extra}")
             if item.terms:
-                term_notes = "; ".join(f"{t['term']} ({t['guidance']})" for t in item.terms)
+                term_notes = "; ".join(_format_term_summary(t, style="report") for t in item.terms)
                 lines.append(f"      Terminology:      {term_notes}")
     return "\n".join(lines)
 
@@ -293,7 +346,7 @@ def render_review_preview(locale: str, items: Sequence[PendingItem]) -> str:
             locs = ", ".join(f"`{u['file']}:{u['line']}`" for u in item.usage[:3])
             lines.append(f"  - Usage: {locs}")
         if item.terms:
-            terms_str = "; ".join(f"**{t['term']}**: {t['guidance']}" for t in item.terms)
+            terms_str = "; ".join(_format_term_summary(t, style="preview") for t in item.terms)
             lines.append(f"  - Terminology: {terms_str}")
     return "\n".join(lines) + "\n"
 
@@ -500,7 +553,7 @@ def run_interactive_review(
             output_fn(f"  Usage: {locs}")
         if item.terms:
             for term in item.terms:
-                output_fn(f"  Term [{term['term']}]: {term['guidance']}")
+                output_fn(f"  {_format_term_summary(term, style='interactive')}")
         if item.reviewed_english is not None:
             output_fn(f"  Previous English: {format_message_value(item.reviewed_english)}")
         output_fn(f"  Current English:  {format_message_value(item.english)}")

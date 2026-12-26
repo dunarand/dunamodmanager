@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from scripts.sync_wiki import main, rewrite_markdown_for_wiki, sync_wiki_directory
-from scripts.terminology import load_registry, render_glossary
+from scripts.terminology import load_registry, render_glossary, sync_glossaries
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,6 +19,10 @@ def test_published_glossary_matches_registry() -> None:
     published = (docs / "wiki" / "Glossary.md").read_text(encoding="utf-8")
     assert published == render_glossary(load_registry(docs)), (
         "Run python scripts/terminology.py --write"
+    )
+    stale, _stale_guidance = sync_glossaries(docs, write=False)
+    assert not stale, (
+        f"Stale generated glossaries: {stale}. Run python scripts/terminology.py --write"
     )
 
 

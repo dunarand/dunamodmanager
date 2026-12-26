@@ -6,6 +6,7 @@ on:
       - "src/dunamodmanager/translations/**"
       - "src/dunamodmanager/configs/plugins/**/translations/**"
       - "docs/terminology.yaml"
+      - "docs/terminology/**"
 
 permissions:
   contents: read

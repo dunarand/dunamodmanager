@@ -555,3 +555,168 @@ def test_github_review_workflow_contract() -> None:
     for step in steps:
         if "run" in step:
             assert "${{" not in step["run"]
+
+
+def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
+    review_workspace: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    import terminology
+
+    src = review_workspace["src"]
+    docs = review_workspace["docs"]
+    registry = terminology.load_registry(docs)
+
+    # Create a partial companion for de-DE:
+    # - staging: current digest with locale preferred term + usage note
+    # - deployment: omitted (English fallback)
+    comp_dir = docs / "terminology"
+    comp_dir.mkdir(parents=True)
+    comp_file = comp_dir / "de-DE.yaml"
+    comp_file.write_text(
+        yaml.safe_dump(
+            {
+                "staging": {
+                    "term": "Bereitstellung",
+                    "guidance": "Für vorbereitete Dateien im DMM-Speicher verwenden.",
+                    "source_digest": terminology.concept_source_digest(registry["staging"]),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        i18n.main(
+            [
+                "pending",
+                "de-DE",
+                "--path",
+                str(src),
+                "--docs",
+                str(docs),
+                "--plugin",
+                "example_game",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    items_by_key = {item["key"]: item for item in payload["items"]}
+    stage_term = items_by_key["stage_tip"]["terms"][0]
+    assert stage_term["id"] == "staging"
+    assert stage_term["english_term"] == "Staging"
+    assert stage_term["preferred_term"] == "Bereitstellung"
+    assert stage_term["guidance"] == "Für vorbereitete Dateien im DMM-Speicher verwenden."
+    assert stage_term["status"] == "current"
+    assert stage_term["stale"] is False
+    assert stage_term["fallback"] is False
+
+    deploy_term = items_by_key["missing_step"]["terms"][0]
+    assert deploy_term["id"] == "deployment"
+    assert deploy_term["preferred_term"] == "Deployment"
+    assert deploy_term["status"] == "fallback"
+    assert deploy_term["fallback"] is True
+    assert deploy_term["stale"] is False
+
+    # Text pending output shows locale preferred term and English fallback clearly.
+    assert (
+        i18n.main(
+            [
+                "pending",
+                "de-DE",
+                "--path",
+                str(src),
+                "--docs",
+                str(docs),
+                "--plugin",
+                "example_game",
+            ]
+        )
+        == 0
+    )
+    text_out = capsys.readouterr().out
+    assert (
+        "Staging -> Bereitstellung (Für vorbereitete Dateien im DMM-Speicher verwenden.)"
+        in text_out
+    )
+    assert "Deployment [English fallback]" in text_out
+
+    # Now make staging stale (simulate English concept edit) and verify stale-guidance marker
+    # in pending, review preview, and interactive review while keeping sentence translation independent.
+    en_reg = yaml.safe_load((docs / "terminology.yaml").read_text(encoding="utf-8"))
+    en_reg["staging"]["guidance"] = "Updated English staging guidance."
+    (docs / "terminology.yaml").write_text(yaml.safe_dump(en_reg), encoding="utf-8")
+
+    assert (
+        i18n.main(
+            [
+                "pending",
+                "de-DE",
+                "--path",
+                str(src),
+                "--docs",
+                str(docs),
+                "--plugin",
+                "example_game",
+            ]
+        )
+        == 0
+    )
+    stale_pending = capsys.readouterr().out
+    assert "Staging -> Bereitstellung [stale guidance]" in stale_pending
+
+    assert (
+        i18n.main(
+            [
+                "review",
+                "de-DE",
+                "--path",
+                str(src),
+                "--docs",
+                str(docs),
+                "--plugin",
+                "example_game",
+                "--prepare-review-list",
+                "-",
+            ]
+        )
+        == 0
+    )
+    preview_md = capsys.readouterr().out
+    assert "**Staging** -> **Bereitstellung** [stale guidance]" in preview_md
+
+    # Interactive review shows stale guidance and stores the translator's verbatim sentence
+    # without assembling or mutating it from glossary entries.
+    # Keys in outdated order: skipped_step, stage_tip, unchanged_ok.
+    answers = iter(["s", "e", "Eigener Satz für {mod_name}", "q"])
+    output_lines: list[str] = []
+    args = argparse.Namespace(
+        locale="de-DE",
+        path=str(src),
+        docs=str(docs),
+        file=None,
+        component=None,
+        owner=None,
+        plugin="example_game",
+        workflow=None,
+        missing=False,
+        outdated=True,
+        prepare_review_list=None,
+        apply_confirmations=None,
+        reconcile_evidence=None,
+        actor_role=None,
+    )
+    assert (
+        i18n.cmd_review(args, input_fn=lambda _: next(answers), output_fn=output_lines.append) == 0
+    )
+    joined = "\n".join(output_lines)
+    assert "Term [Staging -> Bereitstellung] [stale guidance]:" in joined
+    saved = json.loads(review_workspace["game_de"].read_text(encoding="utf-8"))
+    assert saved["stage_tip"] == "Eigener Satz für {mod_name}"
+
+    # Validate locale catches stale localized glossary and passes once regenerated.
+    assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 1
+    assert "stale" in capsys.readouterr().err.lower()
+    assert terminology.main(["--write"], root=docs.parent) == 0
+    assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 0

@@ -37,6 +37,7 @@ from typing import Any
 import yaml
 
 if __package__:
+    from . import terminology
     from .i18n_freshness import (
         METADATA_DIR_NAME,
         FreshnessState,
@@ -54,6 +55,7 @@ if __package__:
         validate_locale_code,
     )
     from .i18n_report import (
+        ComponentTotals,
         DashboardData,
         analyze_pr_impact,
         render_dashboard_markdown,
@@ -63,6 +65,7 @@ if __package__:
         PendingItem,
         apply_review_confirmations,
         find_relevant_terms,
+        load_locale_terminology,
         load_terminology_registry,
         matches_owner_scope,
         parse_review_confirmations,
@@ -84,6 +87,7 @@ if __package__:
     )
     from .plugin_messages import SCHEMAS, display_fields
 else:
+    import terminology
     from i18n_freshness import (
         METADATA_DIR_NAME,
         FreshnessState,
@@ -101,6 +105,7 @@ else:
         validate_locale_code,
     )
     from i18n_report import (
+        ComponentTotals,
         DashboardData,
         analyze_pr_impact,
         render_dashboard_markdown,
@@ -110,6 +115,7 @@ else:
         PendingItem,
         apply_review_confirmations,
         find_relevant_terms,
+        load_locale_terminology,
         load_terminology_registry,
         matches_owner_scope,
         parse_review_confirmations,
@@ -1302,7 +1308,9 @@ def collect_pending_items(
     if src_dir.is_dir():
         refs = extract_code_references(src_dir, set(all_entries))
         usage_map = usage_by_key(refs, set(all_entries))
-    registry = load_terminology_registry(docs_dir if docs_dir is not None else ROOT / "docs")
+    resolved_docs = docs_dir if docs_dir is not None else ROOT / "docs"
+    registry = load_terminology_registry(resolved_docs)
+    locale_terminology = load_locale_terminology(resolved_docs, locale, registry)
 
     wanted_states: set[FreshnessState]
     if missing_only and not outdated_only:
@@ -1333,7 +1341,9 @@ def collect_pending_items(
                 }
                 for call in calls
             )
-            terms = find_relevant_terms(entry.english, registry)
+            terms = find_relevant_terms(
+                entry.english, registry, locale_terminology=locale_terminology
+            )
             items.append(
                 PendingItem(
                     owner=owner_report.owner,
@@ -1625,6 +1635,11 @@ def cmd_review(
 def _cmd_validate_locale(args: argparse.Namespace) -> int:
     """Validate a single locale using the same contract and metadata checks as CI."""
     src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    docs_dir = (
+        Path(args.docs)
+        if getattr(args, "docs", None)
+        else (ROOT / "docs" if src_dir.resolve() == SRC_DIR.resolve() else src_dir.parent / "docs")
+    )
     try:
         locale = validate_locale_code(args.locale)
         catalog_paths = read_catalog_paths(args.file, src_dir)
@@ -1650,6 +1665,25 @@ def _cmd_validate_locale(args: argparse.Namespace) -> int:
     )
     if not selected_masters:
         if component and component.strip().lower() == "help":
+            wiki_dir = docs_dir / "wiki"
+            if (wiki_dir / "locales" / locale).exists() or (
+                wiki_dir / "locales" / locale
+            ).is_symlink():
+                from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
+
+                help_reports = WikiDocsService.validate_localized_wiki(wiki_dir, locale=locale)
+                help_errors = [err for rep in help_reports for err in rep.errors]
+                if help_errors:
+                    for err in help_errors:
+                        print(f"  ✗ help/{locale}: {err}", file=sys.stderr)
+                    return 1
+                rep = help_reports[0]
+                print(
+                    f"✓ Locale '{locale}' (help): {len(rep.current)} current, "
+                    f"{len(rep.outdated)} outdated, {len(rep.withdrawn)} withdrawn, "
+                    f"{len(rep.missing)} missing."
+                )
+                return 0
             print(f"✓ Locale '{locale}' (help): 0 Help translations to validate.")
             return 0
         print("No catalog owners matched the requested filter.", file=sys.stderr)
@@ -1676,6 +1710,23 @@ def _cmd_validate_locale(args: argparse.Namespace) -> int:
         )
         if cnt > 0:
             errors.extend(issues)
+
+    # Validate optional locale terminology companion and generated glossary when present.
+    if (docs_dir / "terminology.yaml").is_file() and (
+        (docs_dir / "terminology" / f"{locale}.yaml").exists()
+        or (docs_dir / "terminology" / f"{locale}.yaml").is_symlink()
+    ):
+        try:
+            stale_files, _stale_guidance = terminology.sync_glossaries(
+                docs_dir, write=False, locale=locale
+            )
+            for stale_file in stale_files:
+                errors.append(
+                    f"Localized glossary '{stale_file}' is stale. "
+                    "Run python scripts/terminology.py --write"
+                )
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            errors.append(f"Terminology companion error for '{locale}': {exc}")
 
     if errors:
         for err in errors:
@@ -1942,6 +1993,27 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     if last_ok is None and sync_status == "ok":
         last_ok = refreshed_at
 
+    wiki_dir = (
+        ROOT / "docs" / "wiki"
+        if src_dir.resolve() == SRC_DIR.resolve()
+        else src_dir.parent / "docs" / "wiki"
+    )
+    help_totals_by_locale: dict[str, ComponentTotals] = {}
+    if (wiki_dir / "locales").is_dir():
+        from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
+
+        for hrep in WikiDocsService.validate_localized_wiki(wiki_dir):
+            present = len(hrep.current) + len(hrep.outdated) + len(hrep.withdrawn)
+            total = present + len(hrep.missing)
+            help_totals_by_locale[hrep.locale] = ComponentTotals(
+                name="Help",
+                total=total,
+                present=present,
+                current=len(hrep.current),
+                outdated=len(hrep.outdated),
+                missing=len(hrep.missing),
+            )
+
     data = DashboardData(
         analyzed_revision=getattr(args, "revision", None) or "unknown",
         refreshed_at=refreshed_at,
@@ -1952,7 +2024,7 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
         repo_url=getattr(args, "repo_url", None),
         open_sync_pr_url=getattr(args, "open_sync_pr_url", None),
         locale_reports=reports,
-        help_totals_by_locale={},
+        help_totals_by_locale=help_totals_by_locale,
     )
     rendered = render_dashboard_markdown(data)
     out_file = getattr(args, "output", None)
@@ -3301,11 +3373,36 @@ def cmd_audit(args: argparse.Namespace) -> int:
                         f"{report.outdated} outdated, "
                         f"{report.current}/{report.english_total} current"
                     )
-        wiki_dir = (
-            ROOT / "docs" / "wiki"
-            if src_path.resolve() == SRC_DIR.resolve()
-            else src_path.parent / "docs" / "wiki"
+        docs_dir = (
+            ROOT / "docs" if src_path.resolve() == SRC_DIR.resolve() else src_path.parent / "docs"
         )
+        if (docs_dir / "terminology.yaml").is_file() and (
+            src_path.resolve() == SRC_DIR.resolve() or (docs_dir / "terminology").is_dir()
+        ):
+            metadata_checked = True
+            try:
+                stale_glossaries, stale_guidance = terminology.sync_glossaries(
+                    docs_dir, write=False
+                )
+                if stale_glossaries:
+                    for gpath in stale_glossaries:
+                        msg = (
+                            f"terminology: stale generated glossary '{display_path(gpath)}' "
+                            "(run python scripts/terminology.py --write)"
+                        )
+                        extra_issues.append(msg)
+                        print(f"  ✗ {msg}", file=sys.stderr)
+                else:
+                    note = (
+                        f" ({len(stale_guidance)} stale guidance item(s))" if stale_guidance else ""
+                    )
+                    print(f"  ✓ Terminology & generated glossaries are up to date{note}")
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                msg = f"terminology: {exc}"
+                extra_issues.append(msg)
+                print(f"  ✗ {msg}", file=sys.stderr)
+
+        wiki_dir = docs_dir / "wiki"
         if (wiki_dir / "locales").is_dir():
             from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
 
@@ -3521,6 +3618,10 @@ def main(argv: list[str] | None = None) -> int:
     p_val.add_argument(
         "--path",
         help="Path to source directory to scan (default: src/dunamodmanager)",
+    )
+    p_val.add_argument(
+        "--docs",
+        help="Docs directory containing terminology.yaml and wiki/",
     )
     p_val.add_argument(
         "--component",

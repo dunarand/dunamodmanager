@@ -101,9 +101,19 @@ def git_repo(tmp_path: Path):
                 "run_wiki": False,
             },
         ),
-        # The registry and generated page share the wiki validation job.
+        # The registry, locale companions, and generated page share the wiki validation job.
         (
             ["docs/terminology.yaml"],
+            {
+                "full": False,
+                "run_scoped": False,
+                "run_i18n": False,
+                "run_packaging": False,
+                "run_wiki": True,
+            },
+        ),
+        (
+            ["docs/terminology/de-DE.yaml"],
             {
                 "full": False,
                 "run_scoped": False,
