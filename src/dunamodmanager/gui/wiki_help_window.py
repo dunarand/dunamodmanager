@@ -18,8 +18,10 @@ gi.require_version("Adw", "1")
 gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gtk, Pango
 
-from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.i18n import get_locale, translate
+from dunamodmanager.core.i18n.manager import DEFAULT_LOCALE
 from dunamodmanager.core.services.wiki_docs_service import (
+    ResolvedWikiPage,
     WikiCategory,
     WikiDocsService,
     WikiTopic,
@@ -134,6 +136,9 @@ class WikiHelpWindow(Adw.Window):
 
         self.wiki_dir = wiki_dir or WikiDocsService.resolve_wiki_dir()
         self.current_doc_path: Path | None = None
+        self.current_page_id: str | None = None
+        self.current_resolved_page: ResolvedWikiPage | None = None
+        self._force_english: bool = False
         self._history: list[Path] = []
         self._history_index: int = -1
         self._is_navigating_history: bool = False
@@ -142,7 +147,7 @@ class WikiHelpWindow(Adw.Window):
         self._closed = False
         self._document_generation = 0
         self._sidebar_generation = 0
-        self._pending_page: tuple[Path, bool] | None = None
+        self._pending_page: tuple[Path, bool, bool] | None = None
 
         self.set_title(translate("ui.wiki.window_title"))
         set_clamped_default_size(
@@ -267,6 +272,15 @@ class WikiHelpWindow(Adw.Window):
         sidebar_box.append(sidebar_scroller)
 
         # ── Right Content Area ───────────────────────────────────────────────
+        content_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        content_column.set_hexpand(True)
+        content_column.set_vexpand(True)
+
+        self.status_banner = Adw.Banner()
+        self.status_banner.set_revealed(False)
+        self.status_banner.connect("button-clicked", self._on_status_banner_action)
+        content_column.append(self.status_banner)
+
         self.rich_container = RichTextContainer(
             render_local_images=True,
             base_dir=self.wiki_dir,
@@ -279,12 +293,14 @@ class WikiHelpWindow(Adw.Window):
         self.rich_container.content_box.set_margin_bottom(24)
         self.rich_container.set_hexpand(True)
         self.rich_container.set_vexpand(True)
+        content_column.append(self.rich_container)
 
-        paned.set_end_child(self.rich_container)
+        paned.set_end_child(content_column)
 
     def refresh_language(self) -> None:
         if self._closed:
             return
+        self._force_english = False
         self.set_title(translate("ui.wiki.window_title"))
         self.title_widget.set_subtitle(translate("ui.navigation.window_title"))
         self.search_entry.set_placeholder_text(translate("ui.wiki.search_placeholder"))
@@ -297,20 +313,52 @@ class WikiHelpWindow(Adw.Window):
             button.update_property([Gtk.AccessibleProperty.LABEL], [label])
         self._load_wiki_sidebar()
         if self._pending_page:
-            self.load_document(*self._pending_page)
+            doc_path, push_history, _ = self._pending_page
+            self.load_document(doc_path, push_history=push_history, force_english=False)
         elif self.current_doc_path:
-            self.load_document(self.current_doc_path, push_history=False)
+            self.load_document(self.current_doc_path, push_history=False, force_english=False)
+
+    def _on_status_banner_action(self, _banner: Adw.Banner) -> None:
+        if not self.current_doc_path:
+            return
+        self.load_document(
+            self.current_doc_path,
+            push_history=False,
+            force_english=not self._force_english,
+        )
+
+    def _update_status_banner(self, resolved: ResolvedWikiPage | None) -> None:
+        if resolved is None:
+            self.status_banner.set_revealed(False)
+            self.status_banner.set_button_label("")
+            return
+        if self._force_english and resolved.requested_locale != DEFAULT_LOCALE:
+            self.status_banner.set_title(translate("ui.wiki.viewing_english_banner"))
+            self.status_banner.set_button_label(translate("ui.wiki.open_translated"))
+            self.status_banner.set_revealed(True)
+        elif resolved.status == "outdated":
+            self.status_banner.set_title(translate("ui.wiki.outdated_banner"))
+            self.status_banner.set_button_label(translate("ui.wiki.open_english"))
+            self.status_banner.set_revealed(True)
+        elif resolved.status == "fallback":
+            self.status_banner.set_title(translate("ui.wiki.fallback_banner"))
+            self.status_banner.set_button_label("")
+            self.status_banner.set_revealed(True)
+        else:
+            self.status_banner.set_revealed(False)
+            self.status_banner.set_button_label("")
 
     def _load_wiki_sidebar(self) -> None:
         """Parses the sidebar and populates the topic list box."""
 
         self._sidebar_generation += 1
         generation = self._sidebar_generation
+        locale = get_locale()
 
         def _task() -> list[WikiCategory] | None:
             if not self.wiki_dir or not self.wiki_dir.is_dir():
                 return None
-            return WikiDocsService.parse_sidebar(self.wiki_dir)
+            return WikiDocsService.parse_sidebar(self.wiki_dir, locale=locale)
 
         def _success(categories: list[WikiCategory] | None) -> None:
             if self._closed or generation != self._sidebar_generation:
@@ -343,7 +391,10 @@ class WikiHelpWindow(Adw.Window):
             return True
 
         if isinstance(row, WikiTopicRow):
-            return self._search_filter_text in row.topic.title.lower()
+            return (
+                self._search_filter_text in row.topic.title.lower()
+                or self._search_filter_text in row.topic.english_title.lower()
+            )
 
         # Category header row: keep visible only if any child matches
         if isinstance(row, WikiCategoryHeaderRow):
@@ -362,30 +413,61 @@ class WikiHelpWindow(Adw.Window):
         if isinstance(row, WikiTopicRow):
             self.load_document(row.topic.path, push_history=True)
 
-    def load_document(self, doc_path: Path, push_history: bool = True) -> None:
-        """Loads and displays the target markdown document."""
-        self._pending_page = (doc_path, push_history)
+    def load_document(
+        self,
+        doc_path: Path,
+        push_history: bool = True,
+        *,
+        force_english: bool = False,
+    ) -> None:
+        """Loads and displays the target markdown document for the active locale."""
+        self._pending_page = (doc_path, push_history, force_english)
         self._document_generation += 1
         generation = self._document_generation
+        locale = get_locale()
+        wiki_dir = self.wiki_dir
 
-        def _task() -> str | None:
+        def _task() -> ResolvedWikiPage | None:
+            if wiki_dir is not None:
+                return WikiDocsService.resolve_page(
+                    wiki_dir,
+                    doc_path,
+                    locale=locale,
+                    force_english=force_english,
+                )
             if not doc_path.is_file():
                 return None
-            return WikiDocsService.read_doc_content(doc_path)
+            canonical = doc_path.resolve()
+            return ResolvedWikiPage(
+                page_id=canonical.stem,
+                filename=canonical.name,
+                canonical_path=canonical,
+                resolved_path=canonical,
+                requested_locale=locale,
+                resolved_locale=DEFAULT_LOCALE,
+                content=WikiDocsService.read_doc_content(canonical),
+                status="english",
+            )
 
-        def _success(content: str | None) -> None:
+        def _success(resolved: ResolvedWikiPage | None) -> None:
             if self._closed or generation != self._document_generation:
                 return
             self._pending_page = None
-            if content is None:
+            if resolved is None:
                 logger.warning("Wiki document does not exist: %s", doc_path)
+                self.current_resolved_page = None
+                self._update_status_banner(None)
                 self.rich_container.set_rich_text(
                     translate("ui.wiki.doc_not_found", filename=doc_path.name)
                 )
                 return
-            self.current_doc_path = doc_path
-            self.rich_container.set_rich_text(content, markdown=True)
-            self._finish_document_load(doc_path, push_history)
+            self._force_english = force_english
+            self.current_doc_path = resolved.canonical_path
+            self.current_page_id = resolved.page_id
+            self.current_resolved_page = resolved
+            self._update_status_banner(resolved)
+            self.rich_container.set_rich_text(resolved.content, markdown=True)
+            self._finish_document_load(resolved.canonical_path, push_history)
 
         run_in_background(
             _task, _success, lambda err: logger.warning("Failed loading wiki document: %s", err)

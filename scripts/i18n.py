@@ -3301,6 +3301,29 @@ def cmd_audit(args: argparse.Namespace) -> int:
                         f"{report.outdated} outdated, "
                         f"{report.current}/{report.english_total} current"
                     )
+        wiki_dir = (
+            ROOT / "docs" / "wiki"
+            if src_path.resolve() == SRC_DIR.resolve()
+            else src_path.parent / "docs" / "wiki"
+        )
+        if (wiki_dir / "locales").is_dir():
+            from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
+
+            help_reports = WikiDocsService.validate_localized_wiki(wiki_dir)
+            if help_reports:
+                metadata_checked = True
+                print(f"\n[Localized Help] Auditing {len(help_reports)} Help locale(s)...")
+                for hrep in help_reports:
+                    if hrep.errors:
+                        for err in hrep.errors:
+                            extra_issues.append(f"help/{hrep.locale}: {err}")
+                            print(f"  ✗ help/{hrep.locale}: {err}", file=sys.stderr)
+                    else:
+                        print(
+                            f"  ✓ help/{hrep.locale}: {len(hrep.current)} current, "
+                            f"{len(hrep.outdated)} outdated, {len(hrep.withdrawn)} withdrawn, "
+                            f"{len(hrep.missing)} missing (English fallback)"
+                        )
 
     print("\nAudit Summary")
     val_status = "PASSED" if val_ret == 0 else "FAILED"

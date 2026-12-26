@@ -845,3 +845,30 @@ def test_aliases_validation_and_metadata_exclusion(split_catalog_source, capsys)
     aliases.write_text(json.dumps({"ui.label": {"literal": "Collision"}}))
     assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
     assert "collides with an active catalog key" in capsys.readouterr().err
+
+
+def test_audit_validates_localized_help_pages(split_catalog_source, capsys):
+    _, plugin_master, src = split_catalog_source
+    plugin_master.unlink()
+    plugins = src / "configs/plugins"
+    (plugins / "test_game/translations").mkdir(parents=True)
+    (plugins / "test_game/translations/en-US.json").write_text('{"hint": "Hint"}')
+    (plugins / "test_game/troubleshoot.yaml").write_text(
+        "steps:\n  start:\n    title: i18n:local.hint\n"
+    )
+    wiki = src.parent / "docs" / "wiki"
+    wiki.mkdir(parents=True)
+    (wiki / "Home.md").write_text("# Home\n", encoding="utf-8")
+    (wiki / "Guide.md").write_text("# Guide\n", encoding="utf-8")
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "Home.md").write_text("# Startseite\n", encoding="utf-8")
+
+    # Partial and outdated localized Help passes audit (Help coverage is optional)
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 0
+    assert "help/de-DE: 0 current, 1 outdated, 0 withdrawn, 1 missing" in capsys.readouterr().out
+
+    # Broken link in localized Help fails audit
+    (de_dir / "Home.md").write_text("# Startseite\n\n[Broken](MissingPage.md)\n", encoding="utf-8")
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
+    assert "broken link 'MissingPage.md'" in capsys.readouterr().err

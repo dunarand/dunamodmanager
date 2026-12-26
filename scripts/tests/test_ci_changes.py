@@ -143,6 +143,19 @@ def git_repo(tmp_path: Path):
                 "run_wiki": False,
             },
         ),
+        (
+            [
+                "docs/wiki/locales/de-DE/Quickstart-Tutorial.md",
+                "docs/wiki/locales/de-DE/manifest.json",
+            ],
+            {
+                "full": False,
+                "run_scoped": True,
+                "run_i18n": False,
+                "run_packaging": False,
+                "run_wiki": False,
+            },
+        ),
         # Translation-only commits run the zero-apt i18n + lint_rules lane.
         (
             ["src/dunamodmanager/translations/en-US.json"],

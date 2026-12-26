@@ -1371,7 +1371,12 @@
       "back_tooltip": "Go back",
       "forward_tooltip": "Go forward",
       "external_wiki_url": "https://github.com/dunarand/dunamodmanager/wiki",
-      "no_docs_found": "Documentation directory could not be located."
+      "no_docs_found": "Documentation directory could not be located.",
+      "fallback_banner": "This page is not yet available in your language. Showing the English guide.",
+      "outdated_banner": "This translation may be outdated compared to the English guide.",
+      "open_english": "Open English",
+      "viewing_english_banner": "Viewing the English guide.",
+      "open_translated": "Show Translation"
     },
     "mod_details": {
       "tabs": {

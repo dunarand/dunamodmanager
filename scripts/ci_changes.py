@@ -147,7 +147,7 @@ def _classify_single_path(path: str) -> str:
         return "none"
     if fnmatchcase(path, "scripts/docker_*.py"):
         return "none"
-    if path in WIKI_SERVICE_PATHS:
+    if path in WIKI_SERVICE_PATHS or path.startswith("docs/wiki/locales/"):
         return "wiki_service"
     if path == "docs/terminology.yaml" or (path.startswith("docs/wiki/") and path.endswith(".md")):
         return "wiki"

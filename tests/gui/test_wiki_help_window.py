@@ -287,3 +287,116 @@ def test_wiki_help_window_places_scrollbar_flush_with_content_edge(tmp_path: Pat
     finally:
         win.destroy()
         WikiHelpWindow._instance = None
+
+
+def test_wiki_help_window_localized_navigation_banners_and_language_switch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Verify mixed-language navigation, bilingual search, banners, and locale switching."""
+    import json
+
+    from dunamodmanager.core import i18n
+
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    home = wiki_dir / "Home.md"
+    home.write_text("# Home\n\nEnglish home.", encoding="utf-8")
+    guide = wiki_dir / "Guide.md"
+    guide.write_text("# Guide\n\nEnglish guide.", encoding="utf-8")
+    outdated = wiki_dir / "Outdated.md"
+    outdated.write_text("# Outdated\n\nNew English text.", encoding="utf-8")
+    (wiki_dir / "_Sidebar.md").write_text(
+        "### Start Here\n- [Home](Home.md)\n- [Guide](Guide.md)\n- [Outdated](Outdated.md)\n",
+        encoding="utf-8",
+    )
+
+    de_dir = wiki_dir / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "navigation.json").write_text(
+        json.dumps(
+            {
+                "categories": {"start_here": "Hier starten"},
+                "pages": {"Home": "Startseite", "Outdated": "Veraltete Seite"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (de_dir / "Home.md").write_text(
+        "# Startseite\n\nDeutsche Startseite. [Guide](Guide.md)", encoding="utf-8"
+    )
+    (de_dir / "Outdated.md").write_text("# Veraltet\n\nAlter deutscher Text.", encoding="utf-8")
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {
+                    "Home": {"english_sha256": WikiDocsService.english_digest(home)},
+                    "Outdated": {"english_sha256": "0" * 64},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    active_locale = {"value": "de-DE"}
+    monkeypatch.setattr(
+        "dunamodmanager.gui.wiki_help_window.get_locale", lambda: active_locale["value"]
+    )
+    monkeypatch.setattr(i18n, "get_locale", lambda: active_locale["value"])
+
+    win = WikiHelpWindow(wiki_dir=wiki_dir, initial_file="Home.md")
+    try:
+        # 1. Current translated page: no banner, canonical page ID preserved
+        assert win.current_page_id == "Home"
+        assert win.current_resolved_page is not None
+        assert win.current_resolved_page.status == "current"
+        assert not win.status_banner.get_revealed()
+
+        # 2. Bilingual search matches both German and English titles
+        topic_rows: list[WikiTopicRow] = []
+        child = win.topic_list.get_first_child()
+        while child:
+            if isinstance(child, WikiTopicRow):
+                topic_rows.append(child)
+            child = child.get_next_sibling()
+        home_row = next(r for r in topic_rows if r.topic.page_id == "Home")
+        win._search_filter_text = "startseite"
+        assert win._filter_topic_row(home_row) is True
+        win._search_filter_text = "home"
+        assert win._filter_topic_row(home_row) is True
+        win._search_filter_text = ""
+
+        # 3. Navigate via internal link to untranslated Guide.md -> fallback banner
+        assert win._on_doc_link_clicked("Guide.md") is True
+        assert win.current_page_id == "Guide"
+        assert win.current_resolved_page is not None
+        assert win.current_resolved_page.status == "fallback"
+        assert win.status_banner.get_revealed()
+
+        # 4. Navigate to Outdated.md -> outdated banner with "Open English" action
+        win.load_topic_by_filename("Outdated.md")
+        assert win.current_page_id == "Outdated"
+        assert win.current_resolved_page is not None
+        assert win.current_resolved_page.status == "outdated"
+        assert win.status_banner.get_revealed()
+        assert win.status_banner.get_button_label()
+
+        # Click "Open English" -> switches to English content while keeping canonical page ID
+        win._on_status_banner_action(win.status_banner)
+        assert win.current_page_id == "Outdated"
+        assert win.current_resolved_page is not None
+        assert win.current_resolved_page.resolved_locale == "en-US"
+        assert "New English text." in win.current_resolved_page.content
+
+        # 5. Switch language back to en-US -> preserves page position, hides banner
+        active_locale["value"] = "en-US"
+        win.refresh_language()
+        assert win.current_page_id == "Outdated"
+        assert win.current_doc_path == outdated.resolve()
+        assert win.current_resolved_page is not None
+        assert win.current_resolved_page.status == "english"
+        assert not win.status_banner.get_revealed()
+    finally:
+        win.destroy()
+        WikiHelpWindow._instance = None

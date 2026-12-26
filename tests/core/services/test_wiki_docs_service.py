@@ -160,3 +160,188 @@ def test_sidebar_failure_falls_back_to_visible_pages(tmp_path, monkeypatch, side
     categories = WikiDocsService.parse_sidebar(wiki)
     assert len(categories) == 1
     assert [topic.path for topic in categories[0].topics] == [wiki / "About.md", wiki / "Guide.md"]
+
+
+def test_localized_sidebar_preserves_order_and_bilingual_titles(tmp_path: Path):
+    import json
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Home.md").write_text("# Home\n", encoding="utf-8")
+    (wiki / "Quickstart.md").write_text("# Quickstart\n", encoding="utf-8")
+    (wiki / "_Sidebar.md").write_text(
+        "### Start Here\n- [Home](Home.md)\n- [Quickstart](Quickstart.md)\n",
+        encoding="utf-8",
+    )
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "navigation.json").write_text(
+        json.dumps(
+            {
+                "categories": {"start_here": "Hier starten"},
+                "pages": {"Quickstart": "Schnellstart"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cats = WikiDocsService.parse_sidebar(wiki, locale="de-DE")
+    assert len(cats) == 1
+    assert cats[0].title == "Hier starten"
+    assert cats[0].english_title == "Start Here"
+    assert cats[0].category_id == "start_here"
+    assert [(t.page_id, t.title, t.english_title) for t in cats[0].topics] == [
+        ("Home", "Home", "Home"),
+        ("Quickstart", "Schnellstart", "Quickstart"),
+    ]
+
+    # Corrupt navigation.json falls back cleanly to English labels
+    (de_dir / "navigation.json").write_text("{", encoding="utf-8")
+    cats_fallback = WikiDocsService.parse_sidebar(wiki, locale="de-DE")
+    assert cats_fallback[0].title == "Start Here"
+    assert [t.title for t in cats_fallback[0].topics] == ["Home", "Quickstart"]
+
+
+def test_resolve_page_freshness_fallback_and_containment(tmp_path: Path, monkeypatch):
+    import json
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    home = wiki / "Home.md"
+    home.write_text("# Home\n\nEnglish home.", encoding="utf-8")
+    outdated = wiki / "Outdated.md"
+    outdated.write_text("# Outdated\n\nUpdated English.", encoding="utf-8")
+    withdrawn = wiki / "Withdrawn.md"
+    withdrawn.write_text("# Withdrawn\n\nSafe English.", encoding="utf-8")
+    broken = wiki / "Broken.md"
+    broken.write_text("# Broken\n\nEnglish fallback.", encoding="utf-8")
+    empty_page = wiki / "Empty.md"
+    empty_page.write_text("# Empty\n\nEnglish fallback.", encoding="utf-8")
+    escaped = wiki / "Escaped.md"
+    escaped.write_text("# Escaped\n\nEnglish fallback.", encoding="utf-8")
+    missing = wiki / "Missing.md"
+    missing.write_text("# Missing\n\nEnglish only.", encoding="utf-8")
+
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "Home.md").write_text("# Startseite\n\n[Missing](Missing.md)", encoding="utf-8")
+    (de_dir / "Outdated.md").write_text("# Veraltet\n\nAlte Anleitung.", encoding="utf-8")
+    (de_dir / "Withdrawn.md").write_text("# Zurückgezogen\n\nUnsicher.", encoding="utf-8")
+    (de_dir / "Broken.md").write_bytes(b"\xff\xfe\xfd")
+    (de_dir / "Empty.md").write_text("   \n", encoding="utf-8")
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Secret", encoding="utf-8")
+    (de_dir / "Escaped.md").symlink_to(outside)
+
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {
+                    "Home": {"english_sha256": WikiDocsService.english_digest(home)},
+                    "Outdated": {"english_sha256": "0" * 64},
+                    "Withdrawn": {
+                        "english_sha256": "0" * 64,
+                        "withdrawn": True,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res_home = WikiDocsService.resolve_page(wiki, "Home.md", locale="de-DE")
+    assert res_home is not None
+    assert (res_home.status, res_home.resolved_locale, res_home.page_id) == (
+        "current",
+        "de-DE",
+        "Home",
+    )
+    assert "Startseite" in res_home.content
+
+    # Relative link inside translated page resolves to canonical English root
+    linked = WikiDocsService.resolve_doc_path(
+        wiki, "Missing.md", current_file=res_home.resolved_path
+    )
+    assert linked == missing.resolve()
+
+    res_outdated = WikiDocsService.resolve_page(wiki, "Outdated.md", locale="de-DE")
+    assert res_outdated is not None
+    assert (res_outdated.status, res_outdated.resolved_locale) == ("outdated", "de-DE")
+    res_forced_en = WikiDocsService.resolve_page(
+        wiki, "Outdated.md", locale="de-DE", force_english=True
+    )
+    assert res_forced_en is not None
+    assert (res_forced_en.status, res_forced_en.resolved_locale) == ("english", "en-US")
+    assert "Updated English." in res_forced_en.content
+
+    res_withdrawn = WikiDocsService.resolve_page(wiki, "Withdrawn.md", locale="de-DE")
+    assert res_withdrawn is not None
+    assert (res_withdrawn.status, res_withdrawn.fallback_reason, res_withdrawn.resolved_locale) == (
+        "fallback",
+        "withdrawn",
+        "en-US",
+    )
+    assert "Safe English." in res_withdrawn.content
+
+    for page_name, expected_reason in (
+        ("Broken.md", "unreadable"),
+        ("Empty.md", "invalid"),
+        ("Escaped.md", "missing"),
+        ("Missing.md", "missing"),
+    ):
+        res = WikiDocsService.resolve_page(wiki, page_name, locale="de-DE")
+        assert res is not None
+        assert res.status == "fallback"
+        assert res.fallback_reason == expected_reason
+        assert res.resolved_locale == "en-US"
+
+
+def test_validate_localized_wiki_checks_assets_anchors_and_containment(tmp_path: Path):
+    import json
+
+    wiki = tmp_path / "wiki"
+    (wiki / "images").mkdir(parents=True)
+    (wiki / "images" / "shot.png").write_bytes(b"PNG")
+    home = wiki / "Home.md"
+    home.write_text('# Home\n\n<a id="setup"></a>\n## Setup\n', encoding="utf-8")
+    guide = wiki / "Guide.md"
+    guide.write_text("# Guide\n\nEnglish guide.\n", encoding="utf-8")
+
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "Home.md").write_text(
+        '# Startseite\n\n<a id="setup"></a>\n## Einrichtung\n\n'
+        "![Shot](images/shot.png)\n[Anleitung](Guide.md)\n[Abschnitt](#setup)\n",
+        encoding="utf-8",
+    )
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {"Home": {"english_sha256": WikiDocsService.english_digest(home)}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    reports = WikiDocsService.validate_localized_wiki(wiki)
+    assert len(reports) == 1
+    assert reports[0].errors == ()
+    assert reports[0].current == ("Home",)
+    assert reports[0].missing == ("Guide",)
+
+    # Introduce broken link, missing asset, broken anchor, and orphan page
+    (de_dir / "Home.md").write_text(
+        "# Startseite\n\n![Missing](images/missing.png)\n[Bad](NoSuch.md)\n[Frag](#missing-id)\n",
+        encoding="utf-8",
+    )
+    (de_dir / "Orphan.md").write_text("# Orphan\n", encoding="utf-8")
+    bad_reports = WikiDocsService.validate_localized_wiki(wiki)
+    joined = "\n".join(bad_reports[0].errors)
+    assert "missing or invalid asset" in joined
+    assert "broken link" in joined
+    assert "broken anchor" in joined
+    assert "no matching English page" in joined
