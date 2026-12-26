@@ -2088,7 +2088,7 @@ class MainWindow(
                 self.game_log_parser_pane.load_logs()
 
     def _on_return_to_troubleshooter(self) -> None:
-        """Switch navigation back to active troubleshooting wizard."""
+        """Switch navigation back to the active Troubleshooting Assistant."""
         if hasattr(self, "stack") and self.stack:
             if hasattr(self, "library_pane") and hasattr(self.library_pane, "nav_list"):
                 row = getattr(self.library_pane.tools_section, "troubleshooting_row", None)

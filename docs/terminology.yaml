@@ -1,0 +1,160 @@
+# Stable concept IDs are independent of display names and translation keys.
+archive_transform:
+  term: Archive transform
+  definition: A game rule that rearranges files from a mod archive during staging.
+  example: An archive transform can remove an extra folder surrounding the mod files.
+  related: [staging, mod_recipe]
+  avoid: []
+  implementation: [ArchiveTransformEngine, archive_transforms]
+  guidance: Distinguish the automatic rule from the saved layout for one mod.
+  guide: Managing-Mods.md
+
+bisection:
+  term: Bisection
+  definition: A troubleshooting method that tests smaller groups of mods to narrow down a problem.
+  example: Start bisection if a crash occurs only with mods enabled.
+  related: [troubleshooting_assistant, loadout]
+  avoid: []
+  implementation: [BisectorEngine, bisector]
+  guidance: Describe a process. A failing group may contain several interacting mods.
+  guide: Game-Troubleshooting-Guide.md
+
+dependency_analyzer:
+  term: Dependency Analyzer
+  definition: The tool that checks mod requirements and identifies missing or disabled dependencies.
+  example: Use the Dependency Analyzer to find out which required library is disabled.
+  related: [dependency_graph]
+  avoid: [Missing Dependency Analyzer, Dependency Analyser]
+  implementation: [DependencyAnalyzerPane, DependencyService]
+  guidance: Use the sidebar name for the tool that lists requirement problems.
+  guide: Dependency-Analyzer.md
+
+dependency_graph:
+  term: Dependency Graph
+  definition: A visual map of required and optional relationships between mods.
+  example: Select a library in the Dependency Graph to see which mods depend on it.
+  related: [dependency_analyzer, deploy_order]
+  avoid: []
+  implementation: [DependencyGraphView, DependencyGraphWindow]
+  guidance: Graph means a network of relationships, not a chart or a priority list.
+  guide: Dependency-Graph.md
+
+deploy_order:
+  term: Deploy Order
+  definition: The tool for controlling which eligible assets or plugins a game loads first.
+  example: Open Deploy Order to move a plugin after a master it requires.
+  related: [deployment_health, file_collision]
+  avoid: []
+  implementation: [DeployOrderService, deploy_order]
+  guidance: Use the feature name for the screen. Load order describes the resulting sequence.
+  guide: Deploy-Order.md
+
+deployment:
+  term: Deployment
+  definition: Making staged files available to the game by linking or copying them to their targets.
+  example: Disabling a mod removes its deployment and keeps its staged files.
+  related: [staging, deployment_rule, deployment_health]
+  avoid: []
+  implementation: [ModService.enable_mod]
+  guidance: Use deploy for the action. Enabling a downloaded mod can also stage it first.
+  guide: Managing-Mods.md
+
+deployment_health:
+  term: Deployment Health
+  definition: The tool for checking file collisions, incompatible variants and deployed files that need repair.
+  example: Open Deployment Health to choose which mod supplies a shared file.
+  related: [file_collision, deploy_order]
+  avoid: []
+  implementation: [DeploymentHealthPane, ConflictService]
+  guidance: Use this name for the screen. Conflict resolution can also refer to troubleshooting.
+  guide: Deployment-Health.md
+
+deployment_rule:
+  term: Deployment rule
+  definition: A game configuration rule that selects a destination and placement method for matching files.
+  example: A deployment rule can copy files that the game edits.
+  related: [game_configuration, deployment, mod_recipe]
+  avoid: []
+  implementation: [DeploymentRule, deployment_rules]
+  guidance: Distinguish placement at the destination from archive layout choices.
+  guide: Game-Config-Schema.md
+
+file_collision:
+  term: File collision
+  definition: A situation where multiple mods supply files for the same destination path.
+  example: Choose a winner for a file collision to decide which file the game sees.
+  related: [deployment_health]
+  avoid: []
+  implementation: [ConflictService]
+  guidance: Reserve this term for matching destination paths. Other mod conflicts can occur in game.
+  guide: Deployment-Health.md
+
+game_configuration:
+  term: Game configuration
+  definition: The settings and rules DMM uses to locate a game and manage its mods.
+  example: Edit the game configuration to change where DMM deploys files.
+  related: [mod_profile, deployment_rule, archive_transform]
+  avoid: [game profile, game profiles]
+  implementation: [GamePluginRegistry, GameConfigView, game.yaml]
+  guidance: A game plugin supplies defaults. Reserve profile for saved mod selections.
+  guide: Managed-Games.md
+
+loadout:
+  term: Loadout
+  definition: The combination of mods and their states for a game.
+  example: Save a working loadout before testing another combination of mods.
+  related: [mod_profile, mod_library]
+  avoid: [active mod list, working mod list, same mod list, changed mod list]
+  implementation: [ProfileService, _LoadoutSnapshot]
+  guidance: A loadout can exist before the user saves a named profile.
+  guide: Mod-Profiles.md
+
+mod_library:
+  term: Mod Library
+  definition: The view where you manage a game's mods, versions, files and requirements.
+  example: Open the Mod Library to enable a downloaded mod.
+  related: [loadout, staging]
+  avoid: [Open Mod List, Return to Mod List, Back to Mod List]
+  implementation: [MainWindow.switch_to_mods]
+  guidance: Use Mod Library for the destination. A mod list can mean the rows, a CLI result or an imported file.
+  guide: Managing-Mods.md
+
+mod_profile:
+  term: Mod profile
+  definition: A named loadout that you can save, preview and activate for a game.
+  example: Preview a mod profile before activating it to see which mods would change.
+  related: [loadout, game_configuration]
+  avoid: []
+  implementation: [ProfileService, ProfileDraftSession]
+  guidance: Profile alone is fine when the context is clear. Previewing does not deploy changes.
+  guide: Mod-Profiles.md
+
+mod_recipe:
+  term: Mod Recipe
+  definition: Saved layout rules and installer choices that DMM reuses when staging a mod.
+  example: Edit a Mod Recipe to change which folders DMM takes from an archive.
+  related: [staging, archive_transform, deployment_rule]
+  avoid: [deployment recipe, deployment recipes, staging recipe, staging recipes, installation recipe, installation recipes]
+  implementation: [StagingRecipe, StagingRecipeService]
+  guidance: Use recipe for saved instructions. The internal type refers to the staging phase.
+  guide: Managing-Mods.md
+
+staging:
+  term: Staging
+  definition: Preparing selected mod files in storage managed by DMM before deployment.
+  example: Stage a downloaded mod to inspect its files before enabling it.
+  related: [deployment, mod_recipe]
+  avoid: []
+  implementation: [ModService.stage_mod, ModService.unstage_mod]
+  guidance: Use stage for the action. Unstaging removes prepared files and keeps the archive.
+  guide: Managing-Mods.md
+
+troubleshooting_assistant:
+  term: Troubleshooting Assistant
+  definition: A guided workflow that checks a game's setup and helps diagnose mod problems.
+  example: Open Troubleshooting under Game Tools to start the Troubleshooting Assistant.
+  related: [bisection, deployment_health]
+  avoid: [diagnostic wizard, troubleshooting wizard, diagnostic wizards, bisection wizard, Return to Wizard]
+  implementation: [TroubleshootingEngine, troubleshoot.yaml]
+  guidance: Troubleshooting is the sidebar label. The assistant is the interactive guide it opens.
+  guide: Game-Troubleshooting-Guide.md

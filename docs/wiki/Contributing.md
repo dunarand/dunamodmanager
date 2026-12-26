@@ -4,6 +4,8 @@ The official and actively maintained contribution guidelines are located at the 
 
 **[Read the Full Contributing Guide (CONTRIBUTING.md)](https://github.com/dunarand/dunamodmanager/blob/main/CONTRIBUTING.md)**
 
+Use the [Glossary](Glossary.md) for feature names and definitions.
+
 Community translation submissions are paused during alpha while we finalize the internationalization
 architecture ahead of beta. English copy fixes and localization infrastructure improvements are
 welcome. See the

@@ -1,12 +1,12 @@
 # Troubleshooter Configuration Guide (`troubleshoot.yaml`)
 
-`dunamodmanager` features a pluggable, interactive **Troubleshooting & Crash Analysis System**.
-Workflows are modeled as a declarative directed state machine in YAML (`troubleshoot.yaml`),
-optionally augmented by Python diagnostic hooks (`troubleshoot_hooks.py`).
+`dunamodmanager` features a pluggable, interactive **Troubleshooting Assistant**. Workflows are
+modeled as a declarative directed state machine in YAML (`troubleshoot.yaml`), optionally augmented
+by Python diagnostic hooks (`troubleshoot_hooks.py`).
 
-This allows community members and mod authors to build guided diagnostic wizards that detect common
-crash signatures, verify staging integrity, check missing prerequisites, and perform
-dependency-aware mod bisection without writing complex GUI code.
+This allows community members and mod authors to build diagnostic workflows that detect common crash
+signatures, verify staging integrity, check missing prerequisites, and perform dependency-aware mod
+bisection without writing complex GUI code.
 
 ---
 
@@ -89,7 +89,7 @@ preflight_checks:
     label: "Parse Latest Game Logs"
     description: "Scan recent game and engine logs for crash signatures, stack traces, and error messages."
 
-# The step ID where the wizard begins
+# The step ID where the workflow begins
 entry_point: "select_symptom"
 
 # =====================================================================
@@ -186,7 +186,7 @@ steps:
     actions:
       - type: "navigate_view"
         target: "list"
-        label: "Open Mod List"
+        label: "Open Mod Library"
         label: "Restore Initial Mod Loadout"
 ```
 

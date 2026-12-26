@@ -9,8 +9,17 @@ import pytest
 import yaml
 
 from scripts.sync_wiki import main, rewrite_markdown_for_wiki, sync_wiki_directory
+from scripts.terminology import load_registry, render_glossary
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_published_glossary_matches_registry() -> None:
+    docs = ROOT / "docs"
+    published = (docs / "wiki" / "Glossary.md").read_text(encoding="utf-8")
+    assert published == render_glossary(load_registry(docs)), (
+        "Run python scripts/terminology.py --write"
+    )
 
 
 def _seed_source_wiki(source_dir: Path) -> None:

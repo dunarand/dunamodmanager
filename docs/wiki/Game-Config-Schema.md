@@ -205,7 +205,7 @@ framework_onboarding:
   description: ""
   docs_url: ""
 
-# Declarative archive restructuring rules compiled into persistent staging recipes
+# Declarative archive restructuring rules compiled into persistent Mod Recipes
 archive_transforms:
   - id: "cp2077_root_archive_routing"
     name: "REDengine Archive Routing"
@@ -264,7 +264,7 @@ internal_version: 3
 | `deploy_order` | `object` | No | Asset load priority configuration (`enabled`, `strategy`, `rule`, `target_patterns`, `prefix_format`, `step_size`). |
 | `proxy_overrides` | `list[object]` | No | Declarative proxy DLL rules (`id`, `name`, `target_dll`, `override_type`, `probe_patterns`, `url`, `mod_ids`) for Proton DLL overrides. |
 | `framework_onboarding` | `object` | No | Onboarding card configuration (`enabled`, `rule_id`, `title`, `description`, `docs_url`) referencing a `proxy_overrides` rule. |
-| `archive_transforms` | `list[object]` | No | Declarative archive restructuring rules (`id`, `name`, `description`, `unwrap_single_folder`, `enabled`, `when`, `route`) compiled into staging recipes. Rules are evaluated in order and stop at the first match; set `enabled: false` to disable a rule without removing it. |
+| `archive_transforms` | `list[object]` | No | Declarative archive restructuring rules (`id`, `name`, `description`, `unwrap_single_folder`, `enabled`, `when`, `route`) compiled into Mod Recipes. Rules are evaluated in order and stop at the first match; set `enabled: false` to disable a rule without removing it. |
 | `archive_transform_overrides` | `object` | No | User-overlay patch over bundled `archive_transforms` (`disabled`: bundled rule IDs to disable, `rules`: custom rules or per-ID overrides of bundled rules, `order`: optional evaluation order by rule ID, `removed`: bundled rule IDs to omit). Custom rules without an explicit `order` run before bundled rules. |
 | `internal_version` | `integer` | No | Schema version number used for internal migrations. |
 

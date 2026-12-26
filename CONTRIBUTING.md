@@ -73,7 +73,7 @@ concrete request.
   request. See [Requesting Features](#requesting-features) for when to open an issue.
 - **General**: Share your setup, modding experiences, introductions, and broad feedback. A casual
   report that you enjoy using DMM belongs here.
-- **Compatibility Testing**: Record reproducible distro or bundled game profile test results,
+- **Compatibility Testing**: Record reproducible distro or bundled game configuration test results,
   including DMM version, environment, checks exercised, and outcomes. Use the structured form even
   when every check passes. These reports provide evidence for the compatibility matrix; general
   impressions belong in General. For a failure, also open or link a bug issue to track the fix.
@@ -143,6 +143,12 @@ To request or contribute game plugins:
   ```
 
 ### Localization & Translations
+
+Use the [Glossary](docs/wiki/Glossary.md) for feature names. Edit
+[the terminology registry](docs/terminology.yaml) to change a term, preserving its stable ID.
+Include an example, a guide, related concepts, implementation identifiers and translation guidance.
+Run `python scripts/terminology.py --write` to regenerate the glossary and
+`python scripts/terminology.py --audit` to review discouraged wording in context.
 
 Community translation contributions are paused during alpha while we finalize the
 internationalization architecture. We want translators to start with a stable catalog structure and

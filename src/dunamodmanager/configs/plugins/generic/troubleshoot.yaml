@@ -71,7 +71,7 @@ steps:
     actions:
       - type: "navigate_view"
         target: "list"
-        label: "Return to Mod List"
+        label: "i18n:ui.troubleshooting.resolution.open_mod_list"
 
   show_bisection_resolution:
     type: "resolution"

@@ -1,22 +1,21 @@
 # Game Troubleshooting & Diagnostics
 
-**Duna Mod Manager** includes an interactive diagnostic engine and troubleshooting wizard designed
-to detect common modding, Proton, and filesystem issues automatically.
+The **Troubleshooting Assistant** helps you diagnose common modding, Proton, and filesystem issues.
 
 ---
 
-## The Built-In Diagnostic Wizard
+## Troubleshooting Assistant
 
 DMM features game-specific diagnostic trees powered by declarative `troubleshoot.yaml`
 configurations.
 
-### Running the Diagnostic Wizard
+### Start a session
 
-1. Open the game profile in DMM.
+1. Select the game in DMM.
 2. In the sidebar, open **Game Tools** → **Troubleshooting**.
 3. When the guide offers **Preflight Checks**, run them and review the results. The exact checks
-   depend on the game profile and may cover missing frameworks, deployment integrity, game logs, or
-   Proton settings.
+   depend on the game configuration and may cover missing frameworks, deployment integrity, game
+   logs, or Proton settings.
 4. Follow the prompts that match your symptom. Review the proposed changes before applying a fix. If
    the guide asks you to test a smaller loadout, launch the game and record whether the problem
    still occurs when prompted.
@@ -101,7 +100,7 @@ If you encounter an application bug or unexpected crash in DMM:
 ### Log Files
 
 DMM stores its session logs in `~/.local/share/dunamodmanager/logs/` by default. It reads game and
-framework logs from the locations defined by the game profile.
+framework logs from the locations defined by the game configuration.
 
 You can inspect or export logs directly using the CLI. Replace `skyrimspecialedition` with your
 game's domain from `dmm game list`.

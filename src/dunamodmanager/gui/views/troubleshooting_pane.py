@@ -2105,7 +2105,7 @@ class TroubleshootingPane(Gtk.Box):
             if res.get("success"):
                 msg = res.get("message", f"Action {action.label} applied successfully")
                 self._show_toast(msg)
-                # Return to mod list, focus the affected mod, and reset troubleshooting state
+                # Return to the Mod Library, focus the affected mod, and reset troubleshooting state
                 self.reset_view_state()
                 self._return_to_mod_list(target_mod_uid=target_mod_uid)
             else:

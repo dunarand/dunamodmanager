@@ -149,7 +149,7 @@ def _classify_single_path(path: str) -> str:
         return "none"
     if path in WIKI_SERVICE_PATHS:
         return "wiki_service"
-    if path.startswith("docs/wiki/") and path.endswith(".md"):
+    if path == "docs/terminology.yaml" or (path.startswith("docs/wiki/") and path.endswith(".md")):
         return "wiki"
     if path.startswith("docs/examples/"):
         return "none" if path.endswith(".md") else "plugins"

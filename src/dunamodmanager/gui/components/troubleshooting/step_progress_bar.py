@@ -14,7 +14,7 @@ from dunamodmanager.gui import symbolic_icons as icons
 
 
 class StepProgressBar(Gtk.Box):
-    """Breadcrumb bar indicating current phase in the troubleshooting wizard."""
+    """Breadcrumb bar indicating current phase in the Troubleshooting Assistant."""
 
     STAGES = [
         ("0", "ui.troubleshooting.stages.checks"),
