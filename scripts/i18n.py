@@ -35,8 +35,30 @@ from typing import Any
 import yaml
 
 if __package__:
+    from .i18n_freshness import (
+        METADATA_DIR_NAME,
+        FreshnessState,
+        LocaleFreshnessReport,
+        OwnerFreshnessReport,
+        evaluate_owner_freshness,
+        format_percentage,
+        load_review_metadata,
+        metadata_path,
+        validate_locale_code,
+    )
     from .plugin_messages import SCHEMAS, display_fields
 else:
+    from i18n_freshness import (
+        METADATA_DIR_NAME,
+        FreshnessState,
+        LocaleFreshnessReport,
+        OwnerFreshnessReport,
+        evaluate_owner_freshness,
+        format_percentage,
+        load_review_metadata,
+        metadata_path,
+        validate_locale_code,
+    )
     from plugin_messages import SCHEMAS, display_fields
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -216,6 +238,90 @@ def catalog_prefix(path: Path) -> str:
     if path.parent.name == "translations" and directory.parent.name in {"plugins", "_workflows"}:
         return plugin_owner(directory) + "::"
     return ""
+
+
+def catalog_owner(path: Path) -> str:
+    prefix = catalog_prefix(path)
+    if prefix:
+        return prefix.removesuffix("::")
+    return "legacy" if path == DEFAULT_PLUGIN_CATALOG else "app"
+
+
+def discover_locales(catalog_paths: tuple[Path, ...]) -> list[str]:
+    locales: set[str] = set()
+    for master in catalog_paths:
+        for path in sorted(master.parent.glob("*.json")):
+            if (
+                path.is_file()
+                and path.resolve() != master.resolve()
+                and not path.name.startswith(".")
+            ):
+                locales.add(path.stem)
+    return sorted(locales)
+
+
+def evaluate_locale_freshness(
+    src_dir: Path,
+    locale: str,
+    *,
+    catalog_paths: tuple[Path, ...] | None = None,
+    owner_filter: str | None = None,
+    strict_metadata: bool = False,
+) -> LocaleFreshnessReport:
+    """Evaluate per-owner translation coverage and freshness for a locale."""
+    safe_locale = validate_locale_code(locale)
+    paths = catalog_paths if catalog_paths is not None else read_catalog_paths(None, src_dir)
+    all_entries, _ = catalog_entries_and_sources(paths)
+    usage: dict[str, list[CodeReference]] = {}
+    if src_dir.is_dir():
+        refs = extract_code_references(src_dir, set(all_entries))
+        usage = usage_by_key(refs, set(all_entries))
+
+    reports: list[OwnerFreshnessReport] = []
+    for master in paths:
+        owner = catalog_owner(master)
+        if owner_filter is not None and owner != owner_filter:
+            continue
+        prefix = catalog_prefix(master)
+        english_entries = dict(flatten_catalog(load_catalog(master)))
+        invariant_keys = {
+            key for key in english_entries if invariant_only(usage.get(prefix + key, []))
+        }
+        locale_file = master.parent / f"{safe_locale}.json"
+        if locale_file.is_file():
+            locale_entries = dict(
+                flatten_catalog(load_catalog(locale_file), master_keys=set(english_entries))
+            )
+        else:
+            locale_entries = {}
+
+        meta_file = metadata_path(master, safe_locale)
+        meta_error: str | None = None
+        try:
+            records = load_review_metadata(
+                meta_file, expected_locale=safe_locale, expected_owner=owner
+            )
+        except ValueError as exc:
+            if strict_metadata:
+                raise
+            records = {}
+            meta_error = str(exc)
+
+        reports.append(
+            evaluate_owner_freshness(
+                owner,
+                english_file=master,
+                locale_file=locale_file,
+                metadata_file=meta_file,
+                english_entries=english_entries,
+                locale_entries=locale_entries,
+                review_records=records,
+                invariant_keys=invariant_keys,
+                metadata_error=meta_error,
+            )
+        )
+
+    return LocaleFreshnessReport(locale=safe_locale, owners=tuple(reports))
 
 
 def read_catalog_paths(file: str | None, src: Path = SRC_DIR) -> tuple[Path, ...]:
@@ -1979,8 +2085,142 @@ def cmd_find_orphans(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_owner_filter(args: argparse.Namespace) -> str | None:
+    if getattr(args, "plugin", None):
+        return f"plugin:{args.plugin}"
+    if getattr(args, "workflow", None):
+        return f"workflow:{args.workflow}"
+    return getattr(args, "owner", None)
+
+
+def _print_locale_freshness_report(
+    report: LocaleFreshnessReport, *, verbose: bool = False, show_all: bool = False
+) -> None:
+    print(
+        f"\nLocale: {report.locale} "
+        f"[Coverage: {format_percentage(report.coverage)}, "
+        f"Freshness: {format_percentage(report.freshness)}]"
+    )
+    print(
+        f"  Totals: {report.present} / {report.english_total} present, "
+        f"{report.current} / {report.english_total} current, "
+        f"{report.outdated} outdated, {report.missing} missing, "
+        f"{report.obsolete} obsolete"
+    )
+    for owner in report.owners:
+        print(
+            f"  Owner {owner.owner}: "
+            f"coverage={format_percentage(owner.coverage)} ({owner.present}/{owner.english_total}), "
+            f"freshness={format_percentage(owner.freshness)} ({owner.current}/{owner.english_total}), "
+            f"outdated={owner.outdated}, missing={owner.missing}, obsolete={owner.obsolete}"
+        )
+        if owner.metadata_error:
+            print(f"    Warning: {owner.metadata_error}", file=sys.stderr)
+        if verbose:
+            for label, state in (
+                ("Outdated", FreshnessState.OUTDATED),
+                ("Missing", FreshnessState.MISSING),
+                ("Obsolete", FreshnessState.OBSOLETE),
+            ):
+                entries = [e for e in owner.entries if e.state is state]
+                if not entries:
+                    continue
+                print(f"    {label} keys:")
+                limit = len(entries) if show_all else 10
+                for entry in entries[:limit]:
+                    suffix = (
+                        f" ({entry.reason})"
+                        if state is FreshnessState.OUTDATED and entry.reason
+                        else ""
+                    )
+                    print(f"      - {entry.key}{suffix}")
+                if len(entries) > limit:
+                    print(f"      ... and {len(entries) - limit} more")
+
+
+def _cmd_status_owner_aware(args: argparse.Namespace) -> int:
+    src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    owner_filter = _resolve_owner_filter(args)
+    try:
+        catalog_paths = read_catalog_paths(args.file, src_dir)
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+    if owner_filter is not None and not any(
+        catalog_owner(path) == owner_filter for path in catalog_paths
+    ):
+        print(f"No catalog owner found matching '{owner_filter}'", file=sys.stderr)
+        return 1
+
+    target_locale = getattr(args, "locale", None)
+    if target_locale:
+        locale_code = Path(target_locale).stem if target_locale.endswith(".json") else target_locale
+        try:
+            locale_codes = [validate_locale_code(locale_code)]
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+    else:
+        locale_codes = discover_locales(catalog_paths)
+
+    if not locale_codes:
+        if getattr(args, "json", False):
+            print(json.dumps({"locales": []}, indent=2))
+        else:
+            print("No additional locale catalogs found.")
+        return 0
+
+    reports: list[LocaleFreshnessReport] = []
+    for locale in locale_codes:
+        try:
+            reports.append(
+                evaluate_locale_freshness(
+                    src_dir,
+                    locale,
+                    catalog_paths=catalog_paths,
+                    owner_filter=owner_filter,
+                )
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"Error evaluating locale {locale}: {exc}", file=sys.stderr)
+            return 1
+
+    verbose = getattr(args, "verbose", False)
+    if getattr(args, "json", False):
+        if target_locale:
+            print(
+                json.dumps(
+                    reports[0].to_dict(include_entries=verbose), indent=2, ensure_ascii=False
+                )
+            )
+        else:
+            print(
+                json.dumps(
+                    {"locales": [r.to_dict(include_entries=verbose) for r in reports]},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+        return 0
+
+    print("=" * 60)
+    print("       Translation Status, Coverage & Freshness")
+    print("=" * 60)
+    show_all = getattr(args, "show_all", False)
+    for report in reports:
+        _print_locale_freshness_report(report, verbose=verbose, show_all=show_all)
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
-    """Report translation completion status and coverage percentage for locales."""
+    """Report translation completion status, coverage, and freshness for locales."""
+    use_owner_aware = (
+        not args.file or getattr(args, "json", False) or _resolve_owner_filter(args) is not None
+    )
+    if use_owner_aware:
+        return _cmd_status_owner_aware(args)
+
     master_path = Path(args.file) if args.file else DEFAULT_CATALOG
     translations_dir = master_path.parent
     try:
@@ -2145,11 +2385,28 @@ def cmd_audit(args: argparse.Namespace) -> int:
     # Additional locales audit if auditing default catalog
     extra_issues: list[str] = []
     locales: dict[str, list[Path]] = {}
+    metadata_checked = False
     if not args.file:
         for master in catalog_paths:
             for path in sorted(master.parent.glob("*.json")):
                 if path.is_file() and path != master and not path.name.startswith("."):
                     locales.setdefault(path.name, []).append(path)
+            meta_dir = master.parent / METADATA_DIR_NAME
+            if meta_dir.is_dir():
+                owner = catalog_owner(master)
+                for meta_file in sorted(meta_dir.glob("*.json")):
+                    if not meta_file.is_file():
+                        continue
+                    metadata_checked = True
+                    try:
+                        load_review_metadata(
+                            meta_file,
+                            expected_locale=meta_file.stem,
+                            expected_owner=owner,
+                        )
+                    except ValueError as exc:
+                        extra_issues.append(f"{meta_file}: {exc}")
+                        print(f"  ✗ {meta_file}: {exc}", file=sys.stderr)
         if locales:
             print(
                 f"\n[Additional Locales] Auditing {len(locales)} community translation locale(s)..."
@@ -2163,15 +2420,15 @@ def cmd_audit(args: argparse.Namespace) -> int:
                         extra_issues.append(f"{name}: {iss}")
                         print(f"  ✗ {name}: {iss}", file=sys.stderr)
                 else:
-                    master_keys = set(load_catalog_entries(catalog_paths))
-                    present = load_catalog_entries(tuple(paths), master_keys=master_keys)
-                    usage = usage_by_key(
-                        extract_code_references(src_path, master_keys), master_keys
+                    locale_code = Path(name).stem
+                    report = evaluate_locale_freshness(
+                        src_path, locale_code, catalog_paths=catalog_paths
                     )
-                    missing = sum(
-                        not invariant_only(usage[k]) for k in master_keys - present.keys()
+                    print(
+                        f"  ✓ {name}: {report.missing} missing (English fallback), "
+                        f"{report.outdated} outdated, "
+                        f"{report.current}/{report.english_total} current"
                     )
-                    print(f"  ✓ {name}: {missing} missing (English fallback)")
 
     print("\nAudit Summary")
     val_status = "PASSED" if val_ret == 0 else "FAILED"
@@ -2193,7 +2450,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print(f"  2. Contract & Params Parity:  {contract_status} ({contract_count} issues)")
     print(f"  3. Hardcoded UI Strings:      {hardcoded_summary}")
     print(f"  4. Orphaned Catalog Keys:     {orphans_summary}")
-    if locales:
+    if locales or metadata_checked:
         extra_status = "PASSED" if not extra_issues else f"FAILED ({len(extra_issues)} issues)"
         print(f"  5. Additional Locales:        {extra_status}")
 
@@ -2343,11 +2600,24 @@ def main(argv: list[str] | None = None) -> int:
 
     p_status = subparsers.add_parser(
         "status",
-        help="Report translation completion status and coverage percentage for locales",
+        help="Report translation coverage and freshness per owner for locales",
     )
     p_status.add_argument(
         "locale", nargs="?", help="Locale code (e.g. de-DE) or path to JSON catalog"
     )
+    p_status.add_argument(
+        "--path",
+        help="Path to source directory (default: src/dunamodmanager)",
+    )
+    p_status.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit per-owner coverage and freshness report as JSON",
+    )
+    status_selection = p_status.add_mutually_exclusive_group()
+    status_selection.add_argument("--owner", help="app, legacy, generic, plugin:ID or workflow:ID")
+    status_selection.add_argument("--plugin", metavar="ID")
+    status_selection.add_argument("--workflow", metavar="ID")
     p_status.add_argument("--verbose", "-v", action="store_true", help="List keys needing review")
     p_status.add_argument(
         "--all",
