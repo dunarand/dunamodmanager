@@ -364,6 +364,8 @@ class FirstRunOnboardingView(Gtk.Box):
 
         def _on_custom_saved(saved_plugin: Any) -> None:
             game_name = saved_plugin.display_name or saved_plugin.game_id
+            if hasattr(switcher, "_config_return_view"):
+                switcher._config_return_view = None
 
             def _persist_active() -> None:
                 config.active_game_id = game_name

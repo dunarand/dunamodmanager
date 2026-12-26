@@ -1211,3 +1211,74 @@ def test_game_config_view_create_mode_previews_local_steam_artwork_before_save(
             assert last_loaded_plugin.deployment_root == game_dir
     finally:
         view.dispose()
+
+
+def test_game_config_view_create_mode_resubstitutes_domain_and_recovers_cover_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Domain edits refresh starter template placeholders and cover errors allow clean retry."""
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+    from dunamodmanager.core.plugins.assets import CoverDownloadError
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache,
+        "load_game_cover_async",
+        lambda _p, cb, *_a, **_k: cb(None),
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
+    )
+    monkeypatch.setattr(game_config_view, "check_and_prompt_secondary_staging", lambda **_: None)
+
+    game_dir = tmp_path / "Synthetic Unreal"
+    game_dir.mkdir()
+    saved: list[BaseGamePlugin] = []
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        # 1. Opening with initial_path does not falsely mark the untouched form dirty
+        view.setup_new_game(initial_path=game_dir)
+        assert view.is_dirty() is False
+
+        # 2. Selecting template before changing domain refreshes __DOMAIN__ placeholders
+        view.setup_new_game()
+        view.template_row.set_selected(STARTER_TYPES.index("unreal-engine"))
+        assert any(r["pattern"].startswith("game/") for r in view._working_rules)
+        view.domain_slug_row.set_text("customunreal")
+        assert any(r["pattern"].startswith("customunreal/") for r in view._working_rules)
+        assert not any(r["pattern"].startswith("game/") for r in view._working_rules)
+
+        # 3. Remote cover failure during create does not leave a partial YAML on disk
+        view.display_name_row.set_text("Custom Unreal")
+        view._draft_deployment_root = game_dir
+        view._update_save_button_sensitivity()
+        view.cover_source_row.set_selected(1)
+        view.cover_url_row.set_text("https://example.invalid/broken.jpg")
+
+        with (
+            patch.object(
+                game_config_view,
+                "save_remote_game_cover",
+                side_effect=CoverDownloadError("download failed"),
+            ),
+            patch.object(
+                game_config_view.plugin_registry,
+                "save_plugin",
+                side_effect=lambda p, **_: saved.append(p) or (tmp_path / f"{p.domain_name}.yaml"),
+            ),
+        ):
+            view.save_btn.emit("clicked")
+            assert saved == []
+            assert view._creating is True
+            assert view.banner.get_revealed() is True
+
+            # Switching back to Default and retrying succeeds cleanly
+            view.cover_source_row.set_selected(0)
+            view.save_btn.emit("clicked")
+            assert len(saved) == 1
+            assert saved[0].domain_name == "customunreal"
+            assert view._creating is False
+    finally:
+        view.dispose()

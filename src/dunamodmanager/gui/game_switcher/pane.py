@@ -1265,6 +1265,7 @@ class GameSwitcherPane(Gtk.Box):
         )
 
     def _on_custom_game_created(self, saved_plugin: Any) -> None:
+        self._config_return_view = None
         game_name = saved_plugin.display_name or saved_plugin.game_id
 
         def _persist_active() -> None:

@@ -408,7 +408,12 @@ def _resolve_game_cover_path(
     return None
 
 
-def set_custom_game_cover(plugin: BaseGamePlugin, image_path: Path | str) -> Path | None:
+def set_custom_game_cover(
+    plugin: BaseGamePlugin,
+    image_path: Path | str,
+    *,
+    create_only: bool = False,
+) -> Path | None:
     """Copy custom artwork and publish its thumbnail before notifying consumers."""
     source = Path(image_path)
     with _cover_lock(plugin):
@@ -419,7 +424,14 @@ def set_custom_game_cover(plugin: BaseGamePlugin, image_path: Path | str) -> Pat
             data = source.read_bytes()
             mtime = source.stat().st_mtime_ns
             plugin.custom_cover_path = str(source.resolve())
-            pair = _save_pair(plugin, data, mtime, lambda: plugin_registry.save_plugin(plugin))
+
+            def _persist() -> None:
+                if create_only:
+                    plugin_registry.save_plugin(plugin, app_config=config, create_only=True)
+                else:
+                    plugin_registry.save_plugin(plugin)
+
+            pair = _save_pair(plugin, data, mtime, _persist)
         except (OSError, ValueError) as err:
             plugin.custom_cover_path = previous
             logger.warning("Could not set custom game artwork %s: %s", source, err)
@@ -437,7 +449,7 @@ def _notify_cover_updated(plugin: BaseGamePlugin) -> None:
     event_bus.publish(GameCoverArtUpdated(domain_name=plugin.domain_name))
 
 
-def save_remote_game_cover(plugin: BaseGamePlugin) -> None:
+def save_remote_game_cover(plugin: BaseGamePlugin, *, create_only: bool = False) -> None:
     """Install the requested remote cover and save its configuration together."""
     from dunamodmanager.core.plugins.registry import plugin_registry
 
@@ -446,7 +458,14 @@ def save_remote_game_cover(plugin: BaseGamePlugin) -> None:
     with _cover_lock(plugin), _CoverSession() as session:
         data = _fetch_cover_image(plugin, session, plugin.cover_url, explicit=True)
         assert data is not None
-        _save_pair(plugin, data, persist_settings=lambda: plugin_registry.save_plugin(plugin))
+
+        def _persist() -> None:
+            if create_only:
+                plugin_registry.save_plugin(plugin, app_config=config, create_only=True)
+            else:
+                plugin_registry.save_plugin(plugin)
+
+        _save_pair(plugin, data, persist_settings=_persist)
     _notify_cover_updated(plugin)
 
 

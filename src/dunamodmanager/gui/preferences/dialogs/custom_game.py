@@ -338,7 +338,7 @@ class AddCustomGameDialog(Adw.Window):
                     )
                     is not None
                 )
-                if selected_template == "generic" and not user_chose_template and is_bundled_preset:
+                if not user_chose_template and is_bundled_preset:
                     plugin_to_save = replace(
                         detected,
                         display_name=name,
