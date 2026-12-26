@@ -769,11 +769,10 @@ def test_legacy_tool_name_is_checked_but_not_counted(split_catalog_source, capsy
     tools.write_text("tools: [{name: 'i18n:tools.name', description: 'i18n:ui.label'}]")
     command = ["inventory", "--json", "--path", str(src)]
     assert i18n.main(command) == 1
-    assert "Missing English: tools.name" in capsys.readouterr().err
+    assert "requires a literal tool name" in capsys.readouterr().err
     master.write_text('{"tools":{"name":"Original"},"ui":{"question":"Question"}}')
-    assert i18n.main(command) == 0
-    assert {r["key"] for r in json.loads(capsys.readouterr().out)} == {"ui.label", "ui.question"}
-    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 0
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
+    assert "requires a literal tool name" in capsys.readouterr().err
 
 
 def test_bundled_tool_description_policy_preserves_external_literals(
@@ -872,3 +871,61 @@ def test_audit_validates_localized_help_pages(split_catalog_source, capsys):
     (de_dir / "Home.md").write_text("# Startseite\n\n[Broken](MissingPage.md)\n", encoding="utf-8")
     assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
     assert "broken link 'MissingPage.md'" in capsys.readouterr().err
+
+
+def test_save_catalog_atomic_sets_readable_mode_and_preserves_existing_mode(tmp_path: Path) -> None:
+    import stat
+
+    new_file = tmp_path / "new-catalog.json"
+    i18n.save_catalog_atomic(new_file, {"ui": {"ok": "OK"}})
+    assert stat.S_IMODE(new_file.stat().st_mode) == 0o644
+
+    new_file.chmod(0o640)
+    i18n.save_catalog_atomic(new_file, {"ui": {"ok": "Updated"}})
+    assert stat.S_IMODE(new_file.stat().st_mode) == 0o640
+
+
+def test_flatten_catalog_recurses_into_namespaces_with_plural_category_keys() -> None:
+    data = {
+        "steps": {
+            "one": {"title": "First"},
+            "two": {"title": "Second"},
+            "other": {"label": "Fallback"},
+        },
+        "files": {"one": "1 file", "other": "{count} files"},
+        "invalid_plural": {"one": 123},
+    }
+    flattened = dict(i18n.flatten_catalog(data))
+    assert flattened == {
+        "steps.one.title": "First",
+        "steps.two.title": "Second",
+        "steps.other.label": "Fallback",
+        "files": {"one": "1 file", "other": "{count} files"},
+        "invalid_plural": {"one": 123},
+    }
+
+
+def test_set_json_and_merge_reject_duplicate_json_keys(tmp_path: Path, capsys) -> None:
+    catalog = tmp_path / "en-US.json"
+    catalog.write_text('{"ui": {"ok": "OK"}}\n', encoding="utf-8")
+    before = catalog.read_text(encoding="utf-8")
+
+    assert (
+        i18n.main(
+            [
+                "--file",
+                str(catalog),
+                "set",
+                "ui.items",
+                '{"one": "A", "one": "B", "other": "C"}',
+                "--json",
+            ]
+        )
+        == 1
+    )
+    assert "Duplicate JSON property" in capsys.readouterr().err
+    assert catalog.read_text(encoding="utf-8") == before
+
+    assert i18n.main(["--file", str(catalog), "merge", "ui", '{"dup": "1", "dup": "2"}']) == 1
+    assert "Duplicate JSON property" in capsys.readouterr().err
+    assert catalog.read_text(encoding="utf-8") == before

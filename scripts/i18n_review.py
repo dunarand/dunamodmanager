@@ -623,7 +623,11 @@ def _prompt_new_translation(
 ) -> freshness.MessageValue | None:
     if isinstance(item.english, dict):
         output_fn('  Enter plural forms as JSON object (e.g. {"one": "...", "other": "..."}):')
-        raw = input_fn("  Translation JSON: ").strip()
+        try:
+            raw = input_fn("  Translation JSON: ").strip()
+        except EOFError:
+            output_fn("  Input cancelled.")
+            return None
         if not raw:
             output_fn("  Empty input cancelled.")
             return None
@@ -634,7 +638,11 @@ def _prompt_new_translation(
             output_fn(f"  Invalid plural JSON: {exc}")
             return None
 
-    raw = input_fn("  New translation: ")
+    try:
+        raw = input_fn("  New translation: ")
+    except EOFError:
+        output_fn("  Input cancelled.")
+        return None
     if not raw.strip():
         output_fn("  Empty translation is not allowed.")
         return None

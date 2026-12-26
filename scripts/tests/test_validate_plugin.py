@@ -991,3 +991,18 @@ def test_cli_yaml_syntax_error_identifies_file_and_line(tmp_path: Path, capsys) 
     output = capsys.readouterr()
     assert f"{path}:3:1: error:" in output.err
     assert "validated successfully" not in output.out
+
+
+def test_bundled_tools_yaml_rejects_any_i18n_tool_name(tmp_path: Path, monkeypatch) -> None:
+    import validate_plugin
+
+    plugins_dir = tmp_path / "plugins"
+    tools_path = plugins_dir / "example_game" / "tools.yaml"
+    tools_path.parent.mkdir(parents=True)
+    tools_path.write_text(
+        'tools:\n  - name: "i18n:ui.common.btn_save"\n    description: "i18n:local.desc"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(validate_plugin, "PLUGINS_DIR", plugins_dir)
+    errors = validate_plugin.bundled_message_errors(tools_path)
+    assert any("requires a literal tool name" in err for err in errors)

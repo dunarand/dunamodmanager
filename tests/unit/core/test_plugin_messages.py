@@ -1,6 +1,8 @@
 """Owner isolation, raw overrides and display-only locale changes."""
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -262,3 +264,130 @@ def test_bundled_legacy_aliases_and_literal_tool_names():
         for tool in data.get("tools", []):
             name = tool.get("name", "")
             assert isinstance(name, str) and name.strip() and not name.startswith("i18n:")
+
+
+def test_i18n_package_exports_message_and_translate_config_text():
+    assert "Message" in i18n.__all__
+    assert "translate_config_text" in i18n.__all__
+
+
+def test_bind_workflow_allows_null_optional_sections_and_rejects_wrong_types(root):
+    source = MessageSource(root, "plugin:test_game")
+    data = {
+        "preflight_checks": None,
+        "steps": {
+            "start": {
+                "title": "i18n:local.title",
+                "options": None,
+                "actions": None,
+            }
+        },
+    }
+    source.bind_workflow(data)
+    assert isinstance(data["steps"]["start"]["title"], i18n.Message)
+
+    null_steps = {"preflight_checks": None, "steps": None}
+    source.bind_workflow(null_steps)
+
+    for bad_data in (
+        {"preflight_checks": "invalid", "steps": {}},
+        {"preflight_checks": [None], "steps": {}},
+        {"steps": []},
+        {"steps": {"start": None}},
+        {"steps": {"start": {"options": 42}}},
+        {"steps": {"start": {"actions": {}}}},
+    ):
+        with pytest.raises(ValueError):
+            source.bind_workflow(bad_data)
+
+
+def test_english_missing_key_uses_default_locale_fallback(root, tmp_path):
+    translations = i18n._default_manager.translations_dir
+    write(
+        translations / "de-DE.json",
+        {"ui": {"back": "Zurück", "common": {"message_unavailable": "Nicht verfügbar"}}},
+    )
+    i18n._default_manager.clear_cache()
+    i18n.set_locale("de-DE")
+    source = MessageSource(root, "plugin:test_game")
+
+    assert source.resolve("local.missing") == "Nicht verfügbar"
+    assert source.english("i18n:local.missing") == "Unavailable"
+    assert (
+        i18n._default_manager.owner_text(root, "plugin:test_game", "missing", locale_code="en-US")
+        == "Unavailable"
+    )
+
+    custom_translations = tmp_path / "custom_translations"
+    write(custom_translations / "en-GB.json", {"ui": {"common": {"message_unavailable": "N/A"}}})
+    write(custom_translations / "de-DE.json", {"ui": {"common": {"message_unavailable": "Fehlt"}}})
+    custom_manager = i18n.I18nManager(custom_translations, default_locale="en-GB")
+    custom_manager.set_locale("de-DE")
+    assert (
+        custom_manager.owner_text(root, "plugin:test_game", "missing", locale_code="en-GB") == "N/A"
+    )
+    assert custom_manager.owner_text(root, "plugin:test_game", "missing") == "Fehlt"
+
+
+def test_concurrent_alias_loading_and_cache_clearing_are_safe(root):
+    write(root / "test_game/translations/en-US.json", {"hint": "Hint"})
+    write(root / "test_game/translations/de-DE.json", {"hint": "Hinweis"})
+    write(
+        i18n._default_manager.translations_dir / ".metadata/aliases.json",
+        {"ui.legacy.hint": {"owner": "plugin:test_game", "key": "hint"}},
+    )
+    manager = i18n._default_manager
+    barrier = threading.Barrier(6)
+
+    def worker(worker_id: int) -> int:
+        barrier.wait()
+        reads = 0
+        for _ in range(25):
+            if worker_id % 3 == 0:
+                manager.clear_cache()
+            elif worker_id % 3 == 1:
+                manager.prepare_locale("de-DE")
+            else:
+                assert manager.translate("ui.legacy.hint") in ("Hint", "Hinweis")
+                reads += 1
+        return reads
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        counts = list(executor.map(worker, range(6)))
+
+    assert sum(counts) == 50
+    assert manager.translate("ui.legacy.hint") == "Hint"
+
+
+def test_concurrent_troubleshooting_config_and_hook_loading_are_safe(root, tmp_path):
+    user = tmp_path / "user"
+    write(root / "test_game/translations/en-US.json", {"title": "Test Title"})
+    write(
+        root / "test_game/troubleshoot.yaml",
+        {
+            "entry_point": "start",
+            "steps": {"start": {"type": "resolution", "title": "i18n:local.title"}},
+        },
+    )
+    (root / "test_game/troubleshoot_hooks.py").write_text(
+        "LOAD_COUNT = 0\nLOAD_COUNT += 1\ndef check(ctx):\n    return 'done'\n",
+        encoding="utf-8",
+    )
+    engine = TroubleshootingEngine(bundled_dir=root, user_dir=user)
+    barrier = threading.Barrier(6)
+
+    def worker(worker_id: int) -> object:
+        barrier.wait()
+        if worker_id % 2 == 0:
+            cfg = engine.load_config("test_game")
+            return cfg.steps["start"].title
+        return engine.hook_loader.load_module("test_game", "troubleshoot_hooks")
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        results = list(executor.map(worker, range(6)))
+
+    titles = [r for i, r in enumerate(results) if i % 2 == 0]
+    modules = [r for i, r in enumerate(results) if i % 2 == 1]
+    assert titles == ["Test Title"] * 3
+    assert len({id(mod) for mod in modules}) == 1
+    assert modules[0].LOAD_COUNT == 1

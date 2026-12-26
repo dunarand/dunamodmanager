@@ -35,6 +35,7 @@ class HelpWindow(Adw.Window):
         super().__init__(**kwargs)
         HelpWindow._instance = self
         self.connect("close-request", self._on_help_close)
+        self.connect("destroy", self._on_help_destroy)
         self.set_title(translate("ui.help.title"))
         self.set_default_size(700, 620)
         self.set_size_request(520, 400)
@@ -190,5 +191,15 @@ class HelpWindow(Adw.Window):
         )
 
     def _on_help_close(self, _win: Any) -> bool:
-        HelpWindow._instance = None
+        if HelpWindow._instance is self:
+            HelpWindow._instance = None
         return False
+
+    def _on_help_destroy(self, _win: Any) -> None:
+        if HelpWindow._instance is self:
+            HelpWindow._instance = None
+
+    def destroy(self) -> None:
+        if HelpWindow._instance is self:
+            HelpWindow._instance = None
+        super().destroy()

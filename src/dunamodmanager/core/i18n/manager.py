@@ -128,13 +128,17 @@ class I18nManager:
         root = self._translations_dir
         if not valid_locale(locale):
             return ()
-        if self._aliases is None:
-            aliases = self._read_catalog(root / ".metadata" / "aliases.json", root)
+        with self._lock:
+            aliases = self._aliases
+        if aliases is None:
+            loaded_aliases = self._read_catalog(root / ".metadata" / "aliases.json", root)
             with self._lock:
-                self._aliases = aliases
+                if self._aliases is None:
+                    self._aliases = loaded_aliases
+                aliases = self._aliases
         for owner in {
             entry["owner"]
-            for entry in (self._aliases or {}).values()
+            for entry in aliases.values()
             if isinstance(entry, dict) and isinstance(entry.get("owner"), str)
         }:
             self._owner_catalog(self._plugin_root, owner, locale)
@@ -159,16 +163,22 @@ class I18nManager:
 
     def english_text(self, key: str) -> str:
         with self._lock:
-            value = self._lookup_locale_locked(DEFAULT_LOCALE, key)
+            value = self._lookup_locale_locked(self._default_locale, key)
         return value if isinstance(value, str) else key
 
     def owner_text(
         self, root: Path, owner: str, key: str, *, locale_code: str | None = None, **kwargs: Any
     ) -> str:
         locale = locale_code or self.get_locale()
-        english = self._traverse_key(self._owner_catalog(root, owner, DEFAULT_LOCALE), key)
+        english = self._traverse_key(self._owner_catalog(root, owner, self._default_locale), key)
         if not isinstance(english, str) or not english.strip():
             logger.warning("Missing English plugin message %s::%s", owner, key)
+            if locale_code == self._default_locale:
+                with self._lock:
+                    fallback = self._lookup_locale_locked(
+                        self._default_locale, "ui.common.message_unavailable"
+                    )
+                return fallback if isinstance(fallback, str) else "Message unavailable"
             return self.translate("ui.common.message_unavailable", default="Message unavailable")
         template = self._traverse_key(self._owner_catalog(root, owner, locale), key)
         if template is None:

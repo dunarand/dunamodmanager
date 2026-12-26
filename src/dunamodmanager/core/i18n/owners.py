@@ -72,7 +72,8 @@ class MessageSource:
                     elif segment == "*":
                         children.extend(node.values())
                     elif segment in node:
-                        children.append(node[segment])
+                        if node[segment] is not None:
+                            children.append(node[segment])
                 nodes = children
             for item in nodes:
                 if not isinstance(item, dict):

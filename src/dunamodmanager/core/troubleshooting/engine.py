@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from contextlib import closing, nullcontext
 from copy import deepcopy
 from pathlib import Path
@@ -81,6 +82,7 @@ class TroubleshootingEngine:
             Path(__file__).parent.parent.parent / "configs" / "plugins"
         )
         self._definitions: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+        self._definitions_lock = threading.RLock()
         self.hook_loader = hook_loader or TroubleshootingHookLoader(
             user_dir=self.user_dir,
             bundled_dir=self.bundled_dir,
@@ -141,13 +143,15 @@ class TroubleshootingEngine:
     def _definition(self, path: Path) -> dict[str, Any]:
         stat = path.stat()
         signature = (stat.st_mtime_ns, stat.st_size)
-        cached = self._definitions.get(path)
-        if cached and cached[:2] == signature:
-            return deepcopy(cached[2])
+        with self._definitions_lock:
+            cached = self._definitions.get(path)
+            if cached and cached[:2] == signature:
+                return deepcopy(cached[2])
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("Expected a troubleshooting configuration mapping")
-        self._definitions[path] = (*signature, deepcopy(data))
+        with self._definitions_lock:
+            self._definitions[path] = (*signature, deepcopy(data))
         return data
 
     def _read_bundled_config(self, path: Path) -> dict[str, Any]:

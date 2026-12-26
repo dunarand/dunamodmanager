@@ -16,6 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import i18n  # noqa: E402
 import i18n_freshness as freshness  # noqa: E402
+import i18n_review as review  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -720,3 +721,121 @@ def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
     assert "stale" in capsys.readouterr().err.lower()
     assert terminology.main(["--write"], root=docs.parent) == 0
     assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 0
+
+
+def test_validate_locale_without_component_checks_localized_help(
+    review_workspace: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = review_workspace["src"]
+    docs = review_workspace["docs"]
+    wiki = docs / "wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / "Home.md").write_text("# Home\n", encoding="utf-8")
+    de_wiki = wiki / "locales" / "de-DE"
+    de_wiki.mkdir(parents=True, exist_ok=True)
+    (de_wiki / "Home.md").write_text("# Startseite\n\n[Broken](Missing.md)\n", encoding="utf-8")
+
+    assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 1
+    err = capsys.readouterr().err
+    assert "help/de-DE" in err
+    assert "Missing.md" in err
+
+
+def test_pending_review_and_validate_reject_source_locale(
+    review_workspace: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = review_workspace["src"]
+    docs = review_workspace["docs"]
+    for subcmd in ("pending", "review", "validate"):
+        for variant in ("en-US", "en-us"):
+            assert i18n.main([subcmd, variant, "--path", str(src), "--docs", str(docs)]) == 1
+            assert "source locale" in capsys.readouterr().err.lower()
+
+
+def test_apply_confirmations_rejects_missing_review_header(
+    review_workspace: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = review_workspace["src"]
+    docs = review_workspace["docs"]
+    confirm_file = tmp_path / "no-header.md"
+    confirm_file.write_text("- [x] `plugin:example_game::unchanged_ok`\n", encoding="utf-8")
+
+    assert (
+        i18n.main(
+            [
+                "review",
+                "de-DE",
+                "--path",
+                str(src),
+                "--docs",
+                str(docs),
+                "--apply-confirmations",
+                str(confirm_file),
+                "--actor-role",
+                "maintain",
+            ]
+        )
+        == 1
+    )
+    assert "missing the required" in capsys.readouterr().err
+
+
+def test_prompt_new_translation_handles_eof_error(review_workspace: dict[str, Path]) -> None:
+    src = review_workspace["src"]
+    docs = review_workspace["docs"]
+    items = i18n.collect_pending_items(src, "de-DE", docs_dir=docs, plugin="example_game")
+    item = items[0]
+    messages: list[str] = []
+
+    def raise_eof(_prompt: str) -> str:
+        raise EOFError
+
+    assert (
+        review._prompt_new_translation(item, input_fn=raise_eof, output_fn=messages.append) is None
+    )
+    assert any("cancelled" in msg.lower() for msg in messages)
+
+
+def test_interactive_review_preserves_corrupt_metadata_on_value_error(
+    review_workspace: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = review_workspace["src"]
+    docs = review_workspace["docs"]
+    game_en = review_workspace["game_en"]
+    meta_file = freshness.metadata_path(game_en, "de-DE")
+    original_meta = meta_file.read_text(encoding="utf-8")
+    real_loader = i18n.load_review_metadata
+    call_count = 0
+
+    def fail_on_approval_load(path: Path, **kwargs):
+        nonlocal call_count
+        if path == meta_file:
+            call_count += 1
+            if call_count > 1:
+                raise ValueError("corrupt metadata mid-session")
+        return real_loader(path, **kwargs)
+
+    monkeypatch.setattr(i18n, "load_review_metadata", fail_on_approval_load)
+    answers = iter(["e", "Neue Übersetzung", "q"])
+    transcript: list[str] = []
+    args = argparse.Namespace(
+        file=None,
+        locale="de-DE",
+        path=str(src),
+        docs=str(docs),
+        component=None,
+        owner=None,
+        plugin="example_game",
+        workflow=None,
+        missing=False,
+        outdated=False,
+        prepare_review_list=None,
+        apply_confirmations=None,
+        reconcile_evidence=None,
+        actor_role=None,
+    )
+    assert (
+        i18n.cmd_review(args, input_fn=lambda _p: next(answers), output_fn=transcript.append) == 0
+    )
+    assert "Failed to load review metadata" in "\n".join(transcript)
+    assert meta_file.read_text(encoding="utf-8") == original_meta

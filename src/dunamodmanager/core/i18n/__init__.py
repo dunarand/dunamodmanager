@@ -62,6 +62,7 @@ def get_available_locales() -> list[str]:
 __all__ = [
     "LOCALE_DISPLAY_NAMES",
     "I18nManager",
+    "Message",
     "_default_manager",
     "get_available_locales",
     "get_locale",
@@ -70,6 +71,7 @@ __all__ = [
     "set_locale",
     "t",
     "translate",
+    "translate_config_text",
     "translate_markup",
     "translate_plural",
 ]

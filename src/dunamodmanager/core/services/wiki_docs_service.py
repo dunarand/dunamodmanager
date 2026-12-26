@@ -41,6 +41,7 @@ LOCALES_DIR_NAME = "locales"
 NAVIGATION_FILENAME = "navigation.json"
 MANIFEST_FILENAME = "manifest.json"
 MANIFEST_VERSION = 1
+ALLOWED_NAVIGATION_KEYS: frozenset[str] = frozenset({"version", "categories", "pages"})
 GENERATED_PAGE_IDS: frozenset[str] = frozenset({"Glossary"})
 
 
@@ -176,11 +177,26 @@ class WikiDocsService:
         return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
     @classmethod
+    def _locales_root(cls, wiki_dir: Path) -> Path | None:
+        wiki_root = wiki_dir.resolve()
+        candidate = wiki_root / LOCALES_DIR_NAME
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return None
+        if resolved != wiki_root / LOCALES_DIR_NAME or not resolved.is_relative_to(wiki_root):
+            logger.warning("Blocked wiki locales directory traversal outside %s", wiki_root)
+            return None
+        return resolved
+
+    @classmethod
     def _locale_dir(cls, wiki_dir: Path, locale: str | None) -> Path | None:
         if not locale or locale == DEFAULT_LOCALE or not valid_locale(locale):
             return None
-        base = (wiki_dir / LOCALES_DIR_NAME).resolve()
-        candidate = wiki_dir / LOCALES_DIR_NAME / locale
+        base = cls._locales_root(wiki_dir)
+        if base is None:
+            return None
+        candidate = base / locale
         try:
             resolved = candidate.resolve()
         except OSError:
@@ -259,6 +275,14 @@ class WikiDocsService:
         data = cls._read_locale_json(locale_dir, MANIFEST_FILENAME)
         if not data or data.get("version") != MANIFEST_VERSION:
             return {}
+        if data.get("locale") not in (None, locale_dir.name):
+            logger.warning(
+                "Ignoring wiki manifest %s: locale %r does not match %r",
+                locale_dir / MANIFEST_FILENAME,
+                data.get("locale"),
+                locale_dir.name,
+            )
+            return {}
         pages = data.get("pages")
         if not isinstance(pages, dict):
             return {}
@@ -279,13 +303,17 @@ class WikiDocsService:
         cat_labels, page_labels = cls._load_navigation_labels(wiki_dir, locale)
         sidebar_file = wiki_dir / "_Sidebar.md"
         if not sidebar_file.is_file():
-            return cls._scan_all_topics_fallback(wiki_dir, page_labels=page_labels)
+            return cls._scan_all_topics_fallback(
+                wiki_dir, cat_labels=cat_labels, page_labels=page_labels
+            )
 
         try:
             content = sidebar_file.read_text(encoding="utf-8", errors="replace")
         except Exception as e:
             logger.warning("Failed reading wiki sidebar %s: %s", sidebar_file, e)
-            return cls._scan_all_topics_fallback(wiki_dir, page_labels=page_labels)
+            return cls._scan_all_topics_fallback(
+                wiki_dir, cat_labels=cat_labels, page_labels=page_labels
+            )
 
         categories: list[WikiCategory] = []
         current_category: WikiCategory | None = None
@@ -338,16 +366,23 @@ class WikiDocsService:
                     current_category.topics.append(topic)
 
         if not categories or not any(c.topics for c in categories):
-            return cls._scan_all_topics_fallback(wiki_dir, page_labels=page_labels)
+            return cls._scan_all_topics_fallback(
+                wiki_dir, cat_labels=cat_labels, page_labels=page_labels
+            )
 
         return categories
 
     @classmethod
     def _scan_all_topics_fallback(
-        cls, wiki_dir: Path, *, page_labels: dict[str, str] | None = None
+        cls,
+        wiki_dir: Path,
+        *,
+        cat_labels: dict[str, str] | None = None,
+        page_labels: dict[str, str] | None = None,
     ) -> list[WikiCategory]:
         """Scans all *.md files in the wiki directory and returns an alphabetical list."""
         labels = page_labels or {}
+        cats = cat_labels or {}
         topics: list[WikiTopic] = []
         for p in sorted(wiki_dir.glob("*.md")):
             if p.name.startswith("_") or p.name.startswith("."):
@@ -368,12 +403,23 @@ class WikiDocsService:
             return []
         return [
             WikiCategory(
-                title="Documentation",
+                title=cats.get("documentation", "Documentation"),
                 topics=topics,
                 category_id="documentation",
                 english_title="Documentation",
             )
         ]
+
+    @classmethod
+    def _is_allowed_doc_path(cls, resolved: Path, wiki_root: Path) -> bool:
+        if resolved.is_relative_to(wiki_root):
+            return True
+        dev_root = Path(__file__).resolve().parents[4]
+        return (
+            resolved.suffix.lower() == ".md"
+            and resolved.is_relative_to(dev_root)
+            and not any(part.startswith(".") for part in resolved.parts)
+        )
 
     @classmethod
     def resolve_doc_path(
@@ -393,31 +439,25 @@ class WikiDocsService:
             return current_file if (current_file and current_file.is_file()) else None
 
         wiki_root = wiki_dir.resolve()
-        locales_root = (wiki_root / LOCALES_DIR_NAME).resolve()
-        if (
-            current_file
-            and current_file.is_file()
-            and not current_file.resolve().is_relative_to(locales_root)
-        ):
+        locales_root = cls._locales_root(wiki_root)
+        in_locales = False
+        if current_file and current_file.is_file():
+            resolved_current = current_file.resolve()
+            if locales_root is not None:
+                in_locales = resolved_current.is_relative_to(locales_root)
+            else:
+                raw_locales = wiki_root / LOCALES_DIR_NAME
+                in_locales = current_file.is_relative_to(raw_locales) or (
+                    resolved_current.is_relative_to(raw_locales.resolve())
+                )
+        if current_file and current_file.is_file() and not in_locales:
             base_dir = current_file.parent
         else:
             base_dir = wiki_root
 
         resolved = (base_dir / clean_target).resolve()
 
-        is_safe = False
-        if resolved.is_relative_to(wiki_root):
-            is_safe = True
-        else:
-            dev_root = Path(__file__).resolve().parents[4]
-            if (
-                resolved.suffix.lower() == ".md"
-                and resolved.is_relative_to(dev_root)
-                and not any(part.startswith(".") for part in resolved.parts)
-            ):
-                is_safe = True
-
-        if not is_safe:
+        if not cls._is_allowed_doc_path(resolved, wiki_root):
             logger.warning("Blocked path traversal attempt in wiki doc link: %s", target)
             return None
 
@@ -425,8 +465,14 @@ class WikiDocsService:
             return resolved
 
         if not resolved.suffix:
-            with_md = resolved.with_suffix(".md")
-            if with_md.is_file() and with_md.is_relative_to(wiki_root):
+            try:
+                with_md = resolved.with_suffix(".md").resolve()
+            except OSError:
+                return None
+            if not with_md.is_relative_to(wiki_root):
+                logger.warning("Blocked path traversal attempt in wiki doc link: %s", target)
+                return None
+            if with_md.is_file():
                 return with_md
 
         return None
@@ -444,18 +490,16 @@ class WikiDocsService:
         """Resolve a canonical page target for a locale with whole-page English fallback."""
         requested_locale = locale if (locale and valid_locale(locale)) else DEFAULT_LOCALE
         anchor: str | None = None
+        wiki_root = wiki_dir.resolve()
+        locales_root = cls._locales_root(wiki_root)
 
         if isinstance(page_target, Path):
-            canonical_path = page_target.resolve()
+            try:
+                canonical_path = page_target.resolve()
+            except OSError:
+                return None
             if not canonical_path.is_file():
                 return None
-            wiki_root = wiki_dir.resolve()
-            locales_root = (wiki_root / LOCALES_DIR_NAME).resolve()
-            if canonical_path.is_relative_to(locales_root):
-                remapped = cls.resolve_doc_path(wiki_dir, canonical_path.name)
-                if remapped is None:
-                    return None
-                canonical_path = remapped
         else:
             raw_target = page_target.strip()
             path_part, hash_sep, fragment = raw_target.partition("#")
@@ -465,6 +509,16 @@ class WikiDocsService:
             if resolved is None:
                 return None
             canonical_path = resolved
+
+        if locales_root is not None and canonical_path.is_relative_to(locales_root):
+            remapped = cls.resolve_doc_path(wiki_dir, canonical_path.name)
+            if remapped is None:
+                return None
+            canonical_path = remapped
+
+        if not cls._is_allowed_doc_path(canonical_path, wiki_root):
+            logger.warning("Blocked path traversal attempt in wiki page target: %s", page_target)
+            return None
 
         page_id = canonical_path.stem
         filename = canonical_path.name
@@ -678,7 +732,21 @@ class WikiDocsService:
     ) -> list[HelpLocaleValidation]:
         """Validate all (or one) localized Help directories under `docs/wiki/locales/`."""
         wiki_root = wiki_dir.resolve()
-        locales_root = wiki_root / LOCALES_DIR_NAME
+        raw_locales_root = wiki_root / LOCALES_DIR_NAME
+        if not raw_locales_root.exists() and not raw_locales_root.is_symlink():
+            return []
+        locales_root = cls._locales_root(wiki_root)
+        if locales_root is None:
+            return [
+                HelpLocaleValidation(
+                    locale=locale or LOCALES_DIR_NAME,
+                    errors=(f"{LOCALES_DIR_NAME}: escapes wiki directory",),
+                    current=(),
+                    outdated=(),
+                    withdrawn=(),
+                    missing=(),
+                )
+            ]
         if not locales_root.is_dir():
             return []
 
@@ -695,6 +763,9 @@ class WikiDocsService:
             pid: cls.extract_anchors(p.read_text(encoding="utf-8"))
             for pid, p in english_pages.items()
         }
+        english_categories: set[str] | None = None
+        if (wiki_root / "_Sidebar.md").is_file():
+            english_categories = {cat.category_id for cat in cls.parse_sidebar(wiki_root)}
 
         if locale is not None:
             locale_names = [locale]
@@ -734,10 +805,7 @@ class WikiDocsService:
                 )
                 continue
 
-            if (
-                resolved_locale_dir != locales_root.resolve() / loc
-                or not resolved_locale_dir.is_dir()
-            ):
+            if resolved_locale_dir != locales_root / loc or not resolved_locale_dir.is_dir():
                 errors.append(f"Locale directory escapes docs/wiki/locales/: {loc}")
                 results.append(
                     HelpLocaleValidation(
@@ -763,6 +831,12 @@ class WikiDocsService:
                                 f"{loc}/{NAVIGATION_FILENAME}: root must be a JSON object"
                             )
                         else:
+                            for key in sorted(nav_data):
+                                if key not in ALLOWED_NAVIGATION_KEYS:
+                                    errors.append(
+                                        f"{loc}/{NAVIGATION_FILENAME}: "
+                                        f"unknown top-level key '{key}'"
+                                    )
                             for section in ("categories", "pages"):
                                 val = nav_data.get(section)
                                 if val is not None and (
@@ -776,6 +850,15 @@ class WikiDocsService:
                                         f"{loc}/{NAVIGATION_FILENAME}: '{section}' "
                                         "must map strings to non-empty strings"
                                     )
+                            if english_categories is not None and isinstance(
+                                nav_data.get("categories"), dict
+                            ):
+                                for cid in nav_data["categories"]:
+                                    if cid not in english_categories:
+                                        errors.append(
+                                            f"{loc}/{NAVIGATION_FILENAME}: "
+                                            f"unknown category ID '{cid}'"
+                                        )
                             if isinstance(nav_data.get("pages"), dict):
                                 for pid in nav_data["pages"]:
                                     if pid not in english_pages:
@@ -851,6 +934,7 @@ class WikiDocsService:
             translated_anchors: dict[str, set[str]] = {}
             translated_contents: dict[str, str] = {}
             present_pages: set[str] = set()
+            disk_pages: set[str] = set()
 
             for entry in sorted(locale_dir.iterdir()):
                 if entry.name in {NAVIGATION_FILENAME, MANIFEST_FILENAME} or entry.name.startswith(
@@ -868,6 +952,7 @@ class WikiDocsService:
                 if pid not in english_pages:
                     errors.append(f"{loc}/{entry.name}: no matching English page '{entry.name}'")
                     continue
+                disk_pages.add(pid)
                 try:
                     text = contained.read_text(encoding="utf-8")
                 except (OSError, UnicodeDecodeError) as exc:
@@ -891,6 +976,13 @@ class WikiDocsService:
                     current.append(pid)
                 else:
                     outdated.append(pid)
+
+            for pid in sorted(manifest_pages):
+                if pid not in disk_pages:
+                    errors.append(
+                        f"{loc}/{MANIFEST_FILENAME}: orphan entry '{pid}' "
+                        f"has no translated file '{pid}.md'"
+                    )
 
             # Validate internal links, shared assets, and anchors in translated pages
             for pid, text in translated_contents.items():

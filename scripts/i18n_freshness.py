@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ METADATA_DIR_NAME = ".metadata"
 METADATA_SCHEMA_VERSION = 1
 EVIDENCE_SCHEMA_VERSION = 1
 
-_LOCALE_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_LOCALE_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 _FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
@@ -57,6 +58,10 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     serialized = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o644
     tmp_name: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -66,6 +71,7 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
             tmp.write(serialized)
             tmp.flush()
             os.fsync(tmp.fileno())
+        os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
         tmp_name = None
     finally:

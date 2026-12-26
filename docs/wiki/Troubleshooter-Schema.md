@@ -189,7 +189,6 @@ steps:
       - type: "navigate_view"
         target: "list"
         label: "Open Mod Library"
-        label: "Restore Initial Mod Loadout"
 ```
 
 ---
@@ -376,10 +375,10 @@ def triage_redscript_errors(ctx: TroubleshootingContext) -> StepResult:
         return StepResult.next_step("start_bisection")
 
     return StepResult.resolution(
-        title="Redscript Compilation Failure",
+        title=ctx.translate("local.redscript_failed.title"),
         severity="error",
-        description="Inspect the compiler log for the script and line that failed.",
-        actions=[ResolutionAction.parse_logs(label="Open Game Logs")],
+        description=ctx.translate("local.redscript_failed.description"),
+        actions=[ResolutionAction.parse_logs(label=ctx.translate("local.redscript_failed.open_logs"))],
     )
 ```
 
@@ -395,6 +394,8 @@ def triage_redscript_errors(ctx: TroubleshootingContext) -> StepResult:
 - **`ctx.system`**: `LinuxEnvironmentService` for Proton and runner environment checks.
 - **`ctx.get_state(key, default)` / `ctx.set_state(key, value)`**: Session state storage across
   steps.
+- **`ctx.translate(key, **kwargs)`**: Resolves a localized message key (`"local.<key>"` or
+  `"shared.<key>"`) from the executing hook's packaged translation catalog, falling back to English.
 
 ---
 
@@ -416,8 +417,8 @@ Ensure that:
 
 ### Step 3: Test in the Application
 
-Launch `dunamodmanager`, navigate to **Game Tools → Troubleshooting Assistant**, and step through
-your decision tree.
+Launch `dunamodmanager`, navigate to **Game Tools → Troubleshooting**, and step through your
+decision tree.
 
 ### Step 4: Submit a Pull Request
 

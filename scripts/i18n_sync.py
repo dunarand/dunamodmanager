@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import stat
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -38,6 +39,10 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _write_bytes_atomic(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o644
     tmp_name: str | None = None
     try:
         with tempfile.NamedTemporaryFile("wb", dir=path.parent, delete=False) as tmp:
@@ -45,6 +50,7 @@ def _write_bytes_atomic(path: Path, payload: bytes) -> None:
             tmp.write(payload)
             tmp.flush()
             os.fsync(tmp.fileno())
+        os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
         tmp_name = None
     finally:
@@ -384,12 +390,29 @@ def _validate_move_plan(
             )
 
 
+def _find_key_collision(
+    existing_keys: Mapping[str, Any], candidate: str, *, ignore_key: str | None = None
+) -> str | None:
+    """Return an exact, ancestor, or descendant key colliding with candidate."""
+    if candidate in existing_keys and candidate != ignore_key:
+        return candidate
+    candidate_prefix = f"{candidate}."
+    for existing in existing_keys:
+        if existing == ignore_key:
+            continue
+        if existing.startswith(candidate_prefix) or candidate.startswith(f"{existing}."):
+            return existing
+    return None
+
+
 def _set_nested(data: dict[str, Any], key_path: str, value: Any) -> None:
     parts = key_path.strip().split(".")
     curr = data
     for part in parts[:-1]:
-        if part not in curr or not isinstance(curr[part], dict):
+        if part not in curr:
             curr[part] = {}
+        elif not isinstance(curr[part], dict):
+            raise SyncError(f"Cannot set '{key_path}': intermediate key '{part}' is not a mapping")
         curr = curr[part]
     curr[parts[-1]] = value
 
@@ -545,10 +568,21 @@ def synchronize_locales(
             has_rec = src_key in records_by_owner[src_owner]
 
             if has_tr:
-                if dst_key in locale_flat[dst_owner]:
+                colliding = _find_key_collision(
+                    locale_flat[dst_owner],
+                    dst_key,
+                    ignore_key=src_key if src_owner == dst_owner else None,
+                )
+                if colliding == dst_key:
                     raise SyncError(
                         f"Collision in locale '{safe_locale}': move '{move.move_id}' would "
                         f"overwrite existing translation at '{dst_owner}::{dst_key}'"
+                    )
+                if colliding is not None:
+                    raise SyncError(
+                        f"Collision in locale '{safe_locale}': move '{move.move_id}' "
+                        f"to '{dst_owner}::{dst_key}' conflicts with existing translation "
+                        f"at '{dst_owner}::{colliding}'"
                     )
                 val = locale_flat[src_owner].pop(src_key)
                 _delete_nested(locale_nested[src_owner], src_key)
@@ -672,10 +706,11 @@ def synchronize_locales(
         )
 
     # Transactional commit with full rollback on any I/O failure.
-    # Always write checkpoint LAST so a partial failure never advances it.
-    ordered_writes = [
+    # Execute data writes and removals before checkpoint so a partial failure never advances it.
+    data_writes = [
         (path, payload) for path, payload in sorted(planned_writes.items()) if path != chk_path
     ]
+    ordered_writes = list(data_writes)
     if chk_path in planned_writes:
         ordered_writes.append((chk_path, planned_writes[chk_path]))
 
@@ -686,7 +721,7 @@ def synchronize_locales(
         backups[path] = path.read_bytes() if path.is_file() else None
 
     try:
-        for path, payload in ordered_writes:
+        for path, payload in data_writes:
             _write_bytes_atomic(path, payload)
         for path in sorted(planned_removals):
             if path.exists():
@@ -696,6 +731,8 @@ def synchronize_locales(
                     path.parent.rmdir()
                 except OSError:
                     pass
+        if chk_path in planned_writes:
+            _write_bytes_atomic(chk_path, planned_writes[chk_path])
     except OSError as exc:
         # Roll back every touched path to its exact pre-operation state.
         for path, original in backups.items():

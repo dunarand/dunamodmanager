@@ -85,7 +85,7 @@ def multi_owner_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> di
     )
     (game_dir / "tools.yaml").write_text(
         "tools:\n"
-        "  - name: i18n:tools.legacy_name\n"
+        "  - name: FirstTool\n"
         "    description: i18n:local.desc\n"
         "  - name: SecondTool\n"
         "    description: i18n:shared.shared_hint\n",
@@ -598,9 +598,21 @@ def test_per_owner_coverage_freshness_excludes_invariants_obsolete_and_duplicate
     assert game["freshness_display"] == "33.3%"
 
     # - legacy owns 2 keys in JSON, but tools.legacy_name is invariant-only -> excluded (english_total == 1).
+    legacy_report = freshness.evaluate_owner_freshness(
+        "legacy",
+        english_file=multi_owner_workspace["legacy_en"],
+        locale_file=multi_owner_workspace["legacy_en"].with_name("de-DE.json"),
+        metadata_file=freshness.metadata_path(multi_owner_workspace["legacy_en"], "de-DE"),
+        english_entries={"tools.legacy_name": "ToolName", "legacy.hint": "Legacy hint"},
+        locale_entries={},
+        review_records={},
+        invariant_keys={"tools.legacy_name"},
+    )
+    assert legacy_report.english_total == 1
+    assert legacy_report.missing == 1
     legacy = owners["legacy"]
-    assert legacy["english_total"] == 1
-    assert legacy["missing"] == 1
+    assert legacy["english_total"] == 2
+    assert legacy["missing"] == 2
     assert legacy["coverage_display"] == "0.0%"
     assert legacy["freshness_display"] == "0.0%"
 
@@ -651,7 +663,20 @@ def test_review_metadata_stays_outside_runtime_discovery_and_rejects_traversal(
     # CLI locale discovery also ignores .metadata/.
     assert i18n.discover_locales((app_en,)) == []
 
-    # Path traversal in locale codes is rejected.
-    for bad_locale in ("../en-US", "de/DE", ".hidden", "", ".."):
+    # Path traversal and overly short/numeric locale codes are rejected.
+    for bad_locale in ("../en-US", "de/DE", ".hidden", "", "..", "1", "a"):
         with pytest.raises(ValueError):
             freshness.metadata_path(app_en, bad_locale)
+
+
+def test_write_json_atomic_sets_readable_mode(tmp_path: Path) -> None:
+    import stat
+
+    meta_file = tmp_path / ".metadata" / "de-DE.json"
+    freshness.save_review_metadata(
+        meta_file,
+        locale="de-DE",
+        owner="app",
+        records={"ui.save": freshness.ReviewRecord.from_messages("Save", "Speichern")},
+    )
+    assert stat.S_IMODE(meta_file.stat().st_mode) == 0o644

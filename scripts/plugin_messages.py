@@ -54,14 +54,15 @@ def display_fields(path: Path) -> list[DisplayField]:
                     text = value.value if isinstance(value, yaml.ScalarNode) else ""
                     if path.name == "tools.yaml":
                         text = text.strip()
-                    if invariant and not text.startswith("i18n:"):
-                        continue
-                    match = re.fullmatch(r"i18n:([\w-]+(?:\.[\w-]+)*)", text)
-                    key = match[1] if match else ""
-                    if key in {"local", "shared"} or (
-                        invariant and key.startswith(("local.", "shared."))
-                    ):
+                    if invariant:
+                        if not text.startswith("i18n:"):
+                            continue
                         key = ""
+                    else:
+                        match = re.fullmatch(r"i18n:([\w-]+(?:\.[\w-]+)*)", text)
+                        key = match[1] if match else ""
+                        if key in {"local", "shared"}:
+                            key = ""
                     fields.append(DisplayField(value.start_mark.line + 1, location, key, invariant))
                 child = (*route, "*" if route == ("steps",) else field)
                 if any(pattern[: len(child)] == child for pattern in schema):

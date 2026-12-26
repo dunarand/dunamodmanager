@@ -1,11 +1,13 @@
 """Contracts for glossary generation and terminology review."""
 
+import stat
 from pathlib import Path
 
 import pytest
 import yaml
 
 from scripts.terminology import (
+    RegistryLoader,
     concept_source_digest,
     load_locale_companion,
     load_registry,
@@ -93,6 +95,7 @@ def test_audit_reports_context_without_rewriting_sources(
         "docs/wiki/Guide.md",
         "src/dunamodmanager/cli/command.py",
         "src/dunamodmanager/translations/en-US.json",
+        "src/dunamodmanager/configs/plugins/test_game/translations/en-US.json",
         "src/dunamodmanager/configs/plugins/test_game/tools.yaml",
     ]
     content = 'Old screens\n"old\n  SCREEN"\n'
@@ -297,3 +300,103 @@ def test_companion_containment_and_filename_validation(project: Path) -> None:
     (out_dir / "Glossary.md").symlink_to(secret)
     assert main(["--write"], root=project) == 1
     assert secret.read_text(encoding="utf-8") == "keep untouched"
+
+
+def test_audit_cli_prints_stale_guidance_to_stderr(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = project / "docs"
+    comp_dir = docs / "terminology"
+    comp_dir.mkdir()
+    (comp_dir / "de-DE.yaml").write_text(
+        yaml.safe_dump({"example": {"term": "Beispielansicht"}}),
+        encoding="utf-8",
+    )
+    assert main(["--write", "--audit"], root=project) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "de-DE:example" in captured.err
+    assert "missing_source_digest" in captured.err
+
+
+def test_localized_glossary_intro_wraps_to_100_chars(project: Path) -> None:
+    docs = project / "docs"
+    registry = load_registry(docs)
+    comp_dir = docs / "terminology"
+    comp_dir.mkdir()
+    long_intro = (
+        "This localized glossary introduction intentionally exceeds one hundred characters so that "
+        "the renderer wraps it cleanly for Markdown line length checks."
+    )
+    (comp_dir / "de-DE.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "_glossary": {"intro": long_intro},
+                "example": {
+                    "term": "Beispielansicht",
+                    "source_digest": concept_source_digest(registry["example"]),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["--write"], root=project) == 0
+    content = (docs / "wiki" / "locales" / "de-DE" / "Glossary.md").read_text(encoding="utf-8")
+    assert all(len(line) <= 100 for line in content.splitlines())
+    assert "This localized glossary introduction" in content
+
+
+def test_atomic_write_sets_default_0644_and_preserves_existing_mode(project: Path) -> None:
+    page = project / "docs" / "wiki" / "Glossary.md"
+    assert main(["--write"], root=project) == 0
+    assert stat.S_IMODE(page.stat().st_mode) == 0o644
+
+    page.chmod(0o640)
+    page.write_text("stale\n", encoding="utf-8")
+    assert main(["--write"], root=project) == 0
+    assert stat.S_IMODE(page.stat().st_mode) == 0o640
+
+
+@pytest.mark.parametrize("bad_yaml", ["[a, b]: 1\n", "{a: 1}: 2\n"])
+def test_unhashable_yaml_key_raises_value_error(
+    project: Path, bad_yaml: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(ValueError, match="Unhashable key"):
+        yaml.load(bad_yaml, Loader=RegistryLoader)
+
+    (project / "docs" / "terminology.yaml").write_text(bad_yaml, encoding="utf-8")
+    assert main([], root=project) == 1
+    assert "Unhashable key" in capsys.readouterr().err
+
+
+def test_orphaned_localized_glossary_reported_and_removed(project: Path) -> None:
+    docs = project / "docs"
+    assert main(["--write"], root=project) == 0
+    orphan_dir = docs / "wiki" / "locales" / "fr-FR"
+    orphan_dir.mkdir(parents=True)
+    orphan_glossary = orphan_dir / "Glossary.md"
+    orphan_glossary.write_text("# Orphan\n", encoding="utf-8")
+    unrelated_page = orphan_dir / "Guide.md"
+    unrelated_page.write_text("# Guide\n", encoding="utf-8")
+
+    # Full check mode reports orphan without removing it
+    stale_files, _ = sync_glossaries(docs, write=False)
+    assert stale_files == [orphan_glossary.resolve()]
+    assert main([], root=project) == 1
+    assert orphan_glossary.exists()
+
+    # Scoped --locale check detects orphan without removing it
+    assert main(["--locale", "fr-FR"], root=project) == 1
+    assert orphan_glossary.exists()
+
+    # Write mode removes orphan glossary while preserving unrelated locale pages
+    assert main(["--write"], root=project) == 0
+    assert not orphan_glossary.exists()
+    assert unrelated_page.read_text(encoding="utf-8") == "# Guide\n"
+    assert main([], root=project) == 0
+
+    # Scoped --locale --write also removes orphan glossary
+    orphan_glossary.write_text("# Orphan again\n", encoding="utf-8")
+    assert main(["--write", "--locale", "fr-FR"], root=project) == 0
+    assert not orphan_glossary.exists()
+    assert unrelated_page.exists()

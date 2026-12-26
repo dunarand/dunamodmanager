@@ -187,9 +187,9 @@ Translators can edit JSON catalogs or Help Markdown directly in the GitHub web e
 without manually editing `.metadata/` files or calculating hashes:
 
 - **Inspect pending work**: `just tr pending <locale>` (supports `--plugin <id>`, `--workflow <id>`,
-  `--component app|generic|workflow|game|help`, `--missing`, and `--outdated`). Shows file usage,
+  `--component app|generic|workflow|game`, `--missing`, and `--outdated`). Shows file usage,
   previous/current English, existing translation, and locale terminology guidance with fallback and
-  stale-guidance indicators.
+  stale-guidance indicators. Help page queues are not yet surfaced in `pending` or `review`.
 - **Review locally or via GitHub**: `just tr review <locale>` supports editing, accepting unchanged
   wording, skipping, or quitting. Use `--prepare-review-list <file>` or the **Translation Review**
   GitHub Actions workflow (`i18n-review.yml`) to confirm unchanged wording without editing catalog
@@ -651,9 +651,8 @@ failure behavior.
 
 Run `just tr inventory --json` to capture the English baseline, including plural forms, catalog
 files and caller locations. Use `--owner app`, `--owner generic`, `--plugin ID` or `--workflow ID`
-to select messages owned or used there. Shared messages retain all callers. The legacy aggregate
-remains searchable with `--owner legacy`. Tool names are excluded. An empty usage list flags entries
-with no detected caller for review.
+to select messages owned or used there. Shared messages retain all callers. Tool names are excluded.
+An empty usage list flags entries with no detected caller for review.
 
 Translation orphan scans are previews. Destructive pruning requires a complete scan and explicit
 repeated `--prune-key KEY` selections, for example:

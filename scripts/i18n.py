@@ -169,6 +169,10 @@ def save_catalog_atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     dir_name = path.parent
     serialized = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o644
 
     tmp_name = None
     try:
@@ -178,6 +182,7 @@ def save_catalog_atomic(path: Path, data: dict[str, Any]) -> None:
             tmp.flush()
             os.fsync(tmp.fileno())
 
+        os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
         tmp_name = None
     finally:
@@ -245,9 +250,14 @@ def flatten_catalog(
     items: list[tuple[str, Any]] = []
     for k, v in data.items():
         full_key = f"{prefix}.{k}" if prefix else k
+        is_plural_leaf = (
+            isinstance(v, dict)
+            and bool(PLURAL_CATEGORIES.intersection(v))
+            and not any(isinstance(child, dict) for child in v.values())
+        )
         if (
             isinstance(v, dict)
-            and not PLURAL_CATEGORIES.intersection(v)
+            and not is_plural_leaf
             and (master_keys is None or full_key not in master_keys)
         ):
             items.extend(flatten_catalog(v, full_key, master_keys=master_keys))
@@ -514,8 +524,8 @@ def cmd_set(args: argparse.Namespace) -> int:
     raw_val = args.value
     if args.json:
         try:
-            val = json.loads(raw_val)
-        except json.JSONDecodeError as exc:
+            val = json.loads(raw_val, object_pairs_hook=unique_catalog_object)
+        except (json.JSONDecodeError, ValueError) as exc:
             print(f"Error parsing JSON value: {exc}", file=sys.stderr)
             return 1
     else:
@@ -536,7 +546,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
             content = Path(args.data[1:]).read_text(encoding="utf-8")
         else:
             content = args.data
-        incoming = json.loads(content)
+        incoming = json.loads(content, object_pairs_hook=unique_catalog_object)
         if not isinstance(incoming, dict):
             raise ValueError("Merged payload must be a JSON object.")
     except Exception as exc:
@@ -1364,12 +1374,21 @@ def collect_pending_items(
     return items
 
 
+def _validate_community_locale(locale: str) -> str:
+    safe_locale = validate_locale_code(locale)
+    if safe_locale.casefold() == terminology.DEFAULT_LOCALE.casefold():
+        raise ValueError(
+            f"'{safe_locale}' is the source locale and cannot be targeted as a community locale."
+        )
+    return safe_locale
+
+
 def cmd_pending(args: argparse.Namespace) -> int:
     """List missing and outdated translations grouped by owner with usage and terminology."""
     src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
     docs_dir = Path(args.docs) if getattr(args, "docs", None) else ROOT / "docs"
     try:
-        locale = validate_locale_code(args.locale)
+        locale = _validate_community_locale(args.locale)
         catalog_paths = read_catalog_paths(args.file, src_dir)
         items = collect_pending_items(
             src_dir,
@@ -1412,7 +1431,7 @@ def cmd_review(
     src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
     docs_dir = Path(args.docs) if getattr(args, "docs", None) else ROOT / "docs"
     try:
-        locale = validate_locale_code(args.locale)
+        locale = _validate_community_locale(args.locale)
         catalog_paths = read_catalog_paths(args.file, src_dir)
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
@@ -1455,7 +1474,14 @@ def cmd_review(
         try:
             raw_md = Path(confirmations_path).read_text(encoding="utf-8")
             parsed_locale, confirmations = parse_review_confirmations(raw_md)
-            if parsed_locale is not None and parsed_locale != locale:
+            if parsed_locale is None:
+                print(
+                    "Confirmation list is missing the required "
+                    "'<!-- dmm-i18n-review: locale=... -->' header.",
+                    file=sys.stderr,
+                )
+                return 1
+            if parsed_locale != locale:
                 print(
                     f"Confirmation list locale '{parsed_locale}' does not match '{locale}'",
                     file=sys.stderr,
@@ -1584,6 +1610,13 @@ def cmd_review(
         master = owner_masters[item.owner]
         en_entries = dict(flatten_catalog(load_catalog(master)))
         loc_file = master.parent / f"{locale}.json"
+        meta_file = metadata_path(master, locale)
+        try:
+            existing = load_review_metadata(
+                meta_file, expected_locale=locale, expected_owner=item.owner
+            )
+        except ValueError as exc:
+            return f"Failed to load review metadata ({meta_file}): {exc}"
         if write_catalog:
             loc_data = load_catalog(loc_file) if loc_file.is_file() else {}
             set_nested(loc_data, item.key, translation_value)
@@ -1593,13 +1626,6 @@ def cmd_review(
             if loc_file.is_file()
             else {}
         )
-        meta_file = metadata_path(master, locale)
-        try:
-            existing = load_review_metadata(
-                meta_file, expected_locale=locale, expected_owner=item.owner
-            )
-        except ValueError:
-            existing = {}
         approval = ReviewApproval.from_messages(
             item.owner, item.key, item.english, translation_value
         )
@@ -1641,7 +1667,7 @@ def _cmd_validate_locale(args: argparse.Namespace) -> int:
         else (ROOT / "docs" if src_dir.resolve() == SRC_DIR.resolve() else src_dir.parent / "docs")
     )
     try:
-        locale = validate_locale_code(args.locale)
+        locale = _validate_community_locale(args.locale)
         catalog_paths = read_catalog_paths(args.file, src_dir)
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
@@ -1651,6 +1677,7 @@ def _cmd_validate_locale(args: argparse.Namespace) -> int:
     owner_filter = getattr(args, "owner", None)
     plugin = getattr(args, "plugin", None)
     workflow = getattr(args, "workflow", None)
+    is_full_validation = not any((args.file, component, owner_filter, plugin, workflow))
 
     selected_masters = tuple(
         master
@@ -1710,6 +1737,17 @@ def _cmd_validate_locale(args: argparse.Namespace) -> int:
         )
         if cnt > 0:
             errors.extend(issues)
+
+    # Validate localized Help pages during full locale validation.
+    if is_full_validation:
+        wiki_dir = docs_dir / "wiki"
+        if (wiki_dir / "locales" / locale).exists() or (wiki_dir / "locales" / locale).is_symlink():
+            from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
+
+            help_reports = WikiDocsService.validate_localized_wiki(wiki_dir, locale=locale)
+            for rep in help_reports:
+                for err in rep.errors:
+                    errors.append(f"help/{locale}: {err}")
 
     # Validate optional locale terminology companion and generated glossary when present.
     if (docs_dir / "terminology.yaml").is_file() and (
@@ -1847,7 +1885,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
         return 1
 
     summary_lines = [
-        "## Translation Catalog Synchronization",
+        "## Summary",
+        "",
+        "Automated translation catalog synchronization results.",
         "",
         f"- Changed: `{'yes' if result.changed else 'no'}`",
         f"- Applied moves: `{len(result.applied_moves)}`",
@@ -1864,6 +1904,25 @@ def cmd_sync(args: argparse.Namespace) -> int:
         summary_lines.append("### Pruned Keys")
         for loc, keys in sorted(result.pruned_keys.items()):
             summary_lines.append(f"- `{loc}`: {len(keys)} key(s)")
+    summary_lines.extend(
+        [
+            "",
+            "## Validation",
+            "",
+            (
+                "- Planned synchronization dry run completed without errors "
+                f"({len(result.files_written)} file(s) to write, "
+                f"{len(result.files_removed)} file(s) to remove)."
+                if getattr(args, "dry_run", False)
+                else (
+                    "- Applied synchronization transactionally "
+                    f"({len(result.files_written)} file(s) written, "
+                    f"{len(result.files_removed)} file(s) removed)."
+                )
+            ),
+            "- Run `python scripts/i18n.py audit --strict` after applying catalog updates.",
+        ]
+    )
     summary_text = "\n".join(summary_lines) + "\n"
 
     summary_file = getattr(args, "summary_file", None)

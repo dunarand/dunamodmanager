@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import re
+import threading
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -79,6 +80,7 @@ class TroubleshootingHookLoader:
             Path(__file__).parent.parent.parent / "configs" / "plugins"
         )
         self._loaded_modules: dict[str, types.ModuleType] = {}
+        self._modules_lock = threading.RLock()
 
     def locate_hook_script(
         self, game_id: str, module_name: str = "troubleshoot_hooks"
@@ -102,23 +104,27 @@ class TroubleshootingHookLoader:
             return None
 
         cache_key = f"{script_path.resolve()}:{module_name}"
-        if cache_key in self._loaded_modules:
-            return self._loaded_modules[cache_key]
+        with self._modules_lock:
+            cached = self._loaded_modules.get(cache_key)
+            if cached is not None:
+                return cached
 
-        clean_id = re.sub(r"[^a-zA-Z0-9_]", "_", game_id)
-        module_full_name = f"dmm_hooks_{clean_id}_{module_name}"
-        try:
-            spec = importlib.util.spec_from_file_location(module_full_name, script_path)
-            if not spec or not spec.loader:
-                logger.warning("Could not create spec for hook script: %s", script_path)
+            clean_id = re.sub(r"[^a-zA-Z0-9_]", "_", game_id)
+            module_full_name = f"dmm_hooks_{clean_id}_{module_name}"
+            try:
+                spec = importlib.util.spec_from_file_location(module_full_name, script_path)
+                if not spec or not spec.loader:
+                    logger.warning("Could not create spec for hook script: %s", script_path)
+                    return None
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                self._loaded_modules[cache_key] = mod
+                return mod
+            except Exception as e:
+                logger.exception(
+                    "Failed loading troubleshooting hook script %s: %s", script_path, e
+                )
                 return None
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            self._loaded_modules[cache_key] = mod
-            return mod
-        except Exception as e:
-            logger.exception("Failed loading troubleshooting hook script %s: %s", script_path, e)
-            return None
 
     @contextmanager
     def translation_scope(self, module: types.ModuleType, game_id: str) -> Iterator[None]:

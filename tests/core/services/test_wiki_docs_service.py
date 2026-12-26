@@ -421,3 +421,221 @@ def test_generated_glossary_resolves_current_and_is_excluded_from_manual_help_qu
     )
     rep_bad = WikiDocsService.validate_localized_wiki(wiki)[0]
     assert any("generated page 'Glossary'" in err for err in rep_bad.errors)
+
+
+def test_resolve_doc_path_rejects_extensionless_symlink_escaping_wiki(tmp_path: Path):
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    outside = tmp_path / "private.md"
+    outside.write_text("# Secret", encoding="utf-8")
+    (wiki / "Escape.md").symlink_to(outside)
+
+    assert WikiDocsService.resolve_doc_path(wiki, "Escape") is None
+    assert WikiDocsService.resolve_doc_path(wiki, "Escape#section") is None
+
+
+def test_symlinked_locales_dir_outside_wiki_is_rejected(tmp_path: Path):
+    import json
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    home = wiki / "Home.md"
+    home.write_text("# Home\n\nEnglish home.", encoding="utf-8")
+    (wiki / "_Sidebar.md").write_text("### Start Here\n- [Home](Home.md)\n", encoding="utf-8")
+
+    external_locales = tmp_path / "external_locales"
+    de_dir = external_locales / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "Home.md").write_text("# External\n", encoding="utf-8")
+    (de_dir / "navigation.json").write_text(
+        json.dumps({"categories": {"start_here": "Externe Kategorie"}}),
+        encoding="utf-8",
+    )
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {"Home": {"english_sha256": WikiDocsService.english_digest(home)}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (wiki / "locales").symlink_to(external_locales, target_is_directory=True)
+
+    cats = WikiDocsService.parse_sidebar(wiki, locale="de-DE")
+    assert cats[0].title == "Start Here"
+
+    resolved = WikiDocsService.resolve_page(wiki, "Home.md", locale="de-DE")
+    assert resolved is not None
+    assert resolved.status == "fallback"
+    assert resolved.fallback_reason == "missing"
+    assert resolved.resolved_locale == "en-US"
+    assert "English home." in resolved.content
+
+    reports = WikiDocsService.validate_localized_wiki(wiki)
+    assert len(reports) == 1
+    assert any("escapes wiki directory" in err for err in reports[0].errors)
+
+
+def test_resolve_page_containment_and_locales_string_remapping(tmp_path: Path, monkeypatch):
+    import json
+
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(
+        wiki_docs_service,
+        "__file__",
+        str(repo / "src/dunamodmanager/core/services/wiki_docs_service.py"),
+    )
+    wiki = repo / "wiki"
+    wiki.mkdir(parents=True)
+    home = wiki / "Home.md"
+    home.write_text("# Home\n\nEnglish home.", encoding="utf-8")
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    de_home = de_dir / "Home.md"
+    de_home.write_text("# Startseite\n\nDeutsche Startseite.", encoding="utf-8")
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {"Home": {"english_sha256": WikiDocsService.english_digest(home)}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Arbitrary path outside wiki_root and dev_root is rejected.
+    external = tmp_path / "outside.md"
+    external.write_text("# Outside", encoding="utf-8")
+    assert WikiDocsService.resolve_page(wiki, external) is None
+
+    # Non-hidden Markdown doc under dev_root remains accessible.
+    repo_doc = repo / "Guide.md"
+    repo_doc.write_text("# Repo Guide\n", encoding="utf-8")
+    repo_res = WikiDocsService.resolve_page(wiki, repo_doc)
+    assert repo_res is not None
+    assert repo_res.canonical_path == repo_doc.resolve()
+
+    # String target inside locales/ remaps back to canonical English source.
+    remapped_en = WikiDocsService.resolve_page(wiki, "locales/de-DE/Home.md", locale="en-US")
+    assert remapped_en is not None
+    assert remapped_en.status == "english"
+    assert remapped_en.canonical_path == home.resolve()
+    assert remapped_en.resolved_path == home.resolve()
+    assert "English home." in remapped_en.content
+
+    remapped_de = WikiDocsService.resolve_page(wiki, "locales/de-DE/Home.md", locale="de-DE")
+    assert remapped_de is not None
+    assert remapped_de.status == "current"
+    assert remapped_de.canonical_path == home.resolve()
+    assert remapped_de.resolved_path == de_home.resolve()
+    assert "Deutsche Startseite." in remapped_de.content
+
+
+def test_load_manifest_rejects_mismatched_locale(tmp_path: Path):
+    import json
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    home = wiki / "Home.md"
+    home.write_text("# Home\n\nEnglish home.", encoding="utf-8")
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "Home.md").write_text("# Startseite\n", encoding="utf-8")
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "fr-FR",
+                "pages": {"Home": {"english_sha256": WikiDocsService.english_digest(home)}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert WikiDocsService._load_manifest(de_dir) == {}
+    resolved = WikiDocsService.resolve_page(wiki, "Home.md", locale="de-DE")
+    assert resolved is not None
+    assert resolved.status == "outdated"
+
+
+def test_validate_localized_wiki_checks_navigation_schema_and_orphan_manifest(tmp_path: Path):
+    import json
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    home = wiki / "Home.md"
+    home.write_text("# Home\n", encoding="utf-8")
+    guide = wiki / "Guide.md"
+    guide.write_text("# Guide\n", encoding="utf-8")
+    (wiki / "_Sidebar.md").write_text(
+        "### Start Here\n- [Home](Home.md)\n- [Guide](Guide.md)\n",
+        encoding="utf-8",
+    )
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "Home.md").write_text("# Startseite\n", encoding="utf-8")
+    (de_dir / "navigation.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "unexpected_key": True,
+                "categories": {"start_here": "Hier starten", "no_such_cat": "Unbekannt"},
+                "pages": {"Home": "Startseite"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (de_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "locale": "de-DE",
+                "pages": {
+                    "Home": {"english_sha256": WikiDocsService.english_digest(home)},
+                    "Guide": {"english_sha256": WikiDocsService.english_digest(guide)},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = WikiDocsService.validate_localized_wiki(wiki)[0]
+    joined = "\n".join(report.errors)
+    assert "unknown top-level key 'unexpected_key'" in joined
+    assert "unknown category ID 'no_such_cat'" in joined
+    assert "orphan entry 'Guide'" in joined
+
+
+def test_parse_sidebar_fallback_uses_localized_documentation_category_label(tmp_path: Path):
+    import json
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Alpha-Guide.md").write_text("# Alpha\n", encoding="utf-8")
+    de_dir = wiki / "locales" / "de-DE"
+    de_dir.mkdir(parents=True)
+    (de_dir / "navigation.json").write_text(
+        json.dumps(
+            {
+                "categories": {"documentation": "Dokumentation"},
+                "pages": {"Alpha-Guide": "Alpha-Leitfaden"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cats = WikiDocsService.parse_sidebar(wiki, locale="de-DE")
+    assert len(cats) == 1
+    assert cats[0].title == "Dokumentation"
+    assert cats[0].english_title == "Documentation"
+    assert cats[0].topics[0].title == "Alpha-Leitfaden"
+
+
+def test_repository_wiki_locales_pass_validation():
+    repo_root = Path(__file__).resolve().parents[3]
+    reports = WikiDocsService.validate_localized_wiki(repo_root / "docs" / "wiki")
+    for report in reports:
+        assert report.errors == (), f"{report.locale} validation errors: {report.errors}"

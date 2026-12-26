@@ -20,7 +20,7 @@ from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.components.search_picker import SearchPickerRow
 from dunamodmanager.gui.components.tools.tool_operations import ToolData, ToolLaunchFeedback
 from dunamodmanager.gui.utils.async_helpers import run_in_background
-from dunamodmanager.gui.utils.markup import make_plain_preferences_group
+from dunamodmanager.gui.utils.markup import make_plain_preferences_group, safe_markup_escape
 from dunamodmanager.gui.utils.text_overflow import TextKind, configure_combo_row_overflow
 
 logger = logging.getLogger(__name__)
@@ -122,13 +122,15 @@ class ToolConfigView(Gtk.Box):
         self.append(form)
 
         # ── Group 1: Tool Identity & Source ──────────────────────────────────
-        self.group_identity = Adw.PreferencesGroup(
+        self.group_identity = make_plain_preferences_group(
             title=translate("ui.tool_config.identity_group_title"),
             description=translate("ui.tool_config.identity_group_desc"),
         )
         self.pref_page.add(self.group_identity)
 
-        self.name_row = Adw.EntryRow(title=translate("ui.tool_config.name_label"))
+        self.name_row = Adw.EntryRow()
+        self.name_row.set_use_markup(False)
+        self.name_row.set_title(translate("ui.tool_config.name_label"))
         self.group_identity.add(self.name_row)
 
         source_model = Gtk.StringList.new(
@@ -196,9 +198,9 @@ class ToolConfigView(Gtk.Box):
         self.detected_binary_combo.set_visible(False)
         self.group_exec.add(self.detected_binary_combo)
 
-        self.exe_row = Adw.EntryRow(
-            title=translate("ui.tool_config.exe_path_label"),
-        )
+        self.exe_row = Adw.EntryRow()
+        self.exe_row.set_use_markup(False)
+        self.exe_row.set_title(translate("ui.tool_config.exe_path_label"))
         self.browse_file_btn = Gtk.Button(label=translate("ui.tool_config.browse_exe_btn"))
         self.browse_file_btn.set_valign(Gtk.Align.CENTER)
         self.browse_file_btn.connect("clicked", self._on_browse_exe_file)
@@ -219,18 +221,18 @@ class ToolConfigView(Gtk.Box):
         configure_combo_row_overflow(self.strategy_combo, kind=TextKind.TITLE)
         self.group_exec.add(self.strategy_combo)
 
-        self.working_dir_row = Adw.EntryRow(
-            title=translate("ui.tool_config.working_dir_label"),
-        )
+        self.working_dir_row = Adw.EntryRow()
+        self.working_dir_row.set_use_markup(False)
+        self.working_dir_row.set_title(translate("ui.tool_config.working_dir_label"))
         self.group_exec.add(self.working_dir_row)
 
-        self.args_row = Adw.EntryRow(
-            title=translate("ui.tool_config.args_title"),
-        )
+        self.args_row = Adw.EntryRow()
+        self.args_row.set_use_markup(False)
+        self.args_row.set_title(translate("ui.tool_config.args_title"))
         self.group_exec.add(self.args_row)
 
         # ── Group 3: Runtime & Hooks ─────────────────────────────────────────
-        self.group_runtime = Adw.PreferencesGroup(
+        self.group_runtime = make_plain_preferences_group(
             title=translate("ui.tool_config.runtime_group_title"),
             description=translate("ui.tool_config.runtime_group_desc"),
         )
@@ -249,15 +251,15 @@ class ToolConfigView(Gtk.Box):
         configure_combo_row_overflow(self.runner_combo, kind=TextKind.TITLE)
         self.group_runtime.add(self.runner_combo)
 
-        self.pre_launch_row = Adw.SwitchRow(
-            title=translate("ui.tool_config.run_before_title"),
-            subtitle=translate("ui.tool_config.run_before_subtitle"),
-        )
+        self.pre_launch_row = Adw.SwitchRow()
+        self.pre_launch_row.set_use_markup(False)
+        self.pre_launch_row.set_title(translate("ui.tool_config.run_before_title"))
+        self.pre_launch_row.set_subtitle(translate("ui.tool_config.run_before_subtitle"))
         self.group_runtime.add(self.pre_launch_row)
-        self.post_launch_row = Adw.SwitchRow(
-            title=translate("ui.tool_config.run_after_title"),
-            subtitle=translate("ui.tool_config.run_after_subtitle"),
-        )
+        self.post_launch_row = Adw.SwitchRow()
+        self.post_launch_row.set_use_markup(False)
+        self.post_launch_row.set_title(translate("ui.tool_config.run_after_title"))
+        self.post_launch_row.set_subtitle(translate("ui.tool_config.run_after_subtitle"))
         self.group_runtime.add(self.post_launch_row)
 
     def refresh_language(self) -> None:
@@ -270,12 +272,22 @@ class ToolConfigView(Gtk.Box):
         self.back_btn.set_tooltip_text(translate("ui.tool_config.back_tooltip"))
         self.save_btn.set_tooltip_text(translate("ui.tool_config.save_tool"))
         self.test_btn.set_tooltip_text(translate("ui.tool_config.test_launch_tooltip"))
-        self.group_identity.set_title(translate("ui.tool_config.identity_group_title"))
-        self.group_identity.set_description(translate("ui.tool_config.identity_group_desc"))
-        self.group_exec.set_title(translate("ui.tool_config.deploy_group"))
-        self.group_exec.set_description(translate("ui.tool_config.identity_group_desc"))
-        self.group_runtime.set_title(translate("ui.tool_config.runtime_group_title"))
-        self.group_runtime.set_description(translate("ui.tool_config.runtime_group_desc"))
+        self.group_identity.set_title(
+            safe_markup_escape(translate("ui.tool_config.identity_group_title"))
+        )
+        self.group_identity.set_description(
+            safe_markup_escape(translate("ui.tool_config.identity_group_desc"))
+        )
+        self.group_exec.set_title(safe_markup_escape(translate("ui.tool_config.deploy_group")))
+        self.group_exec.set_description(
+            safe_markup_escape(translate("ui.tool_config.identity_group_desc"))
+        )
+        self.group_runtime.set_title(
+            safe_markup_escape(translate("ui.tool_config.runtime_group_title"))
+        )
+        self.group_runtime.set_description(
+            safe_markup_escape(translate("ui.tool_config.runtime_group_desc"))
+        )
         self.name_row.set_title(translate("ui.tool_config.name_label"))
         self.source_combo.set_title(translate("ui.tool_config.source_type_label"))
         self.standalone_folder_row.set_title(translate("ui.tool_config.tool_dir_title"))

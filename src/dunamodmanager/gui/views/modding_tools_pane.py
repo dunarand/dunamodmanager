@@ -239,10 +239,10 @@ class ModdingToolsPane(Gtk.Box):
 
         # Recommended Tools Group
         self.recommended_group = Adw.PreferencesGroup()
-        self.recommended_expander = Adw.ExpanderRow(
-            title=translate("ui.modding_tools.recommended_group_title"),
-            subtitle=translate("ui.modding_tools.recommended_group_desc"),
-        )
+        self.recommended_expander = Adw.ExpanderRow()
+        self.recommended_expander.set_use_markup(False)
+        self.recommended_expander.set_title(translate("ui.modding_tools.recommended_group_title"))
+        self.recommended_expander.set_subtitle(translate("ui.modding_tools.recommended_group_desc"))
         self.recommended_expander.add_prefix(icons.create_symbolic_icon(icons.STAR))
         self.recommended_group.add(self.recommended_expander)
         self.content_page.add(self.recommended_group)
@@ -336,17 +336,29 @@ class ModdingToolsPane(Gtk.Box):
         self.add_btn.set_tooltip_text(translate("ui.modding_tools.add_tool"))
         self.scan_btn.set_tooltip_text(translate("ui.modding_tools.scan_tooltip"))
         self.log_folder_btn.set_tooltip_text(translate("ui.modding_tools.log_folder_tooltip"))
-        self.discovered_group.set_title(translate("ui.modding_tools.discovered_group_title"))
-        self.discovered_group.set_description(translate("ui.modding_tools.discovered_group_desc"))
-        self.tools_group.set_title(translate("ui.modding_tools.configured_group_title"))
-        self.tools_group.set_description(translate("ui.modding_tools.configured_group_desc"))
+        self.discovered_group.set_title(
+            safe_markup_escape(translate("ui.modding_tools.discovered_group_title"))
+        )
+        self.discovered_group.set_description(
+            safe_markup_escape(translate("ui.modding_tools.discovered_group_desc"))
+        )
+        self.tools_group.set_title(
+            safe_markup_escape(translate("ui.modding_tools.configured_group_title"))
+        )
+        self.tools_group.set_description(
+            safe_markup_escape(translate("ui.modding_tools.configured_group_desc"))
+        )
         self.recommended_expander.set_title(translate("ui.modding_tools.recommended_group_title"))
         self.recommended_expander.set_subtitle(translate("ui.modding_tools.recommended_group_desc"))
         self.flatpak_banner.set_title(translate("ui.modding_tools.flatpak_warning"))
         self.empty_status.set_title(translate("ui.modding_tools.empty_title"))
-        self.empty_status.set_description(translate("ui.modding_tools.empty_desc"))
+        self.empty_status.set_description(
+            safe_markup_escape(translate("ui.modding_tools.empty_desc"))
+        )
         self.unsupported_status.set_title(translate("ui.modding_tools.unsupported_title"))
-        self.unsupported_status.set_description(translate("ui.modding_tools.unsupported_desc"))
+        self.unsupported_status.set_description(
+            safe_markup_escape(translate("ui.modding_tools.unsupported_desc"))
+        )
         self.loading_status.set_title(translate("ui.modding_tools.loading"))
         self.error_status.set_title(translate("ui.modding_tools.load_failed"))
         self.empty_scan_label.set_label(translate("ui.modding_tools.empty_scan_btn"))
@@ -781,10 +793,6 @@ class ModdingToolsPane(Gtk.Box):
 
         # Invalidate list/scan work that predates the mutation.
         self.scan_btn.set_sensitive(True)
-        self.empty_scan_label.set_label(translate("ui.modding_tools.empty_scan_btn"))
-        self.empty_add_label.set_label(translate("ui.modding_tools.empty_add_btn"))
-        self.retry.set_label(translate("ui.modding_tools.retry"))
-        self.tool_config_view.refresh_language()
         self._operations["scan"] = self._operations.get("scan", 0) + 1
         self._operations["load"] = self._operations.get("load", 0) + 1
         if owns_form:
@@ -851,10 +859,6 @@ class ModdingToolsPane(Gtk.Box):
             return
         self._pending_mutations.add(mutation)
         self.scan_btn.set_sensitive(True)
-        self.empty_scan_label.set_label(translate("ui.modding_tools.empty_scan_btn"))
-        self.empty_add_label.set_label(translate("ui.modding_tools.empty_add_btn"))
-        self.retry.set_label(translate("ui.modding_tools.retry"))
-        self.tool_config_view.refresh_language()
         self._operations["scan"] = self._operations.get("scan", 0) + 1
         self._operations["load"] = self._operations.get("load", 0) + 1
 

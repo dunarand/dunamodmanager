@@ -148,7 +148,11 @@ def test_rename_helper_cross_owner_chained_moves_pruning_and_idempotency(
         )
         == 0
     )
-    assert "Applied moves: `3`" in summary_file.read_text(encoding="utf-8")
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "Applied moves: `3`" in summary_text
+    from check_submission_template import pr_errors
+
+    assert pr_errors(summary_text) == []
 
     # Verify app de-DE catalog.
     app_de_after = i18n.load_catalog(app_de)
@@ -496,3 +500,117 @@ def test_end_to_end_partial_locale_web_only_review_and_sync_idempotency(
     assert i18n.main(["sync", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
     assert "already synchronized" in capsys.readouterr().out
     assert app_de.read_bytes() == before_bytes
+
+
+def test_sync_detects_prefix_and_subtree_collisions_before_writing(
+    sync_workspace: dict[str, Path],
+) -> None:
+    app_en = sync_workspace["app_en"]
+    app_de = sync_workspace["app_de"]
+    mig_file = sync.migrations_path(app_en)
+
+    # Ancestor collision: moving to ui.deploy.label when ui.deploy already exists.
+    en_data = i18n.load_catalog(app_en)
+    i18n.set_nested(en_data, "ui.deploy.label", "Deploy")
+    i18n.save_catalog_atomic(app_en, en_data)
+
+    de_data = i18n.load_catalog(app_de)
+    i18n.set_nested(de_data, "ui.deploy", "Bereitstellen")
+    i18n.save_catalog_atomic(app_de, de_data)
+
+    mig_file.parent.mkdir(parents=True, exist_ok=True)
+    sync.save_migrations(
+        mig_file,
+        sync.MigrationManifest(
+            moves=(
+                sync.MoveDeclaration.create("app", "deployment.repair", "app", "ui.deploy.label"),
+            )
+        ),
+    )
+    before_de = app_de.read_bytes()
+    with pytest.raises(sync.SyncError, match="conflicts with existing translation"):
+        sync.synchronize_locales(
+            owner_masters={"app": app_en},
+            default_catalog=app_en,
+            locales=["de-DE"],
+            load_catalog_fn=i18n.load_catalog,
+            flatten_catalog_fn=i18n.flatten_catalog,
+        )
+    assert app_de.read_bytes() == before_de
+
+    # Descendant collision: moving to ui.deploy when ui.deploy.label already exists.
+    en_data2 = i18n.load_catalog(app_en)
+    i18n.delete_nested(en_data2, "ui.deploy")
+    i18n.set_nested(en_data2, "ui.deploy", "Deploy")
+    i18n.save_catalog_atomic(app_en, en_data2)
+
+    de_data2 = i18n.load_catalog(app_de)
+    i18n.delete_nested(de_data2, "ui.deploy")
+    i18n.set_nested(de_data2, "ui.deploy.label", "Bereitstellen")
+    i18n.save_catalog_atomic(app_de, de_data2)
+
+    sync.save_migrations(
+        mig_file,
+        sync.MigrationManifest(
+            moves=(sync.MoveDeclaration.create("app", "deployment.repair", "app", "ui.deploy"),)
+        ),
+    )
+    before_de2 = app_de.read_bytes()
+    with pytest.raises(sync.SyncError, match="Collision in locale 'de-DE'"):
+        sync.synchronize_locales(
+            owner_masters={"app": app_en},
+            default_catalog=app_en,
+            locales=["de-DE"],
+            load_catalog_fn=i18n.load_catalog,
+            flatten_catalog_fn=i18n.flatten_catalog,
+        )
+    assert app_de.read_bytes() == before_de2
+    assert sync._find_key_collision({"ui.deploy.label": "Bereitstellen"}, "ui.deploy") == (
+        "ui.deploy.label"
+    )
+    assert sync._find_key_collision({"ui.deploy": "Bereitstellen"}, "ui.deploy.label") == (
+        "ui.deploy"
+    )
+
+
+def test_sync_removes_obsolete_files_before_writing_checkpoint_and_sets_0644(
+    sync_workspace: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+
+    app_en = sync_workspace["app_en"]
+    game_en = sync_workspace["game_en"]
+    game_de = game_en.with_name("de-DE.json")
+    chk_file = sync.checkpoint_path(app_en)
+
+    # Create a locale file containing only an obsolete key so sync must remove it.
+    game_de.write_text(json.dumps({"obsolete_only": "Alt"}), encoding="utf-8")
+
+    events: list[tuple[str, Path]] = []
+    real_write = sync._write_bytes_atomic
+    real_unlink = Path.unlink
+
+    def track_write(path: Path, payload: bytes) -> None:
+        events.append(("write", path))
+        real_write(path, payload)
+
+    def track_unlink(self: Path, missing_ok: bool = False) -> None:
+        events.append(("unlink", self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(sync, "_write_bytes_atomic", track_write)
+    monkeypatch.setattr(Path, "unlink", track_unlink)
+
+    result = sync.synchronize_locales(
+        owner_masters={"app": app_en, "plugin:test_game": game_en},
+        default_catalog=app_en,
+        locales=["de-DE"],
+        load_catalog_fn=i18n.load_catalog,
+        flatten_catalog_fn=i18n.flatten_catalog,
+    )
+    assert game_de in result.files_removed
+    assert not game_de.exists()
+    unlink_idx = events.index(("unlink", game_de))
+    chk_write_idx = events.index(("write", chk_file))
+    assert unlink_idx < chk_write_idx
+    assert stat.S_IMODE(chk_file.stat().st_mode) == 0o644
