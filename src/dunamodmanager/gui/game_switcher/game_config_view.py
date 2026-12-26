@@ -803,7 +803,7 @@ class GameConfigView(Gtk.Box):
 
         view_yaml_btn = Gtk.Button(
             child=icons.create_symbolic_button_content(
-                icons.OPEN_PREVIEW,
+                icons.SHOW,
                 translate("ui.game_config.advanced.view_yaml_btn"),
             )
         )

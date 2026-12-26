@@ -1772,10 +1772,11 @@ class EffectivePluginYamlDialog(Adw.Window):
             self.effective_buffer,
             translate("ui.game_config.transforms.yaml_viewer.effective_desc"),
         )
-        self.view_stack.add_titled(
+        self.view_stack.add_titled_with_icon(
             eff_page,
             "effective",
             translate("ui.game_config.transforms.yaml_viewer.tab_effective"),
+            icons.SETTINGS_FILE,
         )
 
         assert self._plugin is not None
@@ -1790,10 +1791,11 @@ class EffectivePluginYamlDialog(Adw.Window):
                 ),
             ),
         )
-        self.view_stack.add_titled(
+        self.view_stack.add_titled_with_icon(
             ovr_page,
             "overrides",
             translate("ui.game_config.transforms.yaml_viewer.tab_overrides"),
+            icons.EDIT_CONFIG_FILE,
         )
 
         toolbar_view.set_content(self.view_stack)
