@@ -40,11 +40,27 @@ if __package__:
         FreshnessState,
         LocaleFreshnessReport,
         OwnerFreshnessReport,
+        ReviewApproval,
+        ReviewRecord,
         evaluate_owner_freshness,
         format_percentage,
+        load_review_evidence,
         load_review_metadata,
         metadata_path,
+        reconcile_approvals,
+        save_review_metadata,
         validate_locale_code,
+    )
+    from .i18n_review import (
+        PendingItem,
+        apply_review_confirmations,
+        find_relevant_terms,
+        load_terminology_registry,
+        matches_owner_scope,
+        parse_review_confirmations,
+        render_pending_report,
+        render_review_preview,
+        run_interactive_review,
     )
     from .plugin_messages import SCHEMAS, display_fields
 else:
@@ -53,11 +69,27 @@ else:
         FreshnessState,
         LocaleFreshnessReport,
         OwnerFreshnessReport,
+        ReviewApproval,
+        ReviewRecord,
         evaluate_owner_freshness,
         format_percentage,
+        load_review_evidence,
         load_review_metadata,
         metadata_path,
+        reconcile_approvals,
+        save_review_metadata,
         validate_locale_code,
+    )
+    from i18n_review import (
+        PendingItem,
+        apply_review_confirmations,
+        find_relevant_terms,
+        load_terminology_registry,
+        matches_owner_scope,
+        parse_review_confirmations,
+        render_pending_report,
+        render_review_preview,
+        run_interactive_review,
     )
     from plugin_messages import SCHEMAS, display_fields
 
@@ -266,6 +298,9 @@ def evaluate_locale_freshness(
     *,
     catalog_paths: tuple[Path, ...] | None = None,
     owner_filter: str | None = None,
+    component: str | None = None,
+    plugin: str | None = None,
+    workflow: str | None = None,
     strict_metadata: bool = False,
 ) -> LocaleFreshnessReport:
     """Evaluate per-owner translation coverage and freshness for a locale."""
@@ -280,7 +315,13 @@ def evaluate_locale_freshness(
     reports: list[OwnerFreshnessReport] = []
     for master in paths:
         owner = catalog_owner(master)
-        if owner_filter is not None and owner != owner_filter:
+        if not matches_owner_scope(
+            owner,
+            component=component,
+            owner_filter=owner_filter,
+            plugin=plugin,
+            workflow=workflow,
+        ):
             continue
         prefix = catalog_prefix(master)
         english_entries = dict(flatten_catalog(load_catalog(master)))
@@ -1111,7 +1152,466 @@ def markup_signature(template: str) -> list[tuple[str, list[tuple[str, str]]]]:
     )
 
 
+def translation_contract_error(english_value: Any, locale_value: Any) -> str | None:
+    """Validate a single locale message against its English contract."""
+    if problem := locale_entry_problem(locale_value, english_value):
+        return problem
+    variants = locale_value.items() if isinstance(locale_value, dict) else [("other", locale_value)]
+    for category, tmpl in variants:
+        if not isinstance(tmpl, str):
+            continue
+        original = (
+            english_value.get(category, english_value.get("other"))
+            if isinstance(english_value, dict)
+            else english_value
+        )
+        try:
+            fields = format_fields(tmpl)
+            if isinstance(original, str) and fields != format_fields(original):
+                return f"placeholder mismatch in '{category}' relative to English"
+        except ValueError as exc:
+            return f"invalid format template: {exc}"
+        if "<code>" in tmpl or "</code>" in tmpl:
+            return "contains deprecated <code> tag; use <tt> for Pango monospace"
+        invalid_markup = markup_error(tmpl)
+        if invalid_markup:
+            return f"invalid markup: {invalid_markup}"
+        if isinstance(original, str) and markup_signature(original) != markup_signature(tmpl):
+            return f"markup mismatch in '{category}' relative to English"
+    return None
+
+
+def collect_pending_items(
+    src_dir: Path,
+    locale: str,
+    *,
+    docs_dir: Path | None = None,
+    catalog_paths: tuple[Path, ...] | None = None,
+    component: str | None = None,
+    owner_filter: str | None = None,
+    plugin: str | None = None,
+    workflow: str | None = None,
+    missing_only: bool = False,
+    outdated_only: bool = False,
+) -> list[PendingItem]:
+    """Collect missing and/or outdated translation items with usage and terminology context."""
+    paths = catalog_paths if catalog_paths is not None else read_catalog_paths(None, src_dir)
+    report = evaluate_locale_freshness(
+        src_dir,
+        locale,
+        catalog_paths=paths,
+        component=component,
+        owner_filter=owner_filter,
+        plugin=plugin,
+        workflow=workflow,
+    )
+    all_entries, _ = catalog_entries_and_sources(paths)
+    usage_map: dict[str, list[CodeReference]] = {}
+    if src_dir.is_dir():
+        refs = extract_code_references(src_dir, set(all_entries))
+        usage_map = usage_by_key(refs, set(all_entries))
+    registry = load_terminology_registry(docs_dir if docs_dir is not None else ROOT / "docs")
+
+    wanted_states: set[FreshnessState]
+    if missing_only and not outdated_only:
+        wanted_states = {FreshnessState.MISSING}
+    elif outdated_only and not missing_only:
+        wanted_states = {FreshnessState.OUTDATED}
+    else:
+        wanted_states = {FreshnessState.MISSING, FreshnessState.OUTDATED}
+
+    items: list[PendingItem] = []
+    for owner_report in report.owners:
+        prefix = catalog_prefix(owner_report.english_file)
+        for entry in owner_report.entries:
+            if (
+                entry.state not in wanted_states
+                or entry.english is None
+                or entry.source_fingerprint is None
+            ):
+                continue
+            calls = usage_map.get(prefix + entry.key, [])
+            usage_rows = tuple(
+                {
+                    "owner": call.owner,
+                    "file": display_path(Path(call.file_rel)),
+                    "line": call.line,
+                    "context": call.context or call.func_name,
+                    "kind": call.ref_type,
+                }
+                for call in calls
+            )
+            terms = find_relevant_terms(entry.english, registry)
+            items.append(
+                PendingItem(
+                    owner=owner_report.owner,
+                    key=entry.key,
+                    state=entry.state,
+                    reason=entry.reason,
+                    english_file=display_path(owner_report.english_file),
+                    locale_file=display_path(owner_report.locale_file),
+                    english=entry.english,
+                    reviewed_english=entry.reviewed_english,
+                    translation=entry.translation,
+                    source_fingerprint=entry.source_fingerprint,
+                    translation_fingerprint=entry.translation_fingerprint,
+                    usage=usage_rows,
+                    terms=terms,
+                )
+            )
+    return items
+
+
+def cmd_pending(args: argparse.Namespace) -> int:
+    """List missing and outdated translations grouped by owner with usage and terminology."""
+    src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    docs_dir = Path(args.docs) if getattr(args, "docs", None) else ROOT / "docs"
+    try:
+        locale = validate_locale_code(args.locale)
+        catalog_paths = read_catalog_paths(args.file, src_dir)
+        items = collect_pending_items(
+            src_dir,
+            locale,
+            docs_dir=docs_dir,
+            catalog_paths=catalog_paths,
+            component=getattr(args, "component", None),
+            owner_filter=getattr(args, "owner", None),
+            plugin=getattr(args, "plugin", None),
+            workflow=getattr(args, "workflow", None),
+            missing_only=getattr(args, "missing", False),
+            outdated_only=getattr(args, "outdated", False),
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+    if getattr(args, "json", False):
+        payload = {
+            "locale": locale,
+            "count": len(items),
+            "missing": sum(1 for item in items if item.state is FreshnessState.MISSING),
+            "outdated": sum(1 for item in items if item.state is FreshnessState.OUTDATED),
+            "items": [item.to_dict() for item in items],
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    print(render_pending_report(locale, items))
+    return 0
+
+
+def cmd_review(
+    args: argparse.Namespace,
+    *,
+    input_fn: Any = None,
+    output_fn: Any = None,
+) -> int:
+    """Interactive translation review, preview generation, and version-bound confirmation."""
+    src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    docs_dir = Path(args.docs) if getattr(args, "docs", None) else ROOT / "docs"
+    try:
+        locale = validate_locale_code(args.locale)
+        catalog_paths = read_catalog_paths(args.file, src_dir)
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+    owner_masters = {catalog_owner(path): path for path in catalog_paths}
+
+    # Mode 1: Prepare human-readable, version-bound review checklist for PRs / GitHub.
+    prepare_path = getattr(args, "prepare_review_list", None)
+    if prepare_path is not None:
+        try:
+            items = collect_pending_items(
+                src_dir,
+                locale,
+                docs_dir=docs_dir,
+                catalog_paths=catalog_paths,
+                component=getattr(args, "component", None),
+                owner_filter=getattr(args, "owner", None),
+                plugin=getattr(args, "plugin", None),
+                workflow=getattr(args, "workflow", None),
+                missing_only=getattr(args, "missing", False),
+                outdated_only=getattr(args, "outdated", False),
+            )
+            preview = render_review_preview(locale, items)
+            if prepare_path == "-":
+                print(preview, end="")
+            else:
+                out_file = Path(prepare_path)
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_text(preview, encoding="utf-8")
+                print(f"✓ Wrote review checklist to {out_file}")
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        return 0
+
+    # Mode 2: Apply authorized version-bound confirmations without editing locale files.
+    confirmations_path = getattr(args, "apply_confirmations", None)
+    if confirmations_path is not None:
+        try:
+            raw_md = Path(confirmations_path).read_text(encoding="utf-8")
+            parsed_locale, confirmations = parse_review_confirmations(raw_md)
+            if parsed_locale is not None and parsed_locale != locale:
+                print(
+                    f"Confirmation list locale '{parsed_locale}' does not match '{locale}'",
+                    file=sys.stderr,
+                )
+                return 1
+            owner_english: dict[str, dict[str, Any]] = {}
+            owner_locale: dict[str, dict[str, Any]] = {}
+            owner_records: dict[str, dict[str, ReviewRecord]] = {}
+            for owner, master in owner_masters.items():
+                en_entries = dict(flatten_catalog(load_catalog(master)))
+                owner_english[owner] = en_entries
+                loc_file = master.parent / f"{locale}.json"
+                owner_locale[owner] = (
+                    dict(flatten_catalog(load_catalog(loc_file), master_keys=set(en_entries)))
+                    if loc_file.is_file()
+                    else {}
+                )
+                owner_records[owner] = load_review_metadata(
+                    metadata_path(master, locale), expected_locale=locale, expected_owner=owner
+                )
+
+            updated_records, results = apply_review_confirmations(
+                locale=locale,
+                confirmations=confirmations,
+                actor_role=getattr(args, "actor_role", None),
+                owner_english=owner_english,
+                owner_locale=owner_locale,
+                owner_records=owner_records,
+                validate_translation=lambda _o, _k, en, tr: translation_contract_error(en, tr),
+            )
+            for owner, master in owner_masters.items():
+                if updated_records.get(owner, {}) != owner_records.get(owner, {}):
+                    save_review_metadata(
+                        metadata_path(master, locale),
+                        locale=locale,
+                        owner=owner,
+                        records=updated_records[owner],
+                    )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+
+        accepted_count = sum(1 for r in results if r.accepted)
+        rejected = [r for r in results if not r.accepted]
+        print(
+            f"Confirmations processed for {locale}: {accepted_count} accepted, {len(rejected)} rejected."
+        )
+        for rej in rejected:
+            print(f"  ✗ {rej.owner}::{rej.key} [{rej.status}]: {rej.detail}", file=sys.stderr)
+        return 1 if rejected else 0
+
+    # Mode 3: Reconcile persisted review evidence (e.g. from PR translation edits).
+    evidence_path = getattr(args, "reconcile_evidence", None)
+    if evidence_path is not None:
+        try:
+            ev_locale, approvals = load_review_evidence(Path(evidence_path))
+            if ev_locale != locale:
+                print(
+                    f"Evidence locale '{ev_locale}' does not match '{locale}'",
+                    file=sys.stderr,
+                )
+                return 1
+            total_outcomes = []
+            for owner, master in owner_masters.items():
+                en_entries = dict(flatten_catalog(load_catalog(master)))
+                loc_file = master.parent / f"{locale}.json"
+                loc_entries = (
+                    dict(flatten_catalog(load_catalog(loc_file), master_keys=set(en_entries)))
+                    if loc_file.is_file()
+                    else {}
+                )
+                meta_file = metadata_path(master, locale)
+                existing = load_review_metadata(
+                    meta_file, expected_locale=locale, expected_owner=owner
+                )
+                updated, outcomes = reconcile_approvals(
+                    owner,
+                    english_entries=en_entries,
+                    locale_entries=loc_entries,
+                    existing_records=existing,
+                    approvals=approvals,
+                )
+                if updated != existing:
+                    save_review_metadata(meta_file, locale=locale, owner=owner, records=updated)
+                total_outcomes.extend(outcomes)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+
+        print(f"Reconciled {len(total_outcomes)} approval(s) for {locale}.")
+        for outcome in total_outcomes:
+            print(f"  - {outcome.owner}::{outcome.key}: {outcome.status.value} ({outcome.detail})")
+        return 0
+
+    # Mode 4: Interactive CLI review.
+    try:
+        items = collect_pending_items(
+            src_dir,
+            locale,
+            docs_dir=docs_dir,
+            catalog_paths=catalog_paths,
+            component=getattr(args, "component", None),
+            owner_filter=getattr(args, "owner", None),
+            plugin=getattr(args, "plugin", None),
+            workflow=getattr(args, "workflow", None),
+            missing_only=getattr(args, "missing", False),
+            outdated_only=getattr(args, "outdated", False),
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+    out = output_fn if output_fn is not None else print
+    inp = input_fn if input_fn is not None else input
+
+    if not items:
+        out(f"No pending translations for {locale}.")
+        return 0
+
+    def _record_owner_approval(
+        item: PendingItem, translation_value: str | dict[str, str], *, write_catalog: bool
+    ) -> str | None:
+        err = translation_contract_error(item.english, translation_value)
+        if err is not None:
+            return err
+        master = owner_masters[item.owner]
+        en_entries = dict(flatten_catalog(load_catalog(master)))
+        loc_file = master.parent / f"{locale}.json"
+        if write_catalog:
+            loc_data = load_catalog(loc_file) if loc_file.is_file() else {}
+            set_nested(loc_data, item.key, translation_value)
+            save_catalog_atomic(loc_file, loc_data)
+        loc_entries = (
+            dict(flatten_catalog(load_catalog(loc_file), master_keys=set(en_entries)))
+            if loc_file.is_file()
+            else {}
+        )
+        meta_file = metadata_path(master, locale)
+        try:
+            existing = load_review_metadata(
+                meta_file, expected_locale=locale, expected_owner=item.owner
+            )
+        except ValueError:
+            existing = {}
+        approval = ReviewApproval.from_messages(
+            item.owner, item.key, item.english, translation_value
+        )
+        updated, _ = reconcile_approvals(
+            item.owner,
+            english_entries=en_entries,
+            locale_entries=loc_entries,
+            existing_records=existing,
+            approvals=[approval],
+        )
+        save_review_metadata(meta_file, locale=locale, owner=item.owner, records=updated)
+        return None
+
+    summary = run_interactive_review(
+        items,
+        input_fn=inp,
+        output_fn=out,
+        on_edit=lambda item, val: _record_owner_approval(item, val, write_catalog=True),
+        on_accept=lambda item: (
+            "No existing translation to accept"
+            if item.translation is None
+            else _record_owner_approval(item, item.translation, write_catalog=False)
+        ),
+    )
+    out(
+        f"\nReview session finished for {locale}: "
+        f"{summary.edited} edited, {summary.accepted} accepted, "
+        f"{summary.skipped} skipped, {summary.remaining} remaining."
+    )
+    return 0
+
+
+def _cmd_validate_locale(args: argparse.Namespace) -> int:
+    """Validate a single locale using the same contract and metadata checks as CI."""
+    src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    try:
+        locale = validate_locale_code(args.locale)
+        catalog_paths = read_catalog_paths(args.file, src_dir)
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+    component = getattr(args, "component", None)
+    owner_filter = getattr(args, "owner", None)
+    plugin = getattr(args, "plugin", None)
+    workflow = getattr(args, "workflow", None)
+
+    selected_masters = tuple(
+        master
+        for master in catalog_paths
+        if matches_owner_scope(
+            catalog_owner(master),
+            component=component,
+            owner_filter=owner_filter,
+            plugin=plugin,
+            workflow=workflow,
+        )
+    )
+    if not selected_masters:
+        if component and component.strip().lower() == "help":
+            print(f"✓ Locale '{locale}' (help): 0 Help translations to validate.")
+            return 0
+        print("No catalog owners matched the requested filter.", file=sys.stderr)
+        return 1
+
+    errors: list[str] = []
+    locale_paths: list[Path] = []
+    for master in selected_masters:
+        loc_file = master.parent / f"{locale}.json"
+        if loc_file.is_file():
+            locale_paths.append(loc_file)
+        meta_file = metadata_path(master, locale)
+        if meta_file.is_file():
+            try:
+                load_review_metadata(
+                    meta_file, expected_locale=locale, expected_owner=catalog_owner(master)
+                )
+            except ValueError as exc:
+                errors.append(str(exc))
+
+    if locale_paths:
+        cnt, issues = check_translation_contracts(
+            src_dir, tuple(locale_paths), master_path=selected_masters
+        )
+        if cnt > 0:
+            errors.extend(issues)
+
+    if errors:
+        for err in errors:
+            print(f"  ✗ {err}", file=sys.stderr)
+        print(
+            f"\nLocale validation failed for '{locale}' with {len(errors)} error(s).",
+            file=sys.stderr,
+        )
+        return 1
+
+    report = evaluate_locale_freshness(
+        src_dir,
+        locale,
+        catalog_paths=selected_masters,
+    )
+    print(
+        f"✓ Locale '{locale}' is valid "
+        f"(coverage={format_percentage(report.coverage)}, "
+        f"freshness={format_percentage(report.freshness)}, "
+        f"{report.current} current, {report.outdated} outdated, "
+        f"{report.missing} missing, {report.obsolete} obsolete)."
+    )
+    return 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
+    if getattr(args, "locale", None):
+        return _cmd_validate_locale(args)
     try:
         src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
         entries, sources = catalog_entries_and_sources(read_catalog_paths(args.file, src_dir))
@@ -2508,13 +3008,82 @@ def main(argv: list[str] | None = None) -> int:
     p_search.add_argument("--scope", choices=["all", "keys", "values"], default="all")
     p_search.add_argument("--limit", type=int, default=25, help="Maximum results to display")
 
-    p_val = subparsers.add_parser(
-        "validate", help="Validate catalog syntax and check code references"
+    p_pending = subparsers.add_parser(
+        "pending",
+        help="List missing and outdated translations grouped by owner",
     )
+    p_pending.add_argument("locale", help="Locale code (e.g. de-DE)")
+    p_pending.add_argument("--path", help="Source directory (default: src/dunamodmanager)")
+    p_pending.add_argument("--docs", help="Docs directory containing terminology.yaml")
+    p_pending.add_argument(
+        "--component",
+        choices=["app", "application", "legacy", "generic", "workflow", "game", "plugin", "help"],
+        help="Filter by component",
+    )
+    pending_selection = p_pending.add_mutually_exclusive_group()
+    pending_selection.add_argument("--owner", help="app, legacy, generic, plugin:ID or workflow:ID")
+    pending_selection.add_argument("--plugin", metavar="ID")
+    pending_selection.add_argument("--workflow", metavar="ID")
+    p_pending.add_argument("--missing", action="store_true", help="Include only missing entries")
+    p_pending.add_argument("--outdated", action="store_true", help="Include only outdated entries")
+    p_pending.add_argument("--json", action="store_true", help="Emit pending items as JSON")
+
+    p_review = subparsers.add_parser(
+        "review",
+        help="Interactively review translations, prepare review lists, or apply confirmations",
+    )
+    p_review.add_argument("locale", help="Locale code (e.g. de-DE)")
+    p_review.add_argument("--path", help="Source directory (default: src/dunamodmanager)")
+    p_review.add_argument("--docs", help="Docs directory containing terminology.yaml")
+    p_review.add_argument(
+        "--component",
+        choices=["app", "application", "legacy", "generic", "workflow", "game", "plugin", "help"],
+        help="Filter by component",
+    )
+    review_selection = p_review.add_mutually_exclusive_group()
+    review_selection.add_argument("--owner", help="app, legacy, generic, plugin:ID or workflow:ID")
+    review_selection.add_argument("--plugin", metavar="ID")
+    review_selection.add_argument("--workflow", metavar="ID")
+    p_review.add_argument("--missing", action="store_true", help="Include only missing entries")
+    p_review.add_argument("--outdated", action="store_true", help="Include only outdated entries")
+    review_mode = p_review.add_mutually_exclusive_group()
+    review_mode.add_argument(
+        "--prepare-review-list",
+        metavar="FILE",
+        help="Write a version-bound Markdown review checklist to FILE (or '-' for stdout)",
+    )
+    review_mode.add_argument(
+        "--apply-confirmations",
+        metavar="FILE",
+        help="Apply checked confirmations from a Markdown checklist without editing catalogs",
+    )
+    review_mode.add_argument(
+        "--reconcile-evidence",
+        metavar="FILE",
+        help="Reconcile persisted version-bound review evidence JSON into review metadata",
+    )
+    p_review.add_argument(
+        "--actor-role",
+        help="Repository role/association of the confirming reviewer (used with --apply-confirmations)",
+    )
+
+    p_val = subparsers.add_parser(
+        "validate", help="Validate catalog syntax and check code references (or validate a locale)"
+    )
+    p_val.add_argument("locale", nargs="?", help="Optional locale code to validate (e.g. de-DE)")
     p_val.add_argument(
         "--path",
         help="Path to source directory to scan (default: src/dunamodmanager)",
     )
+    p_val.add_argument(
+        "--component",
+        choices=["app", "application", "legacy", "generic", "workflow", "game", "plugin", "help"],
+        help="Filter locale validation by component",
+    )
+    val_selection = p_val.add_mutually_exclusive_group()
+    val_selection.add_argument("--owner", help="app, legacy, generic, plugin:ID or workflow:ID")
+    val_selection.add_argument("--plugin", metavar="ID")
+    val_selection.add_argument("--workflow", metavar="ID")
     p_val.add_argument(
         "--check-code", action="store_true", default=True, help="Scan source code for missing keys"
     )
@@ -2660,6 +3229,10 @@ def main(argv: list[str] | None = None) -> int:
     match args.subcommand:
         case "inventory":
             return cmd_inventory(args)
+        case "pending":
+            return cmd_pending(args)
+        case "review":
+            return cmd_review(args)
         case "get":
             return cmd_get(args)
         case "set":

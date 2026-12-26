@@ -1,0 +1,134 @@
+name: Translation Review
+
+on:
+  workflow_dispatch:
+    inputs:
+      locale:
+        description: "Locale code to review (for example, de-DE)"
+        required: true
+        type: string
+      component:
+        description: "Optional component filter"
+        required: false
+        type: choice
+        default: ""
+        options:
+          - ""
+          - app
+          - legacy
+          - generic
+          - workflow
+          - game
+          - help
+      plugin:
+        description: "Optional plugin ID filter (for example, example_game)"
+        required: false
+        type: string
+        default: ""
+      confirmations:
+        description: "Optional checked review checklist Markdown to validate and confirm"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: i18n-review-${{ inputs.locale }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: Translation review workflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install PyYAML for catalog tooling
+        run: python -m pip install --quiet pyyaml
+
+      - name: Validate locale catalogs
+        env:
+          LOCALE: ${{ inputs.locale }}
+          COMPONENT: ${{ inputs.component }}
+          PLUGIN: ${{ inputs.plugin }}
+        run: |
+          args=(validate "$LOCALE")
+          if [ -n "$PLUGIN" ]; then
+            args+=(--plugin "$PLUGIN")
+          elif [ -n "$COMPONENT" ]; then
+            args+=(--component "$COMPONENT")
+          fi
+          python scripts/i18n.py "${args[@]}"
+
+      - name: Generate version-bound review preview
+        if: inputs.confirmations == ''
+        env:
+          LOCALE: ${{ inputs.locale }}
+          COMPONENT: ${{ inputs.component }}
+          PLUGIN: ${{ inputs.plugin }}
+        run: |
+          args=(review "$LOCALE" --prepare-review-list review-preview.md)
+          if [ -n "$PLUGIN" ]; then
+            args+=(--plugin "$PLUGIN")
+          elif [ -n "$COMPONENT" ]; then
+            args+=(--component "$COMPONENT")
+          fi
+          python scripts/i18n.py "${args[@]}"
+          cat review-preview.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify reviewer authority and apply version-bound confirmations
+        if: inputs.confirmations != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          LOCALE: ${{ inputs.locale }}
+          CONFIRMATIONS: ${{ inputs.confirmations }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+          from urllib.parse import quote
+          from urllib.request import Request, urlopen
+
+          repo = os.environ["REPO"]
+          actor = os.environ["ACTOR"]
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          url = f"https://api.github.com/repos/{repo}/collaborators/{quote(actor, safe='')}/permission"
+          with urlopen(Request(url, headers=headers), timeout=30) as resp:
+              permission = json.loads(resp.read()).get("permission", "")
+
+          confirm_file = Path("confirmations.md")
+          confirm_file.write_text(os.environ["CONFIRMATIONS"], encoding="utf-8")
+          result = subprocess.run(
+              [
+                  sys.executable,
+                  "scripts/i18n.py",
+                  "review",
+                  os.environ["LOCALE"],
+                  "--apply-confirmations",
+                  str(confirm_file),
+                  "--actor-role",
+                  permission,
+              ],
+              check=False,
+          )
+          raise SystemExit(result.returncode)
+          PY
