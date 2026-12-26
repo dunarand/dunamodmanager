@@ -21,8 +21,8 @@ ignored:
 
 tools:
   - id: "fo4edit"
-    name: "i18n:tools.presets.fo4edit.name"
-    description: "i18n:tools.presets.fo4edit.description"
+    name: "FO4Edit"
+    description: "i18n:local.tools.fo4edit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/fallout4/mods/2737"
     match:
@@ -42,8 +42,8 @@ tools:
     auto_register: true
 
   - id: "bodyslide"
-    name: "i18n:tools.presets.fallout4.bodyslide.name"
-    description: "i18n:tools.presets.fallout4.bodyslide.description"
+    name: "BodySlide and Outfit Studio"
+    description: "i18n:local.tools.bodyslide.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://www.nexusmods.com/fallout4/mods/25"
     match:
@@ -63,8 +63,8 @@ tools:
     auto_register: true
 
   - id: "outfit_studio"
-    name: "i18n:tools.presets.fallout4.outfit_studio.name"
-    description: "i18n:tools.presets.fallout4.outfit_studio.description"
+    name: "Outfit Studio"
+    description: "i18n:shared.tools.outfit_studio.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://www.nexusmods.com/fallout4/mods/25"
     match:
@@ -80,8 +80,8 @@ tools:
     auto_register: false
 
   - id: "wrye_bash"
-    name: "i18n:tools.presets.fallout4.wrye_bash.name"
-    description: "i18n:tools.presets.fallout4.wrye_bash.description"
+    name: "Wrye Bash"
+    description: "i18n:local.tools.wrye_bash.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/fallout4/mods/20032"
     match:
@@ -100,8 +100,8 @@ tools:
     auto_register: true
 
   - id: "loot"
-    name: "i18n:tools.presets.fallout4.loot.name"
-    description: "i18n:tools.presets.fallout4.loot.description"
+    name: "LOOT (Load Order Optimisation Tool)"
+    description: "i18n:local.tools.loot.description"
     icon_name: "system-run-symbolic"
     url: "https://www.nexusmods.com/fallout4/mods/5310"
     match:
@@ -120,8 +120,8 @@ tools:
     auto_register: true
 
   - id: "bethini"
-    name: "i18n:tools.presets.fallout4.bethini.name"
-    description: "i18n:tools.presets.fallout4.bethini.description"
+    name: "BethINI"
+    description: "i18n:local.tools.bethini.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/fallout4/mods/67"
     match:
@@ -140,8 +140,8 @@ tools:
     auto_register: true
 
   - id: "bethini_pie"
-    name: "i18n:tools.presets.fallout4.bethini_pie.name"
-    description: "i18n:tools.presets.fallout4.bethini_pie.description"
+    name: "Bethini Pie"
+    description: "i18n:local.tools.bethini_pie.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/site/mods/631"
     match:
@@ -158,8 +158,8 @@ tools:
     auto_register: false
 
   - id: "cm_toolkit"
-    name: "i18n:tools.presets.cm_toolkit.name"
-    description: "i18n:tools.presets.cm_toolkit.description"
+    name: "Collective Modding Toolkit"
+    description: "i18n:local.tools.cm_toolkit.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://www.nexusmods.com/fallout4/mods/87907"
     match:
@@ -179,8 +179,8 @@ tools:
     auto_register: true
 
   - id: "synthesis"
-    name: "i18n:tools.presets.fallout4.synthesis.name"
-    description: "i18n:tools.presets.fallout4.synthesis.description"
+    name: "Synthesis"
+    description: "i18n:local.tools.synthesis.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://github.com/Mutagen-Modding/Synthesis"
     match:
@@ -197,8 +197,8 @@ tools:
     auto_register: false
 
   - id: "xlodgen"
-    name: "i18n:tools.presets.fallout4.xlodgen.name"
-    description: "i18n:tools.presets.fallout4.xlodgen.description"
+    name: "xLODGen / FO4LODGen"
+    description: "i18n:local.tools.xlodgen.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://dyndolod.info/Help/xLODGen"
     match:
@@ -219,8 +219,8 @@ tools:
     auto_register: false
 
   - id: "fallrimtools_resaver"
-    name: "i18n:tools.presets.fallrimtools_resaver.name"
-    description: "i18n:tools.presets.fallrimtools_resaver.description"
+    name: "FallrimTools (ReSaver)"
+    description: "i18n:shared.tools.fallrimtools_resaver.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/skyrimspecialedition/mods/5031"
     match:
@@ -238,8 +238,8 @@ tools:
     auto_register: false
 
   - id: "creation_kit"
-    name: "i18n:tools.presets.fallout4.creation_kit.name"
-    description: "i18n:tools.presets.fallout4.creation_kit.description"
+    name: "Creation Kit"
+    description: "i18n:local.tools.creation_kit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://store.steampowered.com/app/1946160/"
     match:

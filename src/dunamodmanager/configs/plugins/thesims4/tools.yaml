@@ -10,8 +10,8 @@ ignored:
 
 tools:
   - id: "sims4studio"
-    name: "i18n:tools.presets.sims4studio.name"
-    description: "i18n:tools.presets.sims4studio.description"
+    name: "Sims 4 Studio"
+    description: "i18n:local.tools.sims4studio.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://sims4studio.com/"
     match:
@@ -29,8 +29,8 @@ tools:
     auto_register: false
 
   - id: "sims4_tray_importer"
-    name: "i18n:tools.presets.sims4_tray_importer.name"
-    description: "i18n:tools.presets.sims4_tray_importer.description"
+    name: "Sims 4 Tray Importer"
+    description: "i18n:local.tools.sims4_tray_importer.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://luniversims.fr/files/file/73-sims-4-tray-importer/"
     match:

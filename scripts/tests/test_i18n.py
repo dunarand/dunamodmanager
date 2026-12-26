@@ -45,7 +45,7 @@ def split_catalog_source(
 @pytest.mark.parametrize(
     ("plugin_text", "error"),
     [
-        (None, "Catalog file not found"),
+        (None, "Missing translation key 'ui.question'"),
         ('{"ui":{}}', "Missing translation key 'ui.question'"),
         ('{"ui":{"question":"Check {log."}}', "Invalid format template"),
         ('{"ui":{"question":{"other":"Check logs."}}}', "YAML display text requires a string"),
@@ -814,3 +814,34 @@ def test_column_inventory_uses_unpacked_property_not_display_id(tmp_path, capsys
     rows = {row["key"]: row["usage"] for row in json.loads(capsys.readouterr().out)}
     assert not rows["columns.version_name"]
     assert [use["line"] for use in rows["columns.active_version_name"]] == [3]
+
+
+def test_aliases_validation_and_metadata_exclusion(split_catalog_source, capsys):
+    master, plugin_master, src = split_catalog_source
+    plugin_master.unlink()
+    plugins = src / "configs/plugins"
+    game_dir = plugins / "test_game"
+    (game_dir / "translations").mkdir(parents=True)
+    (game_dir / "translations/en-US.json").write_text('{"hint": "Hint"}')
+    (game_dir / "troubleshoot.yaml").write_text("steps:\n  start:\n    title: i18n:local.hint\n")
+    aliases = master.parent / ".metadata" / "aliases.json"
+    aliases.parent.mkdir(parents=True)
+    aliases.write_text(
+        json.dumps(
+            {
+                "ui.old.hint": {"owner": "plugin:test_game", "key": "hint"},
+                "tools.presets.sample.name": {"literal": "Sample Tool"},
+            }
+        )
+    )
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 0
+
+    aliases.write_text(
+        json.dumps({"ui.old.broken": {"owner": "plugin:test_game", "key": "missing"}})
+    )
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
+    assert "targets missing English key 'plugin:test_game::missing'" in capsys.readouterr().err
+
+    aliases.write_text(json.dumps({"ui.label": {"literal": "Collision"}}))
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
+    assert "collides with an active catalog key" in capsys.readouterr().err

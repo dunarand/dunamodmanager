@@ -9,8 +9,8 @@ ignored:
 
 tools:
   - id: "rimsort_linux"
-    name: "i18n:tools.presets.rimsort_linux.name"
-    description: "i18n:tools.presets.rimsort_linux.description"
+    name: "RimSort (Linux Native)"
+    description: "i18n:local.tools.rimsort_linux.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/RimSort/RimSort"
     match:
@@ -29,8 +29,8 @@ tools:
     auto_register: false
 
   - id: "rimsort_windows"
-    name: "i18n:tools.presets.rimsort_windows.name"
-    description: "i18n:tools.presets.rimsort_windows.description"
+    name: "RimSort (Proton)"
+    description: "i18n:local.tools.rimsort_windows.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/RimSort/RimSort"
     match:

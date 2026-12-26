@@ -148,15 +148,21 @@ def test_sdist_excludes_private_and_development_files(distributions_built_offlin
 
 def test_distributions_ship_game_plugin_workflows_and_translations(distributions_built_offline):
     wheel, sdist = distributions_built_offline
-    files = {"translations/game_plugins/en-US.json"}
+    files = {"translations/en-US.json", "translations/.metadata/aliases.json"}
     plugins = SOURCE / "configs/plugins"
     for filename in ("troubleshoot.yaml", "tools.yaml"):
         files.update(path.relative_to(SOURCE).as_posix() for path in plugins.rglob(filename))
+    files.update(
+        path.relative_to(SOURCE).as_posix() for path in plugins.rglob("translations/*.json")
+    )
     with zipfile.ZipFile(wheel) as archive:
-        assert {f"{APP_NAME}/{path}" for path in files} <= set(archive.namelist())
+        wheel_names = set(archive.namelist())
+        assert {f"{APP_NAME}/{path}" for path in files} <= wheel_names
+        assert f"{APP_NAME}/translations/game_plugins/en-US.json" not in wheel_names
     with tarfile.open(sdist) as archive:
         paths = {PurePosixPath(*PurePosixPath(name).parts[1:]) for name in archive.getnames()}
         assert {PurePosixPath("src", APP_NAME, path) for path in files} <= paths
+        assert PurePosixPath("src", APP_NAME, "translations/game_plugins/en-US.json") not in paths
 
 
 def test_application_and_appstream_release_metadata_match_project(project_metadata):

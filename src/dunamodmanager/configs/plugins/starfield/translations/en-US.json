@@ -1,0 +1,13 @@
+{
+  "tools": {
+    "creation_kit": {
+      "description": "Official Bethesda editor for creating and modifying Starfield plugins"
+    },
+    "sf1edit": {
+      "description": "xEdit ESM/ESP record inspector, editor, and conflict resolution tool for Starfield"
+    },
+    "wrye_bash": {
+      "description": "Mod management utility and plugin conflict tool for Creation Engine games"
+    }
+  }
+}

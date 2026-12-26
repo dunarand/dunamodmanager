@@ -134,6 +134,7 @@ else:
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CATALOG = ROOT / "src" / "dunamodmanager" / "translations" / "en-US.json"
 DEFAULT_PLUGIN_CATALOG = DEFAULT_CATALOG.parent / "game_plugins" / DEFAULT_CATALOG.name
+ALIASES_FILENAME = "aliases.json"
 SRC_DIR = ROOT / "src" / "dunamodmanager"
 PLURAL_CATEGORIES = {"zero", "one", "two", "few", "many", "other"}
 
@@ -413,7 +414,60 @@ def read_catalog_paths(file: str | None, src: Path = SRC_DIR) -> tuple[Path, ...
         for folder in plugins.glob(pattern)
         if folder.is_dir()
     )
-    return (DEFAULT_CATALOG, DEFAULT_PLUGIN_CATALOG, *scoped)
+    base: list[Path] = [DEFAULT_CATALOG]
+    if DEFAULT_PLUGIN_CATALOG.is_file():
+        base.append(DEFAULT_PLUGIN_CATALOG)
+    return (*base, *scoped)
+
+
+def aliases_path(default_catalog: Path = DEFAULT_CATALOG) -> Path:
+    return default_catalog.parent / METADATA_DIR_NAME / ALIASES_FILENAME
+
+
+def validate_aliases(path: Path, english_entries: dict[str, Any]) -> list[str]:
+    """Validate legacy key aliases against the active English owner catalogs."""
+    if not path.is_file():
+        return []
+    try:
+        data = load_catalog(path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return [f"{path}: {exc}"]
+    issues: list[str] = []
+    for legacy_key, target in sorted(data.items()):
+        if not isinstance(legacy_key, str) or not legacy_key.strip():
+            issues.append(f"{path}: alias key must be a non-empty string")
+            continue
+        if legacy_key in english_entries:
+            issues.append(f"{path}: alias '{legacy_key}' collides with an active catalog key")
+            continue
+        if not isinstance(target, dict):
+            issues.append(f"{path}: alias '{legacy_key}' must map to an object")
+            continue
+        owner = target.get("owner")
+        key = target.get("key")
+        literal = target.get("literal")
+        if owner is not None or key is not None:
+            if (
+                set(target) != {"owner", "key"}
+                or not isinstance(owner, str)
+                or not owner.strip()
+                or not isinstance(key, str)
+                or not key.strip()
+            ):
+                issues.append(f"{path}: alias '{legacy_key}' has invalid owner/key target")
+                continue
+            qualified = f"{owner}::{key}"
+            if qualified not in english_entries:
+                issues.append(
+                    f"{path}: alias '{legacy_key}' targets missing English key '{qualified}'"
+                )
+        elif set(target) == {"literal"} and isinstance(literal, str) and literal.strip():
+            continue
+        else:
+            issues.append(
+                f"{path}: alias '{legacy_key}' must specify either owner/key or a non-empty literal"
+            )
+    return issues
 
 
 def locale_entry_problem(value: Any, master_value: Any) -> str | None:
@@ -1718,7 +1772,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
             meta_dir = master.parent / METADATA_DIR_NAME
             if meta_dir.is_dir():
                 for meta_file in meta_dir.glob("*.json"):
-                    if meta_file.is_file():
+                    if meta_file.is_file() and meta_file.name != ALIASES_FILENAME:
                         locales.add(meta_file.stem)
 
         approvals_by_locale: dict[str, list[ReviewApproval]] = {}
@@ -2004,6 +2058,11 @@ def cmd_validate(args: argparse.Namespace) -> int:
                 )
             if getattr(args, "strict", False):
                 errors += len(dynamic_warnings)
+
+    if not args.file:
+        for issue in validate_aliases(aliases_path(DEFAULT_CATALOG), entries):
+            print(f"error [ALIASES]: {issue}", file=sys.stderr)
+            errors += 1
 
     if errors == 0:
         print(f"✓ Translation catalog is valid ({len(catalog_keys)} keys checked).")
@@ -3197,7 +3256,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
             if meta_dir.is_dir():
                 owner = catalog_owner(master)
                 for meta_file in sorted(meta_dir.glob("*.json")):
-                    if not meta_file.is_file():
+                    if not meta_file.is_file() or meta_file.name == ALIASES_FILENAME:
                         continue
                     metadata_checked = True
                     try:

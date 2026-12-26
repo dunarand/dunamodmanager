@@ -1,0 +1,22 @@
+{
+  "tools": {
+    "bethini": {
+      "description": "INI configuration tuner and preset utility for Classic Skyrim"
+    },
+    "bodyslide": {
+      "description": "Mesh and body morph builder for Classic Skyrim outfits and character bodies"
+    },
+    "dyndolod": {
+      "description": "Dynamic distant object LOD generator for Classic Skyrim"
+    },
+    "tes5edit": {
+      "description": "xEdit conflict detector, record editor, and plugin cleaner for Classic Skyrim"
+    },
+    "texgen": {
+      "description": "Distant LOD billboard and texture generator companion to DynDOLOD"
+    },
+    "wrye_bash": {
+      "description": "Bashed Patch generator and BAIN package utility for Classic Skyrim"
+    }
+  }
+}

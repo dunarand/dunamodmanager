@@ -245,14 +245,13 @@ class I18nManager:
             if value is not None:
                 return value
         alias = (self._aliases or {}).get(key)
-        if (
-            isinstance(alias, dict)
-            and isinstance(alias.get("owner"), str)
-            and isinstance(alias.get("key"), str)
-        ):
-            return self._traverse_key(
-                self._owner_catalog(self._plugin_root, alias["owner"], locale), alias["key"]
-            )
+        if isinstance(alias, dict):
+            if isinstance(alias.get("owner"), str) and isinstance(alias.get("key"), str):
+                return self._traverse_key(
+                    self._owner_catalog(self._plugin_root, alias["owner"], locale), alias["key"]
+                )
+            if isinstance(alias.get("literal"), str):
+                return alias["literal"]
         return None
 
     def _traverse_key(self, catalog: dict[str, Any], key: str) -> Any:

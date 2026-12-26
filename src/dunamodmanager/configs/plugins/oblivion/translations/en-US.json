@@ -1,0 +1,19 @@
+{
+  "tools": {
+    "boss": {
+      "description": "Legacy automated plugin load-order sorter used by older Oblivion setups"
+    },
+    "oblivion_4gb_patch": {
+      "description": "Patches Oblivion.exe for Large Address Aware 4GB virtual memory support"
+    },
+    "tes4edit": {
+      "description": "xEdit conflict detector, record editor, and plugin cleaner for Oblivion"
+    },
+    "tes4lodgen": {
+      "description": "Distant view LOD mesh generator for Oblivion worldspaces"
+    },
+    "wrye_bash": {
+      "description": "Essential BAIN package manager and Bashed Patch builder for Oblivion"
+    }
+  }
+}

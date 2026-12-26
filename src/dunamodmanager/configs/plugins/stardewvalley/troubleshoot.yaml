@@ -5,39 +5,39 @@ game_id: stardewvalley
 preflight_checks:
   - id: staging_integrity
     tool: verify_deployments
-    label: i18n:ui.troubleshooting.bundled.preflight_deployment
-    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+    label: i18n:shared.troubleshoot.preflight.deployment.label
+    description: i18n:shared.troubleshoot.preflight.deployment.description
   - id: dependency_check
     tool: check_dependencies
-    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
-    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+    label: i18n:shared.troubleshoot.preflight.dependencies.label
+    description: i18n:shared.troubleshoot.preflight.dependencies.description
   - id: conflict_check
     tool: check_conflicts
-    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
-    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+    label: i18n:shared.troubleshoot.preflight.conflicts.label
+    description: i18n:shared.troubleshoot.preflight.conflicts.description
   - id: gamelogs_parser
     tool: gamelogs_parser
-    label: i18n:ui.troubleshooting.bundled.preflight_logs
-    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+    label: i18n:shared.troubleshoot.preflight.logs.label
+    description: i18n:shared.troubleshoot.preflight.logs.description
 
 entry_point: select_symptom
 steps:
 
   select_symptom:
     type: question
-    title: i18n:ui.troubleshooting.stardew.select_symptom
+    title: i18n:local.troubleshoot.select_symptom
     options:
       - id: no_loader
-        label: i18n:ui.troubleshooting.stardew.no_loader
+        label: i18n:local.troubleshoot.no_loader
         next: scan_startup
       - id: skipped_mods
-        label: i18n:ui.troubleshooting.stardew.skipped_mods
+        label: i18n:local.troubleshoot.skipped_mods
         next: verify_mods
       - id: save_problem
-        label: i18n:ui.troubleshooting.stardew.save_problem
+        label: i18n:local.troubleshoot.save_problem
         next: save_test
       - id: mod_problem
-        label: i18n:ui.troubleshooting.stardew.mod_problem
+        label: i18n:local.troubleshoot.mod_problem
         next: reproduce
 
   scan_startup:
@@ -49,19 +49,19 @@ steps:
 
   startup_help:
     type: resolution
-    title: i18n:ui.troubleshooting.stardew.startup_help
+    title: i18n:local.troubleshoot.startup_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.stardew.startup_help_description
+    description: i18n:local.troubleshoot.startup_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.stardew.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://stardewvalleywiki.com/Modding:Installing_SMAPI_on_Linux
-        label: i18n:ui.troubleshooting.stardew.install_docs
+        label: i18n:local.troubleshoot.install_docs
       - type: open_url
         url: https://smapi.io/log
-        label: i18n:ui.troubleshooting.stardew.log_docs
+        label: i18n:local.troubleshoot.log_docs
 
   verify_mods:
     type: action
@@ -70,69 +70,69 @@ steps:
 
   skipped_help:
     type: resolution
-    title: i18n:ui.troubleshooting.stardew.skipped_help
+    title: i18n:local.troubleshoot.skipped_help
     severity: INFO
-    description: i18n:ui.troubleshooting.stardew.skipped_help_description
+    description: i18n:local.troubleshoot.skipped_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.stardew.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: navigate_view
         target: deployment_health
-        label: i18n:ui.troubleshooting.stardew.open_deployment
+        label: i18n:shared.troubleshoot.actions.open_deployment
       - type: open_url
         url: https://smapi.io/mods
-        label: i18n:ui.troubleshooting.stardew.compatibility
+        label: i18n:local.troubleshoot.compatibility
 
   save_test:
     type: question
-    title: i18n:ui.troubleshooting.stardew.save_test
-    description: i18n:ui.troubleshooting.stardew.save_test_description
+    title: i18n:local.troubleshoot.save_test
+    description: i18n:local.troubleshoot.save_test_description
     options:
       - id: new_game_starts
-        label: i18n:ui.troubleshooting.stardew.new_game_starts
+        label: i18n:local.troubleshoot.new_game_starts
         next: save_help
       - id: new_game_fails
-        label: i18n:ui.troubleshooting.stardew.new_game_fails
+        label: i18n:local.troubleshoot.new_game_fails
         next: reproduce
 
   save_help:
     type: resolution
-    title: i18n:ui.troubleshooting.stardew.save_help
+    title: i18n:local.troubleshoot.save_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.stardew.save_help_description
+    description: i18n:local.troubleshoot.save_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.stardew.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://smapi.io/log
-        label: i18n:ui.troubleshooting.stardew.log_docs
+        label: i18n:local.troubleshoot.log_docs
 
   reproduce:
     type: question
-    title: i18n:ui.troubleshooting.stardew.reproduce
-    description: i18n:ui.troubleshooting.stardew.reproduce_description
+    title: i18n:local.troubleshoot.reproduce
+    description: i18n:local.troubleshoot.reproduce_description
     options:
       - id: repeatable
-        label: i18n:ui.troubleshooting.stardew.repeatable
+        label: i18n:local.troubleshoot.repeatable
         next: bisect_mods
       - id: intermittent
-        label: i18n:ui.troubleshooting.stardew.intermittent
+        label: i18n:local.troubleshoot.intermittent
         next: collect_logs
 
   collect_logs:
     type: resolution
-    title: i18n:ui.troubleshooting.stardew.collect_logs
+    title: i18n:local.troubleshoot.collect_logs
     severity: INFO
-    description: i18n:ui.troubleshooting.stardew.collect_logs_description
+    description: i18n:local.troubleshoot.collect_logs_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.stardew.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://smapi.io/log
-        label: i18n:ui.troubleshooting.stardew.log_docs
+        label: i18n:local.troubleshoot.log_docs
 
   bisect_mods:
     type: bisector

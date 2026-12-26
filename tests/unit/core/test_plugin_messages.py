@@ -224,9 +224,41 @@ def test_legacy_aliases_use_declared_owner_for_yaml_and_python(root):
     write(root / "test_game/translations/de-DE.json", {"hint": "Test DE"})
     write(
         i18n._default_manager.translations_dir / ".metadata/aliases.json",
-        {"ui.old.hint": {"owner": "plugin:test_game", "key": "hint"}},
+        {
+            "ui.old.hint": {"owner": "plugin:test_game", "key": "hint"},
+            "tools.presets.sample.name": {"literal": "Sample Tool"},
+        },
     )
     assert i18n.translate("ui.old.hint") == "Test"
+    assert i18n.translate("tools.presets.sample.name") == "Sample Tool"
+    assert i18n.translate_config_text("i18n:tools.presets.sample.name") == "Sample Tool"
     i18n.set_locale("de-DE")
     assert i18n.translate_config_text("i18n:ui.old.hint") == "Test DE"
     assert i18n.translate("ui.old.hint") == "Test DE"
+    assert i18n.translate("tools.presets.sample.name") == "Sample Tool"
+    assert i18n.translate_config_text("i18n:tools.presets.sample.name") == "Sample Tool"
+
+
+def test_bundled_legacy_aliases_and_literal_tool_names():
+    import yaml
+
+    package_root = Path(i18n.__file__).resolve().parents[2]
+    translations_dir = package_root / "translations"
+    plugins_dir = package_root / "configs" / "plugins"
+    aliases_file = translations_dir / ".metadata" / "aliases.json"
+
+    assert not (translations_dir / "game_plugins" / "en-US.json").exists()
+    aliases = json.loads(aliases_file.read_text(encoding="utf-8"))
+    assert aliases
+
+    manager = i18n.I18nManager(translations_dir)
+    unavailable = manager.translate("ui.common.message_unavailable")
+    for legacy_key in aliases:
+        resolved = manager.translate(legacy_key)
+        assert resolved and resolved != legacy_key and resolved != unavailable
+
+    for tools_file in sorted(plugins_dir.rglob("tools.yaml")):
+        data = yaml.safe_load(tools_file.read_text(encoding="utf-8")) or {}
+        for tool in data.get("tools", []):
+            name = tool.get("name", "")
+            assert isinstance(name, str) and name.strip() and not name.startswith("i18n:")

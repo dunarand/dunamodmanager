@@ -155,7 +155,7 @@ def git_repo(tmp_path: Path):
             },
         ),
         (
-            ["src/dunamodmanager/translations/game_plugins/en-US.json"],
+            ["src/dunamodmanager/translations/.metadata/aliases.json"],
             {
                 "full": False,
                 "run_scoped": False,
@@ -178,7 +178,7 @@ def git_repo(tmp_path: Path):
         (
             [
                 "src/dunamodmanager/configs/plugins/test_game/game.yaml",
-                "src/dunamodmanager/translations/game_plugins/en-US.json",
+                "src/dunamodmanager/configs/plugins/test_game/translations/en-US.json",
                 "docs/examples/starter_plugin/tools.yaml.example",
             ],
             {

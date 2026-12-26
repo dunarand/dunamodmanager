@@ -1,0 +1,10 @@
+{
+  "tools": {
+    "sims4_tray_importer": {
+      "description": "Inspects Tray builds/households, identifies missing CC packages, and exports Tray archives"
+    },
+    "sims4studio": {
+      "description": "Custom content creator, .package browser/editor, and automated batch-fix suite"
+    }
+  }
+}

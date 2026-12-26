@@ -1,0 +1,75 @@
+{
+  "tools": {
+    "bethini_pie": {
+      "description": "Performance and visual INI configurator for Bethesda titles"
+    },
+    "fallrimtools_resaver": {
+      "description": "Save game editor and script cleaner for removing orphaned Papyrus scripts"
+    },
+    "fnis": {
+      "description": "Fores New Idles in Skyrim behavior patch generator for user installations"
+    },
+    "loot": {
+      "description": "Automated plugin load-order sorter and masterlist metadata advisor"
+    },
+    "outfit_studio": {
+      "description": "Standalone Outfit Studio mesh and weight-painting editor"
+    },
+    "pandora": {
+      "description": "High-speed animation and behavior patcher compatible with Nemesis and FNIS mods"
+    },
+    "retool": {
+      "description": "Inspect or extract an RE Engine pak using the file list for the installed game build. Set the command arguments and use a working directory outside the game install."
+    },
+    "scs_extractor": {
+      "description": "Extract an .scs archive. In Command Arguments, enter the archive and a separate output directory outside the game install."
+    },
+    "synthesis": {
+      "description": "Automated Mutagen-based C# framework for building dynamic load-order patches"
+    },
+    "texgen": {
+      "description": "Distant LOD billboard and object texture generator companion to DynDOLOD"
+    }
+  },
+  "troubleshoot": {
+    "actions": {
+      "open_dependencies": "Open Dependency Analyzer",
+      "open_deployment": "Open Deployment Health",
+      "open_logs": "Open Game Logs",
+      "open_order": "Open Deploy Order",
+      "open_tools": "Open Modding Tools"
+    },
+    "conflict_check_description": "Scan active mods for unresolved file collisions and duplicate variants.",
+    "conflict_check_label": "Check for File Collisions & Mod Conflicts",
+    "dependency_check_description": "Verify all required framework libraries, core dependencies, and prerequisite mods are installed.",
+    "dependency_check_label": "Check for Missing Mod Prerequisites",
+    "preflight": {
+      "conflicts": {
+        "description": "Look for unresolved file collisions among enabled mods.",
+        "label": "Check file conflicts"
+      },
+      "dependencies": {
+        "description": "Look for missing requirements known to the mod manager.",
+        "label": "Check mod requirements"
+      },
+      "deployment": {
+        "description": "Look for broken links, missing files, and files out of sync with staging.",
+        "label": "Check deployed files"
+      },
+      "logs": {
+        "description": "Look for crash signatures and errors in the most recent session.",
+        "label": "Analyze recent game and framework logs"
+      }
+    },
+    "select_symptom_conflict_logic_label": "Mods conflict with each other or game logic breaks",
+    "select_symptom_crash_gameplay_label": "Game crashes randomly during gameplay",
+    "select_symptom_crash_startup_label": "Game crashes on startup or fails to launch",
+    "select_symptom_description": "Select the symptom that best describes your problem to begin diagnosis.",
+    "select_symptom_missing_content_label": "Mods do not appear or assets are missing in game",
+    "select_symptom_title": "What issue are you encountering?",
+    "show_deployment_resolution_description": "Deployment integrity check completed. If any files were missing or desynchronized, they can be repaired.",
+    "show_deployment_resolution_title": "Deployment Integrity Verified",
+    "staging_integrity_description": "Scan deployed game directory for broken links, missing assets, or desynchronized files.",
+    "staging_integrity_label": "Verify Staged File Deployment Integrity"
+  }
+}

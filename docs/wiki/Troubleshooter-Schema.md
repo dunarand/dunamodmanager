@@ -50,13 +50,15 @@ regular graph schema and can omit `game_id`. Choose a workflow that matches the 
 and loader. For example, the BepInEx Mono workflow assumes a Windows build running under Proton with
 the `winhttp` loader.
 
-For bundled workflows, use `"i18n:<catalog.key>"` in display fields such as step titles,
-descriptions, and option or action labels. Define game-specific text in
-`src/dunamodmanager/translations/game_plugins/en-US.json`. Locale catalogs in `game_plugins/`
-provide translated entries, with English as the fallback. Community translation submissions are
-paused during alpha while we finalize the internationalization architecture ahead of beta. See the
-[contribution guide](Contributing.md) for the policy. Existing plugins and user overrides can also
-supply literal display text.
+For bundled workflows, use `"i18n:local.<key>"` for messages owned by that game or workflow and
+`"i18n:shared.<key>"` for shared generic messages in display fields such as step titles,
+descriptions, and option or action labels. Define owner-specific English text in a
+`translations/en-US.json` catalog beside the declaring `troubleshoot.yaml` (or in
+`src/dunamodmanager/configs/plugins/generic/translations/en-US.json` for shared entries). Sibling
+locale catalogs provide translated entries, with English as the fallback. Community translation
+submissions are paused during alpha while we finalize the internationalization architecture ahead of
+beta. See the [contribution guide](Contributing.md) for the policy. Existing plugins and user
+overrides can also supply literal display text.
 
 ---
 

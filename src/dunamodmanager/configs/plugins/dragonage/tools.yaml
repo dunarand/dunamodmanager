@@ -11,8 +11,8 @@ ignored:
 
 tools:
   - id: "chargenmorph_compiler"
-    name: "i18n:tools.presets.chargenmorph_compiler.name"
-    description: "i18n:tools.presets.chargenmorph_compiler.description"
+    name: "CharGenMorph Compiler"
+    description: "i18n:local.tools.chargenmorph_compiler.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://www.nexusmods.com/dragonage/mods/971"
     match:
@@ -31,8 +31,8 @@ tools:
     auto_register: true
 
   - id: "daupdater"
-    name: "i18n:tools.presets.daupdater.name"
-    description: "i18n:tools.presets.daupdater.description"
+    name: "DAUpdater"
+    description: "i18n:local.tools.daupdater.description"
     icon_name: "system-run-symbolic"
     url: "https://store.steampowered.com/app/47810/Dragon_Age_Origins__Ultimate_Edition/"
     match:

@@ -11,8 +11,8 @@ ignored:
 
 tools:
   - id: "lslib_converter"
-    name: "i18n:tools.presets.baldursgate3.lslib_converter.name"
-    description: "i18n:tools.presets.baldursgate3.lslib_converter.description"
+    name: "LSLib ConverterApp"
+    description: "i18n:local.tools.lslib_converter.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://github.com/Norbyte/lslib/releases"
     match:
@@ -30,8 +30,8 @@ tools:
     auto_register: false
 
   - id: "lslib_divine"
-    name: "i18n:tools.presets.baldursgate3.lslib_divine.name"
-    description: "i18n:tools.presets.baldursgate3.lslib_divine.description"
+    name: "LSLib Divine CLI"
+    description: "i18n:local.tools.lslib_divine.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://github.com/Norbyte/lslib/releases"
     match:
@@ -46,8 +46,8 @@ tools:
     auto_register: false
 
   - id: "bg3_modders_multitool"
-    name: "i18n:tools.presets.bg3_modders_multitool.name"
-    description: "i18n:tools.presets.bg3_modders_multitool.description"
+    name: "BG3 Modder's Multitool"
+    description: "i18n:local.tools.bg3_modders_multitool.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://gitlab.com/ShinyHobo/bg3-modders-multitool/-/releases"
     match:
@@ -65,8 +65,8 @@ tools:
     auto_register: false
 
   - id: "bg3_toolkit"
-    name: "i18n:tools.presets.bg3_toolkit.name"
-    description: "i18n:tools.presets.bg3_toolkit.description"
+    name: "Baldur's Gate 3 Toolkit"
+    description: "i18n:local.tools.bg3_toolkit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://store.steampowered.com/app/2956320/Baldurs_Gate_3_Toolkit_Data/"
     match:
