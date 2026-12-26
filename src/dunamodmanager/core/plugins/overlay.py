@@ -158,7 +158,7 @@ class PluginOverlayLoader:
 
         return stem_index, canonical_index, alias_index
 
-    def _find_bundled_game_yaml(
+    def find_bundled_game_yaml(
         self, identifier: str, *, canonical_only: bool = False
     ) -> Path | None:
         """Locate bundled game.yaml by directory name, domain_name, or (optional) display alias."""
@@ -322,7 +322,12 @@ class PluginOverlayLoader:
                         stem_index.setdefault(dir_slug, sub_dir / "game.yaml")
                 for item in yaml_files:
                     try:
-                        data = self._read_user_yaml(item)
+                        if self.read_only:
+                            from dunamodmanager.core.observation import load_mapping
+
+                            data = load_mapping(item)
+                        else:
+                            data = self._read_user_yaml(item)
                         for key in ("domain_name", "game_id"):
                             val = data.get(key)
                             if val is not None:
@@ -505,7 +510,7 @@ class PluginOverlayLoader:
                         cached = _BUNDLED_RAW_CACHE[slug]
                         return copy.deepcopy(cached) if cached is not None else None
 
-            yaml_path = self._find_bundled_game_yaml(identifier, canonical_only=canonical_only)
+            yaml_path = self.find_bundled_game_yaml(identifier, canonical_only=canonical_only)
             if not yaml_path:
                 if is_default_bundled and not canonical_only:
                     with _BUNDLED_CACHE_LOCK:
@@ -536,7 +541,7 @@ class PluginOverlayLoader:
         """Validate overlay field types and paths against BaseGamePlugin.from_dict."""
         bundled = self.load_bundled_raw(identifier, canonical_only=True)
         if bundled is not None:
-            merged = self._merge_bundled_and_overlay(bundled, data)
+            merged = self.merge_bundled_and_overlay(bundled, data)
             BaseGamePlugin.from_dict(merged)
             return bundled
         candidate = dict(data)
@@ -714,7 +719,7 @@ class PluginOverlayLoader:
         ):
             delta.setdefault("deploy_order", {})["entry_mapping"] = copy.deepcopy(current_mapping)
 
-    def _merge_bundled_and_overlay(
+    def merge_bundled_and_overlay(
         self, bundled: dict[str, Any], user_overlay: dict[str, Any]
     ) -> dict[str, Any]:
         overlay_copy = self._migrate_legacy_overlay_domains(user_overlay)
@@ -741,7 +746,7 @@ class PluginOverlayLoader:
             user_overlay = self.load_user_overlay_raw(identifier)
 
             if bundled is not None and user_overlay is not None:
-                merged = self._merge_bundled_and_overlay(bundled, user_overlay)
+                merged = self.merge_bundled_and_overlay(bundled, user_overlay)
                 slug = _slugify(identifier)
                 for domains, _warns in self._user_validation_warnings.values():
                     if slug in domains:

@@ -52,7 +52,7 @@ def load_mapping(path: Path, *, missing_ok: bool = False) -> dict[str, Any]:
             else json.loads(text)
         )
         if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
-            raise ValueError("expected a string-keyed mapping")
+            raise ValueError("root must be a mapping with string keys")
         return value
     except PermissionError:
         raise

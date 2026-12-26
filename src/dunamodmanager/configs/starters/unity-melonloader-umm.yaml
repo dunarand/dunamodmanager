@@ -1,0 +1,66 @@
+exe_names: [__DOMAIN__.exe]
+deployment_rules:
+- {pattern: Mods/**, strategy: hardlink, fallback: copy}
+- {pattern: Plugins/**, strategy: hardlink, fallback: copy}
+- {pattern: UserLibs/**, strategy: hardlink, fallback: copy}
+- {pattern: UserData/**, strategy: hardlink, fallback: copy}
+- {pattern: MelonLoader/**, strategy: hardlink, fallback: copy}
+- {pattern: version.dll, strategy: hardlink, fallback: copy}
+- {pattern: dobby.dll, strategy: hardlink, fallback: copy}
+- {pattern: __DOMAIN___Data/Managed/**, strategy: hardlink, fallback: copy}
+- {pattern: winhttp.dll, strategy: hardlink, fallback: symlink}
+- {pattern: doorstop_config.ini, strategy: hardlink, fallback: copy}
+- {pattern: doorstop_libs/**, strategy: hardlink, fallback: symlink}
+- {pattern: .doorstop_version, strategy: hardlink, fallback: symlink}
+game_log_dirs: []
+mod_log_dirs: [MelonLoader, MelonLoader/Latest.log, Mods]
+proxy_overrides:
+- id: melonloader
+  name: MelonLoader
+  target_dll: version
+  override_type: native,builtin
+  probe_patterns: [version.dll, MelonLoader/net6/MelonLoader.dll]
+  description: MelonLoader hooks version.dll and requires a Proton WINEDLLOVERRIDES entry.
+  url: https://melonwiki.xyz/#/
+- id: umm
+  name: Unity Mod Manager (Doorstop)
+  target_dll: winhttp
+  override_type: native,builtin
+  probe_patterns: [winhttp.dll, doorstop_config.ini]
+  description: Unity Mod Manager Doorstop proxy DLL loader requiring a Proton WINEDLLOVERRIDES entry.
+  url: https://www.nexusmods.com/site/mods/21
+framework_onboarding: {enabled: true, rule_id: melonloader, title: MelonLoader Setup Required, description: 'Mods
+    require MelonLoader (version=n,b) or Unity Mod Manager (winhttp=n,b) in Proton WINEDLLOVERRIDES.',
+  docs_url: 'https://melonwiki.xyz/#/'}
+archive_transforms:
+- id: umm_folder_routing
+  name: UMM Mod Folder Routing
+  unwrap_single_folder: true
+  when:
+    has_any: ['*/Info.json', '*/info.json']
+    missing_all: [Mods/**, __DOMAIN___Data/**]
+  route:
+  - match: '*'
+    to: Mods
+    exclude: [fomod, '*.txt', '*.md', '*.pdf', '*.url', '*.png', '*.jpg', '*.jpeg', '*.zip', '*.7z',
+      '*.rar']
+- id: umm_flat_routing
+  name: UMM Flat Mod Routing
+  unwrap_single_folder: true
+  when:
+    has_any: [Info.json, info.json]
+    missing_all: [Mods/**, __DOMAIN___Data/**]
+  route:
+  - match: '*'
+    to: Mods/{mod_title}
+    exclude: [fomod, '*.txt', '*.md', '*.pdf', '*.url', '*.png', '*.jpg', '*.jpeg', '*.zip', '*.7z',
+      '*.rar']
+- id: bare_dll_routing
+  name: Bare DLL Routing
+  unwrap_single_folder: true
+  when:
+    has_any: ['*.dll']
+    missing_all: [Mods/**, Plugins/**, UserLibs/**, UserData/**, MelonLoader/**, winhttp.dll, version.dll,
+      dobby.dll, doorstop_config.ini, .doorstop_version, Info.json, '*/Info.json', __DOMAIN___Data/**]
+  route:
+  - {match: '*.dll', to: Mods}

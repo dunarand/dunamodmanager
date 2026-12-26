@@ -282,6 +282,43 @@ DEFAULT_BUNDLED_SETTINGS_PATH = (
 )
 
 
+def parse_settings(
+    data: dict[str, Any], defaults: dict[str, Any], data_dir: Path
+) -> dict[str, Any]:
+    """Validate and normalize settings without applying them or changing locale."""
+    settings: dict[str, Any] = {}
+    for key, default in defaults.items():
+        value = data.get(key, default)
+        if key in ("downloaded_mods_root", "staging_root"):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{key} must be a path string or null")
+            default_dir = DOWNLOADS_DIR_NAME if key == "downloaded_mods_root" else STAGING_DIR_NAME
+            if value:
+                parsed_path = Path(value)
+                if not parsed_path.is_absolute():
+                    raise ValueError(f"{key} must be an absolute path: '{value}'")
+                value = parsed_path
+            else:
+                value = data_dir / default_dir
+        elif key == "log_retention" and str(value).lower() in ("all", "0", "-1"):
+            value = "all"
+        elif type(default) is int and type(value) in (int, str):
+            try:
+                value = int(value)
+            except ValueError as err:
+                raise ValueError(f"{key} must be an integer") from err
+        elif type(value) is not type(default) or (
+            isinstance(value, list) and not all(isinstance(item, str) for item in value)
+        ):
+            raise ValueError(f"invalid setting type for {key}")
+        if key == "nexus_download_fetch_window_seconds":
+            if not isinstance(value, int) or isinstance(value, bool) or not 60 <= value <= 3600:
+                raise ValueError("nexus_download_fetch_window_seconds must be between 60 and 3600")
+        settings[key] = value.copy() if isinstance(value, list) else value
+
+    return settings
+
+
 class AppConfig:
     """Manages application configuration, paths, and environment settings."""
 
@@ -793,40 +830,7 @@ class AppConfig:
 
     def _apply_settings(self, data: dict[str, Any]) -> None:
         """Validate the complete settings snapshot before applying it."""
-        settings: dict[str, Any] = {}
-        for key, default in self._default_settings.items():
-            value = data.get(key, default)
-            if key in ("downloaded_mods_root", "staging_root"):
-                if value is not None and not isinstance(value, str):
-                    raise ValueError(f"{key} must be a path string or null")
-                default_dir = (
-                    DOWNLOADS_DIR_NAME if key == "downloaded_mods_root" else STAGING_DIR_NAME
-                )
-                if value:
-                    parsed_path = Path(value)
-                    if not parsed_path.is_absolute():
-                        raise ValueError(f"{key} must be an absolute path: '{value}'")
-                    value = parsed_path
-                else:
-                    value = self.data_dir / default_dir
-            elif key == "log_retention" and str(value).lower() in ("all", "0", "-1"):
-                value = "all"
-            elif type(default) is int and type(value) in (int, str):
-                try:
-                    value = int(value)
-                except ValueError as err:
-                    raise ValueError(f"{key} must be an integer") from err
-            elif type(value) is not type(default) or (
-                isinstance(value, list) and not all(isinstance(item, str) for item in value)
-            ):
-                raise ValueError(f"invalid setting type for {key}")
-            if key == "nexus_download_fetch_window_seconds":
-                if not isinstance(value, int) or isinstance(value, bool) or not 60 <= value <= 3600:
-                    raise ValueError(
-                        "nexus_download_fetch_window_seconds must be between 60 and 3600"
-                    )
-            settings[key] = value.copy() if isinstance(value, list) else value
-
+        settings = parse_settings(data, self._default_settings, self.data_dir)
         set_locale(settings["locale"])
         self.__dict__.update(settings)
         self._extra_settings = {key: value for key, value in data.items() if key not in settings}

@@ -22,10 +22,13 @@ from dunamodmanager.core.troubleshooting.models import (
     StepResult,
     TroubleshootSeverity,
 )
+from dunamodmanager.core.workflow_schema import SHARED_WORKFLOW_DIR as SHARED_WORKFLOW_DIR
+from dunamodmanager.core.workflow_schema import find_shared_workflow as find_shared_workflow
+from dunamodmanager.core.workflow_schema import (
+    find_troubleshooting_file as find_troubleshooting_file,
+)
 
 logger = logging.getLogger(__name__)
-
-SHARED_WORKFLOW_DIR = "_workflows"
 
 
 def _is_path_segment(value: str) -> bool:
@@ -44,32 +47,6 @@ def troubleshooting_plugin_ids(game_id: str) -> list[str]:
         return []
     aliases = (game_id, get_game_domain(game_id), game_id.lower().replace(" ", ""))
     return list(dict.fromkeys(cid for cid in aliases if _is_path_segment(cid)))
-
-
-def find_troubleshooting_file(
-    base_dir: Path, plugin_ids: list[str], filenames: tuple[str, ...]
-) -> Path | None:
-    for cid in plugin_ids:
-        for filename in filenames:
-            candidate = base_dir / cid / filename
-            try:
-                resolved = candidate.resolve()
-                if resolved.is_relative_to(base_dir.resolve()) and resolved.is_file():
-                    return resolved
-            except (OSError, RuntimeError) as exc:
-                logger.debug("Could not resolve troubleshooting file %s: %s", candidate, exc)
-    return None
-
-
-def find_shared_workflow(bundled_dir: Path, name: object) -> Path | None:
-    """Resolve a named workflow confined to the bundled workflow directory."""
-    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
-        return None
-    shared_dir = bundled_dir / SHARED_WORKFLOW_DIR
-    path = find_troubleshooting_file(shared_dir, [name], ("troubleshoot.yaml",))
-    if path is not None and path.is_relative_to(bundled_dir.resolve()):
-        return path
-    return None
 
 
 class TroubleshootingHookLoader:

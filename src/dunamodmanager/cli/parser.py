@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import NoReturn, Protocol
 
 from dunamodmanager.core.constants.app import APP_NAME, APP_RELEASE_STAGE, APP_VERSION
+from dunamodmanager.core.constants.starters import STARTER_TYPES
 from dunamodmanager.core.i18n import translate
 
 
@@ -75,6 +76,33 @@ def build_parser() -> Parser:
     # Bare protocol URLs are extracted before subcommand parsing.
     parser.set_defaults(protocol_url=None)
     subs = parser.add_subparsers(dest="command")
+
+    config = subs.add_parser("config", help=translate("cli.config.help"), allow_abbrev=False)
+    common(config)
+    actions = config.add_subparsers(dest="action", required=True)
+    validate = actions.add_parser(
+        "validate", help=translate("cli.config.validate"), allow_abbrev=False
+    )
+    common(validate)
+    validate.add_argument("path", help=translate("cli.config.path"))
+
+    create = actions.add_parser("create", help=translate("cli.config.create"), allow_abbrev=False)
+    common(create)
+    kinds = create.add_subparsers(dest="kind", required=True)
+    app = kinds.add_parser("app", help=translate("cli.config.app"), allow_abbrev=False)
+    game = kinds.add_parser("game", help=translate("cli.config.game"), allow_abbrev=False)
+    for target in (app, game):
+        common(target)
+        target.add_argument("--out", help=translate("cli.config.out"))
+    app.add_argument("--full", action="store_true", help=translate("cli.config.full"))
+    game.add_argument("domain", help=translate("cli.config.domain"))
+    game.add_argument("--name", help=translate("cli.config.name"))
+    game.add_argument(
+        "--type", choices=STARTER_TYPES, default="generic", help=translate("cli.config.type")
+    )
+    game.add_argument(
+        "--contributor", action="store_true", help=translate("cli.config.contributor")
+    )
 
     # Update subcommand
     update = subs.add_parser("update", help=translate("cli.help.update"), allow_abbrev=False)
@@ -227,6 +255,7 @@ def parse(parser: Parser, argv: Sequence[str]) -> argparse.Namespace:
         "game",
         "mod",
         "log",
+        "config",
     ):
         raise UsageError(translate("cli.error.json_desktop"))
     return args

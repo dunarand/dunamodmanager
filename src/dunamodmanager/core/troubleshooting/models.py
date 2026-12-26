@@ -10,6 +10,9 @@ from typing import Any
 
 from dunamodmanager.core.i18n import translate, translate_config_text
 from dunamodmanager.core.i18n.owners import Message
+from dunamodmanager.core.workflow_schema import VALID_PREFLIGHT_TOOLS as VALID_PREFLIGHT_TOOLS
+from dunamodmanager.core.workflow_schema import ResolutionActionType as ResolutionActionType
+from dunamodmanager.core.workflow_schema import TroubleshootSeverity as TroubleshootSeverity
 
 logger = logging.getLogger(__name__)
 
@@ -24,41 +27,6 @@ class TroubleshootNodeType(StrEnum):
     CUSTOM_PYTHON = "custom_python"
     RESOLUTION = "resolution"
     SNAPSHOT = "snapshot"
-
-
-class TroubleshootSeverity(StrEnum):
-    """Severity levels for diagnoses and resolutions."""
-
-    INFO = "info"
-    WARNING = "warning"
-    ERROR = "error"
-    CRITICAL = "critical"
-
-    @classmethod
-    def from_str(cls, val: str | None) -> TroubleshootSeverity:
-        """Parse string to TroubleshootSeverity case-insensitively, defaulting to INFO."""
-        if not val:
-            return cls.INFO
-        normalized = str(val).strip().lower()
-        for member in cls:
-            if member.value == normalized:
-                return member
-        return cls.INFO
-
-
-class ResolutionActionType(StrEnum):
-    """Action types for resolving diagnosed issues."""
-
-    DISABLE_MOD = "disable_mod"
-    REINSTALL_MOD = "reinstall_mod"
-    UPDATE_MOD = "update_mod"
-    OPEN_URL = "open_url"
-    RESTORE_SNAPSHOT = "restore_snapshot"
-    CAPTURE_SNAPSHOT = "capture_snapshot"
-    NAVIGATE_VIEW = "navigate_view"
-    PARSE_LOGS = "parse_logs"
-    LAUNCH_TOOL = "launch_tool"
-    CUSTOM = "custom"
 
 
 @dataclass
@@ -305,21 +273,6 @@ class ConditionPredicate:
             value=d.get("value"),
             operator=d.get("operator"),
         )
-
-
-VALID_PREFLIGHT_TOOLS: frozenset[str] = frozenset(
-    {
-        "verify_deployments",
-        "check_dependencies",
-        "analyze_dependencies",
-        "check_conflicts",
-        "scan_conflicts",
-        "gamelogs_parser",
-        "parse_game_logs",
-        "check_archive_invalidation",
-        "archive_invalidation",
-    }
-)
 
 
 @dataclass

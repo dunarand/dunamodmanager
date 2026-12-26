@@ -31,7 +31,7 @@ def _run(argv: Sequence[str]) -> int:
     parser = build_parser()
     structured = "--json" in argv
     command = next(
-        (token for token in argv if token in ("update", "dev", "game", "mod", "log")),
+        (token for token in argv if token in ("update", "dev", "game", "mod", "log", "config")),
         "",
     )
     previous_signal = None
@@ -53,14 +53,19 @@ def _run(argv: Sequence[str]) -> int:
             return ExitCode.OK
 
         structured = bool(args.json)
-        if args.command in ("game", "mod", "log"):
+        if args.command in ("game", "mod", "log", "config"):
             command = f"{args.command} {args.action}"
 
         previous_signal = (
             signal.signal(signal.SIGTERM, _terminate)
-            if (args.command in ("update", "game", "mod", "log"))
+            if (args.command in ("update", "game", "mod", "log", "config"))
             else None
         )
+
+        if args.command == "config":
+            from dunamodmanager.cli.commands.config import handle
+
+            return render(command, handle(args), structured=args.json)
 
         if args.command == "update":
             from dunamodmanager.cli.commands.update import handle

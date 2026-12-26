@@ -2,7 +2,8 @@
 
 `dunamodmanager` provides a native Linux command-line interface (`dmm`) used for desktop launch and
 focus, protocol URL forwarding (`nxm://`, `ror2mm://`), read-only game and mod inspection, finite
-log viewing and export, application updates, and developer harness testing.
+log viewing and export, configuration checks and starter files, application updates, and developer
+harness testing.
 
 > [!NOTE]
 > Mod lifecycle mutations (importing archives, staging, enabling, disabling, unstaging, version
@@ -26,6 +27,11 @@ dmm [--json] [-v] update [--check] [--changelog] [--force] [--simulate]
 dmm dev nxm|ror2mm|conflicts|mock-proton|troubleshoot
 dmm dev stress --mods COUNT
 dmm dev launch [--memory] [--slow-io-ms MS]
+
+# Configuration files
+dmm config validate PATH [--json]
+dmm config create app [--full] [--out FILE] [--json]
+dmm config create game DOMAIN [--name NAME] [--type TYPE] [--contributor] [--out PATH] [--json]
 
 # Read-only game inspection
 dmm game list [--available] [--json]
@@ -82,7 +88,7 @@ dmm -v
 ### `--json`
 
 Format command output as a versioned JSON envelope on stdout. Common option applicable to finite
-headless commands (`update`, `game`, `mod`, `log`).
+headless commands (`update`, `config`, `game`, `mod`, `log`).
 
 ### `--focus <MOD_ID | MOD_NAME>`
 
@@ -186,6 +192,45 @@ dmm update --check --force
 # Test updater logic using simulated release
 dmm update --simulate
 ```
+
+### `dmm config validate`
+
+Check a settings file, a game plugin or a directory without changing it. A directory should contain
+`game.yaml`. DMM also checks its tool presets and troubleshooting workflow when present. For a
+sparse override, keep the bundled game's domain as the filename so DMM can check the merged
+configuration. Validation reports unknown settings even when the app preserves them.
+
+```bash
+dmm config validate ~/.config/dunamodmanager/settings.json
+dmm config validate ~/.config/dunamodmanager/plugins/example.yaml
+dmm config validate ./example --json
+```
+
+### `dmm config create`
+
+Create an empty settings override or add `--full` to include all bundled defaults. The full file can
+pin current defaults until the app saves a sparse override again. Use `--out` to create a reference
+copy alongside an existing configuration.
+
+```bash
+dmm config create app --full --out ./defaults.json
+dmm config create game example --name "Example Game" --type unity-bepinex
+dmm config create game example --type unity-bepinex --contributor --out ./example
+```
+
+The default destinations are `settings.json` and `plugins/<domain>.yaml` under
+`$XDG_CONFIG_HOME/dunamodmanager` (normally `~/.config/dunamodmanager`). Choose a new domain for a
+user plugin. Use lowercase letters, digits, hyphens and underscores, starting with a letter or
+digit. With `--contributor`, DMM creates a directory named after the domain in the current
+directory, containing `game.yaml` and an empty `tools.yaml`. In this mode `--out` names the new
+directory. Existing destinations are always preserved.
+
+Templates include `generic` (the default), `unity-bepinex`, `unity-melonloader-umm`,
+`unreal-engine`, `bethesda-creation-engine`, `re-engine` and `multi-target-native`. Review
+executable names, path casing, deployment rules and loader assumptions before use. Set
+`deployment_root` to the absolute game directory in a user plugin before running `dmm game info`.
+Leave it unset in a contributor template. Fill in the Steam and mod-site identifiers where
+applicable. Load ordering starts disabled.
 
 ### `dmm game list` and `dmm game info`
 

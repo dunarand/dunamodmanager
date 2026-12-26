@@ -1,0 +1,51 @@
+exe_names: [__DOMAIN__.exe, __DOMAIN__.x86_64]
+deployment_rules:
+- {pattern: BepInEx/config/**, strategy: hardlink, fallback: copy}
+- {pattern: BepInEx/**, strategy: hardlink, fallback: symlink}
+- {pattern: winhttp.dll, strategy: hardlink, fallback: symlink}
+- {pattern: version.dll, strategy: hardlink, fallback: symlink}
+- {pattern: doorstop_config.ini, strategy: hardlink, fallback: copy}
+- {pattern: doorstop_libs/**, strategy: hardlink, fallback: symlink}
+- {pattern: .doorstop_version, strategy: hardlink, fallback: symlink}
+- {pattern: .doorstop*, strategy: hardlink, fallback: symlink}
+- {pattern: doorstop*, strategy: hardlink, fallback: symlink}
+- {pattern: doorstop*/**, strategy: hardlink, fallback: symlink}
+- {pattern: libdoorstop*, strategy: hardlink, fallback: symlink}
+- {pattern: run_bepinex.sh, strategy: hardlink, fallback: symlink}
+- {pattern: unstripped_corlib/**, strategy: hardlink, fallback: symlink}
+- {pattern: start_game_bepinex.sh, strategy: hardlink, fallback: symlink}
+- {pattern: start_server_bepinex.sh, strategy: hardlink, fallback: symlink}
+- {pattern: manifest.json, strategy: ignore}
+- {pattern: icon.png, strategy: ignore}
+game_log_dirs: [__DOMAIN___Data]
+mod_log_dirs: [BepInEx, BepInEx/LogOutput.log]
+proxy_overrides:
+- id: bepinex
+  name: BepInEx
+  target_dll: winhttp
+  override_type: native,builtin
+  probe_patterns: [winhttp.dll, BepInEx/core/BepInEx.dll]
+  description: BepInEx proxy DLL loader requiring a Proton WINEDLLOVERRIDES entry.
+  url: https://github.com/BepInEx/BepInEx/releases
+framework_onboarding: {enabled: true, rule_id: bepinex, title: BepInEx Setup Required, description: 'Mods
+    require BepInEx and a Proton DLL override (winhttp=n,b) in Steam launch options.', docs_url: 'https://github.com/BepInEx/BepInEx/releases'}
+archive_transforms:
+- id: unity_bepinex_subfolder_routing
+  name: BepInEx Subfolder Routing
+  unwrap_single_folder: true
+  when:
+    has_any: [plugins/**, patchers/**, config/**, monomod/**]
+  route:
+  - {match: plugins/**, to: BepInEx/plugins}
+  - {match: patchers/**, to: BepInEx/patchers}
+  - {match: config/**, to: BepInEx/config}
+  - {match: monomod/**, to: BepInEx/monomod}
+- id: unity_bare_dll_routing
+  name: Bare DLL Routing
+  unwrap_single_folder: true
+  when:
+    has_any: ['*.dll']
+    missing_all: [BepInEx/**, plugins/**, patchers/**, config/**, monomod/**, winhttp.dll, doorstop_config.ini,
+      .doorstop_version, __DOMAIN___Data/**]
+  route:
+  - {match: '*.dll', to: BepInEx/plugins}

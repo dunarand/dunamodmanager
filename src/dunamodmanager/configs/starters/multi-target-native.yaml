@@ -1,0 +1,32 @@
+exe_names: [bin/linux_x64/__DOMAIN__, bin/win_x64/__DOMAIN__.exe]
+target_roots:
+  user_mods: {label: __DOMAIN__ Mod Directory, path: $XDG_DATA_HOME/__DOMAIN__/mod}
+  user_configs: {label: __DOMAIN__ Config Directory, path: $XDG_CONFIG_HOME/__DOMAIN__/Config}
+deployment_rules:
+- {pattern: '*.pkg', target_root: user_mods, strategy: hardlink, fallback: symlink}
+- {pattern: '*.cfg', target_root: user_configs, strategy: hardlink, fallback: copy}
+- {pattern: bin/linux_x64/plugins/**, target_root: game_root, strategy: hardlink, fallback: copy}
+- {pattern: bin/win_x64/plugins/**, target_root: game_root, strategy: hardlink, fallback: copy}
+- {pattern: bin/win_x64/dxgi.dll, target_root: game_root, strategy: hardlink, fallback: copy}
+- {pattern: bin/win_x64/ReShade.ini, target_root: game_root, strategy: hardlink, fallback: copy}
+- {pattern: bin/win_x64/reshade-shaders/**, target_root: game_root, strategy: hardlink, fallback: symlink}
+game_log_dirs: [$XDG_DATA_HOME/__DOMAIN__, $XDG_DATA_HOME/__DOMAIN__/game.log.txt, '%USERPROFILE%/Documents/__DOMAIN__',
+  '%USERPROFILE%/Documents/__DOMAIN__/game.log.txt']
+mod_log_dirs: [$XDG_DATA_HOME/__DOMAIN__/mod, '%USERPROFILE%/Documents/__DOMAIN__/mod']
+proxy_overrides:
+- id: reshade
+  name: ReShade
+  target_dll: dxgi
+  override_type: native,builtin
+  probe_patterns: [bin/win_x64/dxgi.dll]
+  description: ReShade hooks DXGI via dxgi.dll when running the Windows build via Proton.
+  url: https://reshade.me/
+archive_transforms:
+- id: multi_target_wrapped_pkg_routing
+  name: Wrapped Package Flattening
+  unwrap_single_folder: true
+  when:
+    has_any: ['**/*.pkg']
+    missing_all: ['*.pkg', bin/**]
+  route:
+  - {match: '**/*.pkg', to: .}
