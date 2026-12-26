@@ -411,7 +411,7 @@ def test_add_custom_game_dialog_saves_latest_folder_metadata(
         finish_first()
         entries = _find_entry_rows(dialog)
         assert entries["Steam App ID (optional)"].get_text() == "123456"
-        assert entries["Cover Art URL (optional)"].get_text().endswith("/123456/header.jpg")
+        assert entries["Cover Art URL (optional)"].get_text() == ""
         assert entries["Executable Name(s) (comma-separated)"].get_text() == "first.exe"
     pick_game_folder(dialog, local_folder)
     assert not add_button.is_sensitive()
@@ -488,14 +488,25 @@ def test_first_run_game_save_reaches_library(
             _find_button_by_label(
                 onboarding.get_visible_child(), translate("ui.onboarding.manage_game_btn")
             ).emit("clicked")
+            cfg_view = window.game_switcher_pane.game_config_view
+            wait_until(cfg_view.save_btn.is_sensitive)
+            cfg_view.save_btn.emit("clicked")
         else:
             _find_button_by_label(welcome, "Add Game Manually").emit("clicked")
-            toplevels = Gtk.Window.get_toplevels()
-            dialog = next(win for win in toplevels if isinstance(win, AddCustomGameDialog))
-            pick_game_folder(dialog, folder)
-            add_button = _find_button_by_label(dialog, "Add Game")
-            wait_until(add_button.is_sensitive)
-            add_button.emit("clicked")
+            cfg_view = window.game_switcher_pane.game_config_view
+
+            def select_folder(picker, _parent, _cancellable, callback):
+                callback(picker, folder)
+
+            monkeypatch.setattr(Gtk.FileDialog, "select_folder", select_folder)
+            monkeypatch.setattr(
+                Gtk.FileDialog,
+                "select_folder_finish",
+                lambda _, result: Gio.File.new_for_path(str(result)),
+            )
+            cfg_view.select_dep_dir_btn.emit("clicked")
+            wait_until(cfg_view.save_btn.is_sensitive)
+            cfg_view.save_btn.emit("clicked")
 
         wait_until(lambda: window.stack.get_visible_child_name() == "empty")
         assert config.get_active_game_id() == folder.name
@@ -600,7 +611,7 @@ def test_add_custom_game_dialog_can_retry_failed_save(tmp_path, monkeypatch, err
     assert plugin_registry.find_plugin(folder.name).deployment_root == folder
 
 
-def test_add_custom_game_dialog_steam_id_auto_cover():
+def test_add_custom_game_dialog_steam_id_leaves_cover_url_empty_for_local_artwork():
     dialog = AddCustomGameDialog()
     entries = _find_entry_rows(dialog)
 
@@ -610,10 +621,7 @@ def test_add_custom_game_dialog_steam_id_auto_cover():
     assert cover_row.get_text() == ""
     steam_row.set_text("123456")
 
-    assert (
-        cover_row.get_text()
-        == "https://cdn.cloudflare.steamstatic.com/steam/apps/123456/header.jpg"
-    )
+    assert cover_row.get_text() == ""
 
 
 def test_add_custom_game_dialog_saves_edits_with_initial_folder(tmp_path, monkeypatch):
@@ -639,7 +647,7 @@ def test_add_custom_game_dialog_saves_edits_with_initial_folder(tmp_path, monkey
     assert saved.deployment_root == folder
     assert saved.domain_name == "supplieddomain"
     assert saved.steam_app_id == "123456"
-    assert saved.cover_url == "https://cdn.cloudflare.steamstatic.com/steam/apps/123456/header.jpg"
+    assert saved.cover_url is None
     assert saved.exe_names == ["game.exe", "game.bin"]
 
 
@@ -794,16 +802,21 @@ def test_add_custom_game_dialog_preserves_initial_name_and_user_edits_on_async_d
 
 
 @pytest.mark.parametrize(
-    ("entered_steam_id", "detected_cover", "expected_steam_id"),
+    ("entered_steam_id", "detected_cover", "expected_steam_id", "expected_cover"),
     [
-        (None, None, "999999"),
-        ("111222", None, "111222"),
-        ("111222", "https://example.invalid/detected.jpg", "111222"),
+        (None, None, "999999", ""),
+        ("111222", None, "111222", ""),
+        (
+            "111222",
+            "https://example.invalid/detected.jpg",
+            "111222",
+            "https://example.invalid/detected.jpg",
+        ),
     ],
-    ids=["missing-detected-cover", "entered-id-without-detected-cover", "entered-id-wins"],
+    ids=["missing-detected-cover", "entered-id-without-detected-cover", "explicit-detected-cover"],
 )
-def test_add_custom_game_dialog_keeps_steam_cover_on_detection(
-    tmp_path, monkeypatch, entered_steam_id, detected_cover, expected_steam_id
+def test_add_custom_game_dialog_leaves_steam_cover_to_local_resolution(
+    tmp_path, monkeypatch, entered_steam_id, detected_cover, expected_steam_id, expected_cover
 ):
     from dunamodmanager.core.plugins.detection import detect_game_plugin_data
 
@@ -831,12 +844,9 @@ def test_add_custom_game_dialog_keeps_steam_cover_on_detection(
         entries = _find_entry_rows(dialog)
         steam_id = entries[translate("ui.preferences.dialogs.custom_game.steam_appid_title")]
         cover_url = entries[translate("ui.preferences.dialogs.custom_game.cover_url_title")]
-        expected_cover = (
-            f"https://cdn.cloudflare.steamstatic.com/steam/apps/{expected_steam_id}/header.jpg"
-        )
         if entered_steam_id is not None:
             steam_id.set_text(entered_steam_id)
-            assert cover_url.get_text() == expected_cover
+            assert cover_url.get_text() == ""
 
         pending.pop(0)()
 
@@ -844,6 +854,82 @@ def test_add_custom_game_dialog_keeps_steam_cover_on_detection(
         assert cover_url.get_text() == expected_cover
     finally:
         dialog.destroy()
+
+
+def test_add_custom_game_dialog_applies_selected_starter_template(tmp_path, monkeypatch):
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
+    )
+    folder = tmp_path / "Synthetic Game"
+    folder.mkdir()
+    (folder / "game.exe").touch()
+    dialog = AddCustomGameDialog(initial_path=folder)
+    try:
+        btn_add = _find_button_by_label(dialog, "Add Game")
+        wait_until(btn_add.is_sensitive)
+
+        combo = _find_widgets(dialog, lambda w: isinstance(w, Adw.ComboRow))[0]
+        assert combo.get_selected() == STARTER_TYPES.index("generic")
+        combo.set_selected(STARTER_TYPES.index("unity-bepinex"))
+
+        with patch.object(dialog, "close") as close:
+            btn_add.emit("clicked")
+            wait_until(lambda: close.called)
+
+        saved = GamePluginRegistry(plugins_dir=plugin_registry.plugins_dir).find_plugin(
+            "Synthetic Game"
+        )
+        assert saved is not None
+        assert saved.deployment_root == folder
+        assert saved.exe_names == ["game.exe"]
+        assert any(rule.pattern == "BepInEx/**" for rule in saved.deployment_rules)
+        assert any(override.id == "bepinex" for override in saved.proxy_overrides)
+        assert len(saved.archive_transforms) >= 1
+    finally:
+        dialog.destroy()
+
+
+def test_add_custom_game_dialog_auto_suggests_template_without_overwriting_user_choice(
+    tmp_path, monkeypatch
+):
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
+    )
+    unity_dir = tmp_path / "Synthetic Unity"
+    (unity_dir / "Synthetic_Data").mkdir(parents=True)
+    pending: list[Callable[[], None]] = []
+
+    def queue_completion(task, success, _error):
+        result = task()
+        pending.append(lambda: success(result))
+
+    monkeypatch.setattr(
+        "dunamodmanager.gui.preferences.dialogs.custom_game.run_in_background",
+        queue_completion,
+    )
+
+    # 1. Without manual edit, async detection auto-selects unity-bepinex
+    dialog_auto = AddCustomGameDialog(initial_path=unity_dir)
+    try:
+        combo_auto = _find_widgets(dialog_auto, lambda w: isinstance(w, Adw.ComboRow))[0]
+        pending.pop(0)()
+        assert combo_auto.get_selected() == STARTER_TYPES.index("unity-bepinex")
+    finally:
+        dialog_auto.destroy()
+
+    # 2. With manual user edit before detection completes, user's selection is preserved
+    dialog_manual = AddCustomGameDialog(initial_path=unity_dir)
+    try:
+        combo_manual = _find_widgets(dialog_manual, lambda w: isinstance(w, Adw.ComboRow))[0]
+        combo_manual.set_selected(STARTER_TYPES.index("unreal-engine"))
+        pending.pop(0)()
+        assert combo_manual.get_selected() == STARTER_TYPES.index("unreal-engine")
+    finally:
+        dialog_manual.destroy()
 
 
 pytestmark = pytest.mark.usefixtures("test_plugin")

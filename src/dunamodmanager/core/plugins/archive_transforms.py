@@ -291,14 +291,20 @@ def validate_archive_transform_overrides(raw_overrides: Any) -> list[str]:
     return errors
 
 
-def _is_broad_rule(rule: ArchiveTransformRule) -> bool:
-    if any(entry.match.strip() == "*" for entry in rule.route):
-        return True
-    if not rule.when.missing_all and any(
+def _has_broad_trigger(rule: ArchiveTransformRule) -> bool:
+    if not rule.when.has_any:
+        return bool(rule.when.missing_all)
+    return any(
         pat.strip().startswith("**/") or pat.strip() in ("*", "**") for pat in rule.when.has_any
-    ):
+    )
+
+
+def _is_broad_rule(rule: ArchiveTransformRule) -> bool:
+    if not _has_broad_trigger(rule):
+        return False
+    if not rule.when.missing_all:
         return True
-    return False
+    return any(entry.match.strip() == "*" for entry in rule.route)
 
 
 def _routes_bare_dll(rule: ArchiveTransformRule) -> bool:

@@ -1060,3 +1060,225 @@ def test_has_active_game_mods_uses_real_db_candidates_and_fails_closed(
     finally:
         view.dispose()
         db.close()
+
+
+def test_game_config_view_create_mode_applies_template_live_and_saves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Create mode populates deployment rules/transforms live when selecting a starter template."""
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache,
+        "load_game_cover_async",
+        lambda _p, cb, *_a, **_k: cb(None),
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
+    )
+    monkeypatch.setattr(game_config_view, "check_and_prompt_secondary_staging", lambda **_: None)
+
+    game_dir = tmp_path / "Synthetic Custom Game"
+    game_dir.mkdir()
+    (game_dir / "synthetic.exe").touch()
+
+    saved: list[BaseGamePlugin] = []
+    created: list[BaseGamePlugin] = []
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        with patch.object(
+            game_config_view.plugin_registry,
+            "save_plugin",
+            side_effect=lambda p, **_: saved.append(p) or (tmp_path / f"{p.domain_name}.yaml"),
+        ):
+            view.setup_new_game(initial_path=game_dir, on_created_cb=created.append)
+
+            assert view.new_game_group.get_visible() is True
+            assert view.more_btn.get_visible() is False
+            assert view.open_yaml_btn.get_sensitive() is False
+            assert view.display_name_row.get_text() == "Synthetic Custom Game"
+            assert view.domain_slug_row.get_text() == "syntheticcustomgame"
+            assert view.save_btn.get_sensitive() is True
+
+            # Switching starter template live-populates rules, transforms, and capabilities
+            view.template_row.set_selected(STARTER_TYPES.index("unity-bepinex"))
+            assert any(r["pattern"] == "BepInEx/**" for r in view._working_rules)
+            assert len(view._working_transforms) >= 1
+
+            # Reject reserved domain before persisting
+            view.domain_slug_row.set_text("tools")
+            view.save_btn.emit("clicked")
+            assert saved == []
+            assert view.banner.get_revealed() is True
+
+            # Fix domain and save
+            view.domain_slug_row.set_text("syntheticcustomgame")
+            view.save_btn.emit("clicked")
+
+            assert len(saved) == 1
+            assert len(created) == 1
+            assert saved[0].domain_name == "syntheticcustomgame"
+            assert saved[0].deployment_root == game_dir
+            assert saved[0].exe_names == ["synthetic.exe"]
+            assert any(rule.pattern == "BepInEx/**" for rule in saved[0].deployment_rules)
+            assert any(override.id == "bepinex" for override in saved[0].proxy_overrides)
+            assert view.new_game_group.get_visible() is False
+            assert view.more_btn.get_visible() is True
+    finally:
+        view.dispose()
+
+
+def test_game_config_view_create_mode_auto_suggests_template_without_overwriting_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Async folder detection suggests a starter template unless the user already picked one."""
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
+    )
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    unity_dir = tmp_path / "Synthetic Unity"
+    (unity_dir / "Synthetic_Data").mkdir(parents=True)
+
+    pending: list[Any] = []
+
+    def _queue_bg(task: Any, on_success: Any, _on_error: Any = None) -> None:
+        result = task()
+        pending.append(lambda: on_success(result))
+
+    monkeypatch.setattr(game_config_view, "run_in_background", _queue_bg)
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        view.setup_new_game(initial_path=unity_dir)
+        assert view.save_btn.get_sensitive() is False
+        pending.pop(0)()
+        assert view.template_row.get_selected() == STARTER_TYPES.index("unity-bepinex")
+        assert view.save_btn.get_sensitive() is True
+
+        # Reset and pick a template before async detection finishes
+        view.setup_new_game(initial_path=unity_dir)
+        view.template_row.set_selected(STARTER_TYPES.index("unreal-engine"))
+        while pending:
+            pending.pop(0)()
+        assert view.template_row.get_selected() == STARTER_TYPES.index("unreal-engine")
+    finally:
+        view.dispose()
+
+
+def test_game_config_view_create_mode_previews_local_steam_artwork_before_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Create mode previews local Steam artwork and icon once Steam App ID is detected."""
+    import base64
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+
+    game_dir = tmp_path / "Synthetic Steam Game"
+    game_dir.mkdir()
+    cover_file = tmp_path / "library_hero.png"
+    cover_file.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        )
+    )
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path",
+        lambda _: {"appid": "777888", "name": "Synthetic Steam Game"},
+    )
+    monkeypatch.setattr(
+        game_config_view,
+        "find_steam_app_artwork",
+        lambda app_id, **_kwargs: cover_file if str(app_id) == "777888" else None,
+    )
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        with patch.object(view._game_icon, "load") as icon_load:
+            view.setup_new_game(initial_path=game_dir)
+
+            preview_child = view.cover_preview_box.get_first_child()
+            assert isinstance(preview_child, game_config_view._FixedCoverPicture)
+            assert preview_child.get_paintable() is not None
+            assert icon_load.call_count >= 1
+            last_loaded_plugin = icon_load.call_args.args[0]
+            assert last_loaded_plugin.steam_app_id == "777888"
+            assert last_loaded_plugin.deployment_root == game_dir
+    finally:
+        view.dispose()
+
+
+def test_game_config_view_create_mode_resubstitutes_domain_and_recovers_cover_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Domain edits refresh starter template placeholders and cover errors allow clean retry."""
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+    from dunamodmanager.core.plugins.assets import CoverDownloadError
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache,
+        "load_game_cover_async",
+        lambda _p, cb, *_a, **_k: cb(None),
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
+    )
+    monkeypatch.setattr(game_config_view, "check_and_prompt_secondary_staging", lambda **_: None)
+
+    game_dir = tmp_path / "Synthetic Unreal"
+    game_dir.mkdir()
+    saved: list[BaseGamePlugin] = []
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        # 1. Opening with initial_path does not falsely mark the untouched form dirty
+        view.setup_new_game(initial_path=game_dir)
+        assert view.is_dirty() is False
+
+        # 2. Selecting template before changing domain refreshes __DOMAIN__ placeholders
+        view.setup_new_game()
+        view.template_row.set_selected(STARTER_TYPES.index("unreal-engine"))
+        assert any(r["pattern"].startswith("game/") for r in view._working_rules)
+        view.domain_slug_row.set_text("customunreal")
+        assert any(r["pattern"].startswith("customunreal/") for r in view._working_rules)
+        assert not any(r["pattern"].startswith("game/") for r in view._working_rules)
+
+        # 3. Remote cover failure during create does not leave a partial YAML on disk
+        view.display_name_row.set_text("Custom Unreal")
+        view._draft_deployment_root = game_dir
+        view._update_save_button_sensitivity()
+        view.cover_source_row.set_selected(1)
+        view.cover_url_row.set_text("https://example.invalid/broken.jpg")
+
+        with (
+            patch.object(
+                game_config_view,
+                "save_remote_game_cover",
+                side_effect=CoverDownloadError("download failed"),
+            ),
+            patch.object(
+                game_config_view.plugin_registry,
+                "save_plugin",
+                side_effect=lambda p, **_: saved.append(p) or (tmp_path / f"{p.domain_name}.yaml"),
+            ),
+        ):
+            view.save_btn.emit("clicked")
+            assert saved == []
+            assert view._creating is True
+            assert view.banner.get_revealed() is True
+
+            # Switching back to Default and retrying succeeds cleanly
+            view.cover_source_row.set_selected(0)
+            view.save_btn.emit("clicked")
+            assert len(saved) == 1
+            assert saved[0].domain_name == "customunreal"
+            assert view._creating is False
+    finally:
+        view.dispose()

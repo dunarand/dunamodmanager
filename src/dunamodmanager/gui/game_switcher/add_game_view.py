@@ -23,7 +23,6 @@ from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.cache.texture_cache import create_scaled_texture_from_bytes
 from dunamodmanager.gui.game_switcher.discovered_game_card import DiscoveredGameCard
 from dunamodmanager.gui.game_switcher.layout import CARD_SPACING, CARD_WIDTHS, GRID_SIDE_MARGIN
-from dunamodmanager.gui.preferences.dialogs.custom_game import AddCustomGameDialog
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 
@@ -44,12 +43,14 @@ class AddGameView(Gtk.Box):
         manager: ModManager,
         on_close: Callable[[], None],
         on_game_added: Callable[[str], None],
+        on_open_new_game: Callable[[Path, str | None], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.window = window
         self._manager = manager
         self._on_close = on_close
         self._on_game_added = on_game_added
+        self._on_open_new_game = on_open_new_game
         self._all_candidates: list[dict[str, Any]] = []
         self._candidate_cards: dict[int, DiscoveredGameCard] = {}
         self._closed = False
@@ -303,9 +304,24 @@ class AddGameView(Gtk.Box):
         self.btn_manual_folder.set_sensitive(not saving)
         self.results_grid.set_sensitive(not saving)
 
+    def _open_new_game_setup(self, path: Path, name: str | None) -> None:
+        if self._on_open_new_game is not None:
+            self._on_open_new_game(path, name)
+            return
+        self.close()
+        switcher = getattr(self.window, "game_switcher_pane", None)
+        if switcher is not None and hasattr(switcher, "open_new_game_config"):
+            switcher.open_new_game_config(initial_path=path, initial_name=name)
+
     def _on_manage_clicked(self, candidate: dict[str, Any]) -> None:
         if self._closed or self._saving:
             return
+        if candidate.get("preset_matched") is False and candidate.get("path"):
+            path = Path(candidate["path"])
+            candidate_name = str(candidate.get("name") or "").strip() or None
+            self._open_new_game_setup(path, candidate_name)
+            return
+
         plugin = candidate["plugin"]
         game_name = plugin.display_name or plugin.game_id
         self._set_saving(True)
@@ -362,9 +378,7 @@ class AddGameView(Gtk.Box):
                 folder = dialog.select_folder_finish(result)
                 path = folder.get_path() if folder else None
                 if path:
-                    self.close()
-                    custom = AddCustomGameDialog(parent=self.window, initial_path=Path(path))
-                    custom.present()
+                    self._open_new_game_setup(Path(path), None)
             except Exception as err:
                 logger.debug("Manual folder selection canceled or failed: %s", err)
 

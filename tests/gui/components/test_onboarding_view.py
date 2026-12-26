@@ -316,10 +316,14 @@ def test_onboarding_rescan_discards_old_artwork_and_destroyed_results(make_view,
     assert view.results_grid.get_first_child() is None
 
 
-def test_onboarding_manual_icon_opens_custom_game_dialog(make_view):
+def test_onboarding_manual_icon_opens_game_config_create_mode(make_view):
     window = MagicMock()
     view = make_view(window)
-    with patch("dunamodmanager.gui.views.onboarding_view.AddCustomGameDialog") as dialog:
-        view.manual_button.emit("clicked")
-        dialog.assert_called_once_with(parent=window)
-        dialog.return_value.present.assert_called_once()
+    view.manual_button.emit("clicked")
+    window.stack.set_visible_child_name.assert_called_once_with("game_switcher")
+    window.game_switcher_pane.open_new_game_config.assert_called_once()
+    _, kwargs = window.game_switcher_pane.open_new_game_config.call_args
+    assert kwargs["initial_path"] is None
+    assert kwargs["initial_name"] is None
+    assert kwargs["return_to_view"] == "onboarding"
+    assert callable(kwargs["on_created_cb"])

@@ -13,6 +13,7 @@ from typing import Any
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from dunamodmanager.core.config import config, validate_game_paths
+from dunamodmanager.core.constants.starters import STARTER_TYPES
 from dunamodmanager.core.downloader import GameDownloadInProgressError
 from dunamodmanager.core.i18n import translate, translate_plural
 from dunamodmanager.core.image_cache import MAX_COVER_BYTES
@@ -26,6 +27,10 @@ from dunamodmanager.core.plugins.assets import (
     set_custom_game_cover,
 )
 from dunamodmanager.core.plugins.base import BaseGamePlugin
+from dunamodmanager.core.plugins.detection import (
+    detect_game_plugin_data,
+    standardize_nexus_domain,
+)
 from dunamodmanager.core.plugins.icons import InvalidGameIconError, load_icon_image
 from dunamodmanager.core.plugins.models import (
     ArchiveTransformRule,
@@ -34,8 +39,14 @@ from dunamodmanager.core.plugins.models import (
 )
 from dunamodmanager.core.plugins.paths import to_portable_plugin_path
 from dunamodmanager.core.plugins.registry import plugin_registry
+from dunamodmanager.core.plugins.starters import (
+    build_starter_plugin,
+    suggest_starter_template,
+    valid_domain,
+)
 from dunamodmanager.core.services.game_removal import GameRemovalOptions
 from dunamodmanager.core.services.staging_recipe_service import ArchiveTransformReevaluationSummary
+from dunamodmanager.core.steam import find_steam_app_artwork
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.cache.texture_cache import texture_cache
 from dunamodmanager.gui.components.game_icon import GameIcon
@@ -75,6 +86,11 @@ PAGE_MAX_WIDTH = 920
 PAGE_TIGHTENING_THRESHOLD = 700
 _LAUNCH_METHODS = ("steam", "proton", "direct")
 _COVER_SOURCES = ("default", "url", "local")
+
+
+def _template_label(template_id: str) -> str:
+    key = template_id.replace("-", "_")
+    return translate(f"ui.preferences.dialogs.custom_game.templates.{key}")
 
 
 class _FixedCoverPicture(RoundedPicture):
@@ -167,6 +183,21 @@ class GameConfigView(Gtk.Box):
         self._is_bundled = False
         self._has_user_overrides = False
         self._overlay_error: str | None = None
+        self._creating = False
+        self._on_created_cb: Callable[[BaseGamePlugin], None] | None = None
+        self._create_name_edited = False
+        self._create_domain_edited = False
+        self._create_nexus_edited = False
+        self._create_steam_edited = False
+        self._create_exe_edited = False
+        self._create_template_edited = False
+        self._create_rules_edited = False
+        self._create_template_slug = "game"
+        self._suggesting_domain = False
+        self._syncing_nexus = False
+        self._detecting_folder = False
+        self._detect_generation = 0
+        self._template_generation = 0
         self._setting_up = False
         self._saving = False
         self._reevaluating = False
@@ -195,6 +226,9 @@ class GameConfigView(Gtk.Box):
         """Invalidate pending async work belonging to a previous game or closed form."""
         self._generation += 1
         self._cover_generation += 1
+        self._detect_generation += 1
+        self._template_generation += 1
+        self._detecting_folder = False
         self._game_icon.reset()
         if self._chooser_cancel is not None:
             self._chooser_cancel.cancel()
@@ -394,6 +428,35 @@ class GameConfigView(Gtk.Box):
 
     def _build_general_tab(self) -> None:
         scrolled, content = _make_clamped_tab()
+
+        # 0. New Game Setup (visible only when creating a new game configuration)
+        self.new_game_group = make_plain_preferences_group(
+            title=translate("ui.game_config.new_game_group_title"),
+            description=translate("ui.game_config.new_game_group_desc"),
+        )
+        self.new_game_group.set_visible(False)
+        content.append(self.new_game_group)
+
+        self.template_row = Adw.ComboRow(
+            title=translate("ui.preferences.dialogs.custom_game.template_title"),
+            subtitle=translate("ui.preferences.dialogs.custom_game.template_subtitle"),
+            model=Gtk.StringList.new([_template_label(t) for t in STARTER_TYPES]),
+        )
+        self.template_row.set_use_markup(False)
+        self.template_row.connect("notify::selected", self._on_template_selected)
+        self.new_game_group.add(self.template_row)
+
+        self.display_name_row = Adw.EntryRow(
+            title=translate("ui.preferences.dialogs.custom_game.game_name_title"),
+        )
+        self.display_name_row.connect("notify::text", self._on_create_name_changed)
+        self.new_game_group.add(self.display_name_row)
+
+        self.domain_slug_row = Adw.EntryRow(
+            title=translate("ui.game_config.domain_slug_title"),
+        )
+        self.domain_slug_row.connect("notify::text", self._on_create_domain_changed)
+        self.new_game_group.add(self.domain_slug_row)
 
         # 1. Directories & Storage
         dirs_group = make_plain_preferences_group(
@@ -620,14 +683,14 @@ class GameConfigView(Gtk.Box):
         scrolled, content = _make_clamped_tab()
 
         self.deployment_rules_group = DeploymentRulesGroup(
-            on_changed=self._on_field_changed,
+            on_changed=self._on_template_derived_field_changed,
         )
         content.append(self.deployment_rules_group)
 
         self.archive_transforms_group = ArchiveTransformsGroup(
             get_plugin=lambda: self._plugin,
             get_parent_window=self._parent_window,
-            on_changed=self._on_field_changed,
+            on_changed=self._on_template_derived_field_changed,
             on_test_rules=self._on_test_transforms,
             on_reevaluate_mods=self._on_reevaluate_mods,
         )
@@ -639,7 +702,7 @@ class GameConfigView(Gtk.Box):
             placeholder_text=translate("ui.game_config.deployment.skip_placeholder"),
             empty_title=translate("ui.game_config.deployment.skip_empty_title"),
             empty_subtitle=translate("ui.game_config.deployment.skip_empty_subtitle"),
-            on_changed=self._on_field_changed,
+            on_changed=self._on_template_derived_field_changed,
         )
         content.append(self.skip_patterns_group)
 
@@ -649,7 +712,7 @@ class GameConfigView(Gtk.Box):
             placeholder_text=translate("ui.game_config.deployment.custom_folders_placeholder"),
             empty_title=translate("ui.game_config.deployment.custom_folders_empty_title"),
             empty_subtitle=translate("ui.game_config.deployment.custom_folders_empty_subtitle"),
-            on_changed=self._on_field_changed,
+            on_changed=self._on_template_derived_field_changed,
         )
         content.append(self.custom_folders_group)
 
@@ -674,7 +737,7 @@ class GameConfigView(Gtk.Box):
             placeholder_text=translate("ui.game_config.logs.engine_placeholder"),
             empty_title=translate("ui.game_config.logs.engine_empty_title"),
             empty_subtitle=translate("ui.game_config.logs.engine_empty_subtitle"),
-            on_changed=self._on_field_changed,
+            on_changed=self._on_template_derived_field_changed,
         )
         content.append(self.engine_logs_group)
 
@@ -688,7 +751,7 @@ class GameConfigView(Gtk.Box):
             placeholder_text=translate("ui.game_config.logs.mod_placeholder"),
             empty_title=translate("ui.game_config.logs.mod_empty_title"),
             empty_subtitle=translate("ui.game_config.logs.mod_empty_subtitle"),
-            on_changed=self._on_field_changed,
+            on_changed=self._on_template_derived_field_changed,
         )
         content.append(self.mod_logs_group)
 
@@ -702,13 +765,13 @@ class GameConfigView(Gtk.Box):
         self.steam_id_row = Adw.EntryRow(
             title=translate("ui.game_config.advanced.steam_appid_title"),
         )
-        self.steam_id_row.connect("notify::text", lambda *_: self._on_field_changed())
+        self.steam_id_row.connect("notify::text", self._on_steam_id_changed)
         identity_group.add(self.steam_id_row)
 
         self.nexus_domain_row = Adw.EntryRow(
             title=translate("ui.game_config.advanced.nexus_domain_title"),
         )
-        self.nexus_domain_row.connect("notify::text", lambda *_: self._on_field_changed())
+        self.nexus_domain_row.connect("notify::text", self._on_nexus_domain_changed)
         identity_group.add(self.nexus_domain_row)
 
         self.thunderstore_row = Adw.EntryRow(
@@ -743,7 +806,7 @@ class GameConfigView(Gtk.Box):
 
         view_yaml_btn = Gtk.Button(
             child=icons.create_symbolic_button_content(
-                icons.OPEN_PREVIEW,
+                icons.SHOW,
                 translate("ui.game_config.advanced.view_yaml_btn"),
             )
         )
@@ -753,16 +816,16 @@ class GameConfigView(Gtk.Box):
         view_yaml_btn.connect("clicked", lambda _b: self._on_view_effective_yaml())
         cap_actions.append(view_yaml_btn)
 
-        open_yaml_btn = Gtk.Button(
+        self.open_yaml_btn = Gtk.Button(
             child=icons.create_symbolic_button_content(
                 icons.EDIT_CONFIG_FILE,
                 translate("ui.game_config.advanced.open_yaml_btn"),
             )
         )
-        open_yaml_btn.add_css_class("flat")
-        open_yaml_btn.set_valign(Gtk.Align.CENTER)
-        open_yaml_btn.connect("clicked", lambda _b: self._on_open_yaml())
-        cap_actions.append(open_yaml_btn)
+        self.open_yaml_btn.add_css_class("flat")
+        self.open_yaml_btn.set_valign(Gtk.Align.CENTER)
+        self.open_yaml_btn.connect("clicked", lambda _b: self._on_open_yaml())
+        cap_actions.append(self.open_yaml_btn)
 
         self.capabilities_group.set_header_suffix(cap_actions)
         content.append(self.capabilities_group)
@@ -777,11 +840,465 @@ class GameConfigView(Gtk.Box):
 
     # ── Setup & State Population ─────────────────────────────────────────────
 
+    def _set_save_button_mode(self, *, creating: bool) -> None:
+        label = (
+            translate("ui.preferences.dialogs.custom_game.save_button")
+            if creating
+            else translate("ui.game_config.save_button")
+        )
+        self.save_btn.set_child(icons.create_symbolic_button_content(icons.SAVE, label))
+
+    def _update_save_button_sensitivity(self) -> None:
+        if self._saving or self._reevaluating:
+            self.save_btn.set_sensitive(False)
+            return
+        if self._creating:
+            can_save = (
+                not self._detecting_folder
+                and self._draft_deployment_root is not None
+                and bool(self.display_name_row.get_text().strip())
+                and bool(self.domain_slug_row.get_text().strip())
+            )
+            self.save_btn.set_sensitive(can_save)
+            return
+        self.save_btn.set_sensitive(True)
+
+    def _apply_plugin_rules_and_capabilities(self, plugin: BaseGamePlugin) -> None:
+        """Populate Deployment, Logs, and Capabilities tabs from a plugin definition."""
+        self._working_rules = [
+            {
+                "pattern": rule.pattern,
+                "strategy": rule.strategy,
+                "fallback": rule.fallback,
+                "target_root": rule.target_root or "game_root",
+            }
+            for rule in plugin.deployment_rules
+            if rule.strategy.lower() != "ignore"
+        ]
+        self._working_skips = [
+            rule.pattern for rule in plugin.deployment_rules if rule.strategy.lower() == "ignore"
+        ]
+        self._working_transforms = [deepcopy(rule) for rule in plugin.archive_transforms]
+        self._bundled_transforms = []
+        self._working_folders = list(plugin.allowed_custom_folders)
+
+        self.deployment_rules_group.set_rules(self._working_rules, plugin.target_roots)
+        self.archive_transforms_group.set_rules(
+            self._working_transforms,
+            self._bundled_transforms,
+            is_bundled_game=False,
+        )
+        self.skip_patterns_group.set_items(self._working_skips)
+        self.custom_folders_group.set_items(self._working_folders)
+
+        self._working_game_logs = list(plugin.game_log_dirs)
+        self._working_mod_logs = list(plugin.mod_log_dirs)
+        self.engine_logs_group.set_dirs(self._working_game_logs)
+        self.mod_logs_group.set_dirs(self._working_mod_logs)
+        self._populate_capabilities_summary(plugin)
+
+    def setup_new_game(
+        self,
+        *,
+        initial_path: Path | None = None,
+        initial_name: str | None = None,
+        initial_domain: str | None = None,
+        initial_tab: str = "general",
+        on_created_cb: Callable[[BaseGamePlugin], None] | None = None,
+    ) -> None:
+        """Open the tabbed editor in create mode for a new custom game configuration."""
+        self.invalidate()
+        self._setting_up = True
+        self._saving = False
+        self._creating = True
+        self._on_created_cb = on_created_cb
+        self._create_name_edited = bool(initial_name)
+        self._create_domain_edited = bool(initial_domain)
+        self._create_nexus_edited = bool(initial_domain)
+        self._create_steam_edited = False
+        self._create_exe_edited = False
+        self._create_template_edited = False
+        self._create_rules_edited = False
+        self._create_template_slug = "game"
+        self._detecting_folder = False
+
+        base_plugin = BaseGamePlugin.generic()
+        base_plugin.deployment_root = None
+        base_plugin.staging_root = None
+        base_plugin.display_name = (initial_name or "").strip()
+        suggested = (
+            initial_domain.strip().lower()
+            if initial_domain
+            else standardize_nexus_domain(base_plugin.display_name)
+        )
+        base_plugin.domain_name = suggested
+        base_plugin.game_id = base_plugin.display_name or suggested
+        base_plugin.domains = {"nexus": suggested or None, "thunderstore": None}
+
+        self._plugin = base_plugin
+        self._draft_deployment_root = None
+        self._draft_staging_root = None
+        self._pending_local_cover = None
+        self._custom_cover_cleared = False
+        self._draft_icon_path = None
+        self._is_bundled = False
+        self._has_user_overrides = False
+        self._overlay_error = None
+        self._reevaluating = False
+
+        self.banner.set_revealed(False)
+        self.new_game_group.set_visible(True)
+        self.more_btn.set_visible(False)
+        self.open_yaml_btn.set_sensitive(False)
+        self._set_save_button_mode(creating=True)
+        self.archive_transforms_group.reeval_btn.set_sensitive(False)
+        self.set_sensitive(True)
+        self.view_stack.set_visible_child_name(initial_tab)
+
+        self.template_row.set_selected(0)
+        self.display_name_row.set_text(base_plugin.display_name)
+        self.domain_slug_row.set_text(suggested)
+
+        self._refresh_directory_rows()
+        self.launch_method_row.set_selected(0)
+        self._effective_targets = []
+        self.launch_target_row.set_model(
+            Gtk.StringList.new([translate("ui.game_config.general.launch_target_auto")])
+        )
+        self.launch_target_row.set_selected(0)
+
+        self.exe_names_row.set_text("")
+        self._sync_preferred_exe_options(preferred=None)
+        self._update_preferred_exe_visibility()
+
+        self.steam_id_row.set_text("")
+        self.nexus_domain_row.set_text(suggested)
+        self.thunderstore_row.set_text("")
+
+        self.cover_url_row.set_text("")
+        self.cover_source_row.set_selected(0)
+        self._refresh_cover_rows()
+        self._set_cover_preview_texture(None)
+        self._refresh_icon_row()
+
+        self._apply_plugin_rules_and_capabilities(base_plugin)
+        self._initial_snapshot = self._snapshot()
+        self._setting_up = False
+        self._update_header_title()
+        self._update_save_button_sensitivity()
+        self._rebuild_overflow_menu()
+
+        if initial_path is not None:
+            self._detect_folder_for_new_game(initial_path, is_initial=True)
+
+    def _detect_folder_for_new_game(self, path: Path, *, is_initial: bool = False) -> None:
+        if not self._creating or self._disposed:
+            return
+        self._detect_generation += 1
+        detect_gen = self._detect_generation
+        generation = self._generation
+        tpl_gen = self._template_generation
+        self._detecting_folder = True
+        self._draft_deployment_root = None
+        self.deployment_dir_row.set_subtitle(
+            translate("ui.preferences.dialogs.custom_game.game_dir_checking")
+        )
+        self.open_dep_dir_btn.set_sensitive(False)
+        self._update_save_button_sensitivity()
+
+        user_template_edited = self._create_template_edited
+        current_tpl_idx = self.template_row.get_selected()
+        current_template = (
+            STARTER_TYPES[current_tpl_idx]
+            if 0 <= current_tpl_idx < len(STARTER_TYPES)
+            else "generic"
+        )
+        entered_domain = self.domain_slug_row.get_text().strip().lower()
+
+        def _task() -> tuple[BaseGamePlugin, str, BaseGamePlugin | None, Path | None, str] | None:
+            if not path.is_dir():
+                return None
+            detected = detect_game_plugin_data(path)
+            suggested_tpl = suggest_starter_template(path)
+            is_bundled_preset = (
+                detected.domain_name != "generic"
+                and plugin_registry.overlay_loader.find_bundled_game_yaml(
+                    detected.domain_name, canonical_only=True
+                )
+                is not None
+            )
+            chosen_tpl = current_template if user_template_edited else suggested_tpl
+            slug = (
+                entered_domain
+                if valid_domain(entered_domain)
+                else (detected.domain_name if valid_domain(detected.domain_name) else "game")
+            )
+            starter_plugin: BaseGamePlugin | None = None
+            if not (is_bundled_preset and not user_template_edited):
+                starter_plugin = build_starter_plugin(
+                    domain=slug,
+                    template=chosen_tpl,
+                    display_name=detected.display_name or slug,
+                    deployment_root=path,
+                )
+            local_cover = (
+                find_steam_app_artwork(detected.steam_app_id, prefer_high_resolution=True)
+                if detected.steam_app_id
+                else None
+            )
+            return (detected, suggested_tpl, starter_plugin, local_cover, slug)
+
+        def _done(
+            result: tuple[BaseGamePlugin, str, BaseGamePlugin | None, Path | None, str] | None,
+        ) -> None:
+            if (
+                self._disposed
+                or not self._creating
+                or generation != self._generation
+                or detect_gen != self._detect_generation
+            ):
+                return
+            self._detecting_folder = False
+            if result is None:
+                self._draft_deployment_root = None
+                self.deployment_dir_row.set_subtitle(
+                    translate("ui.preferences.dialogs.custom_game.game_dir_unavailable")
+                )
+                self.open_dep_dir_btn.set_sensitive(False)
+                self._update_save_button_sensitivity()
+                return
+
+            detected, suggested_tpl, starter_plugin, local_cover, used_slug = result
+            template_changed_in_flight = tpl_gen != self._template_generation or (
+                not user_template_edited and self._create_template_edited
+            )
+            self._draft_deployment_root = path
+            was_setting = self._setting_up
+            self._setting_up = True
+            try:
+                if not self._create_template_edited and suggested_tpl in STARTER_TYPES:
+                    self.template_row.set_selected(STARTER_TYPES.index(suggested_tpl))
+                if not self._create_name_edited:
+                    self.display_name_row.set_text(detected.display_name)
+                    if not self._create_domain_edited:
+                        self.domain_slug_row.set_text(detected.domain_name)
+                    if not self._create_nexus_edited:
+                        self.nexus_domain_row.set_text(detected.domain_name)
+                elif not self._create_domain_edited and not self.domain_slug_row.get_text().strip():
+                    self.domain_slug_row.set_text(detected.domain_name)
+                    if not self._create_nexus_edited:
+                        self.nexus_domain_row.set_text(detected.domain_name)
+                if not self._create_steam_edited:
+                    self.steam_id_row.set_text(str(detected.steam_app_id or ""))
+                if not self._create_exe_edited:
+                    self.exe_names_row.set_text(", ".join(detected.exe_names))
+                    self._sync_preferred_exe_options(preferred=detected.preferred_exe)
+                    self._update_preferred_exe_visibility()
+
+                if not template_changed_in_flight:
+                    rules_source = starter_plugin if starter_plugin is not None else detected
+                    self._create_template_slug = used_slug
+                    if self._plugin is not None:
+                        self._plugin = replace(
+                            self._plugin,
+                            domain_name=self.domain_slug_row.get_text().strip().lower()
+                            or detected.domain_name,
+                            steam_app_id=self.steam_id_row.get_text().strip() or None,
+                            exe_names=self._parsed_exe_names(),
+                            target_roots=dict(rules_source.target_roots),
+                            deploy_order=deepcopy(rules_source.deploy_order),
+                            proxy_overrides=list(rules_source.proxy_overrides),
+                            framework_onboarding=deepcopy(rules_source.framework_onboarding),
+                            deployment_rules=list(rules_source.deployment_rules),
+                            archive_transforms=[
+                                deepcopy(r) for r in rules_source.archive_transforms
+                            ],
+                            allowed_custom_folders=list(rules_source.allowed_custom_folders),
+                            game_log_dirs=list(rules_source.game_log_dirs),
+                            mod_log_dirs=list(rules_source.mod_log_dirs),
+                        )
+                    self._apply_plugin_rules_and_capabilities(rules_source)
+                elif self._plugin is not None:
+                    self._plugin = replace(
+                        self._plugin,
+                        domain_name=self.domain_slug_row.get_text().strip().lower()
+                        or detected.domain_name,
+                        steam_app_id=self.steam_id_row.get_text().strip() or None,
+                        exe_names=self._parsed_exe_names(),
+                    )
+                self._refresh_directory_rows()
+                self._refresh_icon_row()
+                if self.cover_source_row.get_selected() == 0:
+                    if not self._create_steam_edited:
+                        if local_cover is not None:
+                            self._load_local_cover_preview(local_cover)
+                        else:
+                            self._set_cover_preview_texture(None)
+                    else:
+                        steam_id = self.steam_id_row.get_text().strip() or None
+                        self._preview_local_steam_cover(steam_id)
+                self.engine_logs_group.refresh_resolutions()
+                self.mod_logs_group.refresh_resolutions()
+                if is_initial and not template_changed_in_flight:
+                    self._initial_snapshot = self._snapshot()
+            finally:
+                self._setting_up = was_setting
+            self._update_header_title()
+            self._update_save_button_sensitivity()
+
+        def _error(err: Exception) -> None:
+            if (
+                self._disposed
+                or not self._creating
+                or generation != self._generation
+                or detect_gen != self._detect_generation
+            ):
+                return
+            logger.debug("Folder detection failed for %s: %s", path, err)
+            self._detecting_folder = False
+            self._draft_deployment_root = None
+            self.deployment_dir_row.set_subtitle(
+                translate("ui.preferences.dialogs.custom_game.game_dir_unavailable")
+            )
+            self.open_dep_dir_btn.set_sensitive(False)
+            self._update_save_button_sensitivity()
+
+        run_in_background(_task, _done, _error)
+
+    def _apply_starter_template_async(self, template_id: str, *, slug: str) -> None:
+        display_name = self.display_name_row.get_text().strip() or slug
+        dep_root = self._draft_deployment_root
+
+        self._template_generation += 1
+        tpl_gen = self._template_generation
+        generation = self._generation
+
+        def _task() -> BaseGamePlugin:
+            return build_starter_plugin(
+                domain=slug,
+                template=template_id,
+                display_name=display_name,
+                deployment_root=dep_root,
+            )
+
+        def _done(starter_plugin: BaseGamePlugin) -> None:
+            if (
+                self._disposed
+                or not self._creating
+                or generation != self._generation
+                or tpl_gen != self._template_generation
+            ):
+                return
+            was_setting = self._setting_up
+            self._setting_up = True
+            try:
+                self._create_template_slug = slug
+                if self._plugin is not None:
+                    self._plugin = replace(
+                        self._plugin,
+                        target_roots=dict(starter_plugin.target_roots),
+                        deploy_order=deepcopy(starter_plugin.deploy_order),
+                        proxy_overrides=list(starter_plugin.proxy_overrides),
+                        framework_onboarding=deepcopy(starter_plugin.framework_onboarding),
+                        deployment_rules=list(starter_plugin.deployment_rules),
+                        archive_transforms=[deepcopy(r) for r in starter_plugin.archive_transforms],
+                        allowed_custom_folders=list(starter_plugin.allowed_custom_folders),
+                        game_log_dirs=list(starter_plugin.game_log_dirs),
+                        mod_log_dirs=list(starter_plugin.mod_log_dirs),
+                    )
+                self._apply_plugin_rules_and_capabilities(starter_plugin)
+            finally:
+                self._setting_up = was_setting
+            self._on_field_changed()
+
+        def _error(err: Exception) -> None:
+            logger.warning("Failed loading starter template %s: %s", template_id, err)
+
+        run_in_background(_task, _done, _error)
+
+    def _on_template_selected(self, _row: Adw.ComboRow, _pspec: Any) -> None:
+        if self._setting_up or not self._creating:
+            return
+        self._create_template_edited = True
+        self._create_rules_edited = False
+        idx = self.template_row.get_selected()
+        template_id = STARTER_TYPES[idx] if 0 <= idx < len(STARTER_TYPES) else "generic"
+        raw_domain = self.domain_slug_row.get_text().strip().lower()
+        slug = raw_domain if valid_domain(raw_domain) else "game"
+        self._apply_starter_template_async(template_id, slug=slug)
+
+    def _refresh_template_domain_substitution(self) -> None:
+        if not self._creating or self._create_rules_edited:
+            return
+        idx = self.template_row.get_selected()
+        template_id = STARTER_TYPES[idx] if 0 <= idx < len(STARTER_TYPES) else "generic"
+        if template_id == "generic":
+            return
+        raw_domain = self.domain_slug_row.get_text().strip().lower()
+        if valid_domain(raw_domain) and raw_domain != self._create_template_slug:
+            self._apply_starter_template_async(template_id, slug=raw_domain)
+
+    def _on_create_name_changed(self, entry: Adw.EntryRow, _pspec: Any) -> None:
+        if self._setting_up or not self._creating:
+            return
+        self._create_name_edited = True
+        if not self._create_domain_edited:
+            suggested = standardize_nexus_domain(entry.get_text())
+            self._suggesting_domain = True
+            try:
+                self.domain_slug_row.set_text(suggested)
+            finally:
+                self._suggesting_domain = False
+            if not self._create_nexus_edited:
+                self._syncing_nexus = True
+                try:
+                    self.nexus_domain_row.set_text(suggested)
+                finally:
+                    self._syncing_nexus = False
+            self._refresh_template_domain_substitution()
+        self._update_save_button_sensitivity()
+        self._on_field_changed()
+
+    def _on_create_domain_changed(self, entry: Adw.EntryRow, _pspec: Any) -> None:
+        if self._setting_up or not self._creating:
+            return
+        if not self._suggesting_domain:
+            self._create_domain_edited = True
+        if not self._create_nexus_edited:
+            self._syncing_nexus = True
+            try:
+                self.nexus_domain_row.set_text(entry.get_text().strip().lower())
+            finally:
+                self._syncing_nexus = False
+        self._refresh_template_domain_substitution()
+        self._update_save_button_sensitivity()
+        self._on_field_changed()
+
+    def _on_steam_id_changed(self, *_args: Any) -> None:
+        if self._setting_up:
+            return
+        if self._creating:
+            self._create_steam_edited = True
+            self._refresh_icon_row()
+            if self.cover_source_row.get_selected() == 0:
+                self._preview_local_steam_cover(self.steam_id_row.get_text().strip() or None)
+        self._on_field_changed()
+
+    def _on_nexus_domain_changed(self, *_args: Any) -> None:
+        if self._setting_up:
+            return
+        if self._creating and not self._syncing_nexus:
+            self._create_nexus_edited = True
+        self._on_field_changed()
+
     def setup_game(self, plugin: BaseGamePlugin, *, initial_tab: str = "general") -> None:
         """Load a game plugin into the tabbed editor."""
         self.invalidate()
         self._setting_up = True
         self._saving = False
+        self._creating = False
+        self._on_created_cb = None
+        self._detecting_folder = False
         self._plugin = replace(plugin)
         self._draft_deployment_root = plugin.deployment_root
         self._draft_staging_root = plugin.staging_root
@@ -794,6 +1311,10 @@ class GameConfigView(Gtk.Box):
         self._reevaluating = False
 
         self.banner.set_revealed(False)
+        self.new_game_group.set_visible(False)
+        self.more_btn.set_visible(True)
+        self.open_yaml_btn.set_sensitive(True)
+        self._set_save_button_mode(creating=False)
         self.save_btn.set_sensitive(True)
         self.archive_transforms_group.reeval_btn.set_sensitive(True)
         self.set_sensitive(True)
@@ -970,6 +1491,20 @@ class GameConfigView(Gtk.Box):
             self.title_widget.set_title("")
             self.title_widget.set_subtitle("")
             return
+        if self._creating:
+            typed_name = self.display_name_row.get_text().strip()
+            typed_domain = self.domain_slug_row.get_text().strip().lower()
+            self.title_widget.set_title(
+                typed_name or translate("ui.preferences.dialogs.custom_game.window_title")
+            )
+            parts: list[str] = []
+            if typed_domain:
+                parts.append(typed_domain)
+            parts.append(translate("ui.game_config.status_new"))
+            if self.is_dirty():
+                parts.append(translate("ui.game_config.status_unsaved"))
+            self.title_widget.set_subtitle(" • ".join(parts))
+            return
         self.title_widget.set_title(self._plugin.display_name)
         parts = [self._plugin.domain_name]
         if self._is_bundled:
@@ -1115,6 +1650,35 @@ class GameConfigView(Gtk.Box):
             "cover",
         )
 
+    def _preview_local_steam_cover(self, steam_app_id: str | None) -> None:
+        """Preview local Steam librarycache artwork without touching disk caches or network."""
+        self._cover_generation += 1
+        ticket = self._cover_generation
+        if not steam_app_id:
+            self._set_cover_preview_texture(None)
+            return
+
+        def _read_local() -> bytes | None:
+            local = find_steam_app_artwork(steam_app_id, prefer_high_resolution=True)
+            if local is not None and local.is_file():
+                return local.read_bytes()
+            return None
+
+        def _loaded(data: bytes | None) -> None:
+            if self._disposed or ticket != self._cover_generation:
+                return
+            if not data:
+                self._set_cover_preview_texture(None)
+                return
+            try:
+                tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+                self._set_cover_preview_texture(tex)
+            except Exception as err:
+                logger.debug("Could not decode local Steam cover preview: %s", err)
+                self._set_cover_preview_texture(None)
+
+        run_in_background(_read_local, _loaded, lambda _err: _loaded(None))
+
     def _load_local_cover_preview(self, path: Path) -> None:
         self._cover_generation += 1
         ticket = self._cover_generation
@@ -1211,6 +1775,9 @@ class GameConfigView(Gtk.Box):
         cover_source = _COVER_SOURCES[cs_idx] if 0 <= cs_idx < len(_COVER_SOURCES) else "default"
 
         return (
+            self.display_name_row.get_text().strip() if self._creating else None,
+            self.domain_slug_row.get_text().strip().lower() if self._creating else None,
+            self.template_row.get_selected() if self._creating else None,
             str(self._draft_deployment_root) if self._draft_deployment_root else None,
             str(self._draft_staging_root) if self._draft_staging_root else None,
             launch_method,
@@ -1261,6 +1828,21 @@ class GameConfigView(Gtk.Box):
             and self._snapshot() != self._initial_snapshot
         )
 
+    def _on_template_derived_field_changed(self) -> None:
+        if self._setting_up:
+            return
+        if self._creating:
+            self._create_rules_edited = True
+        self._on_field_changed()
+
+    def _effective_display_name(self) -> str:
+        if self._creating:
+            typed = self.display_name_row.get_text().strip()
+            return typed or translate("ui.preferences.dialogs.custom_game.window_title")
+        if self._plugin is not None and self._plugin.display_name:
+            return self._plugin.display_name
+        return translate("ui.preferences.dialogs.custom_game.window_title")
+
     def _on_field_changed(self) -> None:
         if self._setting_up:
             return
@@ -1277,6 +1859,8 @@ class GameConfigView(Gtk.Box):
     def _on_exe_names_changed(self, *_args: Any) -> None:
         if self._setting_up:
             return
+        if self._creating:
+            self._create_exe_edited = True
         was_setting = self._setting_up
         self._setting_up = True
         try:
@@ -1289,6 +1873,8 @@ class GameConfigView(Gtk.Box):
         if self._setting_up:
             return
         self._refresh_cover_rows()
+        if self._creating and self.cover_source_row.get_selected() == 0:
+            self._preview_local_steam_cover(self.steam_id_row.get_text().strip() or None)
         self._on_field_changed()
 
     # ── Pickers ──────────────────────────────────────────────────────────────
@@ -1304,9 +1890,13 @@ class GameConfigView(Gtk.Box):
             return
         generation = self._generation
         dlg = Gtk.FileDialog(
-            title=translate(
-                "ui.game_config.general.select_deployment_dialog",
-                game=self._plugin.display_name,
+            title=(
+                translate("ui.preferences.dialogs.custom_game.select_game_dir_dialog")
+                if self._creating
+                else translate(
+                    "ui.game_config.general.select_deployment_dialog",
+                    game=self._plugin.display_name,
+                )
             )
         )
         if self._draft_deployment_root is not None:
@@ -1318,11 +1908,14 @@ class GameConfigView(Gtk.Box):
             try:
                 folder = source.select_folder_finish(res)
                 if folder and (path := folder.get_path()):
-                    self._draft_deployment_root = Path(path)
-                    self._refresh_directory_rows()
-                    self.engine_logs_group.refresh_resolutions()
-                    self.mod_logs_group.refresh_resolutions()
-                    self._on_field_changed()
+                    if self._creating:
+                        self._detect_folder_for_new_game(Path(path))
+                    else:
+                        self._draft_deployment_root = Path(path)
+                        self._refresh_directory_rows()
+                        self.engine_logs_group.refresh_resolutions()
+                        self.mod_logs_group.refresh_resolutions()
+                        self._on_field_changed()
             except GLib.Error as err:
                 logger.debug("Deployment folder selection cancelled or failed: %s", err)
 
@@ -1335,7 +1928,7 @@ class GameConfigView(Gtk.Box):
         dlg = Gtk.FileDialog(
             title=translate(
                 "ui.game_config.general.select_staging_dialog",
-                game=self._plugin.display_name,
+                game=self._effective_display_name(),
             )
         )
         if self._draft_staging_root is not None:
@@ -1374,7 +1967,9 @@ class GameConfigView(Gtk.Box):
             self._on_field_changed()
 
         self._choose_artwork_file(
-            translate("ui.game_config.general.select_cover_title", name=self._plugin.display_name),
+            translate(
+                "ui.game_config.general.select_cover_title", name=self._effective_display_name()
+            ),
             _picked,
         )
 
@@ -1388,7 +1983,9 @@ class GameConfigView(Gtk.Box):
             self._on_field_changed()
 
         self._choose_artwork_file(
-            translate("ui.game_config.general.select_icon_title", name=self._plugin.display_name),
+            translate(
+                "ui.game_config.general.select_icon_title", name=self._effective_display_name()
+            ),
             _picked,
         )
 
@@ -1493,8 +2090,19 @@ class GameConfigView(Gtk.Box):
         domains["nexus"] = self.nexus_domain_row.get_text().strip() or None
         domains["thunderstore"] = self.thunderstore_row.get_text().strip() or None
 
+        extra_identity: dict[str, Any] = {}
+        if self._creating:
+            name = self.display_name_row.get_text().strip()
+            domain = self.domain_slug_row.get_text().strip().lower()
+            extra_identity = {
+                "display_name": name,
+                "game_id": name,
+                "domain_name": domain,
+            }
+
         return replace(
             previous,
+            **extra_identity,
             deployment_root=self._draft_deployment_root,
             staging_root=self._draft_staging_root,
             dismissed_secondary_staging=dismissed_secondary,
@@ -1538,7 +2146,21 @@ class GameConfigView(Gtk.Box):
     def _on_save(self, *, close_after: bool = False) -> None:
         if self._saving or self._reevaluating or self._plugin is None:
             return
-        previous = plugin_registry.find_plugin(self._plugin.domain_name) or self._plugin
+        was_creating = self._creating
+        if was_creating:
+            name = self.display_name_row.get_text().strip()
+            domain = self.domain_slug_row.get_text().strip().lower()
+            if self._draft_deployment_root is None or not name or not domain:
+                return
+            if not valid_domain(domain):
+                message = translate("ui.game_config.validation.invalid_domain")
+                self.banner.set_title(message)
+                self.banner.set_revealed(True)
+                self._show_toast(message)
+                return
+            previous = self._plugin
+        else:
+            previous = plugin_registry.find_plugin(self._plugin.domain_name) or self._plugin
         updated = self._collect_plugin(previous)
 
         source_idx = self.cover_source_row.get_selected()
@@ -1577,12 +2199,20 @@ class GameConfigView(Gtk.Box):
         self._rebuild_overflow_menu()
 
         def _task() -> BaseGamePlugin:
+            if was_creating and (
+                updated.deployment_root is None or not updated.deployment_root.is_dir()
+            ):
+                raise ValueError(
+                    translate("ui.preferences.dialogs.custom_game.game_dir_unavailable")
+                )
             validate_game_paths(
                 updated,
                 app_config=config,
                 other_plugins=plugin_registry.get_all_plugins(),
             )
-            if (deployment_changed and previous.deployment_root is not None) or staging_changed:
+            if not was_creating and (
+                (deployment_changed and previous.deployment_root is not None) or staging_changed
+            ):
                 if self._has_active_game_mods(updated.domain_name, previous.deployment_root):
                     if deployment_changed and previous.deployment_root is not None:
                         raise ValueError(
@@ -1597,6 +2227,20 @@ class GameConfigView(Gtk.Box):
                 if load_icon_image(pending_icon) is None:
                     raise InvalidGameIconError(f"Could not load game icon {pending_icon}")
                 updated.custom_icon_path = to_portable_plugin_path(pending_icon, updated)
+            if was_creating:
+                if cover_source == "url":
+                    save_remote_game_cover(updated, create_only=True)
+                elif cover_source == "local" and pending_local is not None:
+                    result = set_custom_game_cover(updated, pending_local, create_only=True)
+                    if result is None:
+                        raise CoverDownloadError("Could not read selected local cover image")
+                else:
+                    plugin_registry.save_plugin(
+                        updated,
+                        app_config=config,
+                        create_only=True,
+                    )
+                return updated
             if cover_source == "url":
                 if cover_changed:
                     save_remote_game_cover(updated)
@@ -1624,7 +2268,7 @@ class GameConfigView(Gtk.Box):
             if self._disposed or generation != self._generation:
                 return False
             self._saving = False
-            self.save_btn.set_sensitive(not self._reevaluating)
+            self._update_save_button_sensitivity()
             self._rebuild_overflow_menu()
             return True
 
@@ -1656,6 +2300,15 @@ class GameConfigView(Gtk.Box):
         def _on_saved(saved_plugin: BaseGamePlugin) -> None:
             if not _finish_saving():
                 return
+            created_cb = self._on_created_cb if was_creating else None
+            if was_creating:
+                self._creating = False
+                self._on_created_cb = None
+                self.new_game_group.set_visible(False)
+                self.more_btn.set_visible(True)
+                self.open_yaml_btn.set_sensitive(True)
+                self._set_save_button_mode(creating=False)
+                self.archive_transforms_group.reeval_btn.set_sensitive(True)
             self._plugin = replace(saved_plugin)
             self._pending_local_cover = None
             self._custom_cover_cleared = False
@@ -1674,6 +2327,8 @@ class GameConfigView(Gtk.Box):
 
             if self._on_saved_cb is not None:
                 self._on_saved_cb(saved_plugin)
+            if created_cb is not None:
+                created_cb(saved_plugin)
 
             if deployment_changed or staging_changed:
                 from dunamodmanager.core.events import LibraryRootsChanged, event_bus
@@ -1685,6 +2340,13 @@ class GameConfigView(Gtk.Box):
                     return
                 if cover_source == "url" and texture is None:
                     self._show_toast(translate("ui.game_config.general.cover_preview_failed"))
+                elif was_creating:
+                    self._show_toast(
+                        translate(
+                            "ui.preferences.dialogs.custom_game.added_toast",
+                            name=saved_plugin.display_name,
+                        )
+                    )
                 else:
                     self._show_toast(
                         translate(
@@ -1705,7 +2367,9 @@ class GameConfigView(Gtk.Box):
                         ),
                     )
 
-                if close_after:
+                if (close_after and not (was_creating and created_cb is not None)) or (
+                    was_creating and created_cb is None
+                ):
                     self._close_immediately()
 
             if cover_changed:
@@ -1740,11 +2404,13 @@ class GameConfigView(Gtk.Box):
             translate("ui.game_config.unsaved_changes_body"),
         )
         dialog.set_body_use_markup(False)
+        can_save = not self._creating or self.save_btn.get_sensitive()
         dialog.add_response("cancel", translate("ui.common.cancel"))
         dialog.add_response("discard", translate("ui.game_config.discard_button"))
-        dialog.add_response("save", translate("ui.common.save"))
+        if can_save:
+            dialog.add_response("save", translate("ui.common.save"))
+            dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
-        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
 
