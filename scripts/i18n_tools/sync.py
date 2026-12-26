@@ -12,10 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from . import i18n_freshness as freshness
-else:
-    import i18n_freshness as freshness
+from . import freshness
 
 SYNC_DIR_NAME = "sync"
 MIGRATIONS_FILENAME = "migrations.json"

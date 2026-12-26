@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import i18n  # noqa: E402
-import i18n_freshness as freshness  # noqa: E402
-
-from dunamodmanager.core.i18n.manager import I18nManager  # noqa: E402
+from dunamodmanager.core.i18n.manager import I18nManager
+from scripts.i18n_tools import catalog as catalogs
+from scripts.i18n_tools import cli, coverage, freshness
 
 
 @pytest.fixture
@@ -105,8 +99,8 @@ def multi_owner_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> di
     empty_en = empty_game_dir / "translations" / "en-US.json"
     empty_en.write_text("{}", encoding="utf-8")
 
-    monkeypatch.setattr(i18n, "DEFAULT_CATALOG", app_en)
-    monkeypatch.setattr(i18n, "DEFAULT_PLUGIN_CATALOG", legacy_en)
+    monkeypatch.setattr(catalogs, "DEFAULT_CATALOG", app_en)
+    monkeypatch.setattr(catalogs, "DEFAULT_PLUGIN_CATALOG", legacy_en)
 
     return {
         "src": src,
@@ -138,8 +132,8 @@ def test_formatting_only_edits_do_not_invalidate_freshness(
         encoding="utf-8",
     )
 
-    en_entries = dict(i18n.flatten_catalog(i18n.load_catalog(app_en)))
-    de_entries = dict(i18n.flatten_catalog(i18n.load_catalog(app_de)))
+    en_entries = dict(catalogs.flatten_catalog(catalogs.load_catalog(app_en)))
+    de_entries = dict(catalogs.flatten_catalog(catalogs.load_catalog(app_de)))
     records = {
         key: freshness.ReviewRecord.from_messages(en_entries[key], de_entries[key])
         for key in en_entries
@@ -162,7 +156,7 @@ def test_formatting_only_edits_do_not_invalidate_freshness(
         encoding="utf-8",
     )
 
-    report = i18n.evaluate_locale_freshness(src, "de-DE", owner_filter="app")
+    report = coverage.evaluate_locale_freshness(src, "de-DE", owner_filter="app")
     app_report = report.owner_report("app")
     assert app_report is not None
     assert app_report.current == 2
@@ -170,7 +164,7 @@ def test_formatting_only_edits_do_not_invalidate_freshness(
     assert app_report.freshness == 1.0
 
     # Formatting-only locale changes emit zero approvals in diff.
-    reformatted_de = dict(i18n.flatten_catalog(i18n.load_catalog(app_de)))
+    reformatted_de = dict(catalogs.flatten_catalog(catalogs.load_catalog(app_de)))
     assert (
         freshness.approvals_from_translation_diff(
             "app",
@@ -492,7 +486,7 @@ def test_unknown_review_history_and_ambiguous_evidence_are_conservative(
     )
 
     # Bootstrap never marks existing translations current.
-    report = i18n.evaluate_locale_freshness(src, "de-DE", owner_filter="app")
+    report = coverage.evaluate_locale_freshness(src, "de-DE", owner_filter="app")
     app_report = report.owner_report("app")
     assert app_report is not None
     assert app_report.coverage == 1.0
@@ -502,8 +496,8 @@ def test_unknown_review_history_and_ambiguous_evidence_are_conservative(
 
     # Explicit approval allows identical source and translated text ("Save" -> "Save") to be current.
     approval_ok = freshness.ReviewApproval.from_messages("app", "ui.save", "Save", "Save")
-    en_flat = dict(i18n.flatten_catalog(i18n.load_catalog(app_en)))
-    de_flat = dict(i18n.flatten_catalog(i18n.load_catalog(app_de)))
+    en_flat = dict(catalogs.flatten_catalog(catalogs.load_catalog(app_en)))
+    de_flat = dict(catalogs.flatten_catalog(catalogs.load_catalog(app_de)))
     records, outcomes = freshness.reconcile_approvals(
         "app",
         english_entries=en_flat,
@@ -551,7 +545,7 @@ def test_unknown_review_history_and_ambiguous_evidence_are_conservative(
         ),
         encoding="utf-8",
     )
-    corrupt_report = i18n.evaluate_locale_freshness(src, "de-DE", owner_filter="app")
+    corrupt_report = coverage.evaluate_locale_freshness(src, "de-DE", owner_filter="app")
     corrupt_owner = corrupt_report.owner_report("app")
     assert corrupt_owner is not None
     assert corrupt_owner.metadata_error is not None
@@ -559,7 +553,7 @@ def test_unknown_review_history_and_ambiguous_evidence_are_conservative(
     assert corrupt_owner.outdated == 2
     assert all(e.reason == "invalid_review_record" for e in corrupt_owner.entries)
 
-    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
+    assert cli.main(["audit", "--strict", "--path", str(src)]) == 1
     assert "does not match reviewed_english snapshot" in capsys.readouterr().err
 
 
@@ -590,7 +584,7 @@ def test_per_owner_coverage_freshness_excludes_invariants_obsolete_and_duplicate
         },
     )
 
-    assert i18n.main(["status", "de-DE", "--path", str(src), "--json", "--verbose"]) == 0
+    assert cli.main(["status", "de-DE", "--path", str(src), "--json", "--verbose"]) == 0
     payload = json.loads(capsys.readouterr().out)
     owners = {row["owner"]: row for row in payload["owners"]}
 
@@ -643,7 +637,7 @@ def test_per_owner_coverage_freshness_excludes_invariants_obsolete_and_duplicate
     assert not multi_owner_workspace["generic_en"].with_name("de-DE.json").exists()
 
     # Owner filtering via --plugin works in human-readable mode.
-    assert i18n.main(["status", "de-DE", "--path", str(src), "--plugin", "test_game", "-v"]) == 0
+    assert cli.main(["status", "de-DE", "--path", str(src), "--plugin", "test_game", "-v"]) == 0
     text_out = capsys.readouterr().out
     assert "Owner plugin:test_game: coverage=66.7% (2/3), freshness=33.3% (1/3)" in text_out
     assert "Outdated keys:" in text_out
@@ -670,7 +664,7 @@ def test_review_metadata_stays_outside_runtime_discovery_and_rejects_traversal(
     manager = I18nManager(translations_dir=app_en.parent)
     assert manager.get_available_locales() == ["en-US"]
     # CLI locale discovery also ignores .metadata/.
-    assert i18n.discover_locales((app_en,)) == []
+    assert catalogs.discover_locales((app_en,)) == []
 
     # Path traversal and overly short/numeric locale codes are rejected.
     for bad_locale in ("../en-US", "de/DE", ".hidden", "", "..", "1", "a"):

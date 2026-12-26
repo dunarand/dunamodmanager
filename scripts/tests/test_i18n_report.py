@@ -3,20 +3,14 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import i18n  # noqa: E402
-import i18n_freshness as freshness  # noqa: E402
-import i18n_report as report  # noqa: E402
-import i18n_sync as sync  # noqa: E402
+from dunamodmanager.core import message_contracts
+from scripts.i18n_tools import catalog as catalogs
+from scripts.i18n_tools import cli, freshness, report, sync
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -85,8 +79,8 @@ def report_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[st
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(i18n, "DEFAULT_CATALOG", app_en)
-    monkeypatch.setattr(i18n, "DEFAULT_PLUGIN_CATALOG", legacy_en)
+    monkeypatch.setattr(catalogs, "DEFAULT_CATALOG", app_en)
+    monkeypatch.setattr(catalogs, "DEFAULT_PLUGIN_CATALOG", legacy_en)
 
     return {
         "src": src,
@@ -133,7 +127,7 @@ def test_pr_impact_projects_sync_read_only_and_separates_errors_from_incomplete_
         }
     }
 
-    owner_masters = {i18n.catalog_owner(p): p for p in i18n.read_catalog_paths(None, src)}
+    owner_masters = {catalogs.catalog_owner(p): p for p in catalogs.read_catalog_paths(None, src)}
     app_de_before = app_de.read_bytes()
 
     impact = report.analyze_pr_impact(
@@ -142,9 +136,9 @@ def test_pr_impact_projects_sync_read_only_and_separates_errors_from_incomplete_
         locales=["de-DE"],
         base_english=base_english,
         base_locales=base_locales,
-        load_catalog_fn=i18n.load_catalog,
-        flatten_catalog_fn=i18n.flatten_catalog,
-        contract_error_fn=i18n.translation_contract_error,
+        load_catalog_fn=catalogs.load_catalog,
+        flatten_catalog_fn=catalogs.flatten_catalog,
+        contract_error_fn=message_contracts.translation_contract_error,
     )
 
     # Working tree stayed 100% read-only!
@@ -165,18 +159,18 @@ def test_pr_impact_projects_sync_read_only_and_separates_errors_from_incomplete_
     assert "### Incomplete & Outdated Locales (Informational)" in md
 
     # Now submit a newly edited incompatible translation -> blocking contract error!
-    bad_de = i18n.load_catalog(app_de)
-    i18n.set_nested(bad_de, "ui.edited", "Neu bearbeitet ohne Platzhalter")
-    i18n.save_catalog_atomic(app_de, bad_de)
+    bad_de = catalogs.load_catalog(app_de)
+    catalogs.set_nested(bad_de, "ui.edited", "Neu bearbeitet ohne Platzhalter")
+    catalogs.save_catalog_atomic(app_de, bad_de)
     failing = report.analyze_pr_impact(
         owner_masters=owner_masters,
         default_catalog=app_en,
         locales=["de-DE"],
         base_english=base_english,
         base_locales=base_locales,
-        load_catalog_fn=i18n.load_catalog,
-        flatten_catalog_fn=i18n.flatten_catalog,
-        contract_error_fn=i18n.translation_contract_error,
+        load_catalog_fn=catalogs.load_catalog,
+        flatten_catalog_fn=catalogs.flatten_catalog,
+        contract_error_fn=message_contracts.translation_contract_error,
     )
     assert failing.passed is False
     assert any("ui.edited" in err for err in failing.contract_errors)
@@ -202,7 +196,7 @@ def test_dashboard_totals_empty_components_and_stale_reports(
     )
 
     assert (
-        i18n.main(
+        cli.main(
             [
                 "dashboard",
                 "--path",
@@ -350,7 +344,7 @@ def test_dashboard_help_totals_exclude_generated_glossary(
         encoding="utf-8",
     )
 
-    assert i18n.main(["dashboard", "--path", str(src), "--revision", "rev-1"]) == 0
+    assert cli.main(["dashboard", "--path", str(src), "--revision", "rev-1"]) == 0
     md = capsys.readouterr().out
     # Only Home and Guide are manual Help pages (1/2 = 50.0%); Glossary is excluded.
     assert "| `de-DE` | Help | 50.0% (1/2) | 50.0% (1/2) | 1 | 0 | 1 | 0 |" in md
@@ -369,7 +363,7 @@ def test_dashboard_help_only_locale_and_filterable_report(report_workspace, caps
         json.dumps({"version": 1, "pages": {"Other": {"withdrawn": True}}})
     )
     output = src.parent / "reports"
-    assert i18n.main(["dashboard", "--path", str(src), "--details-dir", str(output)]) == 0
+    assert cli.main(["dashboard", "--path", str(src), "--details-dir", str(output)]) == 0
     assert "| `fr-FR` | Help | 50.0% (1/2)" in capsys.readouterr().out
     details = (output / "fr-FR.html").read_text()
     assert "Guide.md" in details and "&lt;script&gt;test" in details

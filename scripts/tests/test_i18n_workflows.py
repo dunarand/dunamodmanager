@@ -3,9 +3,11 @@
 import json
 import subprocess
 
-import i18n_comment as comments
-import i18n_evidence as evidence
 import pytest
+
+from scripts import i18n_comment as comments
+from scripts.i18n_tools import catalog as catalogs
+from scripts.i18n_tools import evidence
 
 
 @pytest.mark.parametrize("condition", ["valid", "ambiguous", "stale", "cancelled", "wrong_pr"])
@@ -83,8 +85,8 @@ def test_merged_translation_carries_original_baseline_across_squash(tmp_path, mo
     commit(master, "after")
     git("merge", "--squash", "translation")
     landed = commit(locale, "translation")
-    monkeypatch.setattr(evidence.i18n, "ROOT", tmp_path)
-    monkeypatch.setattr(evidence.i18n, "read_catalog_paths", lambda _: (master,))
+    monkeypatch.setattr(catalogs, "ROOT", tmp_path)
+    monkeypatch.setattr(catalogs, "read_catalog_paths", lambda _: (master,))
     monkeypatch.setattr(
         evidence.sync,
         "load_checkpoint",

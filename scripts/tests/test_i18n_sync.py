@@ -4,19 +4,13 @@ from __future__ import annotations
 
 import errno
 import json
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import i18n  # noqa: E402
-import i18n_freshness as freshness  # noqa: E402
-import i18n_sync as sync  # noqa: E402
+from scripts.i18n_tools import catalog as catalogs
+from scripts.i18n_tools import cli, coverage, freshness, history, sync, sync_commands
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -90,8 +84,8 @@ def sync_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str,
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(i18n, "DEFAULT_CATALOG", app_en)
-    monkeypatch.setattr(i18n, "DEFAULT_PLUGIN_CATALOG", legacy_en)
+    monkeypatch.setattr(catalogs, "DEFAULT_CATALOG", app_en)
+    monkeypatch.setattr(catalogs, "DEFAULT_PLUGIN_CATALOG", legacy_en)
 
     return {
         "src": src,
@@ -115,27 +109,27 @@ def test_rename_helper_cross_owner_chained_moves_pruning_and_idempotency(
 
     # 1. CLI rename helper moves English key within app and across owners WITHOUT touching locales.
     assert (
-        i18n.main(["rename", "deployment.repair", "deployment.actions.repair", "--path", str(src)])
+        cli.main(["rename", "deployment.repair", "deployment.actions.repair", "--path", str(src)])
         == 0
     )
-    assert i18n.main(["rename", "chain.start", "chain.mid", "--path", str(src)]) == 0
+    assert cli.main(["rename", "chain.start", "chain.mid", "--path", str(src)]) == 0
     assert (
-        i18n.main(["rename", "chain.mid", "plugin:test_game::final_step", "--path", str(src)]) == 0
+        cli.main(["rename", "chain.mid", "plugin:test_game::final_step", "--path", str(src)]) == 0
     )
     assert app_de.read_bytes() == app_de_before
     assert not game_de.exists()
 
     # Delete 'deployment.remove_me' and add a brand-new key 'common.brand_new' in English.
-    app_en_data = i18n.load_catalog(app_en)
-    i18n.delete_nested(app_en_data, "deployment.remove_me")
-    i18n.set_nested(app_en_data, "common.brand_new", "Brand new English text")
-    i18n.save_catalog_atomic(app_en, app_en_data)
+    app_en_data = catalogs.load_catalog(app_en)
+    catalogs.delete_nested(app_en_data, "deployment.remove_me")
+    catalogs.set_nested(app_en_data, "common.brand_new", "Brand new English text")
+    catalogs.save_catalog_atomic(app_en, app_en_data)
 
     # 2. Run sync: moves transfer translations + review records (preserving stale state!),
     # deletions are pruned, empty 'chain' container removed, new key stays absent.
     summary_file = src.parent / "sync-summary.md"
     assert (
-        i18n.main(
+        cli.main(
             [
                 "sync",
                 "--path",
@@ -155,18 +149,18 @@ def test_rename_helper_cross_owner_chained_moves_pruning_and_idempotency(
     assert pr_errors(summary_text) == []
 
     # Verify app de-DE catalog.
-    app_de_after = i18n.load_catalog(app_de)
-    assert i18n.get_nested(app_de_after, "deployment.actions.repair") == "Deployment reparieren"
-    assert i18n.get_nested(app_de_after, "deployment.repair") is None
-    assert i18n.get_nested(app_de_after, "deployment.remove_me") is None
+    app_de_after = catalogs.load_catalog(app_de)
+    assert catalogs.get_nested(app_de_after, "deployment.actions.repair") == "Deployment reparieren"
+    assert catalogs.get_nested(app_de_after, "deployment.repair") is None
+    assert catalogs.get_nested(app_de_after, "deployment.remove_me") is None
     assert "chain" not in app_de_after  # empty container removed
-    assert i18n.get_nested(app_de_after, "common.brand_new") is None  # new key left absent
-    assert i18n.get_nested(app_de_after, "common.absent_tr") is None  # missing stays missing
+    assert catalogs.get_nested(app_de_after, "common.brand_new") is None  # new key left absent
+    assert catalogs.get_nested(app_de_after, "common.absent_tr") is None  # missing stays missing
 
     # Verify cross-owner chained move landed in plugin:test_game with stale review record preserved.
-    game_de_after = i18n.load_catalog(game_de)
-    assert i18n.get_nested(game_de_after, "final_step") == "Verkettete Nachricht"
-    report = i18n.evaluate_locale_freshness(src, "de-DE")
+    game_de_after = catalogs.load_catalog(game_de)
+    assert catalogs.get_nested(game_de_after, "final_step") == "Verkettete Nachricht"
+    report = coverage.evaluate_locale_freshness(src, "de-DE")
     app_report = report.owner_report("app")
     game_report = report.owner_report("plugin:test_game")
     assert app_report is not None and game_report is not None
@@ -185,7 +179,7 @@ def test_rename_helper_cross_owner_chained_moves_pruning_and_idempotency(
 
     # 3. Second run produces NO diff and no file writes.
     capsys.readouterr()
-    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-001"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "rev-001"]) == 0
     assert "already synchronized (no changes)" in capsys.readouterr().out
 
 
@@ -197,27 +191,27 @@ def test_never_infers_moves_from_equal_wording_and_supports_web_shorthand(
     app_de = sync_workspace["app_de"]
 
     # Remove 'common.stay' and add 'common.renamed_without_declaration' with IDENTICAL wording.
-    base_en = {"app": dict(i18n.flatten_catalog(i18n.load_catalog(app_en)))}
-    en_data = i18n.load_catalog(app_en)
-    i18n.delete_nested(en_data, "common.stay")
-    i18n.set_nested(en_data, "common.renamed_without_declaration", "Stay here")
-    i18n.save_catalog_atomic(app_en, en_data)
-    head_en = {"app": dict(i18n.flatten_catalog(en_data))}
+    base_en = {"app": dict(catalogs.flatten_catalog(catalogs.load_catalog(app_en)))}
+    en_data = catalogs.load_catalog(app_en)
+    catalogs.delete_nested(en_data, "common.stay")
+    catalogs.set_nested(en_data, "common.renamed_without_declaration", "Stay here")
+    catalogs.save_catalog_atomic(app_en, en_data)
+    head_en = {"app": dict(catalogs.flatten_catalog(en_data))}
 
     # Ambiguity detector flags it, but sync NEVER infers a move.
     ambiguous = sync.detect_ambiguous_renames(base_en, head_en, declared_moves=())
     assert ambiguous == [(("app", "common.stay"), ("app", "common.renamed_without_declaration"))]
 
-    assert i18n.main(["sync", "--path", str(src)]) == 0
-    de_after = i18n.load_catalog(app_de)
-    assert i18n.get_nested(de_after, "common.stay") is None
-    assert i18n.get_nested(de_after, "common.renamed_without_declaration") is None
+    assert cli.main(["sync", "--path", str(src)]) == 0
+    de_after = catalogs.load_catalog(app_de)
+    assert catalogs.get_nested(de_after, "common.stay") is None
+    assert catalogs.get_nested(de_after, "common.renamed_without_declaration") is None
 
     # Web-editor shorthand declaration ({"from": ..., "to": ...} without explicit id) works.
-    en_data = i18n.load_catalog(app_en)
-    i18n.delete_nested(en_data, "deployment.repair")
-    i18n.set_nested(en_data, "deployment.fix", "Repair deployment")
-    i18n.save_catalog_atomic(app_en, en_data)
+    en_data = catalogs.load_catalog(app_en)
+    catalogs.delete_nested(en_data, "deployment.repair")
+    catalogs.set_nested(en_data, "deployment.fix", "Repair deployment")
+    catalogs.save_catalog_atomic(app_en, en_data)
     mig_file = sync.migrations_path(app_en)
     mig_file.parent.mkdir(parents=True, exist_ok=True)
     mig_file.write_text(
@@ -229,8 +223,11 @@ def test_never_infers_moves_from_equal_wording_and_supports_web_shorthand(
         ),
         encoding="utf-8",
     )
-    assert i18n.main(["sync", "--path", str(src)]) == 0
-    assert i18n.get_nested(i18n.load_catalog(app_de), "deployment.fix") == "Deployment reparieren"
+    assert cli.main(["sync", "--path", str(src)]) == 0
+    assert (
+        catalogs.get_nested(catalogs.load_catalog(app_de), "deployment.fix")
+        == "Deployment reparieren"
+    )
 
 
 def test_stops_on_collision_cycle_malformed_input_and_undeclared_owner_removal(
@@ -255,7 +252,7 @@ def test_stops_on_collision_cycle_malformed_input_and_undeclared_owner_removal(
         encoding="utf-8",
     )
     before_game_de = game_de.read_bytes()
-    assert i18n.main(["sync", "--path", str(src)]) == 1
+    assert cli.main(["sync", "--path", str(src)]) == 1
     assert "Collision" in capsys.readouterr().err
     assert game_de.read_bytes() == before_game_de
 
@@ -272,29 +269,29 @@ def test_stops_on_collision_cycle_malformed_input_and_undeclared_owner_removal(
         ),
         encoding="utf-8",
     )
-    assert i18n.main(["sync", "--path", str(src)]) == 1
+    assert cli.main(["sync", "--path", str(src)]) == 1
     assert "Cycle detected" in capsys.readouterr().err
 
     # 3. Malformed locale JSON -> STOP before writing!
     mig_file.unlink()
     game_de.write_text("{broken json", encoding="utf-8")
-    assert i18n.main(["sync", "--path", str(src)]) == 1
+    assert cli.main(["sync", "--path", str(src)]) == 1
     assert "Malformed locale catalog" in capsys.readouterr().err
 
     # Fix game_de and establish initial checkpoint with known owners.
     game_de.write_text(json.dumps({"existing": "Übersetzer-Arbeit"}), encoding="utf-8")
-    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-clean"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "rev-clean"]) == 0
 
     # 4. Undeclared owner removal -> STOP!
     game_en.unlink()
     game_de.unlink()
     game_en.parent.rmdir()
-    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-removed"]) == 1
+    assert cli.main(["sync", "--path", str(src), "--revision", "rev-removed"]) == 1
     assert "Undeclared owner removal" in capsys.readouterr().err
 
     # Explicitly declaring owner retirement allows sync to proceed.
     sync.save_migrations(mig_file, sync.MigrationManifest(retired_owners=("plugin:test_game",)))
-    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-retired"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "rev-retired"]) == 0
 
 
 def test_failed_write_rolls_back_all_files_and_preserves_checkpoint(
@@ -305,14 +302,14 @@ def test_failed_write_rolls_back_all_files_and_preserves_checkpoint(
     app_de = sync_workspace["app_de"]
 
     # First establish a clean checkpoint.
-    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-good"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "rev-good"]) == 0
     chk_file = sync.checkpoint_path(app_en)
     chk_before = chk_file.read_bytes()
 
     # Delete a key in English so next sync must modify app_de, metadata, and checkpoint.
-    en_data = i18n.load_catalog(app_en)
-    i18n.delete_nested(en_data, "deployment.remove_me")
-    i18n.save_catalog_atomic(app_en, en_data)
+    en_data = catalogs.load_catalog(app_en)
+    catalogs.delete_nested(en_data, "deployment.remove_me")
+    catalogs.save_catalog_atomic(app_en, en_data)
 
     app_de_before = app_de.read_bytes()
     meta_before = freshness.metadata_path(app_en, "de-DE").read_bytes()
@@ -328,7 +325,7 @@ def test_failed_write_rolls_back_all_files_and_preserves_checkpoint(
         real_write(path, payload)
 
     monkeypatch.setattr(sync, "_write_bytes_atomic", fail_on_second_write)
-    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-failed"]) == 1
+    assert cli.main(["sync", "--path", str(src), "--revision", "rev-failed"]) == 1
 
     # Every file AND checkpoint were rolled back to their exact pre-operation state.
     assert app_de.read_bytes() == app_de_before
@@ -339,16 +336,16 @@ def test_failed_write_rolls_back_all_files_and_preserves_checkpoint(
 def test_stale_checkpoint_revision_stops_synchronization(sync_workspace: dict[str, Path]) -> None:
     src = sync_workspace["src"]
     app_en = sync_workspace["app_en"]
-    assert i18n.main(["sync", "--path", str(src), "--revision", "deadbeef"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "deadbeef"]) == 0
 
-    owner_masters = {i18n.catalog_owner(p): p for p in i18n.read_catalog_paths(None, src)}
+    owner_masters = {catalogs.catalog_owner(p): p for p in catalogs.read_catalog_paths(None, src)}
     with pytest.raises(sync.SyncError, match="Stale or unreachable synchronization checkpoint"):
         sync.synchronize_locales(
             owner_masters=owner_masters,
             default_catalog=app_en,
             locales=["de-DE"],
-            load_catalog_fn=i18n.load_catalog,
-            flatten_catalog_fn=i18n.flatten_catalog,
+            load_catalog_fn=catalogs.load_catalog,
+            flatten_catalog_fn=catalogs.flatten_catalog,
             target_revision="new-head",
             verify_revision_fn=lambda rev: rev != "deadbeef",
         )
@@ -392,7 +389,7 @@ def test_end_to_end_partial_locale_web_only_review_and_sync_idempotency(
     sync_workspace: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Exercise a synthetic partial locale + web-only review through sync, glossary gen, and dashboard."""
-    import terminology
+    from scripts.i18n_tools import terminology
 
     src = sync_workspace["src"]
     app_en = sync_workspace["app_en"]
@@ -442,7 +439,7 @@ def test_end_to_end_partial_locale_web_only_review_and_sync_idempotency(
 
     preview_file = tmp_path / "review-preview.md"
     assert (
-        i18n.main(
+        cli.main(
             [
                 "review",
                 "de-DE",
@@ -464,7 +461,7 @@ def test_end_to_end_partial_locale_web_only_review_and_sync_idempotency(
     confirmed_file = tmp_path / "review-confirmed.md"
     confirmed_file.write_text("\n".join(confirmed_lines) + "\n", encoding="utf-8")
     assert (
-        i18n.main(
+        cli.main(
             [
                 "review",
                 "de-DE",
@@ -483,12 +480,12 @@ def test_end_to_end_partial_locale_web_only_review_and_sync_idempotency(
     capsys.readouterr()
 
     # 2. Run CI synchronization + deterministic glossary generation.
-    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
     assert terminology.main(["--write"], root=src.parent) == 0
     capsys.readouterr()
 
     # 3. Verify app::chain.start is now current, obsolete key was pruned, and glossaries exist.
-    report = i18n.evaluate_locale_freshness(src, "de-DE")
+    report = coverage.evaluate_locale_freshness(src, "de-DE")
     app_report = report.owner_report("app")
     assert app_report is not None
     assert "chain.start" in app_report.keys_by_state(freshness.FreshnessState.CURRENT)
@@ -497,14 +494,14 @@ def test_end_to_end_partial_locale_web_only_review_and_sync_idempotency(
     assert (wiki / "locales" / "de-DE" / "Glossary.md").is_file()
 
     # 4. Validate locale and render dashboard; Help totals exclude generated Glossary.md.
-    assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 0
-    assert i18n.main(["dashboard", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
+    assert cli.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 0
+    assert cli.main(["dashboard", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
     dash_out = capsys.readouterr().out
     assert "| `de-DE` | Help | 0.0% (0/2) | 0.0% (0/2) | 0 | 0 | 2 | 0 |" in dash_out
 
     # 5. Second sync run yields zero changes (strictly idempotent).
     before_bytes = app_de.read_bytes()
-    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
     assert "already synchronized" in capsys.readouterr().out
     assert app_de.read_bytes() == before_bytes
 
@@ -517,13 +514,13 @@ def test_sync_detects_prefix_and_subtree_collisions_before_writing(
     mig_file = sync.migrations_path(app_en)
 
     # Ancestor collision: moving to ui.deploy.label when ui.deploy already exists.
-    en_data = i18n.load_catalog(app_en)
-    i18n.set_nested(en_data, "ui.deploy.label", "Deploy")
-    i18n.save_catalog_atomic(app_en, en_data)
+    en_data = catalogs.load_catalog(app_en)
+    catalogs.set_nested(en_data, "ui.deploy.label", "Deploy")
+    catalogs.save_catalog_atomic(app_en, en_data)
 
-    de_data = i18n.load_catalog(app_de)
-    i18n.set_nested(de_data, "ui.deploy", "Bereitstellen")
-    i18n.save_catalog_atomic(app_de, de_data)
+    de_data = catalogs.load_catalog(app_de)
+    catalogs.set_nested(de_data, "ui.deploy", "Bereitstellen")
+    catalogs.save_catalog_atomic(app_de, de_data)
 
     mig_file.parent.mkdir(parents=True, exist_ok=True)
     sync.save_migrations(
@@ -540,21 +537,21 @@ def test_sync_detects_prefix_and_subtree_collisions_before_writing(
             owner_masters={"app": app_en},
             default_catalog=app_en,
             locales=["de-DE"],
-            load_catalog_fn=i18n.load_catalog,
-            flatten_catalog_fn=i18n.flatten_catalog,
+            load_catalog_fn=catalogs.load_catalog,
+            flatten_catalog_fn=catalogs.flatten_catalog,
         )
     assert app_de.read_bytes() == before_de
 
     # Descendant collision: moving to ui.deploy when ui.deploy.label already exists.
-    en_data2 = i18n.load_catalog(app_en)
-    i18n.delete_nested(en_data2, "ui.deploy")
-    i18n.set_nested(en_data2, "ui.deploy", "Deploy")
-    i18n.save_catalog_atomic(app_en, en_data2)
+    en_data2 = catalogs.load_catalog(app_en)
+    catalogs.delete_nested(en_data2, "ui.deploy")
+    catalogs.set_nested(en_data2, "ui.deploy", "Deploy")
+    catalogs.save_catalog_atomic(app_en, en_data2)
 
-    de_data2 = i18n.load_catalog(app_de)
-    i18n.delete_nested(de_data2, "ui.deploy")
-    i18n.set_nested(de_data2, "ui.deploy.label", "Bereitstellen")
-    i18n.save_catalog_atomic(app_de, de_data2)
+    de_data2 = catalogs.load_catalog(app_de)
+    catalogs.delete_nested(de_data2, "ui.deploy")
+    catalogs.set_nested(de_data2, "ui.deploy.label", "Bereitstellen")
+    catalogs.save_catalog_atomic(app_de, de_data2)
 
     sync.save_migrations(
         mig_file,
@@ -568,8 +565,8 @@ def test_sync_detects_prefix_and_subtree_collisions_before_writing(
             owner_masters={"app": app_en},
             default_catalog=app_en,
             locales=["de-DE"],
-            load_catalog_fn=i18n.load_catalog,
-            flatten_catalog_fn=i18n.flatten_catalog,
+            load_catalog_fn=catalogs.load_catalog,
+            flatten_catalog_fn=catalogs.flatten_catalog,
         )
     assert app_de.read_bytes() == before_de2
     assert sync._find_key_collision({"ui.deploy.label": "Bereitstellen"}, "ui.deploy") == (
@@ -612,8 +609,8 @@ def test_sync_removes_obsolete_files_before_writing_checkpoint_and_sets_0644(
         owner_masters={"app": app_en, "plugin:test_game": game_en},
         default_catalog=app_en,
         locales=["de-DE"],
-        load_catalog_fn=i18n.load_catalog,
-        flatten_catalog_fn=i18n.flatten_catalog,
+        load_catalog_fn=catalogs.load_catalog,
+        flatten_catalog_fn=catalogs.flatten_catalog,
     )
     assert game_de in result.files_removed
     assert not game_de.exists()
@@ -626,9 +623,9 @@ def test_sync_removes_obsolete_files_before_writing_checkpoint_and_sets_0644(
 def test_revision_only_sync_leaves_checkpoint_unchanged(sync_workspace):
     src = sync_workspace["src"]
     checkpoint = sync.checkpoint_path(sync_workspace["app_en"])
-    assert i18n.main(["sync", "--path", str(src), "--revision", "first"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "first"]) == 0
     previous = checkpoint.read_bytes()
-    assert i18n.main(["sync", "--path", str(src), "--revision", "second"]) == 0
+    assert cli.main(["sync", "--path", str(src), "--revision", "second"]) == 0
     assert checkpoint.read_bytes() == previous
 
 
@@ -644,7 +641,7 @@ def test_reverse_move_chain_checks_final_destination(sync_workspace):
         ),
     )
     before = app.with_name("de-DE.json").read_bytes()
-    assert i18n.main(["sync", "--path", str(sync_workspace["src"])]) == 1
+    assert cli.main(["sync", "--path", str(sync_workspace["src"])]) == 1
     assert app.with_name("de-DE.json").read_bytes() == before
 
 
@@ -665,7 +662,7 @@ def test_retired_plugin_moves_translation_to_application(sync_workspace):
     )
     game.with_name("de-DE.json").write_text(json.dumps({"existing": "Text"}))
     original = json.loads(game.with_name("de-DE.json").read_text())["existing"]
-    assert i18n.main(["sync", "--path", str(sync_workspace["src"])]) == 0
+    assert cli.main(["sync", "--path", str(sync_workspace["src"])]) == 0
     assert json.loads(app.with_name("de-DE.json").read_text())["common"]["absent_tr"] == original
     assert not game.with_name("de-DE.json").exists()
 
@@ -678,10 +675,10 @@ def test_rename_rolls_back_manifest_failure_and_rejects_bad_paths(sync_workspace
     def fail(*args):
         raise OSError("No space left")
 
-    monkeypatch.setattr(i18n, "save_migrations", fail)
+    monkeypatch.setattr(sync_commands, "save_migrations", fail)
     for target in ("common..key", "common.stay.child", "common", "plugin:test_game::new"):
         assert (
-            i18n.main(["rename", "common.stay", target, "--path", str(sync_workspace["src"])]) == 1
+            cli.main(["rename", "common.stay", target, "--path", str(sync_workspace["src"])]) == 1
         )
         assert (app.read_bytes(), game.read_bytes()) == original
     assert not sync.migrations_path(app).exists()
@@ -698,8 +695,8 @@ def test_intervening_invalid_english_stops_sync(tmp_path, monkeypatch):
     git("init", "-q")
     master = tmp_path / "src/dunamodmanager/translations/en-US.json"
     master.parent.mkdir(parents=True)
-    monkeypatch.setattr(i18n, "ROOT", tmp_path)
-    monkeypatch.setattr(i18n, "DEFAULT_CATALOG", master)
+    monkeypatch.setattr(catalogs, "ROOT", tmp_path)
+    monkeypatch.setattr(catalogs, "DEFAULT_CATALOG", master)
 
     def commit(text):
         master.write_text(text)
@@ -719,11 +716,11 @@ def test_intervening_invalid_english_stops_sync(tmp_path, monkeypatch):
 
     start = commit('{"entry":"First"}')
     good = commit('{"entry":"Second"}')
-    assert i18n._verify_history(start, good)
+    assert history.verify_history(start, good)
     commit('{"entry":null}')
     end = commit('{"entry":"Third"}')
     with pytest.raises(sync.SyncError, match="Invalid English"):
-        i18n._verify_history(start, end)
-    assert not i18n._verify_history(end, start)
+        history.verify_history(start, end)
+    assert not history.verify_history(end, start)
     with pytest.raises(sync.SyncError):
-        i18n._load_git_catalog("missing-ref", master)
+        history.load_git_catalog("missing-ref", master)

@@ -4,19 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import i18n  # noqa: E402
-import i18n_freshness as freshness  # noqa: E402
-import i18n_review as review  # noqa: E402
+from dunamodmanager.core import message_contracts
+from scripts.i18n_tools import catalog as catalogs
+from scripts.i18n_tools import cli, coverage, freshness, review, review_commands
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -149,8 +144,8 @@ def review_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[st
         },
     )
 
-    monkeypatch.setattr(i18n, "DEFAULT_CATALOG", app_en)
-    monkeypatch.setattr(i18n, "DEFAULT_PLUGIN_CATALOG", legacy_en)
+    monkeypatch.setattr(catalogs, "DEFAULT_CATALOG", app_en)
+    monkeypatch.setattr(catalogs, "DEFAULT_PLUGIN_CATALOG", legacy_en)
 
     return {
         "src": src,
@@ -172,7 +167,7 @@ def test_pending_filters_and_context_reporting(
 
     # 1. Plugin-scoped pending JSON includes previous/current English, translation, usage, and terms.
     assert (
-        i18n.main(
+        cli.main(
             [
                 "pending",
                 "de-DE",
@@ -200,7 +195,7 @@ def test_pending_filters_and_context_reporting(
 
     # 2. State filters: --missing and --outdated.
     assert (
-        i18n.main(
+        cli.main(
             [
                 "pending",
                 "de-DE",
@@ -220,7 +215,7 @@ def test_pending_filters_and_context_reporting(
     assert [item["key"] for item in missing_only["items"]] == ["missing_step"]
 
     assert (
-        i18n.main(
+        cli.main(
             [
                 "pending",
                 "de-DE",
@@ -250,7 +245,7 @@ def test_pending_filters_and_context_reporting(
         ("help", {"help"}),
     ):
         assert (
-            i18n.main(
+            cli.main(
                 [
                     "pending",
                     "de-DE",
@@ -276,20 +271,20 @@ def test_validate_locale_matches_ci_checks_and_preserves_partial_locales(
     game_de = review_workspace["game_de"]
 
     # Partial locale with missing and outdated entries passes validation.
-    assert i18n.main(["validate", "de-DE", "--path", str(src), "--plugin", "example_game"]) == 0
+    assert cli.main(["validate", "de-DE", "--path", str(src), "--plugin", "example_game"]) == 0
     out = capsys.readouterr().out
     assert "Locale 'de-DE' is valid" in out
     assert "3 outdated, 1 missing" in out
 
     # Help component validation cleanly reports 0 Help translations.
-    assert i18n.main(["validate", "de-DE", "--path", str(src), "--component", "help"]) == 0
+    assert cli.main(["validate", "de-DE", "--path", str(src), "--component", "help"]) == 0
     assert "0 Help translations" in capsys.readouterr().out
 
     # Broken placeholder contract fails locale validation just like CI.
     bad_data = json.loads(game_de.read_text(encoding="utf-8"))
     bad_data["stage_tip"] = "Staging ohne Platzhalter"
     game_de.write_text(json.dumps(bad_data), encoding="utf-8")
-    assert i18n.main(["validate", "de-DE", "--path", str(src), "--plugin", "example_game"]) == 1
+    assert cli.main(["validate", "de-DE", "--path", str(src), "--plugin", "example_game"]) == 1
     assert "PLACEHOLDERS" in capsys.readouterr().err
 
 
@@ -337,7 +332,9 @@ def test_interactive_cli_review_edit_accept_skip_and_quit(
         actor_role=None,
     )
     assert (
-        i18n.cmd_review(args, input_fn=lambda _prompt: next(answers), output_fn=transcript.append)
+        review_commands.cmd_review(
+            args, input_fn=lambda _prompt: next(answers), output_fn=transcript.append
+        )
         == 0
     )
 
@@ -352,7 +349,7 @@ def test_interactive_cli_review_edit_accept_skip_and_quit(
     # - missing_step, stage_tip, unchanged_ok are now CURRENT
     # - skipped_step remains OUTDATED
     # - partial locale preserved (app/generic/workflow de-DE.json still absent)
-    report = i18n.evaluate_locale_freshness(src, "de-DE", plugin="example_game")
+    report = coverage.evaluate_locale_freshness(src, "de-DE", plugin="example_game")
     game_report = report.owner_report("plugin:example_game")
     assert game_report is not None
     assert game_report.current == 3
@@ -365,10 +362,15 @@ def test_interactive_cli_review_edit_accept_skip_and_quit(
     # Quitting immediately leaves remaining pending items untouched.
     quit_transcript: list[str] = []
     assert (
-        i18n.cmd_review(args, input_fn=lambda _prompt: "q", output_fn=quit_transcript.append) == 0
+        review_commands.cmd_review(
+            args, input_fn=lambda _prompt: "q", output_fn=quit_transcript.append
+        )
+        == 0
     )
     assert "0 edited, 0 accepted, 0 skipped, 1 remaining" in "\n".join(quit_transcript)
-    still_pending = i18n.collect_pending_items(src, "de-DE", docs_dir=docs, plugin="example_game")
+    still_pending = review_commands.collect_pending_items(
+        src, "de-DE", docs_dir=docs, plugin="example_game"
+    )
     assert [item.key for item in still_pending] == ["skipped_step"]
 
 
@@ -381,8 +383,8 @@ def test_github_paths_ordinary_edit_and_authorized_confirmation_end_to_end(
     game_de = review_workspace["game_de"]
 
     # --- Path A: Ordinary GitHub PR edit ---
-    base_en = dict(i18n.flatten_catalog(i18n.load_catalog(game_en)))
-    base_de = dict(i18n.flatten_catalog(i18n.load_catalog(game_de)))
+    base_en = dict(catalogs.flatten_catalog(catalogs.load_catalog(game_en)))
+    base_de = dict(catalogs.flatten_catalog(catalogs.load_catalog(game_de)))
 
     # Contributor edits ONLY 'missing_step' in GitHub web editor; leaves unchanged keys alone.
     submitted_de = {**base_de, "missing_step": "Nach Deployment neu starten"}
@@ -399,12 +401,12 @@ def test_github_paths_ordinary_edit_and_authorized_confirmation_end_to_end(
     freshness.save_review_evidence(evidence_file, locale="de-DE", approvals=pr_approvals)
 
     assert (
-        i18n.main(
+        cli.main(
             ["review", "de-DE", "--path", str(src), "--reconcile-evidence", str(evidence_file)]
         )
         == 0
     )
-    report_after_pr = i18n.evaluate_locale_freshness(src, "de-DE", plugin="example_game")
+    report_after_pr = coverage.evaluate_locale_freshness(src, "de-DE", plugin="example_game")
     game_after_pr = report_after_pr.owner_report("plugin:example_game")
     assert game_after_pr is not None
     # 'missing_step' is now current; unchanged keys were NOT inferred as approved.
@@ -418,7 +420,7 @@ def test_github_paths_ordinary_edit_and_authorized_confirmation_end_to_end(
     # --- Path B: Authorized per-entry acceptance without a file edit ---
     checklist_file = tmp_path / "review-preview.md"
     assert (
-        i18n.main(
+        cli.main(
             [
                 "review",
                 "de-DE",
@@ -452,7 +454,7 @@ def test_github_paths_ordinary_edit_and_authorized_confirmation_end_to_end(
     # 1. Unauthorized actor is rejected with zero metadata changes.
     meta_before = freshness.metadata_path(game_en, "de-DE").read_bytes()
     assert (
-        i18n.main(
+        cli.main(
             [
                 "review",
                 "de-DE",
@@ -476,7 +478,7 @@ def test_github_paths_ordinary_edit_and_authorized_confirmation_end_to_end(
 
     locale_bytes_before = game_de.read_bytes()
     assert (
-        i18n.main(
+        cli.main(
             [
                 "review",
                 "de-DE",
@@ -497,7 +499,7 @@ def test_github_paths_ordinary_edit_and_authorized_confirmation_end_to_end(
     assert game_de.read_bytes() == locale_bytes_before
 
     # 'unchanged_ok' is now CURRENT; superseded 'stage_tip' and unchecked 'skipped_step' stay OUTDATED.
-    final_report = i18n.evaluate_locale_freshness(src, "de-DE", plugin="example_game")
+    final_report = coverage.evaluate_locale_freshness(src, "de-DE", plugin="example_game")
     final_game = final_report.owner_report("plugin:example_game")
     assert final_game is not None
     assert set(final_game.keys_by_state(freshness.FreshnessState.CURRENT)) == {
@@ -520,7 +522,7 @@ def test_github_paths_ordinary_edit_and_authorized_confirmation_end_to_end(
     stale_tr_file = tmp_path / "stale_tr_confirmed.md"
     stale_tr_file.write_text("\n".join(stale_tr_lines) + "\n", encoding="utf-8")
     assert (
-        i18n.main(
+        cli.main(
             [
                 "review",
                 "de-DE",
@@ -535,9 +537,9 @@ def test_github_paths_ordinary_edit_and_authorized_confirmation_end_to_end(
         == 1
     )
     assert "superseded_translation" in capsys.readouterr().err
-    after_stale = i18n.evaluate_locale_freshness(src, "de-DE", plugin="example_game").owner_report(
-        "plugin:example_game"
-    )
+    after_stale = coverage.evaluate_locale_freshness(
+        src, "de-DE", plugin="example_game"
+    ).owner_report("plugin:example_game")
     assert after_stale is not None
     assert "skipped_step" in after_stale.keys_by_state(freshness.FreshnessState.OUTDATED)
 
@@ -567,7 +569,7 @@ def test_github_review_workflow_contract() -> None:
 def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
     review_workspace: dict[str, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import terminology
+    from scripts.i18n_tools import terminology
 
     src = review_workspace["src"]
     docs = review_workspace["docs"]
@@ -593,7 +595,7 @@ def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
     )
 
     assert (
-        i18n.main(
+        cli.main(
             [
                 "pending",
                 "de-DE",
@@ -628,7 +630,7 @@ def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
 
     # Text pending output shows locale preferred term and English fallback clearly.
     assert (
-        i18n.main(
+        cli.main(
             [
                 "pending",
                 "de-DE",
@@ -656,7 +658,7 @@ def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
     (docs / "terminology.yaml").write_text(yaml.safe_dump(en_reg), encoding="utf-8")
 
     assert (
-        i18n.main(
+        cli.main(
             [
                 "pending",
                 "de-DE",
@@ -674,7 +676,7 @@ def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
     assert "Staging -> Bereitstellung [stale guidance]" in stale_pending
 
     assert (
-        i18n.main(
+        cli.main(
             [
                 "review",
                 "de-DE",
@@ -715,7 +717,10 @@ def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
         actor_role=None,
     )
     assert (
-        i18n.cmd_review(args, input_fn=lambda _: next(answers), output_fn=output_lines.append) == 0
+        review_commands.cmd_review(
+            args, input_fn=lambda _: next(answers), output_fn=output_lines.append
+        )
+        == 0
     )
     joined = "\n".join(output_lines)
     assert "Term [Staging -> Bereitstellung] [stale guidance]:" in joined
@@ -723,10 +728,10 @@ def test_pending_and_review_expose_locale_terms_fallback_and_stale_guidance(
     assert saved["stage_tip"] == "Eigener Satz für {mod_name}"
 
     # Validate locale catches stale localized glossary and passes once regenerated.
-    assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 1
+    assert cli.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 1
     assert "stale" in capsys.readouterr().err.lower()
     assert terminology.main(["--write"], root=docs.parent) == 0
-    assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 0
+    assert cli.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 0
 
 
 def test_validate_locale_without_component_checks_localized_help(
@@ -741,7 +746,7 @@ def test_validate_locale_without_component_checks_localized_help(
     de_wiki.mkdir(parents=True, exist_ok=True)
     (de_wiki / "Home.md").write_text("# Startseite\n\n[Broken](Missing.md)\n", encoding="utf-8")
 
-    assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 1
+    assert cli.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 1
     err = capsys.readouterr().err
     assert "help/de-DE" in err
     assert "Missing.md" in err
@@ -754,7 +759,7 @@ def test_pending_review_and_validate_reject_source_locale(
     docs = review_workspace["docs"]
     for subcmd in ("pending", "review", "validate"):
         for variant in ("en-US", "en-us"):
-            assert i18n.main([subcmd, variant, "--path", str(src), "--docs", str(docs)]) == 1
+            assert cli.main([subcmd, variant, "--path", str(src), "--docs", str(docs)]) == 1
             assert "source locale" in capsys.readouterr().err.lower()
 
 
@@ -767,7 +772,7 @@ def test_apply_confirmations_rejects_missing_review_header(
     confirm_file.write_text("- [x] `plugin:example_game::unchanged_ok`\n", encoding="utf-8")
 
     assert (
-        i18n.main(
+        cli.main(
             [
                 "review",
                 "de-DE",
@@ -789,7 +794,9 @@ def test_apply_confirmations_rejects_missing_review_header(
 def test_prompt_new_translation_handles_eof_error(review_workspace: dict[str, Path]) -> None:
     src = review_workspace["src"]
     docs = review_workspace["docs"]
-    items = i18n.collect_pending_items(src, "de-DE", docs_dir=docs, plugin="example_game")
+    items = review_commands.collect_pending_items(
+        src, "de-DE", docs_dir=docs, plugin="example_game"
+    )
     item = items[0]
     messages: list[str] = []
 
@@ -810,7 +817,7 @@ def test_interactive_review_preserves_corrupt_metadata_on_value_error(
     game_en = review_workspace["game_en"]
     meta_file = freshness.metadata_path(game_en, "de-DE")
     original_meta = meta_file.read_text(encoding="utf-8")
-    real_loader = i18n.load_review_metadata
+    real_loader = freshness.load_review_metadata
     call_count = 0
 
     def fail_on_approval_load(path: Path, **kwargs):
@@ -821,7 +828,7 @@ def test_interactive_review_preserves_corrupt_metadata_on_value_error(
                 raise ValueError("corrupt metadata mid-session")
         return real_loader(path, **kwargs)
 
-    monkeypatch.setattr(i18n, "load_review_metadata", fail_on_approval_load)
+    monkeypatch.setattr(freshness, "load_review_metadata", fail_on_approval_load)
     answers = iter(["e", "Neue Übersetzung", "q"])
     transcript: list[str] = []
     args = argparse.Namespace(
@@ -841,7 +848,10 @@ def test_interactive_review_preserves_corrupt_metadata_on_value_error(
         actor_role=None,
     )
     assert (
-        i18n.cmd_review(args, input_fn=lambda _p: next(answers), output_fn=transcript.append) == 0
+        review_commands.cmd_review(
+            args, input_fn=lambda _p: next(answers), output_fn=transcript.append
+        )
+        == 0
     )
     assert "Failed to load review metadata" in "\n".join(transcript)
     assert meta_file.read_text(encoding="utf-8") == original_meta
@@ -858,10 +868,14 @@ def test_help_review_snapshot_survives_english_changes(tmp_path):
         locale="de-DE", file=None, path=None, docs=str(tmp_path), component="help"
     )
     choices = iter(["a", "q"])
-    assert i18n.cmd_review(args, input_fn=lambda _: next(choices)) == 0
-    assert not i18n.collect_pending_items(tmp_path, "de-DE", docs_dir=tmp_path, component="help")
+    assert review_commands.cmd_review(args, input_fn=lambda _: next(choices)) == 0
+    assert not review_commands.collect_pending_items(
+        tmp_path, "de-DE", docs_dir=tmp_path, component="help"
+    )
     source.write_text("# New\n")
-    (page,) = i18n.collect_pending_items(tmp_path, "de-DE", docs_dir=tmp_path, component="help")
+    (page,) = review_commands.collect_pending_items(
+        tmp_path, "de-DE", docs_dir=tmp_path, component="help"
+    )
     assert page.reviewed_english == "# Old\n"
     assert page.english == "# New\n"
     assert page.translation == "# Start\n"
@@ -870,10 +884,12 @@ def test_help_review_snapshot_survives_english_changes(tmp_path):
 def test_plural_count_and_placeholder_access_contracts():
     en = {"one": "One", "other": "{count} items"}
     assert (
-        i18n.translation_contract_error(en, {"one": "{count} item", "other": "{count} items"})
+        message_contracts.translation_contract_error(
+            en, {"one": "{count} item", "other": "{count} items"}
+        )
         is None
     )
-    assert i18n.translation_contract_error(en, {"other": "items"})
-    assert i18n.translation_contract_error("{user}", "{user.name}")
-    assert i18n.markup_error("A & B")
-    assert i18n.markup_error("a < b")
+    assert message_contracts.translation_contract_error(en, {"other": "items"})
+    assert message_contracts.translation_contract_error("{user}", "{user.name}")
+    assert message_contracts.markup_error("A & B")
+    assert message_contracts.markup_error("a < b")

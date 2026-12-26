@@ -158,6 +158,23 @@ are ready for reopening community translations in beta (tracked in #34; the firs
 non-English release is tracked separately in #38). Community translation PRs remain paused until
 beta opens; English copy fixes and localization tooling improvements are welcome now.
 
+#### Maintaining the translation tools
+
+Run `just tr` for the strict audit or `just tr --help` for the command list. The entry points
+`scripts/i18n.py`, `scripts/terminology.py`, and `scripts/i18n_evidence.py` load the
+[translation tools](scripts/i18n_tools/). The application uses
+[core/i18n](src/dunamodmanager/core/i18n/) at runtime and does not import the tools.
+
+- Start in `cli.py` for argument parsing and command dispatch. The `*_commands.py` modules
+  coordinate catalog edits, reviews, synchronization, and reporting.
+- For audit changes, see `audit.py` and `validation.py`. The scanners in `references.py` and
+  `hardcoded.py` inspect source code. `coverage.py` combines usage, catalogs, and review metadata.
+- Keep plugin field discovery in `scripts/plugin_messages.py` so plugin validation and translation
+  checks agree. Keep the privileged PR comment publisher in `scripts/i18n_comment.py` standalone.
+
+Import the relevant module from `scripts.i18n_tools` in regression tests. Run `just test-scripts`
+after changing the tools, alongside `just tr` to check the repository catalogs.
+
 #### Catalog Ownership
 
 Keep every message in the catalog owned by its declaring source:

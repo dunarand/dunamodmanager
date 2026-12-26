@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts.terminology import (
+from scripts.i18n_tools.terminology import (
     RegistryLoader,
     concept_source_digest,
     load_locale_companion,

@@ -10,14 +10,8 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from . import i18n_freshness as freshness
-    from . import i18n_sync as sync
-    from .i18n_review import PendingItem, format_message_value
-else:
-    import i18n_freshness as freshness
-    import i18n_sync as sync
-    from i18n_review import PendingItem, format_message_value
+from . import freshness, sync
+from .review import PendingItem, format_message_value
 
 PR_IMPACT_MARKER = "<!-- dmm-i18n-pr-impact -->"
 DASHBOARD_MARKER = "<!-- dmm-i18n-dashboard -->"

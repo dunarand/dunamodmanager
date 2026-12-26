@@ -9,12 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from . import i18n_freshness as freshness
-    from . import terminology
-else:
-    import i18n_freshness as freshness
-    import terminology
+from . import freshness, terminology
 
 AUTHORIZED_ACTOR_ROLES: frozenset[str] = frozenset(
     {"OWNER", "MEMBER", "COLLABORATOR", "ADMIN", "MAINTAIN", "WRITE"}

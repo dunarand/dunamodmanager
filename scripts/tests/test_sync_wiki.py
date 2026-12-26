@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.i18n_tools.terminology import load_registry, render_glossary, sync_glossaries
 from scripts.sync_wiki import main, rewrite_markdown_for_wiki, sync_wiki_directory
-from scripts.terminology import load_registry, render_glossary, sync_glossaries
 
 ROOT = Path(__file__).resolve().parents[2]
 
