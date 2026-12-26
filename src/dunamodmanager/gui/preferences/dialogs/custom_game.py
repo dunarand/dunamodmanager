@@ -29,14 +29,6 @@ from dunamodmanager.gui.utils.markup import (
 logger = logging.getLogger(__name__)
 
 
-def _steam_cover_url(steam_id: str) -> str:
-    return (
-        f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_id}/header.jpg"
-        if steam_id
-        else ""
-    )
-
-
 def _template_label(template_id: str) -> str:
     key = template_id.replace("-", "_")
     return translate(f"ui.preferences.dialogs.custom_game.templates.{key}")
@@ -97,7 +89,6 @@ class AddCustomGameDialog(Adw.Window):
         template_edited = False
         populating_detected = False
         suggesting_domain = False
-        auto_filling_cover = False
         saving = False
         closed = False
 
@@ -188,7 +179,7 @@ class AddCustomGameDialog(Adw.Window):
 
         def _on_cover_changed(_entry: Adw.EntryRow, _pspec: Any) -> None:
             nonlocal cover_edited
-            if not populating_detected and not auto_filling_cover:
+            if not populating_detected:
                 cover_edited = True
 
         def _on_exe_changed(_entry: Adw.EntryRow, _pspec: Any) -> None:
@@ -249,8 +240,8 @@ class AddCustomGameDialog(Adw.Window):
                     if not steam_id_edited:
                         steam_id = str(detected.steam_app_id or "")
                         steam_id_entry.set_text(steam_id)
-                        if not cover_edited:
-                            cover_entry.set_text(detected.cover_url or _steam_cover_url(steam_id))
+                    if not cover_edited:
+                        cover_entry.set_text(detected.cover_url or "")
                     if not exe_edited:
                         exe_entry.set_text(", ".join(detected.exe_names))
                 finally:
@@ -283,18 +274,11 @@ class AddCustomGameDialog(Adw.Window):
 
         select_dir_btn.connect("clicked", _on_pick_folder_clicked)
 
-        def _on_steam_id_changed(entry: Adw.EntryRow, _pspec: Any) -> None:
-            nonlocal steam_id_edited, auto_filling_cover
+        def _on_steam_id_changed(_entry: Adw.EntryRow, _pspec: Any) -> None:
+            nonlocal steam_id_edited
             if populating_detected:
                 return
             steam_id_edited = True
-            sid = entry.get_text().strip()
-            if sid and not cover_edited and not cover_entry.get_text().strip():
-                auto_filling_cover = True
-                try:
-                    cover_entry.set_text(_steam_cover_url(sid))
-                finally:
-                    auto_filling_cover = False
 
         steam_id_entry.connect("notify::text", _on_steam_id_changed)
 
@@ -329,7 +313,7 @@ class AddCustomGameDialog(Adw.Window):
             user_chose_template = template_edited
 
             steam_id = steam_id_entry.get_text().strip()
-            cover_url = cover_entry.get_text().strip() or _steam_cover_url(steam_id)
+            cover_url = cover_entry.get_text().strip()
             exes = [x.strip() for x in exe_entry.get_text().split(",") if x.strip()]
             domains = dict(detected.domains)
             domains["nexus"] = domain

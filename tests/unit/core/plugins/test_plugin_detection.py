@@ -66,9 +66,7 @@ def test_detect_game_plugin_data_preset_match(tmp_path: Path, test_plugin) -> No
     plugin = detect_game_plugin_data(game_dir)
     assert plugin.domain_name == test_plugin.domain_name
     assert plugin.steam_app_id == app_id
-    assert (
-        plugin.cover_url == f"https://cdn.cloudflare.steamstatic.com/steam/apps/{app_id}/header.jpg"
-    )
+    assert plugin.cover_url is None
     assert plugin.exe_names == ["SampleGame.exe"]
     assert plugin.deployment_rules == test_plugin.deployment_rules
 
@@ -106,7 +104,7 @@ def test_detect_game_plugin_data_generic_unlisted(tmp_path: Path) -> None:
     assert plugin.display_name == "Unlisted Game"
     assert plugin.domain_name == "unlistedgame"
     assert plugin.steam_app_id == "701102"
-    assert plugin.cover_url == "https://cdn.cloudflare.steamstatic.com/steam/apps/701102/header.jpg"
+    assert plugin.cover_url is None
     assert "bin/sample.exe" in plugin.exe_names
     assert "bin/sample_dx11.exe" in plugin.exe_names
 

@@ -159,11 +159,9 @@ def detect_game_plugin_data(deployment_root: Path) -> BaseGamePlugin:
     if steam_info:
         game_title = steam_info.get("name") or folder_name
         steam_app_id = str(steam_info.get("appid"))
-        cover_url = f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/header.jpg"
     else:
         game_title = folder_name
         steam_app_id = None
-        cover_url = None
 
     # 2. Scan Executables
     scanned_exes = scan_executables(resolved_root)
@@ -193,8 +191,6 @@ def detect_game_plugin_data(deployment_root: Path) -> BaseGamePlugin:
             # A name-matched preset supplies rules, not evidence of a Steam install.
             for target in data["launch_targets"]:
                 target["steam_app_id"] = None
-        if cover_url:
-            data["cover_url"] = cover_url
         if scanned_exes:
             data["exe_names"] = scanned_exes
         return BaseGamePlugin.from_dict(data)
@@ -208,7 +204,7 @@ def detect_game_plugin_data(deployment_root: Path) -> BaseGamePlugin:
         exe_names=scanned_exes,
         preferred_exe=(scanned_exes[0] if len(scanned_exes) == 1 else None),
         launch_method="steam",
-        cover_url=cover_url,
+        cover_url=None,
         steam_app_id=steam_app_id,
         deployment_rules=[
             DeploymentRule(pattern="fomod/**", strategy="ignore"),
