@@ -8,14 +8,14 @@ entry_point: "select_symptom"
 steps:
   select_symptom:
     type: "question"
-    title: "Game Launch Issue"
-    description: "Does the game crash immediately upon launch or during gameplay?"
+    title: "i18n:local.troubleshoot.select_symptom.title"
+    description: "i18n:local.troubleshoot.select_symptom.description"
     options:
       - id: "startup_crash"
-        label: "Crashes on launch before main menu"
+        label: "i18n:local.troubleshoot.select_symptom.options.startup_crash"
         next: "verify_deployments"
       - id: "gameplay_crash"
-        label: "Crashes during gameplay or loading a save"
+        label: "i18n:local.troubleshoot.select_symptom.options.gameplay_crash"
         next: "bisect_mods"
 
   verify_deployments:
@@ -25,16 +25,16 @@ steps:
 
   bisect_mods:
     type: "bisector"
-    title: "Isolate a Faulting Mod"
+    title: "i18n:local.troubleshoot.bisect_mods.title"
     capture_snapshot: true
     on_complete: "bisection_complete"
 
   bisection_complete:
     type: "resolution"
-    title: "Follow up on your bisection results"
+    title: "i18n:local.troubleshoot.bisection_complete.title"
     severity: "info"
-    description: "Use the bisection results to decide which mods to check for updates."
+    description: "i18n:local.troubleshoot.bisection_complete.description"
     actions:
       - type: "navigate_view"
         target: "list"
-        label: "Open Mod List"
+        label: "i18n:local.troubleshoot.bisection_complete.actions.open_library"

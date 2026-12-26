@@ -375,3 +375,124 @@ def test_github_sync_workflow_security_and_rolling_pr_contract() -> None:
     for step in sync_job["steps"]:
         if "run" in step:
             assert "${{" not in step["run"]
+
+
+def test_end_to_end_partial_locale_web_only_review_and_sync_idempotency(
+    sync_workspace: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exercise a synthetic partial locale + web-only review through sync, glossary gen, and dashboard."""
+    import terminology
+
+    src = sync_workspace["src"]
+    app_en = sync_workspace["app_en"]
+    app_de = app_en.with_name("de-DE.json")
+    docs = src.parent / "docs"
+    wiki = docs / "wiki"
+    wiki.mkdir(parents=True)
+    (wiki / "Home.md").write_text("# Home\n", encoding="utf-8")
+    (wiki / "Managing-Mods.md").write_text("# Managing Mods\n", encoding="utf-8")
+    (docs / "terminology.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "staging": {
+                    "term": "Staging",
+                    "definition": "Prepare mod files in managed storage.",
+                    "example": "Stage a mod before enabling it.",
+                    "related": [],
+                    "avoid": [],
+                    "implementation": ["ModService.stage_mod"],
+                    "guidance": "Use stage for preparing files.",
+                    "guide": "Managing-Mods.md",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    registry = terminology.load_registry(docs)
+    (docs / "terminology").mkdir()
+    (docs / "terminology" / "de-DE.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "staging": {
+                    "term": "Bereitstellung",
+                    "guidance": "Für vorbereitete Dateien verwenden.",
+                    "source_digest": terminology.concept_source_digest(registry["staging"]),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Remove an obsolete English key so sync will prune it, and confirm outdated "chain.start"
+    #    without editing the locale catalog via the version-bound Markdown checklist.
+    en_data = json.loads(app_en.read_text(encoding="utf-8"))
+    del en_data["deployment"]["remove_me"]
+    app_en.write_text(json.dumps(en_data, indent=2), encoding="utf-8")
+
+    preview_file = tmp_path / "review-preview.md"
+    assert (
+        i18n.main(
+            [
+                "review",
+                "de-DE",
+                "--path",
+                str(src),
+                "--docs",
+                str(docs),
+                "--prepare-review-list",
+                str(preview_file),
+            ]
+        )
+        == 0
+    )
+    preview_text = preview_file.read_text(encoding="utf-8")
+    confirmed_lines = [
+        line.replace("- [ ] ", "- [x] ", 1) if "app::chain.start" in line else line
+        for line in preview_text.splitlines()
+    ]
+    confirmed_file = tmp_path / "review-confirmed.md"
+    confirmed_file.write_text("\n".join(confirmed_lines) + "\n", encoding="utf-8")
+    assert (
+        i18n.main(
+            [
+                "review",
+                "de-DE",
+                "--path",
+                str(src),
+                "--docs",
+                str(docs),
+                "--apply-confirmations",
+                str(confirmed_file),
+                "--actor-role",
+                "maintain",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    # 2. Run CI synchronization + deterministic glossary generation.
+    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
+    assert terminology.main(["--write"], root=src.parent) == 0
+    capsys.readouterr()
+
+    # 3. Verify app::chain.start is now current, obsolete key was pruned, and glossaries exist.
+    report = i18n.evaluate_locale_freshness(src, "de-DE")
+    app_report = report.owner_report("app")
+    assert app_report is not None
+    assert "chain.start" in app_report.keys_by_state(freshness.FreshnessState.CURRENT)
+    assert "remove_me" not in json.loads(app_de.read_text(encoding="utf-8")).get("deployment", {})
+    assert (wiki / "Glossary.md").is_file()
+    assert (wiki / "locales" / "de-DE" / "Glossary.md").is_file()
+
+    # 4. Validate locale and render dashboard; Help totals exclude generated Glossary.md.
+    assert i18n.main(["validate", "de-DE", "--path", str(src), "--docs", str(docs)]) == 0
+    assert i18n.main(["dashboard", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
+    dash_out = capsys.readouterr().out
+    assert "| `de-DE` | Help | 0.0% (0/2) | 0.0% (0/2) | 0 | 0 | 2 | 0 |" in dash_out
+
+    # 5. Second sync run yields zero changes (strictly idempotent).
+    before_bytes = app_de.read_bytes()
+    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-e2e-1"]) == 0
+    assert "already synchronized" in capsys.readouterr().out
+    assert app_de.read_bytes() == before_bytes

@@ -752,6 +752,11 @@ def test_starter_plugin_examples_validate_as_plugin_directory(tmp_path: Path) ->
         copyfile(archetype, plugin_dir / "game.yaml")
         copyfile(starter / "tools.yaml.example", plugin_dir / "tools.yaml")
         copyfile(starter / "troubleshoot.yaml.example", plugin_dir / "troubleshoot.yaml")
+        (plugin_dir / "translations").mkdir()
+        copyfile(
+            starter / "translations" / "en-US.json.example",
+            plugin_dir / "translations" / "en-US.json",
+        )
         assert validate_plugin_dir(plugin_dir) == [], f"{archetype.name} failed validation"
 
 

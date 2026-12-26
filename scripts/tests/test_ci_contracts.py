@@ -616,6 +616,8 @@ def test_appimage_build_uses_runtime_only_venv_and_blocks_dev_packages():
     assert "/opt/venv/lib/python3.14/site-packages" not in build_script
     for package in ("pytest", "ruff", "pyright", "pygobject-stubs", "hatchling", "editables"):
         assert package in build_script
+    for asset in ("translations", "aliases.json", "Glossary.md", "Home.md"):
+        assert asset in build_script
 
 
 def test_appimage_bundles_dconf_and_preserves_host_desktop_gsettings_schemas():
