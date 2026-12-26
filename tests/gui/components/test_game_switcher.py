@@ -1190,6 +1190,45 @@ def test_add_game_disposal_ignores_pending_artwork(monkeypatch):
     assert card.artwork.stack.get_visible_child_name() == "placeholder"
 
 
+def test_add_game_unmatched_candidate_opens_game_config_create_mode(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
+
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
+        lambda task, success, error=None: jobs.append((task, success, error)),
+    )
+    game_dir = tmp_path / "unmatched_game"
+    game_dir.mkdir()
+    unmatched_plugin = BaseGamePlugin.generic()
+    candidate = {
+        "name": "Synthetic Unmatched Game",
+        "appid": "54321",
+        "path": game_dir,
+        "preset_matched": False,
+        "plugin": unmatched_plugin,
+    }
+    opened: list[tuple[Path, str | None]] = []
+    window = MagicMock()
+    page = AddGameView(
+        window,
+        window.manager,
+        MagicMock(),
+        MagicMock(),
+        on_open_new_game=lambda path, name: opened.append((path, name)),
+    )
+    try:
+        jobs.pop(0)[1]([candidate])
+        card = page.results_grid.get_first_child()
+        card.add_button.emit("clicked")
+        assert opened == [(game_dir, "Synthetic Unmatched Game")]
+    finally:
+        page.dispose()
+
+
 @pytest.mark.parametrize("has_mods", [True, False])
 def test_game_switcher_manage_mods_and_switch_game_navigate_to_modlist(
     test_plugin, monkeypatch, has_mods: bool

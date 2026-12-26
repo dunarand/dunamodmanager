@@ -17,7 +17,6 @@ from dunamodmanager.core.steam import fetch_steam_app_thumbnail_bytes
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.game_switcher.discovered_game_card import DiscoveredGameCard
 from dunamodmanager.gui.game_switcher.layout import CARD_SPACING, CARD_WIDTHS, GRID_SIDE_MARGIN
-from dunamodmanager.gui.preferences.dialogs.custom_game import AddCustomGameDialog
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 
 logger = logging.getLogger(__name__)
@@ -353,7 +352,59 @@ class FirstRunOnboardingView(Gtk.Box):
             run_in_background(fetch, loaded, lambda _error: loaded(None))
         return card
 
+    def _open_new_game_in_config_view(
+        self,
+        *,
+        initial_path: Path | None = None,
+        initial_name: str | None = None,
+    ) -> None:
+        switcher = getattr(self.window, "game_switcher_pane", None)
+        if switcher is None or not hasattr(switcher, "open_new_game_config"):
+            return
+
+        def _on_custom_saved(saved_plugin: Any) -> None:
+            game_name = saved_plugin.display_name or saved_plugin.game_id
+
+            def _persist_active() -> None:
+                config.active_game_id = game_name
+                config.save_settings()
+
+            def _on_persisted(_: None) -> None:
+                if self._destroyed:
+                    return
+                event_bus.publish(GamePluginsChanged(domain_name=saved_plugin.domain_name))
+                event_bus.publish(GameSelected(game_id=game_name))
+                if hasattr(switcher, "main_stack"):
+                    switcher.main_stack.set_visible_child_name("grid")
+                if hasattr(self.window, "on_game_selected"):
+                    self.window.on_game_selected(game_name)
+                if hasattr(self.window, "switch_to_mods"):
+                    self.window.switch_to_mods()
+                elif hasattr(self.window, "stack") and self.window.stack:
+                    self.window.stack.set_visible_child_name("list")
+
+            def _on_persist_error(err: Exception) -> None:
+                logger.error("Failed persisting active game %s: %s", game_name, err, exc_info=True)
+                _on_persisted(None)
+
+            run_in_background(_persist_active, _on_persisted, _on_persist_error)
+
+        if hasattr(self.window, "stack") and self.window.stack:
+            self.window.stack.set_visible_child_name("game_switcher")
+        switcher.open_new_game_config(
+            initial_path=initial_path,
+            initial_name=initial_name,
+            return_to_view="onboarding",
+            on_created_cb=_on_custom_saved,
+        )
+
     def _on_manage_game_clicked(self, app: dict[str, Any]) -> None:
+        if app.get("preset_matched") is False and app.get("path"):
+            path = Path(app["path"])
+            candidate_name = str(app.get("name") or "").strip() or None
+            self._open_new_game_in_config_view(initial_path=path, initial_name=candidate_name)
+            return
+
         existing_plugin = app.get("plugin")
         path = Path(app["path"])
 
@@ -386,5 +437,4 @@ class FirstRunOnboardingView(Gtk.Box):
         run_in_background(_task, _on_success, _on_error)
 
     def _on_add_manually_clicked(self, _btn: Gtk.Button) -> None:
-        dialog = AddCustomGameDialog(parent=self.window)
-        dialog.present()
+        self._open_new_game_in_config_view()

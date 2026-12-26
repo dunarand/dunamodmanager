@@ -427,7 +427,18 @@
           "added_toast": "Added game '{name}'",
           "game_dir_unavailable": "Folder unavailable. Select an existing game installation folder.",
           "game_dir_checking": "Checking the selected folder…",
-          "save_failed": "Could not save the game configuration. Review the settings and try again."
+          "save_failed": "Could not save the game configuration. Review the settings and try again.",
+          "template_title": "Configuration Template",
+          "template_subtitle": "Starter deployment rules, transforms, and loader hints for this game's engine.",
+          "templates": {
+            "generic": "Generic",
+            "unity_bepinex": "Unity (BepInEx)",
+            "unity_melonloader_umm": "Unity (MelonLoader / UMM)",
+            "unreal_engine": "Unreal Engine",
+            "bethesda_creation_engine": "Bethesda Creation Engine",
+            "re_engine": "RE Engine",
+            "multi_target_native": "Multi-Target / Native"
+          }
         },
         "ignored_updates": {
           "window_title": "Ignored Mod Updates — {game_name}",
@@ -1900,12 +1911,17 @@
         "deployment_other_game_overlap": "Deployment directory overlaps game '{game}'",
         "deployment_other_staging_overlap": "Deployment directory overlaps staging directory for '{game}'",
         "staging_other_deployment_overlap": "Game staging directory overlaps deployment directory for '{game}'",
-        "staging_other_staging_overlap": "Game staging directory overlaps staging directory for '{game}'"
+        "staging_other_staging_overlap": "Game staging directory overlaps staging directory for '{game}'",
+        "invalid_domain": "Domain slug must start with a letter or digit, use lowercase letters, digits, hyphens, or underscores, and cannot be a reserved name."
       },
       "status_bundled": "Bundled Plugin",
       "status_bundled_customized": "Bundled Plugin (Customized)",
       "status_custom": "Custom Profile",
+      "status_new": "New Game",
       "status_unsaved": "Unsaved changes",
+      "new_game_group_title": "New Game Setup",
+      "new_game_group_desc": "Choose a starter template and identity, then review or customize the full configuration across tabs.",
+      "domain_slug_title": "Domain Slug (e.g. mygame)",
       "unsaved_changes_heading": "Discard Unsaved Changes?",
       "unsaved_changes_body": "You have unsaved changes to this game's configuration. Do you want to save them before leaving?",
       "discard_button": "Discard",

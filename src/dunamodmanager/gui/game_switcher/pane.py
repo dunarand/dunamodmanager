@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import gi
@@ -1150,6 +1152,29 @@ class GameSwitcherPane(Gtk.Box):
         self.game_config_view.setup_game(plugin, initial_tab=initial_tab)
         self.main_stack.set_visible_child_name("config")
 
+    def open_new_game_config(
+        self,
+        *,
+        initial_path: Path | None = None,
+        initial_name: str | None = None,
+        initial_domain: str | None = None,
+        return_to_view: str | None = None,
+        on_created_cb: Callable[[Any], None] | None = None,
+    ) -> None:
+        """Open the tabbed game configuration editor in create mode for a new game."""
+        if self._destroyed:
+            return
+        if self._game_config_view is not None and self._game_config_view.removing_profile:
+            return
+        self._config_return_view = return_to_view
+        self.game_config_view.setup_new_game(
+            initial_path=initial_path,
+            initial_name=initial_name,
+            initial_domain=initial_domain,
+            on_created_cb=on_created_cb,
+        )
+        self.main_stack.set_visible_child_name("config")
+
     def confirm_delete_game_profile(self, game_id: str) -> None:
         """Prompt for removal of a registered game's configuration from the current view."""
         if self._destroyed:
@@ -1224,9 +1249,40 @@ class GameSwitcherPane(Gtk.Box):
                 manager=self.manager,
                 on_close=self._close_add_game,
                 on_game_added=self._on_discovered_game_added,
+                on_open_new_game=self._on_open_new_game_from_discovery,
             )
             self.main_stack.add_named(self._add_game_view, "add_game")
         self.main_stack.set_visible_child_name("add_game")
+
+    def _on_open_new_game_from_discovery(
+        self, initial_path: Path, initial_name: str | None
+    ) -> None:
+        self._close_add_game()
+        self.open_new_game_config(
+            initial_path=initial_path,
+            initial_name=initial_name,
+            on_created_cb=self._on_custom_game_created,
+        )
+
+    def _on_custom_game_created(self, saved_plugin: Any) -> None:
+        game_name = saved_plugin.display_name or saved_plugin.game_id
+
+        def _persist_active() -> None:
+            config.active_game_id = game_name
+            config.save_settings()
+
+        def _on_persisted(_: None) -> None:
+            event_bus.publish(GamePluginsChanged(domain_name=saved_plugin.domain_name))
+            event_bus.publish(GameSelected(game_id=game_name))
+            if not self._destroyed:
+                self.main_stack.set_visible_child_name("grid")
+                self._schedule_idle(self.reload)
+
+        def _on_persist_error(err: Exception) -> None:
+            logger.error("Failed persisting active game %s: %s", game_name, err, exc_info=True)
+            _on_persisted(None)
+
+        run_in_background(_persist_active, _on_persisted, _on_persist_error)
 
     def _close_add_game(self) -> None:
         self.main_stack.set_visible_child_name("grid")

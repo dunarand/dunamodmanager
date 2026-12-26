@@ -1060,3 +1060,110 @@ def test_has_active_game_mods_uses_real_db_candidates_and_fails_closed(
     finally:
         view.dispose()
         db.close()
+
+
+def test_game_config_view_create_mode_applies_template_live_and_saves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Create mode populates deployment rules/transforms live when selecting a starter template."""
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache,
+        "load_game_cover_async",
+        lambda _p, cb, *_a, **_k: cb(None),
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
+    )
+    monkeypatch.setattr(game_config_view, "check_and_prompt_secondary_staging", lambda **_: None)
+
+    game_dir = tmp_path / "Synthetic Custom Game"
+    game_dir.mkdir()
+    (game_dir / "synthetic.exe").touch()
+
+    saved: list[BaseGamePlugin] = []
+    created: list[BaseGamePlugin] = []
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        with patch.object(
+            game_config_view.plugin_registry,
+            "save_plugin",
+            side_effect=lambda p, **_: saved.append(p) or (tmp_path / f"{p.domain_name}.yaml"),
+        ):
+            view.setup_new_game(initial_path=game_dir, on_created_cb=created.append)
+
+            assert view.new_game_group.get_visible() is True
+            assert view.more_btn.get_visible() is False
+            assert view.open_yaml_btn.get_sensitive() is False
+            assert view.display_name_row.get_text() == "Synthetic Custom Game"
+            assert view.domain_slug_row.get_text() == "syntheticcustomgame"
+            assert view.save_btn.get_sensitive() is True
+
+            # Switching starter template live-populates rules, transforms, and capabilities
+            view.template_row.set_selected(STARTER_TYPES.index("unity-bepinex"))
+            assert any(r["pattern"] == "BepInEx/**" for r in view._working_rules)
+            assert len(view._working_transforms) >= 1
+
+            # Reject reserved domain before persisting
+            view.domain_slug_row.set_text("tools")
+            view.save_btn.emit("clicked")
+            assert saved == []
+            assert view.banner.get_revealed() is True
+
+            # Fix domain and save
+            view.domain_slug_row.set_text("syntheticcustomgame")
+            view.save_btn.emit("clicked")
+
+            assert len(saved) == 1
+            assert len(created) == 1
+            assert saved[0].domain_name == "syntheticcustomgame"
+            assert saved[0].deployment_root == game_dir
+            assert saved[0].exe_names == ["synthetic.exe"]
+            assert any(rule.pattern == "BepInEx/**" for rule in saved[0].deployment_rules)
+            assert any(override.id == "bepinex" for override in saved[0].proxy_overrides)
+            assert view.new_game_group.get_visible() is False
+            assert view.more_btn.get_visible() is True
+    finally:
+        view.dispose()
+
+
+def test_game_config_view_create_mode_auto_suggests_template_without_overwriting_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Async folder detection suggests a starter template unless the user already picked one."""
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
+    )
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    unity_dir = tmp_path / "Synthetic Unity"
+    (unity_dir / "Synthetic_Data").mkdir(parents=True)
+
+    pending: list[Any] = []
+
+    def _queue_bg(task: Any, on_success: Any, _on_error: Any = None) -> None:
+        result = task()
+        pending.append(lambda: on_success(result))
+
+    monkeypatch.setattr(game_config_view, "run_in_background", _queue_bg)
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        view.setup_new_game(initial_path=unity_dir)
+        assert view.save_btn.get_sensitive() is False
+        pending.pop(0)()
+        assert view.template_row.get_selected() == STARTER_TYPES.index("unity-bepinex")
+        assert view.save_btn.get_sensitive() is True
+
+        # Reset and pick a template before async detection finishes
+        view.setup_new_game(initial_path=unity_dir)
+        view.template_row.set_selected(STARTER_TYPES.index("unreal-engine"))
+        while pending:
+            pending.pop(0)()
+        assert view.template_row.get_selected() == STARTER_TYPES.index("unreal-engine")
+    finally:
+        view.dispose()
