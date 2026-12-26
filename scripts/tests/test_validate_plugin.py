@@ -635,7 +635,7 @@ def test_yaml_read_failure_is_a_contextual_error(tmp_path: Path, monkeypatch) ->
     def denied_read(self: Path, *args, **kwargs):
         raise PermissionError("isolated permission denial")
 
-    monkeypatch.setattr(Path, "read_text", denied_read)
+    monkeypatch.setattr("dunamodmanager.core.plugins.validation.load_mapping", denied_read)
     errors = validate_game_yaml(path)
     assert errors
     assert any("game.yaml" in error and "permission denial" in error for error in errors)

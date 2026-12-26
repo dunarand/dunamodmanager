@@ -342,94 +342,130 @@ Relative paths (e.g. `r6/logs`, `red4ext/logs`) are automatically resolved relat
 
 ---
 
-## 6. How to Contribute a New Game Configuration
+## 6. How to Add a New Game Configuration
 
-Adding support for a new game to `dunamodmanager` is straightforward and requires zero Python
-programming for standard mod setups.
+Adding support for a new game requires no Python programming for standard mod setups. You can create
+a working local configuration with the `dmm` CLI, test it against your installation, and optionally
+contribute it so everyone gets built-in support.
 
-Before authoring a manifest from scratch, read the
-**[Plugin Archetypes Guide](Plugin-Archetypes-Guide.md)** and start from the closest template in
-[`docs/examples/starter_plugin/`](https://github.com/dunarand/dunamodmanager/blob/main/docs/examples/starter_plugin/README.md)
-(`generic_game.example.yaml`, `unreal_engine_game.example.yaml`, `unity_bepinex_game.example.yaml`,
-`unity_melonloader_umm_game.example.yaml`, `bethesda_creation_engine_game.example.yaml`,
-`re_engine_game.example.yaml`, or `multi_target_native_game.example.yaml`).
+Before starting, pick the starter template that best matches your game's engine and mod loader:
+`generic` (default), `unity-bepinex`, `unity-melonloader-umm`, `unreal-engine`,
+`bethesda-creation-engine`, `re-engine`, or `multi-target-native`. See the
+**[Plugin Archetypes Guide](Plugin-Archetypes-Guide.md)** for engine-specific conventions.
 
-### Step 1: Create the Plugin Folder
+### Step 1: Create a Local Config via CLI
 
-Inside the repository, create a directory under `src/dunamodmanager/configs/plugins/<domain>/` using
-the Nexus Mods domain name:
-
-```bash
-mkdir -p src/dunamodmanager/configs/plugins/mygame
-```
-
-### Step 2: Create `game.yaml`
-
-Copy an archetype template into `game.yaml` (or author a minimal definition) and replace the
-fictional identifiers:
-
-```yaml
-schema_version: 1
-game_id: "My Game Title"
-domain_name: "mygame"
-display_name: "My Game Title"
-deployment_root: null
-exe_names:
-  - "MyGame.exe"
-  - "Binaries/Win64/MyGame-Win64-Shipping.exe"
-preferred_exe: null
-launch_method: "steam"
-steam_app_id: "123456"
-domains:
-  nexus: "mygame"
-  thunderstore: null
-cover_url: null
-
-deployment_rules:
-  - pattern: "fomod/**"
-    strategy: "ignore"
-  - pattern: "*.txt"
-    strategy: "ignore"
-  - pattern: "*.md"
-    strategy: "ignore"
-  - pattern: "*.pdf"
-    strategy: "ignore"
-  - pattern: "**"
-    strategy: "symlink"
-
-allowed_custom_folders: []
-
-game_log_dirs:
-  - "%LOCALAPPDATA%/MyGame/Saved/Logs"
-
-mod_log_dirs:
-  - "Mods/logs"
-
-internal_version: 1
-```
-
-### Step 3: (Optional) Add a Troubleshooting Tree
-
-If your game has common startup issues, script compilation errors, or mod conflict points, add a
-`troubleshoot.yaml` in the same folder. See the
-**[Troubleshooter Configuration Guide](Troubleshooter-Schema.md)** for details.
-
-### Step 4: Validate Your Plugin Locally
-
-Before submitting, validate your plugin against the schema checker:
+Generate a starter configuration in your user plugins folder
+(`~/.config/dunamodmanager/plugins/<domain>.yaml`, or under `$XDG_CONFIG_HOME` if set):
 
 ```bash
-# Validate your specific plugin directory:
-python scripts/validate_plugin.py src/dunamodmanager/configs/plugins/<domain_name>/
-
-# Or run validation against all bundled plugins:
-python scripts/validate_plugin.py --all
+dmm config create game example --name "Example Game" --type unity-bepinex
 ```
 
-### Step 5: Submit a Pull Request
+Replace:
 
-Open a pull request on GitHub. Once merged, the new game will be supported out-of-the-box for all
-`dunamodmanager` users!
+- `example` with a unique lowercase domain slug (letters, digits, hyphens, and underscores, starting
+  with a letter or digit). If the game is on Nexus Mods, use its URL slug.
+- `"Example Game"` with the game's display name.
+- `unity-bepinex` with the closest starter template (`generic` is used if you omit `--type`).
+
+> [!NOTE]
+> DMM never overwrites an existing config file. Choose a new domain if the filename already exists
+> or if the game is already bundled.
+
+### Step 2: Adjust the Necessary Fields
+
+Open `~/.config/dunamodmanager/plugins/example.yaml` in your editor and update the fields for your
+installation:
+
+- **`deployment_root`**: Set this to the absolute path of your game installation directory (for
+  example, `"/home/you/.local/share/Steam/steamapps/common/Example Game"`).
+- **`exe_names`**: Replace the placeholder executable name(s) with the actual game binary path(s)
+  relative to `deployment_root`. Match exact capitalization for Linux filesystems.
+- **`launch_method`**: Set to `"steam"`, `"proton"`, `"direct"`, or `"native"`.
+- **`steam_app_id`**: Set to the game's Steam App ID as a quoted string (for example, `"123456"`),
+  or leave `null` for non-Steam games.
+- **`domains`**: Set `nexus` and/or `thunderstore` to the game's storefront slug, or `null` if it is
+  not hosted there.
+- **`deployment_rules`, `archive_transforms`, and log directories**: Review the template's folder
+  paths, file patterns, and loader assumptions against a real mod archive and your game directory.
+  Use `fallback: "copy"` for configs or DLLs that Proton/Wine or the game modifies at runtime.
+- **Optional local paths**: Leave `staging_root`, `preferred_exe`, `custom_icon_path`, and
+  `custom_cover_path` as `null` unless you specifically need them.
+
+See [Section 2: Complete Schema Reference](#2-complete-schema-reference) above for all available
+keys.
+
+### Step 3: Test Your Configuration
+
+1. Validate the YAML file offline:
+
+   ```bash
+   dmm config validate ~/.config/dunamodmanager/plugins/example.yaml
+   ```
+
+   Fix any reported errors and re-run until validation succeeds.
+
+2. Confirm DMM can read and resolve the game from the CLI:
+
+   ```bash
+   dmm game list
+   dmm game info example
+   ```
+
+3. Open DMM (`dmm`), check **Managed Games**, and verify the game shows up with the expected name
+   and installation directory.
+
+4. Test the real workflow: launch the game, then install, enable, disable, and uninstall a sample
+   mod. Check deployment paths, **Deployment Health**, and **Game Logs** if files do not land where
+   expected, then adjust your YAML and re-validate.
+
+### Step 4: Contribute Your Config (Optional)
+
+Once your local config works cleanly, you can contribute it as a built-in plugin under
+`src/dunamodmanager/configs/plugins/<domain>/`.
+
+1. **Create the plugin directory** inside your fork of the repository. You can either scaffold it
+   with the CLI:
+
+   ```bash
+   dmm config create game example --name "Example Game" --type unity-bepinex \
+     --contributor --out src/dunamodmanager/configs/plugins/example
+   ```
+
+   (This creates `game.yaml` and an empty `tools.yaml`.) Then copy your adjusted rules and metadata
+   into `game.yaml` — or copy your tested `~/.config/dunamodmanager/plugins/example.yaml` directly
+   to `src/dunamodmanager/configs/plugins/example/game.yaml`.
+
+2. **Remove machine-specific fields** so the config works on any user's computer:
+
+   - Set `deployment_root: null` (required — do not commit your personal install directory).
+   - Set `staging_root: null`.
+   - Set `custom_icon_path: null` and `custom_cover_path: null`.
+   - Reset `preferred_exe: null` unless every installation genuinely needs a specific relative path.
+   - Replace any hardcoded `/home/<user>/...` paths in `target_roots`, `game_log_dirs`, or
+     `mod_log_dirs` with portable tokens (`%LOCALAPPDATA%`, `$XDG_DATA_HOME`, etc.) or paths
+     relative to `deployment_root`.
+   - Verify `game_id`, `domain_name`, and the directory name are consistent, and confirm
+     `steam_app_id` and `domains` are accurate.
+   - Optionally add `tools.yaml` for third-party tools or `troubleshoot.yaml` for diagnostic checks.
+     See the **[Troubleshooter Configuration Guide](Troubleshooter-Schema.md)** for details.
+
+3. **Validate the contributor plugin directory**:
+
+   ```bash
+   # Validate with the dmm CLI:
+   dmm config validate src/dunamodmanager/configs/plugins/example
+
+   # Or, inside a repository dev environment:
+   python scripts/validate_plugin.py src/dunamodmanager/configs/plugins/example/
+   python scripts/validate_plugin.py --all
+   ```
+
+4. **Open a pull request** on GitHub against `main`. Include a brief note on the game, which starter
+   template you used, and what you tested (launching the game, plus installing, enabling, disabling,
+   and uninstalling a sample mod). Once merged, the game will be supported out-of-the-box for all
+   `dunamodmanager` users.
 
 ---
 
