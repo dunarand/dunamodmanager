@@ -1,6 +1,22 @@
 {
   "ui": {
     "troubleshooting": {
+      "generic": {
+        "staging_integrity_label": "Verify Staged File Deployment Integrity",
+        "staging_integrity_description": "Scan deployed game directory for broken links, missing assets, or desynchronized files.",
+        "dependency_check_label": "Check for Missing Mod Prerequisites",
+        "dependency_check_description": "Verify all required framework libraries, core dependencies, and prerequisite mods are installed.",
+        "conflict_check_label": "Check for File Collisions & Mod Conflicts",
+        "conflict_check_description": "Scan active mods for unresolved file collisions and duplicate variants.",
+        "select_symptom_title": "What issue are you encountering?",
+        "select_symptom_description": "Select the symptom that best describes your problem to begin diagnosis.",
+        "select_symptom_crash_startup_label": "Game crashes on startup or fails to launch",
+        "select_symptom_crash_gameplay_label": "Game crashes randomly during gameplay",
+        "select_symptom_conflict_logic_label": "Mods conflict with each other or game logic breaks",
+        "select_symptom_missing_content_label": "Mods do not appear or assets are missing in game",
+        "show_deployment_resolution_title": "Deployment Integrity Verified",
+        "show_deployment_resolution_description": "Deployment integrity check completed. If any files were missing or desynchronized, they can be repaired."
+      },
       "bundled": {
         "preflight_deployment": "Check deployed files",
         "preflight_deployment_description": "Look for broken links, missing files, and files out of sync with staging.",

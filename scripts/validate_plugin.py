@@ -898,6 +898,24 @@ def _validate_troubleshoot_step(
     return errors
 
 
+def bundled_message_errors(path: Path) -> list[str]:
+    if not path.resolve().is_relative_to(PLUGINS_DIR.resolve()):
+        return []
+    if __package__:
+        from .plugin_messages import display_fields
+    else:
+        from plugin_messages import display_fields
+
+    try:
+        return [
+            f"{path}:{field.line}: error: {field.error}"
+            for field in display_fields(path)
+            if field.error
+        ]
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return [str(exc)]
+
+
 def validate_troubleshoot_yaml(path: Path) -> list[str]:
     """Validate troubleshoot.yaml or troubleshooting.yaml schema."""
     content, errors = _read_mapping(path)
@@ -929,7 +947,7 @@ def validate_troubleshoot_yaml(path: Path) -> list[str]:
 def _validate_troubleshoot_graph(path: Path, content: dict[str, Any]) -> list[str]:
     from dunamodmanager.core.troubleshooting.models import VALID_PREFLIGHT_TOOLS
 
-    errors: list[str] = []
+    errors = bundled_message_errors(path)
     errors.extend(
         _closed_fields(
             content,
@@ -992,7 +1010,7 @@ def validate_tools_yaml(path: Path) -> list[str]:
         return errors
     from dunamodmanager.core.models.tool_config import validate_tools_config
 
-    return errors + validate_tools_config(content)
+    return errors + validate_tools_config(content) + bundled_message_errors(path)
 
 
 FILE_VALIDATORS = {
@@ -1004,7 +1022,7 @@ FILE_VALIDATORS = {
 
 
 def plugin_files(plugin_dir: Path) -> list[Path]:
-    files = [plugin_dir / "game.yaml"]
+    files = [] if plugin_dir.parent.name == "_workflows" else [plugin_dir / "game.yaml"]
 
     # Check troubleshoot.yaml or troubleshooting.yaml
     ts_yaml = plugin_dir / "troubleshoot.yaml"
@@ -1050,6 +1068,9 @@ def main() -> int:
             targets = [
                 d for d in PLUGINS_DIR.iterdir() if d.is_dir() and not d.name.startswith(("_", "."))
             ]
+            workflows = PLUGINS_DIR / "_workflows"
+            if workflows.is_dir():
+                targets.extend(d for d in workflows.iterdir() if d.is_dir())
         except OSError as error:
             print(f"Cannot discover plugins: {error}", file=sys.stderr)
             return 1

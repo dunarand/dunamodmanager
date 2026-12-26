@@ -4,9 +4,10 @@ i18n.py — Token-efficient CLI and management tool for translation catalogs.
 
 Provides sub-commands to search, inspect, update, merge, and validate
 nested JSON catalogs in src/dunamodmanager/translations/. The default audit checks
-both en-US.json and game_plugins/en-US.json. Use --file to edit a specific catalog.
+application, legacy and scoped plugin catalogs. Use --file to edit a specific catalog.
 
 Usage:
+    i18n.py inventory [--owner OWNER | --plugin ID | --workflow ID] [--json]
     i18n.py get <key>
     i18n.py set <key> <value> [--json]
     i18n.py merge <namespace> '<json_string>'
@@ -32,6 +33,11 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+if __package__:
+    from .plugin_messages import SCHEMAS, display_fields
+else:
+    from plugin_messages import SCHEMAS, display_fields
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CATALOG = ROOT / "src" / "dunamodmanager" / "translations" / "en-US.json"
@@ -167,12 +173,21 @@ def catalog_entries_and_sources(
         if not path.is_file():
             raise ValueError(f"Catalog file not found: {path}")
         try:
-            flattened = flatten_catalog(load_catalog(path), master_keys=master_keys)
+            prefix = catalog_prefix(path)
+            local_keys = (
+                {k.removeprefix(prefix) for k in master_keys if k.startswith(prefix)}
+                if master_keys
+                else None
+            )
+            flattened = flatten_catalog(load_catalog(path), master_keys=local_keys)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{path}:{exc.lineno}:{exc.colno}: error: {exc.msg}") from exc
         except (OSError, ValueError) as exc:
             raise ValueError(f"{path}: error: {exc}") from exc
         for key, value in flattened:
+            if "::" in key:
+                raise ValueError(f"{path}: reserved owner separator in key {key!r}")
+            key = prefix + key
             if key in owners:
                 raise ValueError(f"Duplicate catalog key '{key}' in {owners[key]} and {path}")
             entries[key] = value
@@ -190,8 +205,30 @@ def catalog_entries_and_sources(
     return entries, owners
 
 
-def read_catalog_paths(file: str | None) -> tuple[Path, ...]:
-    return (Path(file),) if file else (DEFAULT_CATALOG, DEFAULT_PLUGIN_CATALOG)
+def plugin_owner(directory: Path) -> str:
+    if directory.parent.name == "_workflows":
+        return f"workflow:{directory.name}"
+    return "generic" if directory.name == "generic" else f"plugin:{directory.name}"
+
+
+def catalog_prefix(path: Path) -> str:
+    directory = path.parent.parent
+    if path.parent.name == "translations" and directory.parent.name in {"plugins", "_workflows"}:
+        return plugin_owner(directory) + "::"
+    return ""
+
+
+def read_catalog_paths(file: str | None, src: Path = SRC_DIR) -> tuple[Path, ...]:
+    if file:
+        return (Path(file),)
+    plugins = src / "configs" / "plugins"
+    scoped = sorted(
+        folder / "en-US.json"
+        for pattern in ("*/translations", "_workflows/*/translations")
+        for folder in plugins.glob(pattern)
+        if folder.is_dir()
+    )
+    return (DEFAULT_CATALOG, DEFAULT_PLUGIN_CATALOG, *scoped)
 
 
 def locale_entry_problem(value: Any, master_value: Any) -> str | None:
@@ -199,8 +236,15 @@ def locale_entry_problem(value: Any, master_value: Any) -> str | None:
         return "expects a plural object matching the master catalog"
     if isinstance(master_value, str) and not isinstance(value, str):
         return "expects a string matching the master catalog"
-    if isinstance(value, dict) and "other" not in value:
-        return "plural object is missing the 'other' variant"
+    if isinstance(value, dict):
+        if "other" not in value:
+            return "plural object is missing the 'other' variant"
+        if set(value) - PLURAL_CATEGORIES or not all(
+            isinstance(v, str) and v.strip() for v in value.values()
+        ):
+            return "invalid plural categories or values"
+    elif isinstance(value, str) and not value.strip():
+        return "empty message"
     return None
 
 
@@ -330,6 +374,9 @@ class CodeReference:
     error: str | None = None
     call_node: ast.Call | None = None
     kwargs: set[str] | None = None
+    owner: str = "app"
+    context: str = ""
+    invariant: bool = False
 
 
 def extract_file_translation_references(
@@ -360,7 +407,7 @@ def extract_file_translation_references(
 
     # 1. Index dictionary mappings, lists, and collections
     dict_constants: dict[str, list[str]] = {}
-    dict_tuple_first_items: dict[str, list[str]] = {}
+    tuple_items: dict[tuple[str, int], list[str]] = {}
     list_constants: dict[str, list[str]] = {}
     unpacked_vars: dict[str, tuple[str, int]] = {}
     var_assignments: dict[str, list[tuple[int, ast.AST]]] = {}
@@ -399,17 +446,11 @@ def extract_file_translation_references(
                 ]
                 if str_vals:
                     dict_constants[target_name] = str_vals
-                tuple_0_vals = []
-                for v in node.value.values:
-                    if (
-                        isinstance(v, ast.Tuple)
-                        and v.elts
-                        and isinstance(v.elts[0], ast.Constant)
-                        and isinstance(v.elts[0].value, str)
-                    ):
-                        tuple_0_vals.append(v.elts[0].value)
-                if tuple_0_vals:
-                    dict_tuple_first_items[target_name] = tuple_0_vals
+                for value in node.value.values:
+                    if isinstance(value, ast.Tuple):
+                        for index, item in enumerate(value.elts):
+                            if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                                tuple_items.setdefault((target_name, index), []).append(item.value)
             elif target_name and isinstance(node.value, (ast.List, ast.Tuple, ast.Set)):
                 str_vals = []
                 for el in node.value.elts:
@@ -524,16 +565,8 @@ def extract_file_translation_references(
                 ]
                 resolved_any = False
                 for fn in fmt_names:
-                    candidates = []
-                    if fn in unpacked_vars:
-                        coll_name, _idx = unpacked_vars[fn]
-                        candidates = dict_tuple_first_items.get(coll_name, [])
-
-                    if not candidates:
-                        for pool in (dict_tuple_first_items, list_constants):
-                            if fn in pool:
-                                candidates = pool[fn]
-                                break
+                    source = unpacked_vars.get(fn, (fn, 0))
+                    candidates = tuple_items.get(source) or list_constants.get(fn, [])
 
                     for cand in candidates:
                         expanded = ""
@@ -802,42 +835,33 @@ def clear_code_refs_cache() -> None:
     _CODE_REFS_CACHE.clear()
 
 
-def _plugin_translation_references(path: Path, display_fields: set[str]) -> list[CodeReference]:
-    """Find literal catalog references in bundled plugin display text."""
+def _plugin_translation_references(path: Path) -> list[CodeReference]:
     try:
-        root = yaml.compose(path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        fields = display_fields(path)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         return [CodeReference("", str(path), 0, "", "scan_error", error=str(exc))]
+    return [
+        CodeReference(
+            field.key,
+            str(path),
+            field.line,
+            "translate_config_text",
+            "static" if field.key else "scan_error",
+            error=field.error,
+            context=field.context,
+            invariant=field.invariant,
+        )
+        for field in fields
+    ]
 
-    refs: list[CodeReference] = []
-    pending = [root]
-    seen: set[yaml.Node] = set()
-    while pending:
-        node = pending.pop()
-        if node is None or node in seen:
-            continue
-        seen.add(node)
-        if isinstance(node, yaml.SequenceNode):
-            pending.extend(node.value)
-        elif isinstance(node, yaml.MappingNode):
-            for key, value in node.value:
-                pending.append(value)
-                if (
-                    isinstance(key, yaml.ScalarNode)
-                    and key.value in display_fields
-                    and isinstance(value, yaml.ScalarNode)
-                    and value.value.startswith("i18n:")
-                ):
-                    refs.append(
-                        CodeReference(
-                            key=value.value.removeprefix("i18n:"),
-                            file_rel=str(path),
-                            line=value.start_mark.line + 1,
-                            func_name="translate_config_text",
-                            ref_type="static",
-                        )
-                    )
-    return refs
+
+def bind_plugin_refs(refs: list[CodeReference], path: Path) -> None:
+    for ref in refs:
+        ref.owner = plugin_owner(path.parent)
+        if ref.key.startswith("local."):
+            ref.key = ref.owner + "::" + ref.key[6:]
+        elif ref.key.startswith("shared."):
+            ref.key = "generic::" + ref.key[7:]
 
 
 def extract_code_references(
@@ -902,17 +926,20 @@ def extract_code_references(
         # Skip the i18n engine implementation itself
         if py_file.is_relative_to(i18n_framework_dir):
             continue
-        all_refs.extend(extract_file_translation_references(py_file, catalog_keys))
+        refs = extract_file_translation_references(py_file, catalog_keys)
+        if py_file.is_relative_to(src_dir / "configs" / "plugins"):
+            bind_plugin_refs(refs, py_file)
+        elif py_file.is_relative_to(src_dir / "cli"):
+            for ref in refs:
+                ref.context = "cli"
+        all_refs.extend(refs)
 
     plugins_dir = src_dir / "configs" / "plugins"
-    fields_by_file = {
-        "troubleshoot.yaml": {"title", "description", "label", "text"},
-        "troubleshooting.yaml": {"title", "description", "label", "text"},
-        "tools.yaml": {"name", "description"},
-    }
-    for filename, display_fields in fields_by_file.items():
+    for filename in SCHEMAS:
         for path in sorted(plugins_dir.rglob(filename)):
-            all_refs.extend(_plugin_translation_references(path, display_fields))
+            refs = _plugin_translation_references(path)
+            bind_plugin_refs(refs, path)
+            all_refs.extend(refs)
 
     _CODE_REFS_CACHE[cache_key] = all_refs
     return all_refs
@@ -967,9 +994,21 @@ def markup_error(template: str) -> str | None:
     return None
 
 
+def markup_signature(template: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    if not re.search(r"</?[A-Za-z]", template) or markup_error(template):
+        return []
+    root = ET.fromstring(f"<markup>{template}</markup>")
+    return sorted(
+        (element.tag, sorted(element.attrib.items()))
+        for element in root.iter()
+        if element is not root
+    )
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     try:
-        entries, sources = catalog_entries_and_sources(read_catalog_paths(args.file))
+        src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+        entries, sources = catalog_entries_and_sources(read_catalog_paths(args.file, src_dir))
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -979,6 +1018,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
     # 1. Check actual format grammar, including plural variants.
     for k, v in entries.items():
+        if problem := locale_entry_problem(v, v):
+            print(f"{sources[k]}: error [{k}]: {problem}", file=sys.stderr)
+            errors += 1
         if isinstance(v, str):
             try:
                 format_fields(v)
@@ -1005,7 +1047,6 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
     # 2. Check code references if requested or default
     if args.check_code:
-        src_dir = Path(args.path) if hasattr(args, "path") and args.path else SRC_DIR
         refs = extract_code_references(src_dir, catalog_keys)
         missing_by_key: dict[str, list[str]] = {}
         pattern_errors: list[tuple[str, str, int]] = []
@@ -1097,11 +1138,31 @@ def check_translation_contracts(
                 )
             if problem := locale_entry_problem(v, master_entries.get(k)):
                 issues.append(f"Error [LOCALE-STRUCTURE] {sources[k]}: Catalog key '{k}' {problem}")
-        templates = v.values() if isinstance(v, dict) else (v,)
-        for tmpl in templates:
+        master = master_entries.get(k)
+        variants = v.items() if isinstance(v, dict) else [("other", v)]
+        for category, tmpl in variants:
             if not isinstance(tmpl, str):
                 continue
+            original = (
+                master.get(category, master.get("other")) if isinstance(master, dict) else master
+            )
+            try:
+                fields = format_fields(tmpl)
+                if isinstance(original, str) and fields != format_fields(original):
+                    issues.append(
+                        f"Error [PLACEHOLDERS] {sources[k]}: '{k}.{category}' differs from English"
+                    )
+            except ValueError as exc:
+                issues.append(f"Error [INVALID-FORMAT] {sources[k]}: '{k}': {exc}")
             invalid_markup = markup_error(tmpl)
+            if (
+                isinstance(original, str)
+                and not invalid_markup
+                and markup_signature(original) != markup_signature(tmpl)
+            ):
+                issues.append(
+                    f"Error [MARKUP-MISMATCH] {sources[k]}: '{k}.{category}' differs from English"
+                )
             if invalid_markup:
                 issues.append(
                     f"Error [INVALID-MARKUP] {sources[k]}: Catalog key '{k}': {invalid_markup}"
@@ -1186,7 +1247,7 @@ def check_translation_contracts(
 def cmd_check_params(args: argparse.Namespace) -> int:
     src_path = Path(args.path) if hasattr(args, "path") and args.path else SRC_DIR
 
-    count, issues = check_translation_contracts(src_path, read_catalog_paths(args.file))
+    count, issues = check_translation_contracts(src_path, read_catalog_paths(args.file, src_path))
     if count == 0:
         print("✓ All translation contracts and parameters are valid.")
         return 0
@@ -1703,20 +1764,10 @@ def cmd_lint_hardcoded(args: argparse.Namespace) -> int:
     return 1 if getattr(args, "strict", False) and (findings or incomplete) else 0
 
 
-DEFAULT_DYNAMIC_EXCLUSIONS: tuple[str, ...] = (
-    "ui.common.",
-    "ui.preferences.general.columns.",
-    "ui.preferences.behavior.updates.unit_",
-    "ui.activity_feed.categories.",
-    "ui.library.filter.groups.",
-    "ui.library.columns.",
-)
-
-
 def find_orphan_keys(
     src_dir: Path,
     catalog_path: Path | tuple[Path, ...] = DEFAULT_CATALOG,
-    exclude_prefixes: tuple[str, ...] = DEFAULT_DYNAMIC_EXCLUSIONS,
+    exclude_prefixes: tuple[str, ...] = (),
     *,
     require_complete: bool = False,
 ) -> list[str]:
@@ -1742,34 +1793,98 @@ def find_orphan_keys(
             f"{ref.file_rel}:{ref.line}: {ref.error or ref.key}" for ref in incomplete
         )
         raise ValueError(f"Source analysis is incomplete: {details}")
-    referenced_keys: set[str] = set()
-    dynamic_regexes: list[re.Pattern[str]] = []
-    dynamic_prefixes: list[str] = []
+    usage = usage_by_key(refs, cat_keys)
+    return sorted(
+        key for key, calls in usage.items() if not calls and not key.startswith(exclude_prefixes)
+    )
 
+
+def usage_by_key(refs: list[CodeReference], keys: set[str]) -> dict[str, list[CodeReference]]:
+    usage: dict[str, list[CodeReference]] = {key: [] for key in keys}
+    # The AST scanner already expands patterns and prefixes into individual keys.
     for ref in refs:
-        if ref.ref_type in ("static", "dynamic_exact", "annotated"):
-            referenced_keys.add(ref.key)
-        elif ref.ref_type == "dynamic_pattern":
-            try:
-                dynamic_regexes.append(re.compile(ref.key))
-            except Exception:
-                pass
-        elif ref.ref_type == "dynamic_prefix":
-            dynamic_prefixes.append(ref.key.rstrip("*"))
+        if not ref.error and ref.ref_type != "warn_dynamic" and ref.key in usage:
+            usage[ref.key].append(ref)
+    return usage
 
-    orphans: list[str] = []
-    for k in sorted(cat_keys):
-        if k in referenced_keys:
-            continue
-        if any(rx.match(k) for rx in dynamic_regexes):
-            continue
-        if any(k.startswith(pfx) for pfx in dynamic_prefixes):
-            continue
-        if any(k.startswith(excl) for excl in exclude_prefixes):
-            continue
-        orphans.append(k)
 
-    return orphans
+def invariant_only(calls: list[CodeReference]) -> bool:
+    return bool(calls) and all(call.invariant for call in calls)
+
+
+def display_path(path: Path) -> str:
+    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+
+
+def cmd_inventory(args: argparse.Namespace) -> int:
+    """Report English templates with all source locations, including legacy callers."""
+    src = Path(args.path) if args.path else SRC_DIR
+    owner = args.owner
+    if args.plugin:
+        owner = f"plugin:{args.plugin}"
+    if args.workflow:
+        owner = f"workflow:{args.workflow}"
+    try:
+        entries, sources = catalog_entries_and_sources(read_catalog_paths(args.file, src))
+        refs = extract_code_references(src, set(entries))
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    failed = False
+    for ref in refs:
+        if ref.error or (
+            ref.ref_type in ("static", "annotated", "dynamic_exact") and ref.key not in entries
+        ):
+            print(
+                f"{ref.file_rel}:{ref.line}: {ref.error or 'Missing English: ' + ref.key}",
+                file=sys.stderr,
+            )
+            failed = True
+    rows = []
+    for key, calls in sorted(usage_by_key(refs, set(entries)).items()):
+        catalog = sources[key]
+        scope, _, local_key = key.rpartition("::")
+        scope = scope or ("legacy" if catalog == DEFAULT_PLUGIN_CATALOG else "app")
+        if invariant_only(calls):
+            continue
+        if owner and owner != scope and not any(call.owner == owner for call in calls):
+            continue
+        usage = [
+            dict(
+                owner=call.owner,
+                file=display_path(Path(call.file_rel)),
+                line=call.line,
+                context=call.context or call.func_name,
+                kind=call.ref_type,
+            )
+            for call in calls
+        ]
+        rows.append(
+            dict(
+                owner=scope,
+                file=display_path(catalog),
+                key=local_key,
+                english=entries[key],
+                usage=usage,
+            )
+        )
+    if owner and not rows:
+        print(f"No English messages for {owner}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+    else:
+        for row in rows:
+            print(
+                f"{row['owner']} {row['file']} {row['key']} = {json.dumps(row['english'], ensure_ascii=False)}"
+            )
+            if not row["usage"]:
+                print("  No detected caller")
+            for use in row["usage"]:
+                print(
+                    f"  {use['owner']} {use['file']}:{use['line']} {use['context']} ({use['kind']})"
+                )
+    return int(failed)
 
 
 def cmd_find_orphans(args: argparse.Namespace) -> int:
@@ -1777,7 +1892,7 @@ def cmd_find_orphans(args: argparse.Namespace) -> int:
     src_path = Path(args.path) if hasattr(args, "path") and args.path else SRC_DIR
     prune = getattr(args, "prune", False)
 
-    exclusions = list(DEFAULT_DYNAMIC_EXCLUSIONS)
+    exclusions: list[str] = []
     if hasattr(args, "exclude_prefix") and args.exclude_prefix:
         exclusions.extend(args.exclude_prefix)
 
@@ -1785,7 +1900,7 @@ def cmd_find_orphans(args: argparse.Namespace) -> int:
         catalog_snapshot = catalog_path.read_bytes() if prune else b""
         orphans = find_orphan_keys(
             src_path,
-            catalog_path if prune else read_catalog_paths(args.file),
+            catalog_path if prune else read_catalog_paths(args.file, src_path),
             tuple(exclusions),
             require_complete=prune,
         )
@@ -1963,8 +2078,8 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_audit(args: argparse.Namespace) -> int:
     """Run all i18n checks (validate, check-params, lint-hardcoded, find-orphans) in a single unified gate."""
-    catalog_paths = read_catalog_paths(args.file)
     src_path = Path(args.path) if hasattr(args, "path") and args.path else SRC_DIR
+    catalog_paths = read_catalog_paths(args.file, src_path)
     gui_dir = src_path / "gui" if (src_path / "gui").exists() else src_path
 
     # 1. Validate catalog syntax & dynamic code references
@@ -1995,7 +2110,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     )
 
     # 4. Check for orphaned / unused translation keys
-    exclusions = list(DEFAULT_DYNAMIC_EXCLUSIONS)
+    exclusions: list[str] = []
     if hasattr(args, "exclude_prefix") and args.exclude_prefix:
         exclusions.extend(args.exclude_prefix)
     orphan_error = None
@@ -2048,7 +2163,15 @@ def cmd_audit(args: argparse.Namespace) -> int:
                         extra_issues.append(f"{name}: {iss}")
                         print(f"  ✗ {name}: {iss}", file=sys.stderr)
                 else:
-                    print(f"  ✓ {name}: All translation contracts and parameters are valid")
+                    master_keys = set(load_catalog_entries(catalog_paths))
+                    present = load_catalog_entries(tuple(paths), master_keys=master_keys)
+                    usage = usage_by_key(
+                        extract_code_references(src_path, master_keys), master_keys
+                    )
+                    missing = sum(
+                        not invariant_only(usage[k]) for k in master_keys - present.keys()
+                    )
+                    print(f"  ✓ {name}: {missing} missing (English fallback)")
 
     print("\nAudit Summary")
     val_status = "PASSED" if val_ret == 0 else "FAILED"
@@ -2091,6 +2214,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="i18n translation catalog tool")
     parser.add_argument("--file", "-f", help="Path to translation JSON catalog")
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
+
+    inventory = subparsers.add_parser(
+        "inventory", help="List English messages and caller locations"
+    )
+    inventory.add_argument("--path", help="Source directory")
+    inventory.add_argument(
+        "--json", action="store_true", help="Emit a reproducible English baseline"
+    )
+    selection = inventory.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--owner", help="app, legacy, generic, plugin:ID or workflow:ID (catalog or caller)"
+    )
+    selection.add_argument("--plugin", metavar="ID")
+    selection.add_argument("--workflow", metavar="ID")
 
     p_get = subparsers.add_parser("get", help="Get a translation value or subtree")
     p_get.add_argument("key", help="Dot-separated key path (e.g. ui.common.btn_cancel)")
@@ -2251,6 +2388,8 @@ def main(argv: list[str] | None = None) -> int:
     clear_code_refs_cache()
 
     match args.subcommand:
+        case "inventory":
+            return cmd_inventory(args)
         case "get":
             return cmd_get(args)
         case "set":

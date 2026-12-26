@@ -607,6 +607,12 @@ flags and incomplete source scans fail rather than certify unchecked inputs. The
 documented syntactic cases; passing them does not replace review of ownership, trust boundaries, or
 failure behavior.
 
+Run `just tr inventory --json` to capture the English baseline, including plural forms, catalog
+files and caller locations. Use `--owner app`, `--owner generic`, `--plugin ID` or `--workflow ID`
+to select messages owned or used there. Shared messages retain all callers. The legacy aggregate
+remains searchable with `--owner legacy`. Tool names are excluded. An empty usage list flags entries
+with no detected caller for review.
+
 Translation orphan scans are previews. Destructive pruning requires a complete scan and explicit
 repeated `--prune-key KEY` selections, for example:
 

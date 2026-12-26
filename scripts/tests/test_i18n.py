@@ -85,7 +85,9 @@ def test_audit_checks_both_catalogs_for_the_same_locale(
     master, plugin_master, src = split_catalog_source
     (master.parent / "fr-FR.json").write_text('{"ui":{"label":"Libellé"}}', encoding="utf-8")
     plugin_locale = plugin_master.with_name("fr-FR.json")
-    plugin_locale.write_text('{"ui":{"question":"Que s’est-il passé?"}}', encoding="utf-8")
+    plugin_locale.write_text(
+        '{"ui":{"question":"Que s’est-il passé avec {mod_name}?"}}', encoding="utf-8"
+    )
     command = ["audit", "--strict", "--path", str(src)]
     assert i18n.main(command) == 0
     assert "Additional Locales:        PASSED" in capsys.readouterr().out
@@ -655,3 +657,160 @@ def test_catalog_syntax_diagnostic_includes_path_line_and_column(tmp_path, capsy
     catalog.write_text('{\n  "broken": ,\n}\n')
     assert i18n.main(["--file", str(catalog), "validate"]) == 1
     assert f"{catalog}:2:13: error:" in capsys.readouterr().err
+
+
+def test_inventory_scopes_and_shared_callers(split_catalog_source, capsys):
+    _, _, src = split_catalog_source
+    plugins = src / "configs/plugins"
+    for directory in ("test_game", "other_game", "_workflows/test_flow", "generic"):
+        root = plugins / directory
+        (root / "translations").mkdir(parents=True)
+        (root / "translations/en-US.json").write_text(json.dumps({"message": directory}))
+        (root / "tools.yaml").write_text(
+            "tools:\n  - name: Original.Name\n    description: i18n:local.message\n"
+            "    config: {command_args: 'i18n:ignore', description: literal}\n"
+        )
+    (plugins / "test_game/troubleshoot_hooks.py").write_text('ctx.translate("shared.message")')
+    (src / "cli").mkdir()
+    (src / "cli/main.py").write_text('translate("ui.label")')
+    command = ["inventory", "--path", str(src), "--json"]
+    assert i18n.main(command + ["--plugin", "test_game"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert {row["english"] for row in rows} == {
+        "generic",
+        "test_game",
+        "What happened to {mod_name}?",
+    }
+    shared = next(row for row in rows if row["owner"] == "generic")
+    assert {use["owner"] for use in shared["usage"]} == {"generic", "plugin:test_game"}
+    assert any(
+        use["file"].endswith("troubleshoot_hooks.py") and use["line"] == 1
+        for use in shared["usage"]
+    )
+    assert i18n.main(command + ["--workflow", "test_flow"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["english"] == "_workflows/test_flow"
+    assert i18n.main(command + ["--owner", "app"]) == 0
+    assert any(use["context"] == "cli" for use in json.loads(capsys.readouterr().out)[0]["usage"])
+    audit = ["audit", "--strict", "--path", str(src)]
+    assert i18n.main(audit) == 0
+    translations = plugins / "test_game/translations"
+    (translations / "fr-FR.json").write_text("{}")
+    assert i18n.main(audit) == 0
+    assert "missing (English fallback)" in capsys.readouterr().out
+    (translations / "en-US.json").unlink()
+    assert i18n.main(audit) == 1
+    assert "Catalog file not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "value", ['{"one":"Single"}', '{"other":"Many","invalid":"None"}', '{"other":2}']
+)
+def test_invalid_english_plural(tmp_path, value):
+    catalog, src = catalog_source(tmp_path, {}, 'translate_plural("key", count=1)')
+    catalog.write_text('{"key":' + value + "}")
+    assert i18n.main(["--file", str(catalog), "audit", "--strict", "--path", str(src)]) == 1
+
+
+@pytest.mark.parametrize(
+    ("translation", "error"),
+    [
+        ("<b>Text</b>", "PLACEHOLDERS"),
+        ("<i>{mod_name}</i>", "MARKUP-MISMATCH"),
+        ("<b>{mod_name}", "INVALID-MARKUP"),
+        ("<b>{mod_name</b>", "INVALID-FORMAT"),
+    ],
+)
+def test_locale_contract_without_python_kwargs(split_catalog_source, capsys, translation, error):
+    _, master, src = split_catalog_source
+    master.write_text('{"ui":{"question":"<b>{mod_name}</b>"}}')
+    master.with_name("fr-FR.json").write_text(json.dumps({"ui": {"question": translation}}))
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
+    assert error in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "field", ["title: Literal", "options: [{text: Literal}]", "actions: [{title: Literal}]"]
+)
+def test_bundled_prose_fails_both_validators(split_catalog_source, monkeypatch, capsys, field):
+    import validate_plugin
+
+    _, _, src = split_catalog_source
+    plugins = src / "configs/plugins"
+    monkeypatch.setattr(validate_plugin, "PLUGINS_DIR", plugins)
+    path = plugins / "test_game/troubleshoot.yaml"
+    path.write_text(f"steps:\n  start:\n    {field}\n    description: i18n:ui.question\n")
+    assert any(
+        "requires an i18n:" in msg for msg in validate_plugin.validate_troubleshoot_yaml(path)
+    )
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
+    assert "requires an i18n:" in capsys.readouterr().err
+
+
+def test_no_cross_owner_lookup_or_namespace_exemption(split_catalog_source, capsys):
+    master, _, src = split_catalog_source
+    master.write_text('{"ui":{"label":"Label","common":{"unused":"Unused"}}}')
+    plugins = src / "configs/plugins"
+    other = plugins / "other_game/translations"
+    other.mkdir(parents=True)
+    (other / "en-US.json").write_text('{"description":"Wrong owner"}')
+    (plugins / "test_game/tools.yaml").write_text(
+        "tools: [{name: Tool, description: 'i18n:local.description'}]"
+    )
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 1
+    errors = capsys.readouterr().err
+    assert "Missing translation key 'plugin:test_game::description'" in errors
+    assert "✗ ui.common.unused" in errors
+    assert "✗ plugin:other_game::description" in errors
+
+
+def test_legacy_tool_name_is_checked_but_not_counted(split_catalog_source, capsys):
+    _, master, src = split_catalog_source
+    tools = src / "configs/plugins/test_game/tools.yaml"
+    tools.write_text("tools: [{name: 'i18n:tools.name', description: 'i18n:ui.label'}]")
+    command = ["inventory", "--json", "--path", str(src)]
+    assert i18n.main(command) == 1
+    assert "Missing English: tools.name" in capsys.readouterr().err
+    master.write_text('{"tools":{"name":"Original"},"ui":{"question":"Question"}}')
+    assert i18n.main(command) == 0
+    assert {r["key"] for r in json.loads(capsys.readouterr().out)} == {"ui.label", "ui.question"}
+    assert i18n.main(["audit", "--strict", "--path", str(src)]) == 0
+
+
+def test_bundled_tool_description_policy_preserves_external_literals(
+    split_catalog_source, monkeypatch
+):
+    import validate_plugin
+
+    _, _, src = split_catalog_source
+    plugins = src / "configs/plugins"
+    monkeypatch.setattr(validate_plugin, "PLUGINS_DIR", plugins)
+    tools = plugins / "test_game/tools.yaml"
+    tools.write_text("tools: [{name: Original.Name, description: Literal}]")
+    assert any(
+        "description requires" in issue for issue in validate_plugin.validate_tools_yaml(tools)
+    )
+    external = src / "tools.yaml"
+    external.write_text(tools.read_text())
+    assert not any(
+        "description requires" in issue for issue in validate_plugin.validate_tools_yaml(external)
+    )
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_column_inventory_uses_unpacked_property_not_display_id(tmp_path, capsys, index):
+    values = ["active_version", "version"]
+    if index:
+        values.reverse()
+    targets = ["prop", "other"] if not index else ["other", "prop"]
+    catalog, src = catalog_source(
+        tmp_path,
+        {"columns": {"version_name": "Version", "active_version_name": "Version"}},
+        f'win.columns = {{"version": {tuple(values)!r}}}\n'
+        f"{', '.join(targets)} = win.columns[selected]\n"
+        'translate(f"columns.{prop}_name")',
+    )
+    assert i18n.find_orphan_keys(src, catalog) == ["columns.version_name"]
+    assert i18n.main(["--file", str(catalog), "inventory", "--json", "--path", str(src)]) == 0
+    rows = {row["key"]: row["usage"] for row in json.loads(capsys.readouterr().out)}
+    assert not rows["columns.version_name"]
+    assert [use["line"] for use in rows["columns.active_version_name"]] == [3]
