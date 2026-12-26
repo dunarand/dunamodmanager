@@ -232,6 +232,10 @@ executable names, path casing, deployment rules and loader assumptions before us
 Leave it unset in a contributor template. Fill in the Steam and mod-site identifiers where
 applicable. Load ordering starts disabled.
 
+For a start-to-finish walkthrough (creating a local config, adjusting fields, testing it, and
+optionally contributing it upstream), see
+[How to Add a New Game Configuration](Game-Config-Schema.md#6-how-to-add-a-new-game-configuration).
+
 ### `dmm game list` and `dmm game info`
 
 Read-only inspection of configured and available game plugins:
