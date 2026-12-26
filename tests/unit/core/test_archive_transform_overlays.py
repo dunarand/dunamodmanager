@@ -289,6 +289,16 @@ def test_guardrail_warnings_detect_common_pitfalls() -> None:
     assert ("bare_dll", "bare_dll_unguarded") in codes
 
 
+def test_starter_templates_emit_no_archive_transform_guardrail_warnings() -> None:
+    from dunamodmanager.core.constants.starters import STARTER_TYPES
+    from dunamodmanager.core.plugins.starters import build_starter_plugin
+
+    for template in STARTER_TYPES:
+        plugin = build_starter_plugin("syntheticgame", template, "Synthetic Game")
+        warnings = analyze_archive_transform_warnings(plugin.archive_transforms)
+        assert warnings == [], f"Unexpected warnings for starter '{template}': {warnings}"
+
+
 def test_origin_classification_templates_and_recipe_promotion() -> None:
     bundled = ArchiveTransformRule.from_dict(_rule_dict("b1", "Bundled", "*.pak", "Content/Paks"))
     bundled_map = {"b1": bundled}
