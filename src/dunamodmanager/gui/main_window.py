@@ -271,10 +271,18 @@ class MainWindow(
         pref_menu.append(translate("ui.navigation.header.preferences"), "win.preferences")
 
         lang_menu = Gio.Menu.new()
-        for loc in get_available_locales():
-            name = get_locale_display_name(loc)
-            item = Gio.MenuItem.new(name, f"win.change_language::{loc}")
-            lang_menu.append_item(item)
+
+        def populate_languages(locales: list[str]) -> None:
+            for loc in locales:
+                name = get_locale_display_name(loc)
+                item = Gio.MenuItem.new(name, f"win.change_language::{loc}")
+                lang_menu.append_item(item)
+
+        run_in_background(
+            get_available_locales,
+            populate_languages,
+            lambda exc: logger.warning("Locale discovery failed: %s", exc),
+        )
         pref_menu.append_submenu(translate("ui.navigation.header.language"), lang_menu)
 
         pref_menu.append(
@@ -1788,6 +1796,7 @@ class MainWindow(
 
     def destroy(self) -> None:
         """Clean up active timers and sources then destroy window."""
+        self._language_generation += 1
         self._cleanup_subscriptions()
         try:
             self._cleanup_sources()

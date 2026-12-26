@@ -40,6 +40,10 @@ class HelpWindow(Adw.Window):
         self.set_size_request(520, 400)
         bind_escape_to_close(self)
 
+        self.refresh_language()
+
+    def refresh_language(self) -> None:
+        self.set_title(translate("ui.help.title"))
         # ── 1. Shortcuts Page ─────────────────────────────────────────────────
         shortcuts_page = Adw.PreferencesPage(
             title=translate("ui.help.shortcuts_title"),

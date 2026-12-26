@@ -103,6 +103,10 @@ def test_wiki_help_window_navigation_history(tmp_path: Path):
         assert win.btn_back.get_sensitive()
         assert win.btn_forward.get_sensitive()
 
+        win.refresh_language()
+        assert win.current_doc_path == doc_b.resolve()
+        assert win.btn_forward.get_sensitive()
+
         # Go back to A
         win._on_back_clicked(win.btn_back)
         assert win.current_doc_path == doc_a.resolve()

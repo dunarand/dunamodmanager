@@ -375,16 +375,51 @@ class MainWindowActionsMixin:
         transient_for = self if isinstance(self, Gtk.Window) else None
         HelpWindow.open(transient_for=transient_for)
 
+    _language_generation = 0
+
     def on_change_language(self, action: Gio.SimpleAction, new_state: Any) -> None:
         loc = new_state.get_string() if hasattr(new_state, "get_string") else str(new_state)
-        action.set_state(new_state)
         from dunamodmanager.core.config import config
-        from dunamodmanager.core.i18n import get_locale_display_name, set_locale, translate
+        from dunamodmanager.core.i18n import (
+            _default_manager,
+            get_locale_display_name,
+            set_locale,
+            translate,
+        )
+        from dunamodmanager.gui.utils.async_helpers import run_in_background
+        from dunamodmanager.gui.wiki_help_window import WikiHelpWindow
 
-        config.locale = loc
-        set_locale(loc)
-        config.save_settings()
-        lang_name = get_locale_display_name(loc)
-        msg = translate("ui.toasts.language_changed", lang=lang_name)
-        if hasattr(self, "toast_overlay") and self.toast_overlay:
+        self._language_generation += 1
+        generation = self._language_generation
+
+        def failed(_error: Exception) -> None:
+            if generation == self._language_generation:
+                self.toast_overlay.add_toast(
+                    make_plain_toast(translate("ui.preferences.general.save_failed_toast"))
+                )
+
+        def saved(ok: bool) -> None:
+            if generation != self._language_generation:
+                return
+            if not ok:
+                failed(OSError("Could not persist language"))
+                return
+            msg = translate("ui.toasts.language_changed", lang=get_locale_display_name(loc))
             self.toast_overlay.add_toast(make_plain_toast(msg))
+
+        def publish(_result: None) -> None:
+            if generation != self._language_generation:
+                return
+            set_locale(loc)
+            config.locale = loc
+            action.set_state(new_state)
+            run_in_background(config.save_settings, saved, failed)
+            if self._modding_tools_pane is not None:
+                self._modding_tools_pane.refresh_language()
+            self.troubleshoot_pane.refresh_language()
+            if WikiHelpWindow._instance is not None:
+                WikiHelpWindow._instance.refresh_language()
+            if HelpWindow._instance is not None:
+                HelpWindow._instance.refresh_language()
+
+        run_in_background(lambda: _default_manager.prepare_switch(loc), publish, failed)

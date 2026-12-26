@@ -2,6 +2,7 @@
   "ui": {
     "common": {
       "ok": "OK",
+      "message_unavailable": "Message unavailable",
       "cancel": "Cancel",
       "close": "Close",
       "save": "Save",

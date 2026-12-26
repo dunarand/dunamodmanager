@@ -679,3 +679,20 @@ def test_view_tool_log_uses_tool_game_id(tools, tmp_path, monkeypatch):
 
     assert requested == [("tool_owner_game", "editor")]
     assert opened == [str(log_file)]
+
+
+def test_language_refresh_supersedes_pending_load_without_discarding_form(tools):
+    pane, _, _, queue, _ = tools
+    pane.load_tools()
+    queue.finish()
+    pane._open_add_dialog()
+    queue.finish()
+    pane.tool_config_view.name_row.set_text("Uncommitted")
+    pane.load_tools()
+    _, _, late_failure = queue.jobs.pop()
+    pane.refresh_language()
+    queue.finish()
+    late_failure(OSError("obsolete"))
+    assert pane.stack.get_visible_child_name() == "content"
+    assert pane.main_stack.get_visible_child_name() == "form"
+    assert pane.tool_config_view.name_row.get_text() == "Uncommitted"

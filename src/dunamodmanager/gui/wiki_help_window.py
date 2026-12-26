@@ -141,6 +141,8 @@ class WikiHelpWindow(Adw.Window):
         self._categories: list[WikiCategory] = []
         self._closed = False
         self._document_generation = 0
+        self._sidebar_generation = 0
+        self._pending_page: tuple[Path, bool] | None = None
 
         self.set_title(translate("ui.wiki.window_title"))
         set_clamped_default_size(
@@ -280,8 +282,30 @@ class WikiHelpWindow(Adw.Window):
 
         paned.set_end_child(self.rich_container)
 
+    def refresh_language(self) -> None:
+        if self._closed:
+            return
+        self.set_title(translate("ui.wiki.window_title"))
+        self.title_widget.set_subtitle(translate("ui.navigation.window_title"))
+        self.search_entry.set_placeholder_text(translate("ui.wiki.search_placeholder"))
+        for button, label in (
+            (self.btn_back, translate("ui.wiki.back_tooltip")),
+            (self.btn_forward, translate("ui.wiki.forward_tooltip")),
+            (self.btn_browser, translate("ui.wiki.open_in_browser_tooltip")),
+        ):
+            button.set_tooltip_text(label)
+            button.update_property([Gtk.AccessibleProperty.LABEL], [label])
+        self._load_wiki_sidebar()
+        if self._pending_page:
+            self.load_document(*self._pending_page)
+        elif self.current_doc_path:
+            self.load_document(self.current_doc_path, push_history=False)
+
     def _load_wiki_sidebar(self) -> None:
         """Parses the sidebar and populates the topic list box."""
+
+        self._sidebar_generation += 1
+        generation = self._sidebar_generation
 
         def _task() -> list[WikiCategory] | None:
             if not self.wiki_dir or not self.wiki_dir.is_dir():
@@ -289,8 +313,10 @@ class WikiHelpWindow(Adw.Window):
             return WikiDocsService.parse_sidebar(self.wiki_dir)
 
         def _success(categories: list[WikiCategory] | None) -> None:
-            if self._closed:
+            if self._closed or generation != self._sidebar_generation:
                 return
+            while child := self.topic_list.get_first_child():
+                self.topic_list.remove(child)
             if categories is None:
                 lbl = Gtk.Label(label=translate("ui.wiki.no_docs_found"))
                 lbl.add_css_class("dim-label")
@@ -338,6 +364,7 @@ class WikiHelpWindow(Adw.Window):
 
     def load_document(self, doc_path: Path, push_history: bool = True) -> None:
         """Loads and displays the target markdown document."""
+        self._pending_page = (doc_path, push_history)
         self._document_generation += 1
         generation = self._document_generation
 
@@ -349,6 +376,7 @@ class WikiHelpWindow(Adw.Window):
         def _success(content: str | None) -> None:
             if self._closed or generation != self._document_generation:
                 return
+            self._pending_page = None
             if content is None:
                 logger.warning("Wiki document does not exist: %s", doc_path)
                 self.rich_container.set_rich_text(
@@ -369,7 +397,7 @@ class WikiHelpWindow(Adw.Window):
         # Find exact title from categories if known
         for cat in self._categories:
             for t in cat.topics:
-                if t.path.resolve() == doc_path.resolve():
+                if t.path == doc_path:
                     topic_title = t.title
                     break
 
@@ -380,10 +408,7 @@ class WikiHelpWindow(Adw.Window):
 
         # History tracking
         if push_history:
-            if (
-                self._history_index < 0
-                or self._history[self._history_index].resolve() != doc_path.resolve()
-            ):
+            if self._history_index < 0 or self._history[self._history_index] != doc_path:
                 self._history = self._history[: self._history_index + 1]
                 self._history.append(doc_path)
                 self._history_index = len(self._history) - 1
@@ -400,7 +425,7 @@ class WikiHelpWindow(Adw.Window):
             child = self.topic_list.get_first_child()
             while child:
                 if isinstance(child, WikiTopicRow):
-                    if child.topic.path.resolve() == doc_path.resolve():
+                    if child.topic.path == doc_path:
                         self.topic_list.select_row(child)
                         break
                 child = child.get_next_sibling()

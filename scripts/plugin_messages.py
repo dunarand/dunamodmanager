@@ -1,18 +1,16 @@
 """Display fields in bundled YAML, before workflow expansion or user overlays."""
 
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
-TOOLS = {("tools", "[]"): {"name", "description"}}
-TROUBLESHOOT = {
-    ("preflight_checks", "[]"): {"label", "description"},
-    ("steps", "*"): {"title", "description"},
-    ("steps", "*", "options", "[]"): {"label", "text", "description"},
-    ("steps", "*", "actions", "[]"): {"label", "title", "description"},
-}
+# The standalone audit runs without installing the application.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from dunamodmanager.core.plugin_fields import TOOLS, TROUBLESHOOT  # noqa: E402
+
 SCHEMAS = {
     "tools.yaml": TOOLS,
     "troubleshoot.yaml": TROUBLESHOOT,

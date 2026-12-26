@@ -6,11 +6,14 @@ import importlib.util
 import logging
 import re
 import types
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
 from dunamodmanager.core.config import config
-from dunamodmanager.core.troubleshooting.context import TroubleshootingContext
+from dunamodmanager.core.i18n.owners import MessageSource, game_owner
+from dunamodmanager.core.troubleshooting.context import TroubleshootingContext, hook_messages
 from dunamodmanager.core.troubleshooting.models import (
     ResolutionAction,
     ResolutionActionType,
@@ -117,6 +120,16 @@ class TroubleshootingHookLoader:
             logger.exception("Failed loading troubleshooting hook script %s: %s", script_path, e)
             return None
 
+    @contextmanager
+    def translation_scope(self, module: types.ModuleType, game_id: str) -> Iterator[None]:
+        path = getattr(module, "__file__", None)
+        name = Path(path).parent.name if isinstance(path, str) else game_id
+        token = hook_messages.set(MessageSource(self.bundled_dir, game_owner(name)))
+        try:
+            yield
+        finally:
+            hook_messages.reset(token)
+
     def call_hook(
         self,
         game_id: str,
@@ -152,7 +165,8 @@ class TroubleshootingHookLoader:
             )
 
         try:
-            result = fn(context)
+            with self.translation_scope(mod, game_id):
+                result = fn(context)
             if isinstance(result, StepResult):
                 if result.is_resolution and result.resolution_actions:
                     fixed_actions: list[ResolutionAction] = []

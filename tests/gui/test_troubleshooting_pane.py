@@ -2009,3 +2009,49 @@ def test_troubleshooting_views_use_semantic_styles_and_unescaped_tooltips(
 
 
 pytestmark = pytest.mark.usefixtures("test_plugin")
+
+
+def test_language_refresh_keeps_active_question_and_rejects_late_display(
+    mock_window, monkeypatch, tmp_path
+):
+    from dunamodmanager.core import i18n
+
+    (tmp_path / "en-US.json").write_text('{"question":"Which?"}')
+    (tmp_path / "de-DE.json").write_text('{"question":"Welche?"}')
+    monkeypatch.setattr(i18n, "_default_manager", i18n.I18nManager(tmp_path))
+    pane = TroubleshootingPane(mock_window, MagicMock())
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
+        lambda task, success, error: jobs.append((task(), success)),
+    )
+    try:
+        pane.config = TroubleshootConfig.from_dict(
+            {
+                "entry_point": "start",
+                "steps": {
+                    "start": {"type": "question"},
+                    "next": {
+                        "type": "question",
+                        "title": "i18n:question",
+                        "options": [{"id": "answer", "label": "Choice", "next": "start"}],
+                    },
+                },
+            }
+        )
+        pane.context = TroubleshootingContext("test_game", game_path=tmp_path)
+        pane.session_manager.push_step("start")
+        pane._navigate_to_step("next")
+        pane.refresh_language()
+        i18n.set_locale("de-DE")
+        pane.refresh_language()
+        for result, success in reversed(jobs):
+            success(result)
+        view = pane.step_container.get_first_child()
+        assert isinstance(view, QuestionStepView)
+        assert view.step.title == "Welche?"
+        assert pane.session_manager.history_stack == ["start", "next"]
+        view.on_option_selected("answer")
+        assert pane.session_manager.get_current_step() == "start"
+    finally:
+        pane.cleanup()

@@ -16,7 +16,7 @@ from gi.repository import Adw, GLib, Gtk
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import GameSelected, event_bus
-from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.i18n import get_locale, translate
 from dunamodmanager.core.models.enums import is_mod_dict_enabled
 from dunamodmanager.core.plugins.paths import find_proton_prefix
 from dunamodmanager.core.plugins.registry import plugin_registry
@@ -425,6 +425,87 @@ class TroubleshootingPane(Gtk.Box):
         """Alias for load_for_active_game."""
         self.load_for_active_game(game_id)
 
+    _language_generation = 0
+
+    def refresh_language(self) -> None:
+        """Refresh the current presentation without replaying workflow transitions."""
+        self._language_generation += 1
+        self.title_widget.set_title(translate("ui.troubleshooting.header.title"))
+        self.btn_back.set_tooltip_text(translate("ui.troubleshooting.header.back_tooltip"))
+        self.btn_reset.set_tooltip_text(translate("ui.troubleshooting.header.reset_tooltip"))
+        if self._destroyed or self._is_initializing or not self.config:
+            return
+        generation = self._language_generation
+        original = self.config
+        operation = self._operation_generation
+
+        def current() -> bool:
+            return (
+                not self._destroyed
+                and generation == self._language_generation
+                and operation == self._operation_generation
+            )
+
+        def display(cfg: TroubleshootConfig) -> None:
+            if not current() or self.config is not original:
+                return
+            self.config = cfg
+            view = self.step_container.get_first_child()
+            if self._is_busy:
+                return
+            if isinstance(view, PreflightStepView):
+                self._show_preflight_prompt(previous=view)
+            elif isinstance(view, (QuestionStepView, DiagnosticProgressView)):
+                step_id = (
+                    view.step.id
+                    if isinstance(view, QuestionStepView)
+                    else self.session_manager.get_current_step()
+                )
+                step = cfg.steps.get(step_id or cfg.entry_point)
+                if step and step.type == TroubleshootNodeType.QUESTION:
+                    self._present_step_view(
+                        QuestionStepView(
+                            step=step,
+                            on_option_selected=lambda choice: self._navigate_to_step(
+                                step.id, user_input=choice
+                            ),
+                        )
+                    )
+                elif isinstance(view, DiagnosticProgressView):
+                    self._show_preflight_prompt()
+            elif isinstance(view, ResolutionStepView) and self.context:
+                step = cfg.steps.get(self.session_manager.get_current_step() or "")
+                if step and step.type == TroubleshootNodeType.RESOLUTION:
+                    ctx = copy(self.context)
+                    ctx.state = ctx.state.copy()
+
+                    def show_resolution(result: StepResult) -> None:
+                        if current() and self.step_container.get_first_child() is view:
+                            self._show_resolution_result(result)
+
+                    run_in_background(
+                        lambda: self.engine.render_resolution(step, ctx), show_resolution, failed
+                    )
+            elif isinstance(view, (BisectorStepView, Stage0TriageView)) and self._current_step_info:
+                self._render_non_terminal_step(self._current_step_info)
+
+        def failed(error: Exception) -> None:
+            logger.warning("Failed to refresh troubleshooting messages: %s", error)
+
+        run_in_background(original.localized, display, failed)
+
+    def _show_resolution_result(self, res: StepResult) -> None:
+        self._present_step_view(
+            ResolutionStepView(
+                title=res.resolution_title
+                or translate("ui.troubleshooting.resolution.diagnosis_complete"),
+                severity=res.resolution_severity,
+                description=res.resolution_description or "",
+                actions=res.resolution_actions,
+                on_action_execute=self._execute_resolution_action,
+            )
+        )
+
     def _build_header_bar(self) -> None:
         """Construct top toolbar with navigation and session actions."""
         self.header = Adw.HeaderBar()
@@ -527,6 +608,7 @@ class TroubleshootingPane(Gtk.Box):
         self._operation_generation += 1
         op_gen = self._operation_generation
         self._is_initializing = True
+        locale = get_locale()
         self._show_loading(translate("ui.troubleshooting.header.title"))
 
         def _bg_init() -> _InitializationResult | None:
@@ -580,6 +662,9 @@ class TroubleshootingPane(Gtk.Box):
 
         def _on_init_success(result: _InitializationResult | None) -> None:
             if self._operation_generation != op_gen:
+                return
+            if result is not None and locale != get_locale():
+                self._initialize_for_game(gid, resume_only=resume_only, on_loaded=on_loaded)
                 return
             self._is_initializing = False
             if result is None:
@@ -680,7 +765,7 @@ class TroubleshootingPane(Gtk.Box):
             self._restore_before_navigation(reset=True)
         self._show_toast(translate("ui.troubleshooting.toasts.resumed_troubleshooting"))
 
-    def _show_preflight_prompt(self) -> None:
+    def _show_preflight_prompt(self, previous: PreflightStepView | None = None) -> None:
         """Display preflight check overview requiring user confirmation to run or skip."""
         if not self.config or not self.context:
             return
@@ -699,6 +784,15 @@ class TroubleshootingPane(Gtk.Box):
             }
             for c in self.config.preflight_checks
         ]
+        if previous:
+            completed = {
+                item["id"]: item
+                for item in previous.checks_results
+                if item.get("status") != "pending"
+            }
+            for check in checks:
+                if prior := completed.get(check["id"]):
+                    check.update({**prior, "label": check["label"]})
         view = PreflightStepView(
             checks_results=checks,
             on_continue=lambda: (
@@ -707,7 +801,7 @@ class TroubleshootingPane(Gtk.Box):
             on_open_log_parser=self._open_game_log_parser,
             on_run_preflights=self._run_preflights,
             on_run_single_check=lambda cid: self._run_single_preflight(cid, view),
-            has_run=False,
+            has_run=previous.has_run if previous else False,
         )
         self._present_step_view(view)
 
@@ -773,6 +867,7 @@ class TroubleshootingPane(Gtk.Box):
         target_cfg = self.config
         target_gid = getattr(self, "active_game_id", None)
         op_gen = getattr(self, "_operation_generation", 0)
+        language = self._language_generation
 
         def _bg_checks() -> list[dict[str, Any]]:
             assert target_cfg and target_ctx
@@ -785,6 +880,9 @@ class TroubleshootingPane(Gtk.Box):
                 getattr(self, "_operation_generation", 0) != op_gen
                 or getattr(self, "active_game_id", None) != target_gid
             ):
+                return
+            if language != self._language_generation:
+                self.refresh_language()
                 return
             try:
                 assert target_cfg
@@ -875,11 +973,13 @@ class TroubleshootingPane(Gtk.Box):
         self.btn_back.set_sensitive(True)
 
         start_time = time.monotonic()
+        language_generation = self._language_generation
         op_gen = self._operation_generation
 
         def _is_current() -> bool:
             return (
                 self._operation_generation == op_gen
+                and language_generation == self._language_generation
                 and self.step_container.get_first_child() is progress_view
             )
 
@@ -936,6 +1036,7 @@ class TroubleshootingPane(Gtk.Box):
             self.progress_bar.set_active_stage(3)
             self._hide_banner()
             self._set_busy(True, translate("ui.troubleshooting.busy.restoring_loadout"))
+            language = self._language_generation
 
             target_sm = self.session_manager
             target_engine = self.bisector_engine
@@ -972,15 +1073,9 @@ class TroubleshootingPane(Gtk.Box):
                 else:
                     self.bisector_engine = None
                 self._update_revert_button()
-                view = ResolutionStepView(
-                    title=res.resolution_title
-                    or translate("ui.troubleshooting.resolution.diagnosis_complete"),
-                    severity=res.resolution_severity,
-                    description=res.resolution_description or "",
-                    actions=res.resolution_actions,
-                    on_action_execute=self._execute_resolution_action,
-                )
-                self._present_step_view(view)
+                self._show_resolution_result(res)
+                if language != self._language_generation:
+                    self.refresh_language()
 
             def _on_restore_error(err: Exception) -> None:
                 TroubleshootingPane._finish_busy(self, op_gen)

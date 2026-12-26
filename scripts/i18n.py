@@ -1108,10 +1108,10 @@ def extract_code_references(
             )
         ]
     for py_file in source_files:
-        # Skip the i18n engine implementation itself
-        if py_file.is_relative_to(i18n_framework_dir):
-            continue
         refs = extract_file_translation_references(py_file, catalog_keys)
+        if py_file.is_relative_to(i18n_framework_dir):
+            # Ignore framework forwarding methods, retain literal fallback messages.
+            refs = [ref for ref in refs if ref.ref_type in ("static", "scan_error")]
         if py_file.is_relative_to(src_dir / "configs" / "plugins"):
             bind_plugin_refs(refs, py_file)
         elif py_file.is_relative_to(src_dir / "cli"):

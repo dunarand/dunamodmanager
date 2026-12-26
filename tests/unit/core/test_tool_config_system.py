@@ -202,10 +202,11 @@ def test_tool_config_loader_tiers(tmp_path: Path, library_db, register_test_mod)
     assert t.command_args == "--custom"
     assert t.auto_register is True
 
-    # Test cache
-    assert loader.load_config("test_game") is config
+    # A display edit must never mutate the cached preset or the sparse override.
+    t.name = "Unsaved display edit"
+    assert loader.load_config("test_game").tools[0].name == "ExampleTool Custom Name"
     loader.clear_cache()
-    assert loader.load_config("test_game") is not config
+    assert loader.load_config("test_game").tools[0].name == "ExampleTool Custom Name"
 
 
 def test_is_exe_ignored(library_db, register_test_mod):

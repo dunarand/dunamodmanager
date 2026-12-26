@@ -8,6 +8,7 @@ from dunamodmanager.core.i18n.manager import (
     get_locale_display_name,
 )
 from dunamodmanager.core.i18n.markup import safe_markup_escape, translate_markup
+from dunamodmanager.core.i18n.owners import Message
 
 _default_manager = I18nManager()
 
@@ -17,8 +18,10 @@ def translate(key: str, default: str | None = None, **kwargs: Any) -> str:
     return _default_manager.translate(key, default=default, **kwargs)
 
 
-def translate_config_text(value: str) -> str:
+def translate_config_text(value: str | Message) -> str:
     """Resolve an explicit catalog reference while preserving literal plugin text."""
+    if isinstance(value, Message):
+        return value.render()
     if isinstance(value, str) and value.startswith("i18n:"):
         return translate(value.removeprefix("i18n:"))
     return value

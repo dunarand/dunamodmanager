@@ -6,6 +6,7 @@ import logging
 import os
 import re
 from contextlib import closing, nullcontext
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable
 
@@ -13,6 +14,7 @@ import yaml
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate
+from dunamodmanager.core.i18n.owners import MessageSource, game_owner
 from dunamodmanager.core.models.mod_component import ModComponent
 from dunamodmanager.core.troubleshooting.bisector import BisectorEngine
 from dunamodmanager.core.troubleshooting.context import TroubleshootingContext
@@ -78,6 +80,7 @@ class TroubleshootingEngine:
         self.bundled_dir = bundled_dir or (
             Path(__file__).parent.parent.parent / "configs" / "plugins"
         )
+        self._definitions: dict[Path, tuple[int, int, dict[str, Any]]] = {}
         self.hook_loader = hook_loader or TroubleshootingHookLoader(
             user_dir=self.user_dir,
             bundled_dir=self.bundled_dir,
@@ -109,8 +112,9 @@ class TroubleshootingEngine:
 
         if user_yaml:
             try:
-                user_content = user_yaml.read_text(encoding="utf-8")
-                user_data = yaml.safe_load(user_content) or {}
+                user_data = self._definition(user_yaml)
+                owner = game_owner((bundled_game_yaml or user_yaml).parent.name)
+                MessageSource(self.bundled_dir, owner).bind_workflow(user_data)
                 base_data = deep_merge(base_data, user_data)
             except Exception as e:
                 logger.warning("Failed loading user troubleshoot.yaml for %s: %s", game_id, e)
@@ -125,11 +129,31 @@ class TroubleshootingEngine:
 
         return TroubleshootConfig.from_dict(base_data)
 
-    def _read_bundled_config(self, path: Path) -> dict[str, Any]:
+    def load_override(self, game_id: str) -> dict[str, Any]:
+        """Return a detached sparse source for editing without workflow expansion."""
+        path = find_troubleshooting_file(
+            self.user_dir,
+            troubleshooting_plugin_ids(game_id),
+            ("troubleshoot.yaml", "troubleshooting.yaml"),
+        )
+        return self._definition(path) if path else {}
+
+    def _definition(self, path: Path) -> dict[str, Any]:
+        stat = path.stat()
+        signature = (stat.st_mtime_ns, stat.st_size)
+        cached = self._definitions.get(path)
+        if cached and cached[:2] == signature:
+            return deepcopy(cached[2])
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("Expected a troubleshooting configuration mapping")
+        self._definitions[path] = (*signature, deepcopy(data))
+        return data
+
+    def _read_bundled_config(self, path: Path) -> dict[str, Any]:
+        data = self._definition(path)
         if "workflow" not in data:
+            MessageSource(self.bundled_dir, game_owner(path.parent.name)).bind_workflow(data)
             return data
         if data.keys() != {"workflow"}:
             raise ValueError("A shared workflow reference must be the only field")
@@ -137,13 +161,14 @@ class TroubleshootingEngine:
         shared_path = find_shared_workflow(self.bundled_dir, data["workflow"])
         if shared_path is None:
             raise ValueError(f"Unknown shared workflow: {data['workflow']!r}")
-        shared = yaml.safe_load(shared_path.read_text(encoding="utf-8"))
-        if not isinstance(shared, dict) or "workflow" in shared:
+        shared = self._definition(shared_path)
+        if "workflow" in shared:
             raise ValueError(f"Expected a complete troubleshooting workflow in {shared_path}")
         steps = shared.get("steps")
         entry = shared.get("entry_point")
         if not isinstance(steps, dict) or not isinstance(entry, str) or entry not in steps:
             raise ValueError(f"Shared workflow has no valid entry point in {shared_path}")
+        MessageSource(self.bundled_dir, f"workflow:{shared_path.parent.name}").bind_workflow(shared)
         return {**shared, "game_id": path.parent.name}
 
     def run_preflight_check(
@@ -286,7 +311,7 @@ class TroubleshootingEngine:
             )
 
         if node_type == TroubleshootNodeType.RESOLUTION:
-            return self._execute_resolution_step(step, context)
+            return self.render_resolution(step, context)
 
         return StepResult.next_step(step.next or "", step_id=step_id)
 
@@ -309,7 +334,8 @@ class TroubleshootingEngine:
                             title_b = mgr.get_mod_title(game_id, mod_b) or mod_b
                         except Exception as exc:
                             logger.debug("Failed looking up mod title for %s: %s", mod_b, exc)
-                    res = fn(context, mod_a, mod_b, title_a, title_b)
+                    with self.hook_loader.translation_scope(mod, game_id):
+                        res = fn(context, mod_a, mod_b, title_a, title_b)
                     if isinstance(res, list):
                         return [r for r in res if isinstance(r, ResolutionAction)]
             return []
@@ -459,7 +485,7 @@ class TroubleshootingEngine:
         res.step_id = step.id
         return res
 
-    def _execute_resolution_step(
+    def render_resolution(
         self,
         step: TroubleshootStep,
         context: TroubleshootingContext,

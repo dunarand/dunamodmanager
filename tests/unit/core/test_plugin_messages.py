@@ -1,0 +1,232 @@
+"""Owner isolation, raw overrides and display-only locale changes."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dunamodmanager.core import i18n
+from dunamodmanager.core.i18n.owners import MessageSource
+from dunamodmanager.core.services.tool_config_loader import ToolConfigLoader
+from dunamodmanager.core.troubleshooting.context import TroubleshootingContext
+from dunamodmanager.core.troubleshooting.engine import TroubleshootingEngine
+
+
+def write(path: Path, data: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    translations = tmp_path / "translations"
+    write(
+        translations / "en-US.json",
+        {"ui": {"back": "Back", "common": {"message_unavailable": "Unavailable"}}},
+    )
+    write(translations / "de-DE.json", {"ui": {"back": "Zurück"}})
+    monkeypatch.setattr(i18n, "_default_manager", i18n.I18nManager(translations))
+    return tmp_path / "configs/plugins"
+
+
+def test_tools_keep_declarations_and_registration_stable(root, tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    write(root / "generic/translations/en-US.json", {"info": "Generic"})
+    write(root / "generic/translations/de-DE.json", {"info": "Allgemein"})
+    write(
+        root / "generic/tools.yaml",
+        {"tools": [{"id": "base", "name": "Base", "description": "i18n:local.info"}]},
+    )
+    for game in ("test_game", "other_game"):
+        write(root / game / "translations/en-US.json", {"info": game})
+        write(
+            root / game / "tools.yaml",
+            {
+                "tools": [
+                    {"id": "base", "name": "Base", "config": {"command_args": "i18n:local.info"}},
+                    {"id": "editor", "name": "Editor", "description": "i18n:local.info"},
+                ]
+            },
+        )
+    write(root / "test_game/translations/de-DE.json", {"info": "Editor DE"})
+    raw = {
+        "tools": [
+            {"id": "editor", "description": "i18n:local.info", "config": {"command_args": "--edit"}}
+        ]
+    }
+    path = write(user / "test_game/tools.yaml", raw)
+    loader = ToolConfigLoader(root, user)
+    first = loader.load_config("test_game")
+    assert [tool.description for tool in first.tools] == ["Generic", "test_game"]
+    assert loader.load_config("other_game").tools[1].description == "other_game"
+    i18n._default_manager.prepare_switch("de-DE")
+    with monkeypatch.context() as mp:
+
+        def denied(*args, **kwargs):
+            raise AssertionError("Warm display copy must not reload YAML or catalogs")
+
+        mp.setattr("builtins.open", denied)
+        mp.setattr(Path, "read_text", denied)
+        i18n.set_locale("de-DE")
+        base, editor = loader.load_config("test_game").tools
+        assert loader.load_config("other_game").tools[1].description == "other_game"
+    assert (base.description, editor.description) == ("Allgemein", "Editor DE")
+    assert first.tools[1].description == "test_game"
+    assert editor.registration_description == "test_game"
+    assert (base.command_args, editor.command_args) == ("i18n:local.info", "--edit")
+    loader.load_override("test_game")["tools"].clear()
+    assert loader.load_override("test_game") == raw == json.loads(path.read_text())
+
+
+def test_workflow_overrides_and_hook_scope(root, tmp_path):
+    user = tmp_path / "user"
+    flow = root / "_workflows/test_flow"
+    write(
+        flow / "translations/en-US.json",
+        {"title": "Flow", "answer": "Answer", "hint": "English hint"},
+    )
+    write(flow / "translations/de-DE.json", {"title": "Ablauf", "answer": "Antwort"})
+    write(root / "generic/translations/en-US.json", {"title": "Shared"})
+    write(root / "test_game/translations/en-US.json", {"title": "Game", "hook": "Inspect {name}"})
+    write(root / "test_game/translations/de-DE.json", {"title": "Spiel", "hook": "Prüfe {name}"})
+    write(root / "test_game/troubleshoot.yaml", {"workflow": "test_flow"})
+    write(
+        flow / "troubleshoot.yaml",
+        {
+            "entry_point": "question",
+            "preflight_checks": [
+                {
+                    "id": "check",
+                    "tool": "verify_deployments",
+                    "label": "i18n:local.title",
+                    "description": "i18n:shared.title",
+                }
+            ],
+            "steps": {
+                "question": {
+                    "type": "question",
+                    "title": "i18n:local.title",
+                    "description": "i18n:local.hint",
+                    "options": [
+                        {
+                            "id": "ok",
+                            "text": "i18n:local.answer",
+                            "next": "done",
+                            "set_state": {"label": "i18n:local.title"},
+                        }
+                    ],
+                },
+                "done": {
+                    "type": "resolution",
+                    "title": "i18n:local.title",
+                    "actions": [
+                        {
+                            "title": "i18n:ui.back",
+                            "description": "i18n:shared.title",
+                            "target": "i18n:local.title",
+                        }
+                    ],
+                },
+            },
+        },
+    )
+    override = {
+        "steps": {"question": {"title": "i18n:local.title"}, "done": {"description": "My.literal"}}
+    }
+    path = write(user / "test_game/troubleshoot.yaml", override)
+    (
+        root / "test_game/troubleshoot_hooks.py"
+    ).write_text("""from dunamodmanager.core.troubleshooting.models import StepResult
+def check(ctx):
+    return StepResult.resolution(
+        title=ctx.translate("local.hook", name="Tool"),
+        description=ctx.translate("shared.title"))
+""")
+    engine = TroubleshootingEngine(bundled_dir=root, user_dir=user)
+    cfg = engine.load_config("test_game")
+    assert cfg.steps["question"].title == "Game"
+    assert cfg.steps["done"].title == "Flow"
+    ctx = TroubleshootingContext("test_game", game_path=tmp_path)
+    assert (
+        engine.hook_loader.call_hook("test_game", "check", ctx).resolution_title == "Inspect Tool"
+    )
+    i18n.set_locale("de-DE")
+    localized = cfg.localized()
+    assert localized == engine.load_config("test_game")
+    assert localized.entry_point == cfg.entry_point == "question"
+    question = localized.steps["question"]
+    assert (question.title, question.description) == ("Spiel", "English hint")
+    assert question.options[0].label == "Antwort"
+    assert question.options[0].set_state["label"] == "i18n:local.title"
+    assert localized.preflight_checks[0].label == "Ablauf"
+    done = localized.steps["done"]
+    assert (done.title, done.description) == ("Ablauf", "My.literal")
+    action = done.actions[0]
+    assert (action.label, action.description, action.target) == (
+        "Zurück",
+        "Shared",
+        "i18n:local.title",
+    )
+    assert localized.to_dict() == cfg.to_dict()
+    assert question.to_dict()["options"][0]["text"] == "i18n:local.answer"
+    assert action.to_dict()["title"] == "i18n:ui.back"
+    engine.load_override("test_game")["steps"].clear()
+    assert engine.load_override("test_game") == json.loads(path.read_text()) == override
+    hook = engine.hook_loader.call_hook("test_game", "check", ctx)
+    assert (hook.resolution_title, hook.resolution_description) == ("Prüfe Tool", "Shared")
+    with pytest.raises(RuntimeError):
+        ctx.translate("local.hook")
+
+
+@pytest.mark.parametrize(
+    "fault", ["bad_json", "denied", "escape", "wrong_type", "missing", "format", "duplicate"]
+)
+def test_bad_locale_isolated_from_english(root, tmp_path, monkeypatch, fault):
+    owner = root / "test_game/translations"
+    write(owner / "en-US.json", {"title": "English"})
+    path = write(owner / "de-DE.json", {"title": "Private"})
+    if fault == "bad_json":
+        path.write_text("{")
+    elif fault == "denied":
+        import builtins
+
+        original = builtins.open
+
+        def denied(file, *args, **kwargs):
+            if file == path:
+                raise PermissionError(path)
+            return original(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", denied)
+    elif fault == "escape":
+        path.unlink()
+        path.symlink_to(write(tmp_path / "outside.json", {"title": "Outside"}))
+    elif fault == "format":
+        write(path, {"title": "Broken {missing}"})
+    elif fault == "duplicate":
+        path.write_text('{"title":"First","title":"Second"}')
+    elif fault == "wrong_type":
+        write(path, {"title": 42})
+    else:
+        path.unlink()
+    i18n.set_locale("de-DE")
+    source = MessageSource(root, "plugin:test_game")
+    assert source.resolve("local.title") == "English"
+    assert source.resolve("local.unknown") == "Unavailable"
+    assert MessageSource(root, "plugin:../test_game").resolve("local.title") == "Unavailable"
+    i18n.set_locale("../private")
+    assert i18n.get_locale() == "en-US"
+
+
+def test_legacy_aliases_use_declared_owner_for_yaml_and_python(root):
+    write(root / "test_game/translations/en-US.json", {"hint": "Test"})
+    write(root / "test_game/translations/de-DE.json", {"hint": "Test DE"})
+    write(
+        i18n._default_manager.translations_dir / ".metadata/aliases.json",
+        {"ui.old.hint": {"owner": "plugin:test_game", "key": "hint"}},
+    )
+    assert i18n.translate("ui.old.hint") == "Test"
+    i18n.set_locale("de-DE")
+    assert i18n.translate_config_text("i18n:ui.old.hint") == "Test DE"
+    assert i18n.translate("ui.old.hint") == "Test DE"

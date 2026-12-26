@@ -260,7 +260,8 @@ class ModdingToolsPane(Gtk.Box):
         empty_scan_btn.add_css_class("suggested-action")
         scan_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         scan_box.append(icons.create_symbolic_icon(icons.SCAN))
-        scan_box.append(Gtk.Label(label=translate("ui.modding_tools.empty_scan_btn")))
+        self.empty_scan_label = Gtk.Label(label=translate("ui.modding_tools.empty_scan_btn"))
+        scan_box.append(self.empty_scan_label)
         empty_scan_btn.set_child(scan_box)
         empty_scan_btn.connect("clicked", lambda _: self._scan_installed_mods())
         empty_actions.append(empty_scan_btn)
@@ -268,7 +269,8 @@ class ModdingToolsPane(Gtk.Box):
         empty_add_btn = Gtk.Button()
         add_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         add_btn_box.append(icons.create_symbolic_icon(icons.ADD))
-        add_btn_box.append(Gtk.Label(label=translate("ui.modding_tools.empty_add_btn")))
+        self.empty_add_label = Gtk.Label(label=translate("ui.modding_tools.empty_add_btn"))
+        add_btn_box.append(self.empty_add_label)
         empty_add_btn.set_child(add_btn_box)
         empty_add_btn.connect("clicked", lambda _: self._open_add_dialog())
         empty_actions.append(empty_add_btn)
@@ -285,9 +287,9 @@ class ModdingToolsPane(Gtk.Box):
         self.loading_status = Adw.StatusPage(title=translate("ui.modding_tools.loading"))
         self.stack.add_named(self.loading_status, "loading")
         self.error_status = Adw.StatusPage(title=translate("ui.modding_tools.load_failed"))
-        retry = Gtk.Button(label=translate("ui.modding_tools.retry"))
-        retry.connect("clicked", lambda _: self.load_tools())
-        self.error_status.set_child(retry)
+        self.retry = Gtk.Button(label=translate("ui.modding_tools.retry"))
+        self.retry.connect("clicked", lambda _: self.load_tools())
+        self.error_status.set_child(self.retry)
         self.stack.add_named(self.error_status, "error")
         self.stack.add_named(scrolled, "content")
         self.stack.add_named(self.empty_status, "empty")
@@ -325,6 +327,34 @@ class ModdingToolsPane(Gtk.Box):
         self.main_stack.set_visible_child_name("list")
         if reload:
             self.load_tools()
+
+    def refresh_language(self) -> None:
+        """Replace pending display work without cancelling saves, launches or form edits."""
+        if self._disposed:
+            return
+        self.title_widget.set_title(translate("ui.modding_tools.title"))
+        self.add_btn.set_tooltip_text(translate("ui.modding_tools.add_tool"))
+        self.scan_btn.set_tooltip_text(translate("ui.modding_tools.scan_tooltip"))
+        self.log_folder_btn.set_tooltip_text(translate("ui.modding_tools.log_folder_tooltip"))
+        self.discovered_group.set_title(translate("ui.modding_tools.discovered_group_title"))
+        self.discovered_group.set_description(translate("ui.modding_tools.discovered_group_desc"))
+        self.tools_group.set_title(translate("ui.modding_tools.configured_group_title"))
+        self.tools_group.set_description(translate("ui.modding_tools.configured_group_desc"))
+        self.recommended_expander.set_title(translate("ui.modding_tools.recommended_group_title"))
+        self.recommended_expander.set_subtitle(translate("ui.modding_tools.recommended_group_desc"))
+        self.flatpak_banner.set_title(translate("ui.modding_tools.flatpak_warning"))
+        self.empty_status.set_title(translate("ui.modding_tools.empty_title"))
+        self.empty_status.set_description(translate("ui.modding_tools.empty_desc"))
+        self.unsupported_status.set_title(translate("ui.modding_tools.unsupported_title"))
+        self.unsupported_status.set_description(translate("ui.modding_tools.unsupported_desc"))
+        self.loading_status.set_title(translate("ui.modding_tools.loading"))
+        self.error_status.set_title(translate("ui.modding_tools.load_failed"))
+        self.empty_scan_label.set_label(translate("ui.modding_tools.empty_scan_btn"))
+        self.empty_add_label.set_label(translate("ui.modding_tools.empty_add_btn"))
+        self.retry.set_label(translate("ui.modding_tools.retry"))
+        self.tool_config_view.refresh_language()
+        self._operations["scan"] = self._operations.get("scan", 0) + 1
+        self.load_tools()
 
     def load_tools(self) -> None:
         """Capture backend state on a worker; recursive discovery stays explicit."""
@@ -751,6 +781,10 @@ class ModdingToolsPane(Gtk.Box):
 
         # Invalidate list/scan work that predates the mutation.
         self.scan_btn.set_sensitive(True)
+        self.empty_scan_label.set_label(translate("ui.modding_tools.empty_scan_btn"))
+        self.empty_add_label.set_label(translate("ui.modding_tools.empty_add_btn"))
+        self.retry.set_label(translate("ui.modding_tools.retry"))
+        self.tool_config_view.refresh_language()
         self._operations["scan"] = self._operations.get("scan", 0) + 1
         self._operations["load"] = self._operations.get("load", 0) + 1
         if owns_form:
@@ -817,6 +851,10 @@ class ModdingToolsPane(Gtk.Box):
             return
         self._pending_mutations.add(mutation)
         self.scan_btn.set_sensitive(True)
+        self.empty_scan_label.set_label(translate("ui.modding_tools.empty_scan_btn"))
+        self.empty_add_label.set_label(translate("ui.modding_tools.empty_add_btn"))
+        self.retry.set_label(translate("ui.modding_tools.retry"))
+        self.tool_config_view.refresh_language()
         self._operations["scan"] = self._operations.get("scan", 0) + 1
         self._operations["load"] = self._operations.get("load", 0) + 1
 
