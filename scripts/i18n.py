@@ -21,15 +21,14 @@ from __future__ import annotations
 import argparse
 import ast
 import datetime
+import hashlib
 import json
 import os
 import re
 import stat
-import string
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,6 +48,7 @@ if __package__:
         format_percentage,
         load_review_evidence,
         load_review_metadata,
+        message_fingerprint,
         metadata_path,
         reconcile_approvals,
         save_review_metadata,
@@ -59,6 +59,7 @@ if __package__:
         DashboardData,
         analyze_pr_impact,
         render_dashboard_markdown,
+        render_locale_details,
         render_pr_impact_markdown,
     )
     from .i18n_review import (
@@ -84,8 +85,9 @@ if __package__:
         parse_qualified_key,
         save_migrations,
         synchronize_locales,
+        write_bytes_atomic,
     )
-    from .plugin_messages import SCHEMAS, display_fields
+    from .plugin_messages import SCHEMAS, display_fields, hook_literals
 else:
     import terminology
     from i18n_freshness import (
@@ -99,6 +101,7 @@ else:
         format_percentage,
         load_review_evidence,
         load_review_metadata,
+        message_fingerprint,
         metadata_path,
         reconcile_approvals,
         save_review_metadata,
@@ -109,6 +112,7 @@ else:
         DashboardData,
         analyze_pr_impact,
         render_dashboard_markdown,
+        render_locale_details,
         render_pr_impact_markdown,
     )
     from i18n_review import (
@@ -134,15 +138,25 @@ else:
         parse_qualified_key,
         save_migrations,
         synchronize_locales,
+        write_bytes_atomic,
     )
-    from plugin_messages import SCHEMAS, display_fields
+    from plugin_messages import SCHEMAS, display_fields, hook_literals
+
+from dunamodmanager.core.message_contracts import (
+    PLURAL_CATEGORIES,
+    format_fields,
+    locale_entry_problem,
+    markup_error,
+    markup_signature,
+    placeholders_match,
+    translation_contract_error,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CATALOG = ROOT / "src" / "dunamodmanager" / "translations" / "en-US.json"
 DEFAULT_PLUGIN_CATALOG = DEFAULT_CATALOG.parent / "game_plugins" / DEFAULT_CATALOG.name
 ALIASES_FILENAME = "aliases.json"
 SRC_DIR = ROOT / "src" / "dunamodmanager"
-PLURAL_CATEGORIES = {"zero", "one", "two", "few", "many", "other"}
 
 
 def load_catalog(path: Path) -> dict[str, Any]:
@@ -420,7 +434,9 @@ def evaluate_locale_freshness(
     return LocaleFreshnessReport(locale=safe_locale, owners=tuple(reports))
 
 
-def read_catalog_paths(file: str | None, src: Path = SRC_DIR) -> tuple[Path, ...]:
+def read_catalog_paths(
+    file: str | None, src: Path = SRC_DIR, *, include_retired: bool = False
+) -> tuple[Path, ...]:
     if file:
         return (Path(file),)
     plugins = src / "configs" / "plugins"
@@ -433,6 +449,9 @@ def read_catalog_paths(file: str | None, src: Path = SRC_DIR) -> tuple[Path, ...
     base: list[Path] = [DEFAULT_CATALOG]
     if DEFAULT_PLUGIN_CATALOG.is_file():
         base.append(DEFAULT_PLUGIN_CATALOG)
+    if not include_retired and any(not p.exists() for p in scoped):
+        retired = set(load_migrations(migrations_path(DEFAULT_CATALOG)).retired_owners)
+        scoped = [p for p in scoped if p.exists() or catalog_owner(p) not in retired]
     return (*base, *scoped)
 
 
@@ -484,23 +503,6 @@ def validate_aliases(path: Path, english_entries: dict[str, Any]) -> list[str]:
                 f"{path}: alias '{legacy_key}' must specify either owner/key or a non-empty literal"
             )
     return issues
-
-
-def locale_entry_problem(value: Any, master_value: Any) -> str | None:
-    if isinstance(master_value, dict) and not isinstance(value, dict):
-        return "expects a plural object matching the master catalog"
-    if isinstance(master_value, str) and not isinstance(value, str):
-        return "expects a string matching the master catalog"
-    if isinstance(value, dict):
-        if "other" not in value:
-            return "plural object is missing the 'other' variant"
-        if set(value) - PLURAL_CATEGORIES or not all(
-            isinstance(v, str) and v.strip() for v in value.values()
-        ):
-            return "invalid plural categories or values"
-    elif isinstance(value, str) and not value.strip():
-        return "empty message"
-    return None
 
 
 def cmd_get(args: argparse.Namespace) -> int:
@@ -1210,83 +1212,99 @@ def extract_code_translation_keys(src_dir: Path) -> dict[str, list[str]]:
     return results
 
 
-def format_fields(template: str, depth: int = 0) -> set[str]:
-    """Validate format grammar and collect root keyword names, including specs."""
-    if depth > 1:
-        raise ValueError("Format specification nesting exceeds str.format's supported depth")
-    fields: set[str] = set()
-    for _, field, spec, conversion in string.Formatter().parse(template):
-        if field is None:
+def _help_queue(wiki: Path, locale: str) -> list[PendingItem]:
+    from dunamodmanager.core.services.wiki_docs_service import GENERATED_PAGE_IDS, WikiDocsService
+
+    validate_locale_code(locale)
+    folder = wiki / "locales" / locale
+    if folder.resolve() != wiki.resolve() / "locales" / locale:
+        raise ValueError("Unsafe Help locale path")
+    if folder.exists():
+        for report in WikiDocsService.validate_localized_wiki(wiki, locale=locale):
+            if report.errors:
+                raise ValueError("\n".join(report.errors))
+    manifest = load_catalog(folder / "manifest.json")
+    items = []
+    for source in sorted(wiki.glob("*.md")):
+        key = source.stem
+        if key.startswith(("_", ".")) or key in GENERATED_PAGE_IDS:
             continue
-        if conversion not in (None, "s", "r", "a"):
-            raise ValueError(f"Unsupported format conversion: {conversion}")
-        access = re.fullmatch(r"(?P<root>[^.\[]+)(?:\.[^.\[]+|\[[^\]]+\])*", field)
-        if access is None:
-            raise ValueError(f"Invalid format field access: {field}")
-        root = access.group("root")
-        if root.isdecimal():
-            raise ValueError("Translation placeholders must use named keyword arguments")
-        fields.add(root)
-        if spec:
-            fields.update(format_fields(spec, depth + 1))
-    return fields
-
-
-def markup_error(template: str) -> str | None:
-    """Validate XML structure and supported Pango/label elements without GI."""
-    if not re.search(r"</?[A-Za-z]|<!", template):
-        return None
-    allowed = {"b", "big", "i", "s", "sub", "sup", "small", "tt", "u", "span", "a"}
-    if "<!" in template:
-        return "Markup declarations are not supported"
-    try:
-        root = ET.fromstring(f"<markup>{template}</markup>")
-    except ET.ParseError as exc:
-        return str(exc)
-    for element in root.iter():
-        if element is not root and element.tag not in allowed:
-            return f"Unsupported markup element <{element.tag}>"
-    return None
-
-
-def markup_signature(template: str) -> list[tuple[str, list[tuple[str, str]]]]:
-    if not re.search(r"</?[A-Za-z]", template) or markup_error(template):
-        return []
-    root = ET.fromstring(f"<markup>{template}</markup>")
-    return sorted(
-        (element.tag, sorted(element.attrib.items()))
-        for element in root.iter()
-        if element is not root
-    )
-
-
-def translation_contract_error(english_value: Any, locale_value: Any) -> str | None:
-    """Validate a single locale message against its English contract."""
-    if problem := locale_entry_problem(locale_value, english_value):
-        return problem
-    variants = locale_value.items() if isinstance(locale_value, dict) else [("other", locale_value)]
-    for category, tmpl in variants:
-        if not isinstance(tmpl, str):
+        target = folder / source.name
+        if source.is_symlink() or target.is_symlink():
+            raise ValueError(f"Unsafe Help page: {key}")
+        entry = manifest.get("pages", {}).get(key, {})
+        english = source.read_text(encoding="utf-8")
+        translated = target.read_text(encoding="utf-8") if target.is_file() else None
+        if entry.get("withdrawn") or (
+            translated and entry.get("english_sha256") == WikiDocsService.english_digest(source)
+        ):
             continue
-        original = (
-            english_value.get(category, english_value.get("other"))
-            if isinstance(english_value, dict)
-            else english_value
+        reviewed = entry.get("reviewed_english")
+        if not isinstance(reviewed, str) or hashlib.sha256(
+            reviewed.encode()
+        ).hexdigest() != entry.get("english_sha256"):
+            reviewed = None
+        items.append(
+            PendingItem(
+                owner="help",
+                key=key,
+                state=FreshnessState.MISSING if translated is None else FreshnessState.OUTDATED,
+                reason=None,
+                english_file=str(source),
+                locale_file=str(target),
+                english=english,
+                reviewed_english=reviewed,
+                translation=translated,
+                source_fingerprint=message_fingerprint(english),
+                translation_fingerprint=message_fingerprint(translated)
+                if translated is not None
+                else None,
+                usage=(),
+                terms=(),
+            )
         )
-        try:
-            fields = format_fields(tmpl)
-            if isinstance(original, str) and fields != format_fields(original):
-                return f"placeholder mismatch in '{category}' relative to English"
-        except ValueError as exc:
-            return f"invalid format template: {exc}"
-        if "<code>" in tmpl or "</code>" in tmpl:
-            return "contains deprecated <code> tag; use <tt> for Pango monospace"
-        invalid_markup = markup_error(tmpl)
-        if invalid_markup:
-            return f"invalid markup: {invalid_markup}"
-        if isinstance(original, str) and markup_signature(original) != markup_signature(tmpl):
-            return f"markup mismatch in '{category}' relative to English"
-    return None
+    return items
+
+
+def _save_help_review(item: PendingItem, locale: str, text: str) -> None:
+    from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
+
+    target = Path(item.locale_file)
+    source = Path(item.english_file)
+    folder = target.parent
+    if (
+        folder.resolve() != source.parent.resolve() / "locales" / locale
+        or target.is_symlink()
+        or source.is_symlink()
+    ):
+        raise ValueError("Unsafe Help path")
+    if (
+        source.read_text(encoding="utf-8") != item.english
+        or (target.read_text(encoding="utf-8") if target.exists() else None) != item.translation
+    ):
+        raise ValueError("Help content changed during review")
+    manifest_path = folder / "manifest.json"
+    if manifest_path.is_symlink():
+        raise ValueError("Unsafe Help manifest")
+    manifest = load_catalog(manifest_path) or {"version": 1, "locale": locale, "pages": {}}
+    entry = manifest["pages"].setdefault(item.key, {})
+    entry.update(
+        english_sha256=WikiDocsService.english_digest(source), reviewed_english=item.english
+    )
+    previous = target.read_bytes() if target.exists() else None
+    if text != item.translation:
+        write_bytes_atomic(target, text.encode())
+    try:
+        for report in WikiDocsService.validate_localized_wiki(source.parent, locale=locale):
+            if report.errors:
+                raise ValueError("\n".join(report.errors))
+        save_catalog_atomic(manifest_path, manifest)
+    except ValueError, OSError:
+        if previous is None:
+            target.unlink(missing_ok=True)
+        elif text != item.translation:
+            write_bytes_atomic(target, previous)
+        raise
 
 
 def collect_pending_items(
@@ -1303,6 +1321,13 @@ def collect_pending_items(
     outdated_only: bool = False,
 ) -> list[PendingItem]:
     """Collect missing and/or outdated translation items with usage and terminology context."""
+    if component == "help":
+        return [
+            item
+            for item in _help_queue((docs_dir or ROOT / "docs") / "wiki", locale)
+            if missing_only == outdated_only
+            or (item.state == FreshnessState.MISSING) == missing_only
+        ]
     paths = catalog_paths if catalog_paths is not None else read_catalog_paths(None, src_dir)
     report = evaluate_locale_freshness(
         src_dir,
@@ -1386,7 +1411,11 @@ def _validate_community_locale(locale: str) -> str:
 def cmd_pending(args: argparse.Namespace) -> int:
     """List missing and outdated translations grouped by owner with usage and terminology."""
     src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
-    docs_dir = Path(args.docs) if getattr(args, "docs", None) else ROOT / "docs"
+    docs_dir = (
+        Path(args.docs)
+        if getattr(args, "docs", None)
+        else (ROOT if src_dir == SRC_DIR else src_dir.parent) / "docs"
+    )
     try:
         locale = _validate_community_locale(args.locale)
         catalog_paths = read_catalog_paths(args.file, src_dir)
@@ -1429,7 +1458,11 @@ def cmd_review(
 ) -> int:
     """Interactive translation review, preview generation, and version-bound confirmation."""
     src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
-    docs_dir = Path(args.docs) if getattr(args, "docs", None) else ROOT / "docs"
+    docs_dir = (
+        Path(args.docs)
+        if getattr(args, "docs", None)
+        else (ROOT if src_dir == SRC_DIR else src_dir.parent) / "docs"
+    )
     try:
         locale = _validate_community_locale(args.locale)
         catalog_paths = read_catalog_paths(args.file, src_dir)
@@ -1503,6 +1536,14 @@ def cmd_review(
                     metadata_path(master, locale), expected_locale=locale, expected_owner=owner
                 )
 
+            help_items = {}
+            if any(c.owner == "help" for c in confirmations):
+                help_items = {i.key: i for i in _help_queue(docs_dir / "wiki", locale)}
+                owner_english["help"] = {k: i.english for k, i in help_items.items()}
+                owner_locale["help"] = {
+                    k: i.translation for k, i in help_items.items() if i.translation is not None
+                }
+                owner_records["help"] = {}
             updated_records, results = apply_review_confirmations(
                 locale=locale,
                 confirmations=confirmations,
@@ -1510,8 +1551,14 @@ def cmd_review(
                 owner_english=owner_english,
                 owner_locale=owner_locale,
                 owner_records=owner_records,
-                validate_translation=lambda _o, _k, en, tr: translation_contract_error(en, tr),
+                validate_translation=lambda _o, _k, en, tr: (
+                    None if _o == "help" else translation_contract_error(en, tr)
+                ),
             )
+            for result in results:
+                if result.accepted and result.owner == "help":
+                    page = help_items[result.key]
+                    _save_help_review(page, locale, str(page.translation))
             for owner, master in owner_masters.items():
                 if updated_records.get(owner, {}) != owner_records.get(owner, {}):
                     save_review_metadata(
@@ -1604,6 +1651,12 @@ def cmd_review(
     def _record_owner_approval(
         item: PendingItem, translation_value: str | dict[str, str], *, write_catalog: bool
     ) -> str | None:
+        if item.owner == "help":
+            try:
+                _save_help_review(item, locale, str(translation_value))
+            except (OSError, ValueError) as exc:
+                return str(exc)
+            return None
         err = translation_contract_error(item.english, translation_value)
         if err is not None:
             return err
@@ -1736,7 +1789,7 @@ def _cmd_validate_locale(args: argparse.Namespace) -> int:
             src_dir, tuple(locale_paths), master_path=selected_masters
         )
         if cnt > 0:
-            errors.extend(issues)
+            errors.extend(issue for issue in issues if issue.startswith("Error"))
 
     # Validate localized Help pages during full locale validation.
     if is_full_validation:
@@ -1819,7 +1872,9 @@ def cmd_rename(args: argparse.Namespace) -> int:
 
         to_data = from_data if from_master == to_master else load_catalog(to_master)
         to_flat = from_flat if from_master == to_master else dict(flatten_catalog(to_data))
-        if to_key in to_flat:
+        if any(
+            k == to_key or k.startswith(to_key + ".") or to_key.startswith(k + ".") for k in to_flat
+        ):
             raise SyncError(f"Destination English key '{to_owner}::{to_key}' already exists")
 
         mig_file = migrations_path(DEFAULT_CATALOG)
@@ -1831,16 +1886,28 @@ def cmd_rename(args: argparse.Namespace) -> int:
         delete_nested(from_data, from_key)
         set_nested(to_data, to_key, value)
 
-        save_catalog_atomic(from_master, from_data)
-        if to_master != from_master:
-            save_catalog_atomic(to_master, to_data)
-        save_migrations(
-            mig_file,
-            MigrationManifest(
-                moves=(*manifest.moves, move),
-                retired_owners=manifest.retired_owners,
-            ),
-        )
+        backups = {
+            path: path.read_bytes() if path.exists() else None
+            for path in (from_master, to_master, mig_file)
+        }
+        try:
+            save_catalog_atomic(from_master, from_data)
+            if to_master != from_master:
+                save_catalog_atomic(to_master, to_data)
+            save_migrations(
+                mig_file,
+                MigrationManifest(
+                    moves=(*manifest.moves, move),
+                    retired_owners=manifest.retired_owners,
+                ),
+            )
+        except OSError, ValueError, SyncError:
+            for path, payload in backups.items():
+                if payload is None:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or path.read_bytes() != payload:
+                    write_bytes_atomic(path, payload)
+            raise
     except (OSError, ValueError, SyncError, json.JSONDecodeError) as exc:
         print(f"Error renaming key: {exc}", file=sys.stderr)
         return 1
@@ -1854,7 +1921,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     """Synchronize declared moves, deletions, and review records across all locales."""
     src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
     try:
-        catalog_paths = read_catalog_paths(args.file, src_dir)
+        catalog_paths = read_catalog_paths(args.file, src_dir, include_retired=True)
         owner_masters = {catalog_owner(path): path for path in catalog_paths}
         locales = set(discover_locales(catalog_paths))
         for master in catalog_paths:
@@ -1870,6 +1937,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
             approvals_by_locale.setdefault(ev_locale, []).extend(ev_approvals)
             locales.add(ev_locale)
 
+        revision = getattr(args, "revision", None)
+        repository = DEFAULT_CATALOG.is_relative_to(ROOT) and (ROOT / ".git").exists()
+        if repository and revision:
+            revision = _commit(revision)
         result = synchronize_locales(
             owner_masters=owner_masters,
             default_catalog=DEFAULT_CATALOG,
@@ -1877,7 +1948,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
             load_catalog_fn=load_catalog,
             flatten_catalog_fn=flatten_catalog,
             approvals_by_locale=approvals_by_locale or None,
-            target_revision=getattr(args, "revision", None),
+            verify_revision_fn=(lambda previous: _verify_history(previous, revision or "HEAD"))
+            if repository
+            else None,
+            target_revision=revision,
             dry_run=getattr(args, "dry_run", False),
         )
     except (OSError, ValueError, SyncError, json.JSONDecodeError) as exc:
@@ -1944,35 +2018,99 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_git_catalog(base_ref: str, path: Path) -> dict[str, Any] | None:
-    """Read a JSON catalog at a git ref without checking out untrusted code."""
-    try:
-        rel = path.resolve().relative_to(ROOT.resolve()).as_posix()
-    except ValueError:
-        return None
-    proc = subprocess.run(
-        ["git", "show", f"{base_ref}:{rel}"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+def _git(*args: str) -> str:
+    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise SyncError(result.stderr.strip() or "Git inventory read failed")
+    return result.stdout
+
+
+def _commit(ref: str) -> str:
+    return _git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+
+
+def _git_masters(revision: str) -> dict[str, Path]:
+    names = _git(
+        "ls-tree",
+        "-r",
+        "--name-only",
+        "-z",
+        revision,
+        "--",
+        "src/dunamodmanager/translations",
+        "src/dunamodmanager/configs/plugins",
     )
-    if proc.returncode != 0:
+    paths = [
+        ROOT / name
+        for name in names.split("\0")
+        if name.endswith("/translations/en-US.json")
+        or name.endswith("/translations/game_plugins/en-US.json")
+    ]
+    return {catalog_owner(path): path for path in paths}
+
+
+def _load_git_catalog(base_ref: str, path: Path) -> dict[str, Any] | None:
+    rel = path.relative_to(ROOT).as_posix()
+    if not _git("ls-tree", base_ref, "--", rel):
         return None
-    data = json.loads(proc.stdout, object_pairs_hook=unique_catalog_object)
+    data = json.loads(_git("show", f"{base_ref}:{rel}"), object_pairs_hook=unique_catalog_object)
     if not isinstance(data, dict):
         raise ValueError(f"{base_ref}:{rel}: catalog root must be a JSON object")
     return data
+
+
+def _verify_history(previous: str, target: str) -> bool:
+    start, end = _commit(previous), _commit(target)
+    if _git("merge-base", start, end).strip() != start:
+        return False
+    revisions = _git(
+        "rev-list",
+        "--reverse",
+        "--first-parent",
+        f"{start}..{end}",
+        "--",
+        "src/dunamodmanager/translations/en-US.json",
+        ":(glob)src/dunamodmanager/configs/plugins/**/translations/en-US.json",
+    ).splitlines()
+    inventory: dict[str, dict[str, Any]] = {}
+    removed: set[tuple[str, str]] = set()
+    retired = set(load_migrations(migrations_path(DEFAULT_CATALOG)).retired_owners)
+    for revision in (start, *revisions):
+        current = {}
+        for owner, path in _git_masters(revision).items():
+            catalog = _load_git_catalog(revision, path)
+            if catalog is None:
+                raise SyncError(f"Missing {owner} at {revision}")
+            current[owner] = dict(flatten_catalog(catalog))
+            for key, value in current[owner].items():
+                if not isinstance(value, (str, dict)) or locale_entry_problem(value, value):
+                    raise SyncError(f"Invalid English {owner}::{key} at {revision}")
+        lost = set(inventory) - set(current) - retired
+        if "app" not in current or lost:
+            raise SyncError(f"Incomplete inventory at {revision}: {sorted(lost)}")
+        for owner, old in inventory.items():
+            removed.update((owner, key) for key in old.keys() - current.get(owner, {}).keys())
+        # Reintroducing a deleted key before the bot lands a cleanup would
+        # silently attach old translations to a potentially unrelated message.
+        reused = {(o, k) for o, k in removed if k in current.get(o, {})}
+        if reused:
+            print(
+                f"Review deleted and reintroduced keys at {revision}: {sorted(reused)}",
+                file=sys.stderr,
+            )
+            removed.difference_update(reused)
+        inventory = current
+    return True
 
 
 def cmd_pr_impact(args: argparse.Namespace) -> int:
     """Run read-only PR validation on the projected synchronized tree and emit an impact report."""
     src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
     try:
-        catalog_paths = read_catalog_paths(args.file, src_dir)
+        catalog_paths = read_catalog_paths(args.file, src_dir, include_retired=True)
         owner_masters = {catalog_owner(path): path for path in catalog_paths}
         locales = discover_locales(catalog_paths)
-        all_entries, _ = catalog_entries_and_sources(catalog_paths)
+        all_entries, _ = catalog_entries_and_sources(tuple(p for p in catalog_paths if p.is_file()))
         usage: dict[str, list[CodeReference]] = {}
         if src_dir.is_dir():
             refs = extract_code_references(src_dir, set(all_entries))
@@ -1989,8 +2127,9 @@ def cmd_pr_impact(args: argparse.Namespace) -> int:
         base_english: dict[str, dict[str, Any]] = {}
         base_locales: dict[str, dict[str, dict[str, Any]]] | None = None
         if base_ref:
+            base_ref = _commit(base_ref)
             base_locales = {}
-            for owner, master in owner_masters.items():
+            for owner, master in (_git_masters(base_ref) | owner_masters).items():
                 raw_en = _load_git_catalog(base_ref, master)
                 base_english[owner] = dict(flatten_catalog(raw_en)) if raw_en is not None else {}
                 for locale in locales:
@@ -2062,17 +2201,32 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
         from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
 
         for hrep in WikiDocsService.validate_localized_wiki(wiki_dir):
-            present = len(hrep.current) + len(hrep.outdated) + len(hrep.withdrawn)
-            total = present + len(hrep.missing)
+            present = len(hrep.current) + len(hrep.outdated)
+            total = present + len(hrep.missing) + len(hrep.withdrawn)
             help_totals_by_locale[hrep.locale] = ComponentTotals(
                 name="Help",
                 total=total,
                 present=present,
                 current=len(hrep.current),
                 outdated=len(hrep.outdated),
-                missing=len(hrep.missing),
+                missing=len(hrep.missing) + len(hrep.withdrawn),
             )
 
+    reports += tuple(
+        evaluate_locale_freshness(src_dir, locale, catalog_paths=catalog_paths)
+        for locale in sorted(set(help_totals_by_locale) - set(locales))
+    )
+    if directory := getattr(args, "details_dir", None):
+        destination = Path(directory)
+        destination.mkdir(exist_ok=True, parents=True)
+        for report in reports:
+            items = collect_pending_items(
+                src_dir, report.locale, docs_dir=wiki_dir.parent, catalog_paths=catalog_paths
+            )
+            items.extend(_help_queue(wiki_dir, report.locale))
+            (destination / f"{report.locale}.html").write_text(
+                render_locale_details(report.locale, items), encoding="utf-8"
+            )
     data = DashboardData(
         analyzed_revision=getattr(args, "revision", None) or "unknown",
         refreshed_at=refreshed_at,
@@ -2227,6 +2381,7 @@ def check_translation_contracts(
         if ref.ref_type == "scan_error"
     ]
 
+    markup_keys = {r.key for r in refs if r.func_name == "translate_markup"}
     # 1. Check locale structure and catalog markup
     for k, v in cat_entries.items():
         if master_path is not None:
@@ -2245,14 +2400,16 @@ def check_translation_contracts(
                 master.get(category, master.get("other")) if isinstance(master, dict) else master
             )
             try:
-                fields = format_fields(tmpl)
-                if isinstance(original, str) and fields != format_fields(original):
+                format_fields(tmpl)
+                if isinstance(original, str) and not placeholders_match(
+                    original, tmpl, isinstance(master, dict)
+                ):
                     issues.append(
                         f"Error [PLACEHOLDERS] {sources[k]}: '{k}.{category}' differs from English"
                     )
             except ValueError as exc:
                 issues.append(f"Error [INVALID-FORMAT] {sources[k]}: '{k}': {exc}")
-            invalid_markup = markup_error(tmpl)
+            invalid_markup = markup_error(tmpl, required=k in markup_keys)
             if (
                 isinstance(original, str)
                 and not invalid_markup
@@ -2765,6 +2922,10 @@ def scan_file_hardcoded_ui_strings(py_file: Path) -> list[HardcodedFinding]:
                                 )
                             )
 
+    if "plugins" in py_file.parts:
+        findings.extend(
+            HardcodedFinding(rel, line, "hook", value) for line, value in hook_literals(py_file)
+        )
     return findings
 
 
@@ -2832,6 +2993,12 @@ def print_hardcoded_findings(findings: list[HardcodedFinding], *, show_all: bool
 
 def report_hardcoded_scan(target: Path, *, show_all: bool) -> tuple[int, bool]:
     findings, scanned, errors = scan_hardcoded_ui_strings(target)
+    plugins = target.parent / "configs/plugins"
+    if target.name == "gui" and plugins.is_dir():
+        extra, count, failures = scan_hardcoded_ui_strings(plugins)
+        findings.extend(extra)
+        scanned += count
+        errors.extend(failures)
     for error in errors:
         print(error, file=sys.stderr)
     files_checked = f"{scanned} {'file' if scanned == 1 else 'files'} checked"
@@ -3410,7 +3577,15 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 except (ValueError, SyncError) as exc:
                     extra_issues.append(f"{sync_file}: {exc}")
                     print(f"  ✗ {sync_file}: {exc}", file=sys.stderr)
-        if locales:
+        projection_base = (
+            os.environ.get("I18N_BASE_REF") if src_path.resolve() == SRC_DIR.resolve() else None
+        )
+        if projection_base:
+            if cmd_pr_impact(
+                argparse.Namespace(file=None, path=str(src_path), base_ref=projection_base)
+            ):
+                extra_issues.append("Projected translation contracts failed")
+        elif locales:
             print(
                 f"\n[Additional Locales] Auditing {len(locales)} community translation locale(s)..."
             )
@@ -3445,6 +3620,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 )
                 if stale_glossaries:
                     for gpath in stale_glossaries:
+                        if projection_base and gpath.is_relative_to(docs_dir / "wiki/locales"):
+                            continue
                         msg = (
                             f"terminology: stale generated glossary '{display_path(gpath)}' "
                             "(run python scripts/terminology.py --write)"
@@ -3668,6 +3845,9 @@ def main(argv: list[str] | None = None) -> int:
     p_dashboard.add_argument("--sync-detail", help="Optional status detail or diagnostic")
     p_dashboard.add_argument("--repo-url", help="Repository URL for review workflow links")
     p_dashboard.add_argument("--open-sync-pr-url", help="URL of open rolling sync PR, if any")
+    p_dashboard.add_argument(
+        "--details-dir", help="Write filterable HTML review reports for each locale"
+    )
     p_dashboard.add_argument("--output", help="Write dashboard Markdown to FILE")
 
     p_val = subparsers.add_parser(

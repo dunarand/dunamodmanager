@@ -307,7 +307,7 @@ def test_validate_localized_wiki_checks_assets_anchors_and_containment(tmp_path:
     home = wiki / "Home.md"
     home.write_text('# Home\n\n<a id="setup"></a>\n## Setup\n', encoding="utf-8")
     guide = wiki / "Guide.md"
-    guide.write_text("# Guide\n\nEnglish guide.\n", encoding="utf-8")
+    guide.write_text("# Guide\n\n[Setup](Home.md#setup)\n", encoding="utf-8")
 
     de_dir = wiki / "locales" / "de-DE"
     de_dir.mkdir(parents=True)
@@ -343,6 +343,7 @@ def test_validate_localized_wiki_checks_assets_anchors_and_containment(tmp_path:
     joined = "\n".join(bad_reports[0].errors)
     assert "missing or invalid asset" in joined
     assert "broken link" in joined
+    assert "missing anchor '#setup'" in joined
     assert "broken anchor" in joined
     assert "no matching English page" in joined
 

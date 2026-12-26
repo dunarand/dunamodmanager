@@ -2038,3 +2038,17 @@ def test_language_switch_only_publishes_latest_preload(monkeypatch, tmp_path):
     assert saved == ["fr-FR"]
     action.set_state.assert_called_once()
     window.troubleshoot_pane.refresh_language.assert_called_once()
+
+
+def test_language_saves_ignore_superseded_jobs(monkeypatch):
+    from dunamodmanager.core.config import config
+
+    monkeypatch.setattr(config, "locale", "en-US")
+    saved = []
+    monkeypatch.setattr(config, "save_settings", lambda: saved.append(config.locale) or True)
+    first = config.prepare_locale_save("de-DE")
+    second = config.prepare_locale_save("fr-FR")
+    assert second()
+    assert not first()
+    assert config.locale == "fr-FR"
+    assert saved == ["fr-FR"]

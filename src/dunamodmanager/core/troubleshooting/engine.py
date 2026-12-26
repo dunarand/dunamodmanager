@@ -17,6 +17,7 @@ from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.i18n.owners import MessageSource, game_owner
 from dunamodmanager.core.models.mod_component import ModComponent
+from dunamodmanager.core.plugin_fields import overlay_workflow_messages
 from dunamodmanager.core.troubleshooting.bisector import BisectorEngine
 from dunamodmanager.core.troubleshooting.context import TroubleshootingContext
 from dunamodmanager.core.troubleshooting.hooks import (
@@ -159,8 +160,6 @@ class TroubleshootingEngine:
         if "workflow" not in data:
             MessageSource(self.bundled_dir, game_owner(path.parent.name)).bind_workflow(data)
             return data
-        if data.keys() != {"workflow"}:
-            raise ValueError("A shared workflow reference must be the only field")
 
         shared_path = find_shared_workflow(self.bundled_dir, data["workflow"])
         if shared_path is None:
@@ -173,7 +172,9 @@ class TroubleshootingEngine:
         if not isinstance(steps, dict) or not isinstance(entry, str) or entry not in steps:
             raise ValueError(f"Shared workflow has no valid entry point in {shared_path}")
         MessageSource(self.bundled_dir, f"workflow:{shared_path.parent.name}").bind_workflow(shared)
-        return {**shared, "game_id": path.parent.name}
+        del data["workflow"]
+        MessageSource(self.bundled_dir, game_owner(path.parent.name)).bind_workflow(data)
+        return {**overlay_workflow_messages(shared, data), "game_id": path.parent.name}
 
     def run_preflight_check(
         self,
@@ -207,8 +208,16 @@ class TroubleshootingEngine:
         if tool_name not in VALID_PREFLIGHT_TOOLS:
             res = {
                 "status": "error",
-                "message": f"Preflight tool '{tool_name}' is not recognized or unavailable.",
-                "findings": [f"Unrecognized preflight tool: {tool_name}"],
+                "message": translate(
+                    "ui.troubleshooting.messages.preflight_unavailable",
+                    tool_name=tool_name,
+                ),
+                "findings": [
+                    translate(
+                        "ui.troubleshooting.messages.unrecognized_preflight_tool",
+                        tool_name=tool_name,
+                    )
+                ],
             }
         elif tool_name == "verify_deployments":
             res = self._tool_verify_deployments(context, check.params)
@@ -223,8 +232,16 @@ class TroubleshootingEngine:
         else:
             res = {
                 "status": "error",
-                "message": f"Preflight tool '{tool_name}' is not recognized or unavailable.",
-                "findings": [f"Unrecognized preflight tool: {tool_name}"],
+                "message": translate(
+                    "ui.troubleshooting.messages.preflight_unavailable",
+                    tool_name=tool_name,
+                ),
+                "findings": [
+                    translate(
+                        "ui.troubleshooting.messages.unrecognized_preflight_tool",
+                        tool_name=tool_name,
+                    )
+                ],
             }
 
         res["id"] = check.id
@@ -247,7 +264,9 @@ class TroubleshootingEngine:
             res = self.run_preflight_check(check, context)
             results.append(res)
         if progress_cb and total > 0:
-            progress_cb(total, total, "Preflight checks complete")
+            progress_cb(
+                total, total, translate("ui.troubleshooting.messages.preflight_checks_complete")
+            )
         return results
 
     def execute_step(
@@ -263,7 +282,10 @@ class TroubleshootingEngine:
         step = config_obj.steps.get(step_id)
         if not step:
             logger.error("Troubleshooting step '%s' not found in config", step_id)
-            return StepResult.error(f"Step '{step_id}' not found", step_id=step_id)
+            return StepResult.error(
+                translate("ui.troubleshooting.messages.step_not_found", step_id=step_id),
+                step_id=step_id,
+            )
 
         # Ensure snapshot is captured if explicitly configured on step
         if (
@@ -428,9 +450,16 @@ class TroubleshootingEngine:
                         snap = context.session.capture_snapshot(context.game_id, context.manager)
                         context.session.snapshot = snap
                     if snap:
-                        findings = [f"Captured snapshot of {len(snap.mods)} mod(s)"]
+                        findings = [
+                            translate(
+                                "ui.troubleshooting.messages.snapshot_finding",
+                                count=len(snap.mods),
+                            )
+                        ]
                 else:
-                    findings = ["Session snapshot already active"]
+                    findings = [
+                        translate("ui.troubleshooting.messages.session_snapshot_already_active")
+                    ]
 
         next_step = step.next or step.default_next or ""
         return StepResult.next_step(next_step, step_id=step.id, findings=findings)
@@ -450,9 +479,16 @@ class TroubleshootingEngine:
                     snap = context.session.capture_snapshot(context.game_id, context.manager)
                     context.session.snapshot = snap
                 if snap:
-                    findings.append(f"Captured snapshot of {len(snap.mods)} mod(s)")
+                    findings.append(
+                        translate(
+                            "ui.troubleshooting.messages.snapshot_finding",
+                            count=len(snap.mods),
+                        )
+                    )
             else:
-                findings.append("Session snapshot already active")
+                findings.append(
+                    translate("ui.troubleshooting.messages.session_snapshot_already_active")
+                )
         next_step = step.next or step.default_next or ""
         return StepResult.next_step(next_step, step_id=step.id, findings=findings)
 
@@ -536,21 +572,31 @@ class TroubleshootingEngine:
                     text = text.replace(placeholder, val)
             return text
 
-        title = _interpolate(step.title or "Issue Resolution")
+        title = _interpolate(
+            step.title or translate("ui.troubleshooting.messages.issue_resolution")
+        )
         description = _interpolate(step.description or "")
 
         # Fallback formatting for generic headers when faulting_mod_name is available
         if faulting_mod_name:
-            if title == "Faulting Mod Detected":
-                title = f"Faulting Mod Detected: {faulting_mod_name}"
-            if (
-                "Log inspection identified a crashing module associated with an installed mod."
-                in description
-            ):
-                details_suffix = f" (crashing file: {faulting_file})" if faulting_file else ""
-                description = (
-                    f"Log inspection identified '{faulting_mod_name}' (ID: {faulting_mod_uid}) "
-                    f"as the crashing module{details_suffix}."
+            if not step.title:
+                title = translate(
+                    "ui.troubleshooting.messages.faulting_mod_detected",
+                    faulting_mod_name=faulting_mod_name,
+                )
+            if not step.description:
+                details_suffix = (
+                    translate(
+                        "ui.troubleshooting.messages.crashing_file", faulting_file=faulting_file
+                    )
+                    if faulting_file
+                    else ""
+                )
+                description = translate(
+                    "ui.troubleshooting.messages.faulting_mod_details",
+                    faulting_mod_name=faulting_mod_name,
+                    faulting_mod_uid=faulting_mod_uid,
+                    details_suffix=details_suffix,
                 )
 
         interpolated_actions: list[ResolutionAction] = []
@@ -583,17 +629,27 @@ class TroubleshootingEngine:
             act_type = action.action_type
             if mod_for_action:
                 if act_type == ResolutionActionType.DISABLE_MOD:
-                    if label in ("Disable Culprit Mod", "Disable Mod"):
-                        label = f"Disable Culprit Mod: {mod_for_action}"
+                    if not label:
+                        label = translate(
+                            "ui.troubleshooting.messages.disable_culprit_mod",
+                            mod_for_action=mod_for_action,
+                        )
                     if not action_desc and target:
-                        action_desc = f"Disable {mod_for_action} ({target}) to prevent game crashes"
+                        action_desc = translate(
+                            "ui.troubleshooting.messages.disable_to_prevent_game_crashes",
+                            mod_for_action=mod_for_action,
+                            target=target,
+                        )
                 elif act_type == ResolutionActionType.REINSTALL_MOD:
-                    if label in ("Clean Reinstall Mod", "Reinstall Mod"):
-                        label = f"Clean Reinstall Mod: {mod_for_action}"
+                    if not label:
+                        label = translate(
+                            "ui.troubleshooting.messages.reinstall_target",
+                            mod_for_action=mod_for_action,
+                        )
                     if not action_desc and target:
-                        action_desc = (
-                            f"Clean reinstall files for {mod_for_action} to "
-                            f"restore missing or corrupted assets"
+                        action_desc = translate(
+                            "ui.troubleshooting.messages.reinstall_description",
+                            mod_for_action=mod_for_action,
                         )
 
             interpolated_actions.append(
@@ -738,7 +794,11 @@ class TroubleshootingEngine:
             if report.crash_signature:
                 sig_name = report.crash_signature.pattern_name
                 context.set_state("crash_signature", _normalize_crash_signature(sig_name))
-                findings.append(f"Crash signature detected: {sig_name}")
+                findings.append(
+                    translate(
+                        "ui.troubleshooting.messages.crash_signature_detected", sig_name=sig_name
+                    )
+                )
 
             if report.suspect_mods:
                 suspect_ids = [m.mod_uid for m in report.suspect_mods if hasattr(m, "mod_uid")]
@@ -759,7 +819,13 @@ class TroubleshootingEngine:
                     context.set_state("faulting_file", faulting_file)
                     details = getattr(first_suspect, "details", "")
                     context.set_state("faulting_details", details)
-                    findings.append(f"Suspect mod correlated: {mod_name} ({mod_uid})")
+                    findings.append(
+                        translate(
+                            "ui.troubleshooting.messages.suspect_mod_correlated",
+                            mod_name=mod_name,
+                            mod_uid=mod_uid,
+                        )
+                    )
 
             if (
                 critical_count > 0
@@ -773,14 +839,15 @@ class TroubleshootingEngine:
             else:
                 status = "pass"
 
-            msg = (
-                f"{critical_count} critical, "
-                f"{error_count} error(s), "
-                f"{warning_count} warning(s) found"
+            msg = translate(
+                "ui.troubleshooting.messages.log_summary",
+                critical_count=critical_count,
+                error_count=error_count,
+                warning_count=warning_count,
             )
             return {
                 "id": "gamelogs_parser",
-                "label": "Parse Latest Game Logs",
+                "label": translate("ui.troubleshooting.messages.parse_latest_game_logs"),
                 "tool": "gamelogs_parser",
                 "status": status,
                 "message": msg,
@@ -793,10 +860,12 @@ class TroubleshootingEngine:
             logger.warning("Log parsing tool encountered error: %s", e)
             return {
                 "id": "gamelogs_parser",
-                "label": "Parse Latest Game Logs",
+                "label": translate("ui.troubleshooting.messages.parse_latest_game_logs"),
                 "tool": "gamelogs_parser",
                 "status": "warning",
-                "message": f"Log analysis could not complete: {e}",
+                "message": translate(
+                    "ui.troubleshooting.messages.log_analysis_could_not_complete", error=e
+                ),
                 "critical_count": 0,
                 "error_count": 0,
                 "warning_count": 0,
@@ -823,20 +892,29 @@ class TroubleshootingEngine:
                         detail = getattr(issue, "detail", str(issue))
                         findings.append(f"[{mod_title}] {detail}")
                         if broken_count >= 10:
-                            findings.append("...more deployment issues truncated")
+                            findings.append(
+                                translate(
+                                    "ui.troubleshooting.messages.more_deployment_issues_truncated"
+                                )
+                            )
                             break
                     if broken_count >= 10:
                         break
 
                 status = "error" if broken_count > 0 else "pass"
                 msg = (
-                    f"Found {broken_count} deployment issue(s) across enabled mods."
+                    translate(
+                        "ui.troubleshooting.messages.deployment_issues",
+                        broken_count=broken_count,
+                    )
                     if broken_count > 0
-                    else "All deployed mod files and symlinks are intact."
+                    else translate("ui.troubleshooting.messages.deployment_intact")
                 )
                 return {
                     "id": "verify_deployments",
-                    "label": "Verify Staged File Deployment Integrity",
+                    "label": translate(
+                        "ui.troubleshooting.messages.verify_staged_file_deployment_integrity"
+                    ),
                     "status": status,
                     "message": msg,
                     "findings": findings,
@@ -845,24 +923,37 @@ class TroubleshootingEngine:
             except Exception as e:
                 logger.warning("Deployment verification via manager failed: %s", e)
                 primary_error = str(e)
-                findings.append(f"Deployment verification service error: {e}")
+                findings.append(
+                    translate(
+                        "ui.troubleshooting.messages.deployment_verification_service_error", error=e
+                    )
+                )
 
         dep_root = context.deployment_root
         if not dep_root or not dep_root.is_dir():
             status = "error" if primary_error else "warning"
             msg = (
-                f"Deployment verification failed: {primary_error}"
+                translate(
+                    "ui.troubleshooting.messages.deployment_verification_failed",
+                    primary_error=primary_error,
+                )
                 if primary_error
-                else "Deployment root not configured or directory does not exist."
+                else translate("ui.troubleshooting.messages.deployment_root_unavailable")
             )
             return {
                 "id": "verify_deployments",
-                "label": "Verify Staged File Deployment Integrity",
+                "label": translate(
+                    "ui.troubleshooting.messages.verify_staged_file_deployment_integrity"
+                ),
                 "tool": "verify_deployments",
                 "status": status,
                 "message": msg,
                 "findings": findings
-                + (["Deployment root missing"] if not dep_root or not dep_root.is_dir() else []),
+                + (
+                    [translate("ui.troubleshooting.messages.deployment_root_missing")]
+                    if not dep_root or not dep_root.is_dir()
+                    else []
+                ),
             }
 
         broken_links = 0
@@ -878,9 +969,17 @@ class TroubleshootingEngine:
                                 rel_path = str(full_p.relative_to(dep_root))
                             except ValueError:
                                 rel_path = full_p.name
-                            findings.append(f"Broken symlink: {rel_path}")
+                            findings.append(
+                                translate(
+                                    "ui.troubleshooting.messages.broken_symlink", rel_path=rel_path
+                                )
+                            )
                             if broken_links >= 10:
-                                findings.append("...more broken symlinks truncated")
+                                findings.append(
+                                    translate(
+                                        "ui.troubleshooting.messages.more_broken_symlinks_truncated"
+                                    )
+                                )
                                 break
                     except Exception as link_err:
                         logger.debug("Failed checking link %s: %s", full_p, link_err)
@@ -889,27 +988,36 @@ class TroubleshootingEngine:
         except Exception as e:
             logger.warning("Deployment verification fallback error: %s", e)
             fallback_read_error = str(e)
-            findings.append(f"Directory read error: {e}")
+            findings.append(translate("ui.troubleshooting.messages.directory_read_error", error=e))
 
         if primary_error:
             status = "error"
-            msg = (
-                f"Deployment verification failed: {primary_error} "
-                f"({broken_links} broken link(s) found)"
+            msg = translate(
+                "ui.troubleshooting.messages.deployment_broken_links",
+                primary_error=primary_error,
+                broken_links=broken_links,
             )
         elif fallback_read_error:
             status = "error"
-            msg = f"Deployment verification failed: could not read directory: {fallback_read_error}"
+            msg = translate(
+                "ui.troubleshooting.messages.deployment_read_error",
+                fallback_read_error=fallback_read_error,
+            )
         elif broken_links > 0:
             status = "error"
-            msg = f"Found {broken_links} broken deployment link(s)."
+            msg = translate(
+                "ui.troubleshooting.messages.broken_links",
+                broken_links=broken_links,
+            )
         else:
             status = "pass"
-            msg = "All deployed mod files and symlinks are intact."
+            msg = translate("ui.troubleshooting.messages.deployment_intact")
 
         return {
             "id": "verify_deployments",
-            "label": "Verify Staged File Deployment Integrity",
+            "label": translate(
+                "ui.troubleshooting.messages.verify_staged_file_deployment_integrity"
+            ),
             "status": status,
             "message": msg,
             "findings": findings,
@@ -926,11 +1034,17 @@ class TroubleshootingEngine:
         if not context.dependencies:
             return {
                 "id": "check_dependencies",
-                "label": "Check for Missing Mod Prerequisites",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_for_missing_mod_prerequisites"
+                ),
                 "tool": "check_dependencies",
                 "status": "warning",
-                "message": "Dependency service not configured or unavailable.",
-                "findings": ["Dependency service unavailable"],
+                "message": translate(
+                    "ui.troubleshooting.messages.dependency_service_not_configured_or_unavailable"
+                ),
+                "findings": [
+                    translate("ui.troubleshooting.messages.dependency_service_unavailable")
+                ],
             }
 
         try:
@@ -941,22 +1055,35 @@ class TroubleshootingEngine:
             ]
 
             for item in hard_missing:
-                req_name = item.get("req_mod_name", "Unknown Mod")
+                req_name = item.get(
+                    "req_mod_name", translate("ui.troubleshooting.messages.unknown_mod")
+                )
                 req_by = item.get("required_by", [])
                 by_str = ", ".join(
                     str(p.get("title", p.get("mod_uid", ""))) for p in req_by if isinstance(p, dict)
                 )
-                findings.append(f"Required mod '{req_name}' is missing (needed by {by_str}).")
+                findings.append(
+                    translate(
+                        "ui.troubleshooting.messages.required_mod_is_missing_needed_by",
+                        req_name=req_name,
+                        by_str=by_str,
+                    )
+                )
 
             status = "error" if hard_missing else "pass"
             msg = (
-                f"Found {len(hard_missing)} missing prerequisite(s)."
+                translate(
+                    "ui.troubleshooting.messages.missing_prerequisites",
+                    count=len(hard_missing),
+                )
                 if hard_missing
-                else "All required dependencies are satisfied."
+                else translate("ui.troubleshooting.messages.dependencies_satisfied")
             )
             return {
                 "id": "check_dependencies",
-                "label": "Check for Missing Mod Prerequisites",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_for_missing_mod_prerequisites"
+                ),
                 "tool": "check_dependencies",
                 "status": status,
                 "message": msg,
@@ -966,10 +1093,15 @@ class TroubleshootingEngine:
             logger.warning("Dependency check error: %s", e)
             return {
                 "id": "check_dependencies",
-                "label": "Check for Missing Mod Prerequisites",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_for_missing_mod_prerequisites"
+                ),
                 "tool": "check_dependencies",
                 "status": "warning",
-                "message": f"Dependency verification could not complete: {e}",
+                "message": translate(
+                    "ui.troubleshooting.messages.dependency_verification_could_not_complete",
+                    error=e,
+                ),
                 "findings": [],
             }
 
@@ -985,11 +1117,13 @@ class TroubleshootingEngine:
         if conflict_service is None and db is None:
             return {
                 "id": "check_conflicts",
-                "label": "Check for Mod File Collisions & Conflicts",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_for_mod_file_collisions_conflicts"
+                ),
                 "tool": "check_conflicts",
                 "status": "warning",
-                "message": "Conflict service not available.",
-                "findings": ["Conflict service unavailable"],
+                "message": translate("ui.troubleshooting.messages.conflict_service_not_available"),
+                "findings": [translate("ui.troubleshooting.messages.conflict_service_unavailable")],
             }
 
         try:
@@ -1015,9 +1149,12 @@ class TroubleshootingEngine:
             total_conflicts = report.unresolved_conflicts_count
             status = "error" if total_conflicts > 0 else "pass"
             msg = (
-                f"Found {total_conflicts} unresolved conflict(s) across active mods."
+                translate(
+                    "ui.troubleshooting.messages.unresolved_conflicts",
+                    total_conflicts=total_conflicts,
+                )
                 if total_conflicts > 0
-                else "No unresolved file collisions or variant conflicts detected."
+                else translate("ui.troubleshooting.messages.no_conflicts")
             )
 
             context.set_state("unresolved_conflicts_count", total_conflicts)
@@ -1034,7 +1171,9 @@ class TroubleshootingEngine:
 
             return {
                 "id": "check_conflicts",
-                "label": "Check for Mod File Collisions & Conflicts",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_for_mod_file_collisions_conflicts"
+                ),
                 "tool": "check_conflicts",
                 "status": status,
                 "message": msg,
@@ -1044,10 +1183,14 @@ class TroubleshootingEngine:
             logger.warning("Conflict preflight check error: %s", e)
             return {
                 "id": "check_conflicts",
-                "label": "Check for Mod File Collisions & Conflicts",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_for_mod_file_collisions_conflicts"
+                ),
                 "tool": "check_conflicts",
                 "status": "warning",
-                "message": f"Conflict scan could not complete: {e}",
+                "message": translate(
+                    "ui.troubleshooting.messages.conflict_scan_could_not_complete", error=e
+                ),
                 "findings": [],
             }
 
@@ -1063,10 +1206,12 @@ class TroubleshootingEngine:
         if not plugin or not getattr(plugin.deploy_order, "is_bethesda_strategy", False):
             return {
                 "id": "check_archive_invalidation",
-                "label": "Check Archive Invalidation Configuration",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_archive_invalidation_configuration"
+                ),
                 "tool": "check_archive_invalidation",
                 "status": "pass",
-                "message": "Game does not use Bethesda INI archive invalidation.",
+                "message": translate("ui.troubleshooting.messages.archive_invalidation_unused"),
                 "findings": [],
             }
 
@@ -1076,10 +1221,12 @@ class TroubleshootingEngine:
         if not prefix or not prefix.is_dir():
             return {
                 "id": "check_archive_invalidation",
-                "label": "Check Archive Invalidation Configuration",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_archive_invalidation_configuration"
+                ),
                 "tool": "check_archive_invalidation",
                 "status": "pass",
-                "message": "Proton prefix not yet initialized; skipping INI verification.",
+                "message": translate("ui.troubleshooting.messages.prefix_not_initialized"),
                 "findings": [],
             }
 
@@ -1121,33 +1268,41 @@ class TroubleshootingEngine:
         if not ini_candidates:
             return {
                 "id": "check_archive_invalidation",
-                "label": "Check Archive Invalidation Configuration",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_archive_invalidation_configuration"
+                ),
                 "tool": "check_archive_invalidation",
                 "status": "pass",
-                "message": "No game INI files detected in Proton prefix.",
+                "message": translate("ui.troubleshooting.messages.missing_ini_files"),
                 "findings": [],
             }
 
         if invalidated:
             return {
                 "id": "check_archive_invalidation",
-                "label": "Check Archive Invalidation Configuration",
+                "label": translate(
+                    "ui.troubleshooting.messages.check_archive_invalidation_configuration"
+                ),
                 "tool": "check_archive_invalidation",
                 "status": "pass",
-                "message": "Archive Invalidation is enabled (bInvalidateOlderFiles=1).",
+                "message": translate("ui.troubleshooting.messages.archive_invalidation_enabled"),
                 "findings": [],
             }
 
         return {
             "id": "check_archive_invalidation",
-            "label": "Check Archive Invalidation Configuration",
+            "label": translate(
+                "ui.troubleshooting.messages.check_archive_invalidation_configuration"
+            ),
             "tool": "check_archive_invalidation",
             "status": "warning",
-            "message": (
-                "Archive Invalidation (bInvalidateOlderFiles=1) is missing or "
-                "disabled in game INI. Loose assets might not load."
-            ),
-            "findings": [f"Checked INI files: {', '.join(checked_files[:5])}"],
+            "message": (translate("ui.troubleshooting.messages.archive_invalidation_missing")),
+            "findings": [
+                translate(
+                    "ui.troubleshooting.messages.checked_ini_files",
+                    value=", ".join(checked_files[:5]),
+                )
+            ],
         }
 
     def execute_resolution_action(
@@ -1167,13 +1322,19 @@ class TroubleshootingEngine:
             return {
                 "success": False,
                 "error": (
-                    f"Action '{action.label or action.type}' is disabled and cannot be executed."
+                    translate(
+                        "ui.troubleshooting.messages.action_disabled",
+                        value=action.label or action.type,
+                    )
                 ),
             }
 
         if act_type == ResolutionActionType.NAVIGATE_VIEW:
             if not isinstance(target, str) or not target.strip():
-                return {"success": False, "error": "A destination view is required."}
+                return {
+                    "success": False,
+                    "error": translate("ui.troubleshooting.messages.missing_destination"),
+                }
             return {"success": True, "navigate_to": target}
 
         # Mandatory baseline snapshot capture prior to user modlist-altering actions
@@ -1198,7 +1359,7 @@ class TroubleshootingEngine:
                 )
                 return {
                     "success": False,
-                    "error": "Cannot modify mod state: baseline loadout snapshot capture failed.",
+                    "error": translate("ui.troubleshooting.messages.missing_baseline"),
                 }
 
         if act_type == ResolutionActionType.DISABLE_MOD and target and context.manager:
@@ -1207,7 +1368,12 @@ class TroubleshootingEngine:
                 title = mod.get("title", target) if mod else target
                 file_name = mod.get("active_file_name") or mod.get("file_name", "") if mod else ""
                 context.manager.disable_mod(context.game_id, target, title, file_name)
-                return {"success": True, "message": f"Disabled mod {title} ({target})"}
+                return {
+                    "success": True,
+                    "message": translate(
+                        "ui.troubleshooting.messages.disabled_mod", title=title, target=target
+                    ),
+                }
             except Exception as e:
                 logger.error("Failed executing disable_mod action for %s: %s", target, e)
                 return {"success": False, "error": str(e)}
@@ -1222,15 +1388,18 @@ class TroubleshootingEngine:
             ):
                 return {
                     "success": False,
-                    "error": "The original mod loadout snapshot is unavailable.",
+                    "error": translate("ui.troubleshooting.messages.snapshot_unavailable"),
                 }
             try:
                 res = context.session.restore_snapshot(context.manager)
                 return {
                     "success": res.error_count == 0,
                     "message": (
-                        f"Restored snapshot: {res.restored_count} mods updated "
-                        f"({res.error_count} errors)"
+                        translate(
+                            "ui.troubleshooting.messages.restored_snapshot_mods_updated_errors",
+                            restored_count=res.restored_count,
+                            error_count=res.error_count,
+                        )
                     ),
                 }
             except Exception as e:
@@ -1253,13 +1422,18 @@ class TroubleshootingEngine:
                     return {
                         "success": False,
                         "action": "capture_snapshot",
-                        "error": "Failed capturing mod snapshot",
+                        "error": translate(
+                            "ui.troubleshooting.messages.failed_capturing_mod_snapshot"
+                        ),
                     }
                 mod_count = len(snap.mods)
                 return {
                     "success": True,
                     "action": "capture_snapshot",
-                    "message": f"Captured snapshot with {mod_count} mod(s)",
+                    "message": translate(
+                        "ui.troubleshooting.messages.snapshot_captured",
+                        mod_count=mod_count,
+                    ),
                 }
             except Exception as e:
                 logger.error("Failed capturing snapshot: %s", e)
@@ -1270,7 +1444,9 @@ class TroubleshootingEngine:
                 "success": True,
                 "action": "open_url",
                 "url": action.url,
-                "message": f"URL {action.url} marked to open",
+                "message": translate(
+                    "ui.troubleshooting.messages.url_marked_to_open", url=action.url
+                ),
             }
 
         if act_type == ResolutionActionType.PARSE_LOGS:
@@ -1296,7 +1472,11 @@ class TroubleshootingEngine:
                     "tool_id": tool.tool_id,
                     "tool_name": tool.name,
                     "pid": proc.pid,
-                    "message": f"Launched tool {tool.tool_id} (PID {proc.pid})",
+                    "message": translate(
+                        "ui.troubleshooting.messages.launched_tool_pid",
+                        tool_id=tool.tool_id,
+                        pid=proc.pid,
+                    ),
                 }
             except Exception as e:
                 logger.error("Failed executing launch_tool action for %s: %s", tool_id, e)
@@ -1317,7 +1497,11 @@ class TroubleshootingEngine:
                     return {
                         "success": True,
                         "action": "reinstall_mod",
-                        "message": f"Cleanly reinstalled mod {title} ({target})",
+                        "message": translate(
+                            "ui.troubleshooting.messages.cleanly_reinstalled_mod",
+                            title=title,
+                            target=target,
+                        ),
                     }
                 except Exception as e:
                     logger.error("Failed executing reinstall_mod action for %s: %s", target, e)
@@ -1326,8 +1510,10 @@ class TroubleshootingEngine:
                 return {
                     "success": False,
                     "error": (
-                        f"Clean reinstall is not supported for '{target}': "
-                        "manager lacks reinstall capability."
+                        translate(
+                            "ui.troubleshooting.messages.reinstall_unsupported",
+                            target=target,
+                        )
                     ),
                 }
 
@@ -1346,7 +1532,9 @@ class TroubleshootingEngine:
                     return {
                         "success": True,
                         "action": "update_mod",
-                        "message": f"Updated mod {title} ({target})",
+                        "message": translate(
+                            "ui.troubleshooting.messages.updated_mod", title=title, target=target
+                        ),
                     }
                 except Exception as e:
                     logger.error("Failed executing update_mod action for %s: %s", target, e)
@@ -1355,13 +1543,18 @@ class TroubleshootingEngine:
                 return {
                     "success": False,
                     "error": (
-                        f"Mod update is not supported for '{target}': "
-                        "automated updating is not available."
+                        translate(
+                            "ui.troubleshooting.messages.update_unsupported",
+                            target=target,
+                        )
                     ),
                 }
 
         logger.error("Unrecognized or unsupported resolution action type: %s", act_type)
         return {
             "success": False,
-            "error": f"Unsupported or unrecognized resolution action type: {act_type}",
+            "error": translate(
+                "ui.troubleshooting.messages.unsupported_or_unrecognized_resolution_action_type",
+                act_type=act_type,
+            ),
         }

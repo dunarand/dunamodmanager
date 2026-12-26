@@ -1006,3 +1006,14 @@ def test_bundled_tools_yaml_rejects_any_i18n_tool_name(tmp_path: Path, monkeypat
     monkeypatch.setattr(validate_plugin, "PLUGINS_DIR", plugins_dir)
     errors = validate_plugin.bundled_message_errors(tools_path)
     assert any("requires a literal tool name" in err for err in errors)
+
+
+def test_hook_literals_distinguish_display_copy_from_identifiers(tmp_path):
+    from scripts.plugin_messages import hook_literals
+
+    hook = tmp_path / "test_hooks.py"
+    hook.write_text(
+        "result = {'title': 'Untranslated', 'id':'target', 'description': ctx.translate('local.info')}\n"
+        "return_value = StepResult.resolution(label=f'Fix {item}')\n"
+    )
+    assert sorted(hook_literals(hook)) == [(1, "Untranslated"), (2, "Fix {}")]

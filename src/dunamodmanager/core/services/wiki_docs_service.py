@@ -436,7 +436,15 @@ class WikiDocsService:
         """
         clean_target = target.split("#", 1)[0].strip()
         if not clean_target:
-            return current_file if (current_file and current_file.is_file()) else None
+            if not current_file:
+                return None
+            resolved_current = current_file.resolve()
+            return (
+                resolved_current
+                if resolved_current.is_relative_to(wiki_dir.resolve())
+                and resolved_current.is_file()
+                else None
+            )
 
         wiki_root = wiki_dir.resolve()
         locales_root = cls._locales_root(wiki_root)
@@ -652,13 +660,18 @@ class WikiDocsService:
     @classmethod
     def extract_anchors(cls, markdown_text: str) -> set[str]:
         """Extract heading slugs and explicit stable anchors from Markdown content."""
-        anchors: set[str] = set()
+        return set(cls.anchor_lines(markdown_text))
+
+    @classmethod
+    def anchor_lines(cls, markdown_text: str) -> dict[str, int]:
+        """Map each stable identifier and heading slug to its first source line."""
+        anchors: dict[str, int] = {}
         slug_counts: dict[str, int] = {}
         in_fence = False
         fence_char = ""
         fence_len = 0
 
-        for line in markdown_text.splitlines():
+        for index, line in enumerate(markdown_text.splitlines()):
             stripped = line.rstrip("\r\n")
             if in_fence:
                 if re.match(
@@ -678,7 +691,7 @@ class WikiDocsService:
             for explicit in _RE_EXPLICIT_ANCHOR.finditer(stripped):
                 anchor_id = explicit.group("html_id") or explicit.group("md_id")
                 if anchor_id:
-                    anchors.add(anchor_id.strip().lower())
+                    anchors.setdefault(anchor_id.strip().lower(), index)
 
             heading_match = _RE_HEADING.match(stripped)
             if heading_match:
@@ -686,7 +699,7 @@ class WikiDocsService:
                 if base_slug:
                     count = slug_counts.get(base_slug, 0)
                     slug_counts[base_slug] = count + 1
-                    anchors.add(base_slug if count == 0 else f"{base_slug}-{count}")
+                    anchors.setdefault(base_slug if count == 0 else f"{base_slug}-{count}", index)
 
         return anchors
 
@@ -759,10 +772,19 @@ class WikiDocsService:
             pid: p for pid, p in english_pages.items() if pid not in GENERATED_PAGE_IDS
         }
         english_digests = {pid: cls.english_digest(p) for pid, p in english_pages.items()}
-        english_anchors = {
-            pid: cls.extract_anchors(p.read_text(encoding="utf-8"))
-            for pid, p in english_pages.items()
-        }
+        english_anchors = {}
+        incoming_fragments: dict[str, set[str]] = {}
+        for pid, page in english_pages.items():
+            text = page.read_text(encoding="utf-8")
+            english_anchors[pid] = cls.extract_anchors(text)
+            for is_image, dest in cls._extract_markdown_targets(text):
+                path_part, _, fragment = dest.partition("#")
+                if is_image or not path_part or not fragment or _RE_SCHEME.match(dest):
+                    continue
+                target = cls.resolve_doc_path(wiki_root, path_part)
+                if target and target.parent == wiki_root:
+                    incoming_fragments.setdefault(target.stem, set()).add(fragment.lower())
+
         english_categories: set[str] | None = None
         if (wiki_root / "_Sidebar.md").is_file():
             english_categories = {cat.category_id for cat in cls.parse_sidebar(wiki_root)}
@@ -984,6 +1006,14 @@ class WikiDocsService:
                         f"has no translated file '{pid}.md'"
                     )
 
+            # English fallback pages can link directly into translated sections.
+            for pid, anchors in translated_anchors.items():
+                if pid not in withdrawn:
+                    for fragment in sorted(incoming_fragments.get(pid, set()) - anchors):
+                        errors.append(
+                            f"{loc}/{pid}.md: missing anchor '#{fragment}' linked from English Help"
+                        )
+
             # Validate internal links, shared assets, and anchors in translated pages
             for pid, text in translated_contents.items():
                 for is_image, dest in cls._extract_markdown_targets(text):
@@ -1007,7 +1037,7 @@ class WikiDocsService:
                         target_pid = target_path.stem
                         target_anchors = (
                             translated_anchors[target_pid]
-                            if target_pid in translated_anchors
+                            if target_pid in translated_anchors and target_pid not in withdrawn
                             else english_anchors.get(target_pid, set())
                         )
                         if fragment.lower() not in target_anchors:

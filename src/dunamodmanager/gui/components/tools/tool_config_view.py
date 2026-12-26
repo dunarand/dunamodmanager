@@ -288,6 +288,20 @@ class ToolConfigView(Gtk.Box):
         self.group_runtime.set_description(
             safe_markup_escape(translate("ui.tool_config.runtime_group_desc"))
         )
+        self.mod_picker_row.search_entry.set_placeholder_text(
+            translate("ui.tool_config.search_mod_placeholder")
+        )
+        detected = self.detected_binary_combo.get_model()
+        if isinstance(detected, Gtk.StringList) and detected.get_n_items():
+            selected = self.detected_binary_combo.get_selected()
+            self._updating_detected_combo = True
+            try:
+                detected.splice(
+                    detected.get_n_items() - 1, 1, [translate("ui.tool_config.custom_path")]
+                )
+                self.detected_binary_combo.set_selected(selected)
+            finally:
+                self._updating_detected_combo = False
         self.name_row.set_title(translate("ui.tool_config.name_label"))
         self.source_combo.set_title(translate("ui.tool_config.source_type_label"))
         self.standalone_folder_row.set_title(translate("ui.tool_config.tool_dir_title"))

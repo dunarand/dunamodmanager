@@ -15,7 +15,6 @@ on:
         options:
           - ""
           - app
-          - legacy
           - generic
           - workflow
           - game
@@ -26,7 +25,7 @@ on:
         type: string
         default: ""
       confirmations:
-        description: "Optional checked review checklist Markdown to validate and confirm"
+        description: "Paste the review header and checked rows from review-preview.md (one line)"
         required: false
         type: string
         default: ""
@@ -41,6 +40,7 @@ concurrency:
 jobs:
   review:
     name: Translation review workflow
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -53,8 +53,12 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install PyYAML for catalog tooling
-        run: python -m pip install --quiet pyyaml
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: false
+
+      - run: uv pip install --system pyyaml==6.0.5
 
       - name: Validate locale catalogs
         env:
@@ -93,6 +97,8 @@ jobs:
           ACTOR: ${{ github.actor }}
           REPO: ${{ github.repository }}
           LOCALE: ${{ inputs.locale }}
+          COMPONENT: ${{ inputs.component }}
+          PLUGIN: ${{ inputs.plugin }}
           CONFIRMATIONS: ${{ inputs.confirmations }}
         run: |
           python - <<'PY'
@@ -116,7 +122,12 @@ jobs:
               permission = json.loads(resp.read()).get("permission", "")
 
           confirm_file = Path("confirmations.md")
-          confirm_file.write_text(os.environ["CONFIRMATIONS"], encoding="utf-8")
+          confirm_file.write_text(os.environ["CONFIRMATIONS"].replace("-->", "-->\n"), encoding="utf-8")
+          scope = []
+          if os.environ["PLUGIN"]:
+              scope = ["--plugin", os.environ["PLUGIN"]]
+          elif os.environ["COMPONENT"]:
+              scope = ["--component", os.environ["COMPONENT"]]
           result = subprocess.run(
               [
                   sys.executable,
@@ -127,8 +138,42 @@ jobs:
                   str(confirm_file),
                   "--actor-role",
                   permission,
+                  *scope,
               ],
               check=False,
           )
           raise SystemExit(result.returncode)
           PY
+
+      - name: Publish raw preview with version hashes
+        if: inputs.confirmations == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-preview
+          path: review-preview.md
+          retention-days: 7
+
+      - name: Submit confirmed review metadata for protected-branch validation
+        if: inputs.confirmations != ''
+        env:
+          GH_TOKEN: ${{ secrets.I18N_BOT_TOKEN }}
+          BOT: ${{ vars.I18N_BOT_LOGIN }}
+        run: |
+          set -euo pipefail
+          # Only version-bound review records may leave the runner.
+          git add -A -- src/dunamodmanager/translations src/dunamodmanager/configs/plugins docs/wiki
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              src/dunamodmanager/*translations/.metadata/*.json|docs/wiki/locales/*/manifest.json) ;;
+              *) echo "::error::Unexpected review output"; exit 1 ;;
+            esac
+          done < <(git diff --cached --name-only --no-renames -z)
+          if git diff --cached --quiet; then exit 0; fi
+          [[ "$(gh api user --jq .login)" == "$BOT" ]]
+          bot_id=$(gh api user --jq .id)
+          branch="chore/i18n-review-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git -c user.name="$BOT" -c user.email="$bot_id+$BOT@users.noreply.github.com" \
+            commit -m "chore(i18n): record confirmed translation reviews"
+          git -c credential.helper='!gh auth git-credential' push origin "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" --title "chore(i18n): record confirmed translation reviews" \
+            --body $'## Summary\n\nRecord reviews confirmed by a repository collaborator.\n\n## Validation\n\nValidated locale data, reviewer permissions and version-bound confirmations.'

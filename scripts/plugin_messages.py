@@ -1,5 +1,6 @@
 """Display fields in bundled YAML, before workflow expansion or user overlays."""
 
+import ast
 import re
 import sys
 from dataclasses import dataclass
@@ -73,3 +74,50 @@ def display_fields(path: Path) -> list[DisplayField]:
         raise ValueError("Expected a YAML mapping")
     visit(root, (), "")
     return fields
+
+
+def hook_literals(path: Path) -> list[tuple[int, str]]:
+    """Find literal prose in hook result fields and diagnostic messages."""
+    findings = []
+    fields = {
+        "title",
+        "description",
+        "label",
+        "message",
+        "error",
+        "resolution_title",
+        "resolution_description",
+    }
+
+    def inspect_value(node: ast.expr) -> None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            value = node.value
+        elif isinstance(node, ast.JoinedStr):
+            value = "".join(
+                str(v.value) if isinstance(v, ast.Constant) else "{}" for v in node.values
+            )
+        elif isinstance(node, ast.IfExp):
+            inspect_value(node.body)
+            inspect_value(node.orelse)
+            return
+        else:
+            return
+        if value.strip() and not value.startswith("i18n:") and any(c.isalpha() for c in value):
+            findings.append((node.lineno, value))
+
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if isinstance(key, ast.Constant) and key.value in fields:
+                    inspect_value(value)
+        elif isinstance(node, ast.Call):
+            for keyword in node.keywords:
+                if keyword.arg in fields:
+                    inspect_value(keyword.value)
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"resolution", "error", "log", "stage"}
+                and node.args
+            ):
+                inspect_value(node.args[0])
+    return findings

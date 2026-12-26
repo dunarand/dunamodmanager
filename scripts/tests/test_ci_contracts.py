@@ -52,6 +52,7 @@ def repository(tmp_path):
         )
 
     git("init", "--initial-branch=main")
+    git("config", "commit.gpgsign", "false")
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@example.invalid")
     (tmp_path / "file.txt").write_text("base")
@@ -64,6 +65,10 @@ def repository(tmp_path):
     "path,expected",
     [
         ("src/example.py", 0),
+        ("src/dunamodmanager/translations/.metadata/sync/checkpoint.json", 1),
+        ("src/dunamodmanager/configs/plugins/test_game/translations/.metadata/de-DE.json", 1),
+        ("src/dunamodmanager/translations/.metadata/aliases.json", 0),
+        ("src/dunamodmanager/translations/.metadata/sync/migrations.json", 0),
         ("LICENSE", 1),
         (".codex/config.toml", 1),
         (".agents/name with spaces.md", 1),

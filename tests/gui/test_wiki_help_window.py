@@ -400,3 +400,57 @@ def test_wiki_help_window_localized_navigation_banners_and_language_switch(
     finally:
         win.destroy()
         WikiHelpWindow._instance = None
+
+
+def test_wiki_fragment_links_move_viewport_and_hide_identifiers(tmp_path: Path):
+    from tests.async_helpers import wait_until
+
+    (tmp_path / "Home.md").write_text("# Home")
+    (tmp_path / "Page.md").write_text(
+        "# Start\n\n" + "Long paragraph.\n\n" * 90 + "## Section {#stable}\n\nBody."
+    )
+    win = WikiHelpWindow(wiki_dir=tmp_path)
+    try:
+        Gtk.Widget.set_visible(win, True)
+        assert win._on_doc_link_clicked("Page.md#stable")
+        assert win.current_resolved_page.anchor == "stable"
+        adjustment = win.rich_container.get_child().get_vadjustment()
+        wait_until(lambda: adjustment.get_value() > 0)
+        section = win.rich_container.content_box.get_last_child().get_buffer()
+        content = section.get_text(*section.get_bounds(), False)
+        assert "Section" in content and "{#stable}" not in content
+        assert win._on_doc_link_clicked("#start")
+        wait_until(lambda: adjustment.get_value() == 0)
+        assert not win.rich_container.scroll_to_anchor("missing")
+    finally:
+        win.destroy()
+
+
+def test_document_before_sidebar_and_failed_navigation(tmp_path, monkeypatch):
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.wiki_help_window.run_in_background",
+        lambda task, success, error: jobs.append((task, success, error)),
+    )
+    (tmp_path / "Home.md").write_text("# Home")
+    (tmp_path / "_Sidebar.md").write_text("### Guides\n* [Start here](Home.md)\n")
+    roots = []
+    monkeypatch.setattr(WikiDocsService, "resolve_wiki_dir", lambda: roots.append(True) or tmp_path)
+    win = WikiHelpWindow()
+    try:
+        assert not roots
+        for index in (1, 0):
+            task, success, _ = jobs.pop(index)
+            success(task())
+        assert win.title_widget.get_title() == "Start here"
+        assert win.topic_list.get_selected_row().topic.page_id == "Home"
+        assert not jobs
+        win.load_topic_by_filename("Other.md")
+        _, _, error = jobs.pop()
+        error(PermissionError("denied"))
+        win.refresh_language()
+        task, success, _ = jobs.pop()
+        success(task())
+        assert win.current_resolved_page.page_id == "Home"
+    finally:
+        win.destroy()

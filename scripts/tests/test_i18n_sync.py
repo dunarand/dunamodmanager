@@ -369,7 +369,7 @@ def test_github_sync_workflow_security_and_rolling_pr_contract() -> None:
         "cancel-in-progress": False,
     }
     sync_job = workflow["jobs"]["sync"]
-    assert sync_job["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert sync_job["permissions"] == {"contents": "read", "pull-requests": "read"}
     checkout = next(
         step for step in sync_job["steps"] if step.get("uses", "").startswith("actions/checkout@")
     )
@@ -614,3 +614,109 @@ def test_sync_removes_obsolete_files_before_writing_checkpoint_and_sets_0644(
     chk_write_idx = events.index(("write", chk_file))
     assert unlink_idx < chk_write_idx
     assert stat.S_IMODE(chk_file.stat().st_mode) == 0o644
+
+
+def test_revision_only_sync_leaves_checkpoint_unchanged(sync_workspace):
+    src = sync_workspace["src"]
+    checkpoint = sync.checkpoint_path(sync_workspace["app_en"])
+    assert i18n.main(["sync", "--path", str(src), "--revision", "first"]) == 0
+    previous = checkpoint.read_bytes()
+    assert i18n.main(["sync", "--path", str(src), "--revision", "second"]) == 0
+    assert checkpoint.read_bytes() == previous
+
+
+def test_reverse_move_chain_checks_final_destination(sync_workspace):
+    app = sync_workspace["app_en"]
+    sync.save_migrations(
+        sync.migrations_path(app),
+        sync.MigrationManifest(
+            moves=(
+                sync.MoveDeclaration.create("app", "absent", "app", "common.stay"),
+                sync.MoveDeclaration.create("app", "chain.start", "app", "absent"),
+            )
+        ),
+    )
+    before = app.with_name("de-DE.json").read_bytes()
+    assert i18n.main(["sync", "--path", str(sync_workspace["src"])]) == 1
+    assert app.with_name("de-DE.json").read_bytes() == before
+
+
+def test_retired_plugin_moves_translation_to_application(sync_workspace):
+    app = sync_workspace["app_en"]
+    game = sync_workspace["game_en"]
+    game.unlink()
+    sync.save_migrations(
+        sync.migrations_path(app),
+        sync.MigrationManifest(
+            moves=(
+                sync.MoveDeclaration.create(
+                    "plugin:test_game", "existing", "app", "common.absent_tr"
+                ),
+            ),
+            retired_owners=("plugin:test_game",),
+        ),
+    )
+    game.with_name("de-DE.json").write_text(json.dumps({"existing": "Text"}))
+    original = json.loads(game.with_name("de-DE.json").read_text())["existing"]
+    assert i18n.main(["sync", "--path", str(sync_workspace["src"])]) == 0
+    assert json.loads(app.with_name("de-DE.json").read_text())["common"]["absent_tr"] == original
+    assert not game.with_name("de-DE.json").exists()
+
+
+def test_rename_rolls_back_manifest_failure_and_rejects_bad_paths(sync_workspace, monkeypatch):
+    app = sync_workspace["app_en"]
+    game = sync_workspace["game_en"]
+    original = app.read_bytes(), game.read_bytes()
+
+    def fail(*args):
+        raise OSError("No space left")
+
+    monkeypatch.setattr(i18n, "save_migrations", fail)
+    for target in ("common..key", "common.stay.child", "common", "plugin:test_game::new"):
+        assert (
+            i18n.main(["rename", "common.stay", target, "--path", str(sync_workspace["src"])]) == 1
+        )
+        assert (app.read_bytes(), game.read_bytes()) == original
+    assert not sync.migrations_path(app).exists()
+
+
+def test_intervening_invalid_english_stops_sync(tmp_path, monkeypatch):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    git("init", "-q")
+    master = tmp_path / "src/dunamodmanager/translations/en-US.json"
+    master.parent.mkdir(parents=True)
+    monkeypatch.setattr(i18n, "ROOT", tmp_path)
+    monkeypatch.setattr(i18n, "DEFAULT_CATALOG", master)
+
+    def commit(text):
+        master.write_text(text)
+        git("add", str(master))
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "catalog",
+        )
+        return git("rev-parse", "HEAD")
+
+    start = commit('{"entry":"First"}')
+    good = commit('{"entry":"Second"}')
+    assert i18n._verify_history(start, good)
+    commit('{"entry":null}')
+    end = commit('{"entry":"Third"}')
+    with pytest.raises(sync.SyncError, match="Invalid English"):
+        i18n._verify_history(start, end)
+    assert not i18n._verify_history(end, start)
+    with pytest.raises(sync.SyncError):
+        i18n._load_git_catalog("missing-ref", master)

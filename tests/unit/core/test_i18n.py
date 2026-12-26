@@ -296,3 +296,17 @@ def test_get_locale_display_name() -> None:
     assert get_locale_display_name("uk-UA") == "Українська"
     assert get_locale_display_name("tr-TR") == "Türkçe"
     assert get_locale_display_name("unknown-LOC") == "unknown-LOC"
+
+
+def test_invalid_localized_entries_fall_back_individually(custom_i18n: I18nManager) -> None:
+    path = custom_i18n.translations_dir / "de-DE.json"
+    data = json.loads(path.read_text())
+    data["ui"]["common"].update(
+        welcome_user="{username.upper}", item_count={"one": "Eins"}, cancel="<b>Abbrechen</b>"
+    )
+    path.write_text(json.dumps(data))
+    custom_i18n.set_locale("de-DE")
+    assert custom_i18n.translate("ui.common.welcome_user", username="Test") == "Welcome, Test!"
+    assert custom_i18n.translate_plural("ui.common.item_count", 2) == "2 items found"
+    assert custom_i18n.translate("ui.common.cancel") == "Cancel"
+    assert custom_i18n.translate("ui.common.ok") == "Bestätigen"

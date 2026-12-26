@@ -252,7 +252,9 @@ class PreflightStepView(Gtk.Box):
         """Create a summary row for a preflight check."""
         row = Adw.ActionRow()
         check_id = str(item.get("id", ""))
-        raw_label = str(item.get("label") or check_id or "Check")
+        raw_label = str(
+            item.get("label") or check_id or translate("ui.troubleshooting.messages.check")
+        )
         label_text = safe_markup_escape(raw_label)
         msg_text = safe_markup_escape(item.get("message") or "")
 

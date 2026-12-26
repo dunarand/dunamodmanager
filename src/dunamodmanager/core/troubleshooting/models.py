@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from dunamodmanager.core.i18n import translate_config_text
+from dunamodmanager.core.i18n import translate, translate_config_text
 from dunamodmanager.core.i18n.owners import Message
 
 logger = logging.getLogger(__name__)
@@ -116,41 +116,63 @@ class ResolutionAction(_DisplayFields):
             return ResolutionActionType.CUSTOM
 
     @classmethod
-    def disable_mod(cls, mod_uid: str, label: str = "Disable Mod") -> ResolutionAction:
+    def disable_mod(cls, mod_uid: str, label: str = "") -> ResolutionAction:
         """Factory for mod disable action."""
-        return cls(type=ResolutionActionType.DISABLE_MOD, label=label, target=str(mod_uid))
+        return cls(
+            type=ResolutionActionType.DISABLE_MOD,
+            label=label or translate("ui.troubleshooting.messages.disable_mod"),
+            target=str(mod_uid),
+        )
 
     @classmethod
-    def reinstall_mod(cls, mod_uid: str, label: str = "Clean Reinstall Mod") -> ResolutionAction:
+    def reinstall_mod(cls, mod_uid: str, label: str = "") -> ResolutionAction:
         """Factory for mod reinstall action."""
-        return cls(type=ResolutionActionType.REINSTALL_MOD, label=label, target=str(mod_uid))
+        return cls(
+            type=ResolutionActionType.REINSTALL_MOD,
+            label=label or translate("ui.troubleshooting.messages.reinstall_mod"),
+            target=str(mod_uid),
+        )
 
     @classmethod
-    def open_url(cls, url: str, label: str = "Open Web Page") -> ResolutionAction:
+    def open_url(cls, url: str, label: str = "") -> ResolutionAction:
         """Factory for URL opening action."""
-        return cls(type=ResolutionActionType.OPEN_URL, label=label, url=url, target=url)
+        return cls(
+            type=ResolutionActionType.OPEN_URL,
+            label=label or translate("ui.troubleshooting.messages.open_web_page"),
+            url=url,
+            target=url,
+        )
 
     @classmethod
-    def restore_snapshot(cls, label: str = "Restore Initial Mod Loadout") -> ResolutionAction:
+    def restore_snapshot(cls, label: str = "") -> ResolutionAction:
         """Factory for snapshot restoration action."""
-        return cls(type=ResolutionActionType.RESTORE_SNAPSHOT, label=label, target="session")
+        return cls(
+            type=ResolutionActionType.RESTORE_SNAPSHOT,
+            label=label or translate("ui.troubleshooting.messages.restore_initial_mod_loadout"),
+            target="session",
+        )
 
     @classmethod
-    def capture_snapshot(cls, label: str = "Capture Initial Mod Loadout") -> ResolutionAction:
+    def capture_snapshot(cls, label: str = "") -> ResolutionAction:
         """Factory for snapshot capture action."""
-        return cls(type=ResolutionActionType.CAPTURE_SNAPSHOT, label=label, target="session")
+        return cls(
+            type=ResolutionActionType.CAPTURE_SNAPSHOT,
+            label=label or translate("ui.troubleshooting.messages.capture_initial_mod_loadout"),
+            target="session",
+        )
 
     @classmethod
     def parse_logs(
         cls,
-        label: str = "Open Game Logs",
-        description: str = "Inspect latest game logs for crash and conflict signatures",
+        label: str = "",
+        description: str = "",
     ) -> ResolutionAction:
         """Factory for game log parser opening action."""
         return cls(
             type=ResolutionActionType.PARSE_LOGS,
-            label=label,
-            description=description,
+            label=label or translate("ui.troubleshooting.messages.open_game_logs"),
+            description=description
+            or translate("ui.troubleshooting.messages.inspect_latest_game_logs_for_crash"),
             target="gamelogs_parser",
         )
 
@@ -158,7 +180,7 @@ class ResolutionAction(_DisplayFields):
     def launch_tool(
         cls,
         tool_id: str,
-        label: str = "Launch Tool",
+        label: str = "",
         description: str = "",
         fallback_url: str | None = None,
         fallback_name: str | None = None,
@@ -166,7 +188,7 @@ class ResolutionAction(_DisplayFields):
         """Factory for launching a registered or suggested modding tool."""
         return cls(
             type=ResolutionActionType.LAUNCH_TOOL,
-            label=label,
+            label=label or translate("ui.troubleshooting.messages.launch_tool"),
             description=description,
             target=tool_id,
             url=fallback_url,
@@ -310,6 +332,23 @@ class PreflightCheck(_DisplayFields):
     description: str = ""
     params: dict[str, Any] = field(default_factory=dict)
 
+    def _default_description(self) -> str:
+        tool = self.tool.lower()
+        if "deploy" in tool or "staging" in tool:
+            return translate("ui.troubleshooting.messages.deployment_description")
+        if "depend" in tool or "prereq" in tool:
+            return translate("ui.troubleshooting.messages.dependencies_description")
+        if "log" in tool or "parser" in tool:
+            return translate("ui.troubleshooting.messages.logs_description")
+        return ""
+
+    _implicit_description: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    def refresh_text(self) -> None:
+        super().refresh_text()
+        if self.description == self._implicit_description:
+            self.description = self._implicit_description = self._default_description()
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize preflight check to dictionary."""
         d: dict[str, Any] = {
@@ -317,7 +356,7 @@ class PreflightCheck(_DisplayFields):
             "tool": self.tool,
             "label": self.label,
         }
-        if self.description:
+        if self.description and self.description != self._implicit_description:
             d["description"] = self.description
         if self.params:
             d["params"] = self.params
@@ -330,23 +369,6 @@ class PreflightCheck(_DisplayFields):
         if tool and tool not in VALID_PREFLIGHT_TOOLS:
             logger.warning("Unrecognized preflight tool %r in configuration", tool)
         desc = d.get("description", "")
-        if not desc:
-            tool_l = tool.lower()
-            if "deploy" in tool_l or "staging" in tool_l:
-                desc = (
-                    "Scan deployed game directory for broken links, "
-                    "missing assets, or desynchronized files."
-                )
-            elif "depend" in tool_l or "prereq" in tool_l:
-                desc = (
-                    "Verify all required framework libraries, "
-                    "core dependencies, and prerequisite mods are installed."
-                )
-            elif "log" in tool_l or "parser" in tool_l:
-                desc = (
-                    "Scan recent game and engine logs for crash "
-                    "signatures, stack traces, and error messages."
-                )
         result = cls(
             id=str(d.get("id", "")),
             tool=tool,
@@ -354,6 +376,8 @@ class PreflightCheck(_DisplayFields):
             description=desc,
             params=d.get("params", {}),
         )
+        if not desc:
+            result.description = result._implicit_description = result._default_description()
         result._localize(d, label="label", description="description")
         return result
 

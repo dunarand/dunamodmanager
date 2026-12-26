@@ -2055,3 +2055,62 @@ def test_language_refresh_keeps_active_question_and_rejects_late_display(
         assert pane.session_manager.get_current_step() == "start"
     finally:
         pane.cleanup()
+
+
+@pytest.mark.parametrize("mode", ["single", "all", "error", "diagnostic"])
+def test_language_refresh_during_pending_work(mock_window, monkeypatch, mode):
+    jobs = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
+        lambda task, on_success, on_error: jobs.append((task, on_success, on_error)),
+    )
+    pane = TroubleshootingPane(mock_window, MagicMock())
+    pane.active_game_id = "test_game"
+    pane.context = TroubleshootingContext("test_game")
+    pane.config = TroubleshootConfig.from_dict(
+        {
+            "preflight_checks": [{"id": "check", "tool": "verify_deployments", "label": "Check"}],
+            "entry_point": "probe",
+            "steps": {"probe": {"type": "action", "next": "done"}, "done": {"type": "question"}},
+        }
+    )
+    try:
+        if mode == "diagnostic":
+            pane._navigate_to_step("probe")
+        else:
+            pane._show_preflight_prompt()
+            if mode == "all":
+                pane._run_preflights()
+            else:
+                pane._run_single_preflight("check", pane.step_container.get_first_child())
+        original = pane.step_container.get_first_child()
+        _, complete, fail = jobs.pop(0)
+        pane.refresh_language()
+        refresh, display, _ = jobs.pop(0)
+        display(refresh())
+        assert pane.step_container.get_first_child() is original
+        if mode == "diagnostic":
+            from dunamodmanager.core.troubleshooting.models import StepResult
+
+            transitions = []
+            monkeypatch.setattr(
+                pane, "_schedule_source", lambda fn, cb, **kwargs: transitions.append(cb) or 0
+            )
+            complete(StepResult.next_step("done"))
+            for callback in transitions:
+                callback()
+            assert pane.session_manager.get_current_step() == "done"
+            return
+        result = {"id": "check", "status": "pass", "message": "Checked"}
+        if mode == "error":
+            fail(OSError("offline"))
+        else:
+            complete([result] if mode == "all" else result)
+        for job, success, _ in jobs:
+            success(job())
+        current = pane.step_container.get_first_child()
+        assert current.checks_results[0]["status"] == ("error" if mode == "error" else "pass")
+        if mode == "all":
+            assert current.has_run
+    finally:
+        pane.cleanup()

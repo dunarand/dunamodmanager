@@ -13,6 +13,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
 from dunamodmanager.core.config import config
+from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.i18n.owners import MessageSource, game_owner
 from dunamodmanager.core.troubleshooting.context import TroubleshootingContext, hook_messages
 from dunamodmanager.core.troubleshooting.models import (
@@ -153,7 +154,9 @@ class TroubleshootingHookLoader:
                 game_id,
             )
             return StepResult.error(
-                f"Hook module '{module_name}' not found",
+                translate(
+                    "ui.troubleshooting.messages.hook_module_not_found", module_name=module_name
+                ),
                 fallback_next=fallback_next,
             )
 
@@ -166,7 +169,10 @@ class TroubleshootingHookLoader:
                 game_id,
             )
             return StepResult.error(
-                f"Hook function '{function_name}' not found",
+                translate(
+                    "ui.troubleshooting.messages.hook_function_not_found",
+                    function_name=function_name,
+                ),
                 fallback_next=fallback_next,
             )
 
@@ -201,18 +207,28 @@ class TroubleshootingHookLoader:
                 return StepResult.next_step(result)
             if isinstance(result, dict):
                 if result.get("is_resolution"):
-                    raw_title = result.get("title", "Diagnosis Complete")
+                    raw_title = result.get(
+                        "title", translate("ui.troubleshooting.messages.diagnosis_complete")
+                    )
                     if raw_title is not None and not isinstance(raw_title, str):
                         return StepResult.error(
-                            f"Invalid hook resolution title type: {type(raw_title).__name__}",
+                            translate(
+                                "ui.troubleshooting.messages.invalid_hook_resolution_title_type",
+                                type_name=type(raw_title).__name__,
+                            ),
                             fallback_next=fallback_next,
                         )
-                    title = str(raw_title or "Diagnosis Complete")
+                    title = str(
+                        raw_title or translate("ui.troubleshooting.messages.diagnosis_complete")
+                    )
 
                     raw_desc = result.get("description", "")
                     if raw_desc is not None and not isinstance(raw_desc, str):
                         return StepResult.error(
-                            f"Invalid hook resolution description type: {type(raw_desc).__name__}",
+                            translate(
+                                "ui.troubleshooting.messages.invalid_hook_resolution_description_type",
+                                type_name=type(raw_desc).__name__,
+                            ),
                             fallback_next=fallback_next,
                         )
                     description = str(raw_desc or "")
@@ -227,21 +243,30 @@ class TroubleshootingHookLoader:
                             severity = TroubleshootSeverity.from_str(norm_sev)
                         else:
                             return StepResult.error(
-                                f"Invalid hook resolution severity value: {raw_sev!r}",
+                                translate(
+                                    "ui.troubleshooting.messages.invalid_hook_resolution_severity_value",
+                                    raw_sev=repr(raw_sev),
+                                ),
                                 fallback_next=fallback_next,
                             )
                     elif raw_sev is None:
                         severity = TroubleshootSeverity.INFO
                     else:
                         return StepResult.error(
-                            f"Invalid hook resolution severity type: {type(raw_sev).__name__}",
+                            translate(
+                                "ui.troubleshooting.messages.invalid_hook_resolution_severity_type",
+                                type_name=type(raw_sev).__name__,
+                            ),
                             fallback_next=fallback_next,
                         )
 
                     raw_actions = result.get("actions", [])
                     if not isinstance(raw_actions, list):
                         return StepResult.error(
-                            f"Invalid hook resolution actions type: {type(raw_actions).__name__}",
+                            translate(
+                                "ui.troubleshooting.messages.invalid_hook_resolution_actions_type",
+                                type_name=type(raw_actions).__name__,
+                            ),
                             fallback_next=fallback_next,
                         )
 
@@ -255,26 +280,44 @@ class TroubleshootingHookLoader:
                                 act_type, (str, ResolutionActionType)
                             ):
                                 return StepResult.error(
-                                    f"Invalid hook resolution action at index {idx}: "
-                                    "missing or invalid 'type'",
+                                    translate(
+                                        "ui.troubleshooting.messages.invalid_action_type",
+                                        idx=idx,
+                                    ),
                                     fallback_next=fallback_next,
                                 )
                             label = act.get("label")
                             if not label:
                                 act_type_enum = ResolutionAction(type=act_type).action_type
                                 default_labels = {
-                                    ResolutionActionType.DISABLE_MOD: "Disable Mod",
-                                    ResolutionActionType.REINSTALL_MOD: "Clean Reinstall Mod",
-                                    ResolutionActionType.UPDATE_MOD: "Update Mod",
-                                    ResolutionActionType.OPEN_URL: "Open Web Page",
+                                    ResolutionActionType.DISABLE_MOD: translate(
+                                        "ui.troubleshooting.messages.disable_mod"
+                                    ),
+                                    ResolutionActionType.REINSTALL_MOD: translate(
+                                        "ui.troubleshooting.messages.reinstall_mod"
+                                    ),
+                                    ResolutionActionType.UPDATE_MOD: translate(
+                                        "ui.troubleshooting.messages.update_mod"
+                                    ),
+                                    ResolutionActionType.OPEN_URL: translate(
+                                        "ui.troubleshooting.messages.open_web_page"
+                                    ),
                                     ResolutionActionType.RESTORE_SNAPSHOT: (
-                                        "Restore Initial Mod Loadout"
+                                        translate(
+                                            "ui.troubleshooting.messages.restore_initial_mod_loadout"
+                                        )
                                     ),
                                     ResolutionActionType.CAPTURE_SNAPSHOT: (
-                                        "Capture Initial Mod Loadout"
+                                        translate(
+                                            "ui.troubleshooting.messages.capture_initial_mod_loadout"
+                                        )
                                     ),
-                                    ResolutionActionType.PARSE_LOGS: "Open Game Logs",
-                                    ResolutionActionType.LAUNCH_TOOL: "Launch Tool",
+                                    ResolutionActionType.PARSE_LOGS: translate(
+                                        "ui.troubleshooting.messages.open_game_logs"
+                                    ),
+                                    ResolutionActionType.LAUNCH_TOOL: translate(
+                                        "ui.troubleshooting.messages.launch_tool"
+                                    ),
                                 }
                                 label = default_labels.get(
                                     act_type_enum,
@@ -295,8 +338,11 @@ class TroubleshootingHookLoader:
                             )
                         else:
                             return StepResult.error(
-                                f"Invalid hook resolution action item at index {idx}: "
-                                f"expected dict or ResolutionAction, got {type(act).__name__}",
+                                translate(
+                                    "ui.troubleshooting.messages.invalid_action_item",
+                                    idx=idx,
+                                    type_name=type(act).__name__,
+                                ),
                                 fallback_next=fallback_next,
                             )
 
@@ -314,6 +360,6 @@ class TroubleshootingHookLoader:
         except Exception as e:
             logger.exception("Error executing troubleshooting hook '%s': %s", function_name, e)
             return StepResult.error(
-                f"Hook execution error: {e}",
+                translate("ui.troubleshooting.messages.hook_execution_error", error=e),
                 fallback_next=fallback_next,
             )

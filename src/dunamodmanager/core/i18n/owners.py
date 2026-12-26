@@ -27,6 +27,10 @@ def catalog_path(root: Path, owner: str, locale: str) -> Path | None:
 
 
 def game_owner(name: str) -> str:
+    if " " in name:
+        from dunamodmanager.core.game_domain import get_game_domain
+
+        name = get_game_domain(name)
     return "generic" if name == "generic" else f"plugin:{name}"
 
 

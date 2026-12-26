@@ -32,6 +32,19 @@ class StepProgressBar(Gtk.Box):
         self._labels: list[Gtk.Label] = []
         self._arrows: list[Gtk.Image] = []
 
+        for idx in range(len(self.STAGES)):
+            lbl = Gtk.Label()
+            lbl.add_css_class("caption")
+            self._labels.append(lbl)
+            self.append(lbl)
+            if idx < len(self.STAGES) - 1:
+                arrow = icons.create_symbolic_icon(icons.CHEVRON_RIGHT, ("dim-label",))
+                self._arrows.append(arrow)
+                self.append(arrow)
+        self.refresh_language()
+        self.set_active_stage(0)
+
+    def refresh_language(self) -> None:
         stage_items = [
             ("0", translate("ui.troubleshooting.stages.checks")),
             ("1", translate("ui.troubleshooting.stages.symptom")),
@@ -39,18 +52,7 @@ class StepProgressBar(Gtk.Box):
             ("3", translate("ui.troubleshooting.stages.resolution")),
         ]
         for idx, (num, label_text) in enumerate(stage_items):
-            lbl = Gtk.Label(label=f"{num}: {label_text}")
-            lbl.add_css_class("caption")
-            lbl.add_css_class("dim-label")
-            self._labels.append(lbl)
-            self.append(lbl)
-
-            if idx < len(self.STAGES) - 1:
-                arrow = icons.create_symbolic_icon(icons.CHEVRON_RIGHT, ("dim-label",))
-                self._arrows.append(arrow)
-                self.append(arrow)
-
-        self.set_active_stage(0)
+            self._labels[idx].set_label(f"{num}: {label_text}")
 
     def set_active_stage(self, stage_idx: int) -> None:
         """Update active phase highlighting."""

@@ -189,7 +189,9 @@ without manually editing `.metadata/` files or calculating hashes:
 - **Inspect pending work**: `just tr pending <locale>` (supports `--plugin <id>`, `--workflow <id>`,
   `--component app|generic|workflow|game`, `--missing`, and `--outdated`). Shows file usage,
   previous/current English, existing translation, and locale terminology guidance with fallback and
-  stale-guidance indicators. Help page queues are not yet surfaced in `pending` or `review`.
+  stale-guidance indicators. Use `--component help` with `pending` or `review` for Markdown pages.
+  Enter `@path/to/page.md` to import a translated page. Accepting a page saves the reviewed English
+  text and its digest in the locale manifest.
 - **Review locally or via GitHub**: `just tr review <locale>` supports editing, accepting unchanged
   wording, skipping, or quitting. Use `--prepare-review-list <file>` or the **Translation Review**
   GitHub Actions workflow (`i18n-review.yml`) to confirm unchanged wording without editing catalog
@@ -202,6 +204,10 @@ without manually editing `.metadata/` files or calculating hashes:
   and maintains one rolling synchronization PR. Pull requests receive a read-only projected impact
   report (`i18n-pr-impact.yml`), and the pinned **Translation Progress Dashboard**
   (`i18n-dashboard.yml`) tracks Application, Plugins, and Help progress separately.
+
+For GitHub review, download `review-preview.md`, check the approved entries, then submit the header
+and checked rows together on one line in the workflow’s confirmations field. The bot opens a PR with
+the resulting metadata.
 
 ### Code Contributions
 

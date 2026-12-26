@@ -11,6 +11,8 @@ on:
 permissions:
   contents: read
   issues: write
+  pull-requests: read
+  actions: read
 
 concurrency:
   group: i18n-dashboard-main
@@ -31,15 +33,29 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install PyYAML for catalog tooling
-        run: python -m pip install --quiet pyyaml
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: false
+
+      - run: uv pip install --system pyyaml==6.0.5
+
+      - name: Generate searchable reports for each locale
+        run: python scripts/i18n.py dashboard --details-dir reports --output progress.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: reports
+        with:
+          name: translation-reports
+          path: reports/*.html
+          if-no-files-found: ignore
 
       - name: Render and publish translation progress dashboard
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          REPORT_URL: ${{ steps.reports.outputs.artifact-url }}
           SERVER_URL: ${{ github.server_url }}
-          SYNC_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           python - <<'PY'
           import json
@@ -67,7 +83,13 @@ jobs:
               open_prs = json.loads(resp.read())
           open_pr_url = open_prs[0]["html_url"] if open_prs else ""
 
-          sync_conclusion = os.environ.get("SYNC_CONCLUSION", "")
+          def latest(workflow, status):
+              url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}.yml/runs?branch=main&status={status}&per_page=1"
+              with urlopen(Request(url, headers=headers), timeout=30) as resp:
+                  runs = json.loads(resp.read())["workflow_runs"]
+              return runs[0] if runs else {}
+
+          sync_conclusion = latest("i18n-sync", "completed").get("conclusion", "unknown")
           if sync_conclusion and sync_conclusion != "success":
               sync_status = "failed"
               sync_detail = f"Last synchronization run concluded with '{sync_conclusion}'."
@@ -91,6 +113,9 @@ jobs:
               "--output",
               "dashboard.md",
           ]
+          last_refresh = latest("i18n-dashboard", "success").get("updated_at")
+          if last_refresh:
+              cmd.extend(["--last-successful-refresh", last_refresh])
           if sync_detail:
               cmd.extend(["--sync-detail", sync_detail])
           if open_pr_url:
@@ -98,17 +123,28 @@ jobs:
           subprocess.run(cmd, check=True)
           body = Path("dashboard.md").read_text(encoding="utf-8")
 
+          if os.environ.get("REPORT_URL"):
+              body += f"\n[Download filterable reports for each locale]({os.environ['REPORT_URL']})\n"
+
           # Find or create the single pinned dashboard issue.
           issues_url = f"https://api.github.com/repos/{repo}/issues?state=open&per_page=100"
-          with urlopen(Request(issues_url, headers=headers), timeout=30) as resp:
-              issues = json.loads(resp.read())
+          def open_issues():
+              page = 1
+              while True:
+                  with urlopen(Request(f"{issues_url}&page={page}", headers=headers), timeout=30) as resp:
+                      batch = json.loads(resp.read())
+                  yield from batch
+                  if len(batch) < 100:
+                      return
+                  page += 1
           existing = next(
               (
                   issue
-                  for issue in issues
+                  for issue in open_issues()
                   if "pull_request" not in issue
                   and isinstance(issue.get("body"), str)
-                  and MARKER in issue["body"]
+                  and issue["user"]["login"] == "github-actions[bot]"
+                  and issue["body"].startswith(MARKER)
               ),
               None,
           )

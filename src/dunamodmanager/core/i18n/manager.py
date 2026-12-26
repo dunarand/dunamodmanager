@@ -4,11 +4,11 @@ import json
 import logging
 import threading
 from pathlib import Path
-from string import Formatter
 from typing import Any
 
 from dunamodmanager.core.i18n.owners import catalog_path, valid_locale
 from dunamodmanager.core.i18n.plurals import get_plural_category
+from dunamodmanager.core.message_contracts import markup_error, translation_contract_error
 
 logger = logging.getLogger(__name__)
 
@@ -62,14 +62,6 @@ def _unique_properties(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(result) != len(pairs):
         raise ValueError("Duplicate translation property")
     return result
-
-
-def _placeholders(text: str) -> set[tuple[str, str | None, str | None]]:
-    return {
-        (name, spec, conversion)
-        for _, name, spec, conversion in Formatter().parse(text)
-        if name is not None
-    }
 
 
 class I18nManager:
@@ -162,8 +154,7 @@ class I18nManager:
             return self._owners.setdefault(identity, catalog)
 
     def english_text(self, key: str) -> str:
-        with self._lock:
-            value = self._lookup_locale_locked(self._default_locale, key)
+        value = self._lookup_locale(self._default_locale, key)
         return value if isinstance(value, str) else key
 
     def owner_text(
@@ -174,26 +165,17 @@ class I18nManager:
         if not isinstance(english, str) or not english.strip():
             logger.warning("Missing English plugin message %s::%s", owner, key)
             if locale_code == self._default_locale:
-                with self._lock:
-                    fallback = self._lookup_locale_locked(
-                        self._default_locale, "ui.common.message_unavailable"
-                    )
+                fallback = self._lookup_locale(
+                    self._default_locale, "ui.common.message_unavailable"
+                )
                 return fallback if isinstance(fallback, str) else "Message unavailable"
             return self.translate("ui.common.message_unavailable", default="Message unavailable")
         template = self._traverse_key(self._owner_catalog(root, owner, locale), key)
         if template is None:
             template = english
-        elif template != english:
-            try:
-                if (
-                    not isinstance(template, str)
-                    or not template.strip()
-                    or _placeholders(template) != _placeholders(english)
-                ):
-                    raise ValueError("Incompatible translation")
-            except ValueError as exc:
-                logger.warning("Invalid %s message %s::%s: %s", locale, owner, key, exc)
-                template = english
+        elif template != english and (problem := translation_contract_error(english, template)):
+            logger.warning("Invalid %s message %s::%s: %s", locale, owner, key, problem)
+            template = english
         if not kwargs:
             return template
         for text in (template, english):
@@ -224,12 +206,6 @@ class I18nManager:
             self._owners.clear()
             self._aliases = None
 
-    def _load_locale_locked(self, locale: str) -> tuple[dict[str, Any], ...]:
-        """Load the application and game plugin catalogs together (must hold _lock)."""
-        if locale not in self._cache:
-            self._cache[locale] = self._read_locale(locale)
-        return self._cache[locale]
-
     def _read_catalog(self, catalog_path: Path, root: Path) -> dict[str, Any]:
         try:
             base = root.resolve()
@@ -249,12 +225,19 @@ class I18nManager:
 
         return {}
 
-    def _lookup_locale_locked(self, locale: str, key: str) -> Any:
-        for catalog in self._load_locale_locked(locale):
+    def _lookup_locale(self, locale: str, key: str) -> Any:
+        # Snapshot both references together. A concurrent clear can invalidate a warmup.
+        while True:
+            with self._lock:
+                catalogs = self._cache.get(locale)
+                if catalogs is not None:
+                    alias = (self._aliases or {}).get(key)
+                    break
+            self.prepare_locale(locale)
+        for catalog in catalogs:
             value = self._traverse_key(catalog, key)
             if value is not None:
                 return value
-        alias = (self._aliases or {}).get(key)
         if isinstance(alias, dict):
             if isinstance(alias.get("owner"), str) and isinstance(alias.get("key"), str):
                 return self._traverse_key(
@@ -276,7 +259,7 @@ class I18nManager:
             current = current[part]
         return current
 
-    def _resolve_plural(self, value: Any, count: int | float | None) -> Any:
+    def _resolve_plural(self, locale: str, value: Any, count: int | float | None) -> Any:
         """Resolve plural variant from a dictionary if applicable."""
         if not isinstance(value, dict):
             return value
@@ -292,7 +275,7 @@ class I18nManager:
         if count == 0 and "zero" in value:
             return value["zero"]
 
-        category = get_plural_category(self._current_locale, count)
+        category = get_plural_category(locale, count)
         if category in value:
             return value[category]
         return value.get("other", value.get("one", str(value)))
@@ -302,26 +285,27 @@ class I18nManager:
         key: str,
         default: str | None = None,
         count: int | float | None = None,
+        *,
+        markup: bool = False,
     ) -> str:
         """Resolve raw translation string or template with fallback hierarchy."""
-        with self._lock:
-            # 1. Look up in active locale
-            raw = self._lookup_locale_locked(self._current_locale, key)
-
-            # 2. Fallback to default locale (en-US) if unresolved
-            if raw is None and self._current_locale != self._default_locale:
-                raw = self._lookup_locale_locked(self._default_locale, key)
-
-            # 3. Apply default argument fallback or key string
-            if raw is None:
-                raw = default if default is not None else key
-
-            # 4. Resolve pluralization if raw is a plural dict
-            raw = self._resolve_plural(raw, count)
-
-            if isinstance(raw, str):
-                return raw
-            return str(raw)
+        locale = self.get_locale()
+        english = self._lookup_locale(self._default_locale, key)
+        raw = english
+        if locale != self._default_locale:
+            candidate = self._lookup_locale(locale, key)
+            if (
+                candidate is not None
+                and english is not None
+                and not translation_contract_error(english, candidate)
+                and not (markup and isinstance(candidate, str) and markup_error(candidate))
+            ):
+                raw = candidate
+            else:
+                locale = self._default_locale
+        if raw is None:
+            return default if default is not None else key
+        return str(self._resolve_plural(locale, raw, count))
 
     def translate(
         self,

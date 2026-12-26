@@ -71,6 +71,9 @@ only-include = [
     "uv.lock",
 ]
 exclude = [
+    "**/translations/.metadata/*.json",
+    "!**/translations/.metadata/aliases.json",
+    "**/translations/.metadata/sync/",
     ".codex",
     ".agents",
     ".agent",
@@ -85,6 +88,13 @@ exclude = [
     "benchmarks/",
     "/scripts/*",
     "!/scripts/uninstall_data.py",
+]
+
+[tool.hatch.build.targets.wheel]
+exclude = [
+    "**/translations/.metadata/*.json",
+    "!**/translations/.metadata/aliases.json",
+    "**/translations/.metadata/sync/",
 ]
 
 [tool.hatch.build.targets.wheel.shared-data]
@@ -136,6 +146,8 @@ include = [
     "scripts/i18n_report.py",
     "scripts/i18n_review.py",
     "scripts/i18n_sync.py",
+    "scripts/i18n_comment.py",
+    "scripts/i18n_evidence.py",
     "scripts/plugin_messages.py",
     "scripts/terminology.py",
     "scripts/validate_plugin.py",

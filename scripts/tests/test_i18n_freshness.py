@@ -371,6 +371,15 @@ def test_delayed_jobs_use_persisted_evidence_and_do_not_downgrade_current(tmp_pa
     )
     assert outcomes_newer[0].status is freshness.ApprovalStatus.ACCEPTED
 
+    records_after_third, _ = freshness.reconcile_approvals(
+        "app",
+        english_entries={"a": "Open document", "b": "Close"},
+        locale_entries=tr_v1,
+        existing_records=records_after_newer,
+        approvals=approvals_v1,
+    )
+    assert records_after_third["a"].reviewed_english == "Open file"
+
     # Now delayed Job 1 runs from persisted evidence.
     loaded_locale, loaded_approvals = freshness.load_review_evidence(evidence_file)
     assert loaded_locale == "de-DE"
@@ -680,3 +689,11 @@ def test_write_json_atomic_sets_readable_mode(tmp_path: Path) -> None:
         records={"ui.save": freshness.ReviewRecord.from_messages("Save", "Speichern")},
     )
     assert stat.S_IMODE(meta_file.stat().st_mode) == 0o644
+
+
+def test_metadata_directory_symlink_is_rejected(tmp_path):
+    folder = tmp_path / "translations"
+    folder.mkdir()
+    (folder / ".metadata").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match="escapes"):
+        freshness.metadata_path(folder / "en-US.json", "de-DE")

@@ -121,7 +121,11 @@ def metadata_path(master_path: Path, locale: str) -> Path:
     safe_locale = validate_locale_code(locale)
     meta_dir = master_path.parent / METADATA_DIR_NAME
     target = meta_dir / f"{safe_locale}.json"
-    if not target.resolve().is_relative_to(meta_dir.resolve()):
+    if (
+        meta_dir.is_symlink()
+        or target.is_symlink()
+        or not target.resolve().is_relative_to(meta_dir.resolve())
+    ):
         raise ValueError(f"Metadata path escapes metadata directory: {target}")
     return target
 
@@ -891,7 +895,6 @@ def reconcile_approvals(
         if (
             existing is not None
             and existing.is_consistent()
-            and existing.source_fingerprint == cur_src_fp
             and existing.translation_fingerprint == cur_tr_fp
         ):
             outcomes.append(
@@ -899,7 +902,7 @@ def reconcile_approvals(
                     owner=owner,
                     key=key,
                     status=ApprovalStatus.STALE_SUPERSEDED,
-                    detail="Entry is already current for the latest English; older approval ignored",
+                    detail="Existing review for this translation retained; stale approval ignored",
                 )
             )
             continue

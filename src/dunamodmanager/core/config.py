@@ -321,6 +321,7 @@ class AppConfig:
         self.appearance_theme: str = "system"
         self.custom_themes: dict[str, object] = {}
         self.locale: str = "en-US"
+        self._locale_request: object | None = None
         self.focus_downloads_on_start: bool = True
         self.log_soft_wrap: bool = True
         self.log_retention: int | str = 5
@@ -965,6 +966,25 @@ class AppConfig:
         if notify and changed:
             self._notify_persistence_listeners()
         return True
+
+    def prepare_locale_save(self, locale: str) -> Callable[[], bool]:
+        """Return a worker that applies only the latest published locale.
+
+        Publishing the token never waits for disk I/O. Update the locale under
+        the same lock used by settings snapshots so an older worker cannot
+        overwrite a more recent selection, even if jobs start out of order.
+        """
+        token = object()
+        self._locale_request = token
+
+        def persist() -> bool:
+            with self._save_lock:
+                if self._locale_request is not token:
+                    return False
+                self.locale = locale
+            return self.save_settings()
+
+        return persist
 
     def save_settings(self) -> bool:
         """Save settings to JSON atomically as a sparse delta diff against bundled defaults."""

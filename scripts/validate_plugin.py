@@ -927,7 +927,7 @@ def validate_troubleshoot_yaml(path: Path) -> list[str]:
             find_shared_workflow,
         )
 
-        if path.parent.parent.name == SHARED_WORKFLOW_DIR or content.keys() != {"workflow"}:
+        if path.parent.parent.name == SHARED_WORKFLOW_DIR:
             return errors + [f"{path.name} must contain only a reference to a complete workflow"]
         shared_path = find_shared_workflow(path.parent.parent, content["workflow"])
         if shared_path is None:
@@ -937,6 +937,17 @@ def validate_troubleshoot_yaml(path: Path) -> list[str]:
         shared, read_errors = _read_mapping(shared_path)
         if shared is None:
             return errors + read_errors
+        from dunamodmanager.core.plugin_fields import overlay_workflow_messages
+
+        del content["workflow"]
+        if content:
+            try:
+                merged = overlay_workflow_messages(shared, content)
+            except ValueError as exc:
+                return errors + [
+                    f"{path.name} permits only a reference and display overrides: {exc}"
+                ]
+            errors.extend(_validate_troubleshoot_graph(path, merged))
         return errors + [
             format_diagnostic(shared_path, issue)
             for issue in _validate_troubleshoot_graph(shared_path, shared)

@@ -71,6 +71,14 @@ def distributions_built_offline(tmp_path_factory):
     ignore_local_files = shutil.ignore_patterns(*PRIVATE_DIRS, *PRIVATE_FILES, "__pycache__")
     for directory in ("src/dunamodmanager", "share", "docs/wiki"):
         shutil.copytree(ROOT / directory, source / directory, ignore=ignore_local_files)
+    for relative in (
+        "docs/wiki/locales/de-DE/Home.md",
+        "src/dunamodmanager/translations/.metadata/de-DE.json",
+        "src/dunamodmanager/translations/.metadata/sync/checkpoint.json",
+    ):
+        probe = source / relative
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_text("fixture")
     for filename in (
         ".gitignore",
         "pyproject.toml",
@@ -126,6 +134,7 @@ def test_wheel_ships_licenses_and_offline_wiki(distributions_built_offline):
         wiki_prefix = f"{data_dir}/share/doc/{APP_NAME}/wiki"
         assert {
             f"{wiki_prefix}/Home.md",
+            f"{wiki_prefix}/locales/de-DE/Home.md",
             f"{wiki_prefix}/_Sidebar.md",
             f"{wiki_prefix}/Glossary.md",
         } <= names
@@ -146,6 +155,7 @@ def test_sdist_excludes_private_and_development_files(distributions_built_offlin
     with tarfile.open(sdist) as archive:
         paths = {PurePosixPath(*PurePosixPath(name).parts[1:]) for name in archive.getnames()}
 
+    assert all(".metadata" not in path.parts or path.name == "aliases.json" for path in paths)
     forbidden = PRIVATE_DIRS | PRIVATE_FILES | DEVELOPMENT_DIRS | {"unlisted-file.txt"}
     assert not {str(path) for path in paths if forbidden.intersection(path.parts)}
     assert {path for path in paths if path.parts[:1] == ("scripts",)} == {
@@ -165,6 +175,7 @@ def test_distributions_ship_game_plugin_workflows_and_translations(distributions
     )
     with zipfile.ZipFile(wheel) as archive:
         wheel_names = set(archive.namelist())
+        assert all("/.metadata/" not in n or n.endswith("/aliases.json") for n in wheel_names)
         assert {f"{APP_NAME}/{path}" for path in files} <= wheel_names
         assert f"{APP_NAME}/translations/game_plugins/en-US.json" not in wheel_names
     with tarfile.open(sdist) as archive:
@@ -297,7 +308,7 @@ def test_installed_wheel_and_appdir_resolve_translations_fallbacks_aliases_and_h
         (wiki_root / "Home.md").read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
     ).hexdigest()
     de_wiki = wiki_root / "locales" / "de-DE"
-    de_wiki.mkdir(parents=True)
+    assert (de_wiki / "Home.md").read_text() == "fixture"
     (de_wiki / "Home.md").write_text("# Startseite\n\nWillkommen.\n", encoding="utf-8")
     (de_wiki / "Glossary.md").write_text("# Glossar\n\n## Staging\n", encoding="utf-8")
     (de_wiki / "navigation.json").write_text(

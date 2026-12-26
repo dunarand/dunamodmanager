@@ -247,7 +247,7 @@ def test_pending_filters_and_context_reporting(
         ("application", {"app"}),
         ("generic", {"generic"}),
         ("workflow", {"workflow:verify_flow"}),
-        ("help", set()),
+        ("help", {"help"}),
     ):
         assert (
             i18n.main(
@@ -839,3 +839,35 @@ def test_interactive_review_preserves_corrupt_metadata_on_value_error(
     )
     assert "Failed to load review metadata" in "\n".join(transcript)
     assert meta_file.read_text(encoding="utf-8") == original_meta
+
+
+def test_help_review_snapshot_survives_english_changes(tmp_path):
+    wiki = tmp_path / "wiki"
+    folder = wiki / "locales/de-DE"
+    folder.mkdir(parents=True)
+    source = wiki / "Home.md"
+    source.write_text("# Old\n")
+    (folder / "Home.md").write_text("# Start\n")
+    args = argparse.Namespace(
+        locale="de-DE", file=None, path=None, docs=str(tmp_path), component="help"
+    )
+    choices = iter(["a", "q"])
+    assert i18n.cmd_review(args, input_fn=lambda _: next(choices)) == 0
+    assert not i18n.collect_pending_items(tmp_path, "de-DE", docs_dir=tmp_path, component="help")
+    source.write_text("# New\n")
+    (page,) = i18n.collect_pending_items(tmp_path, "de-DE", docs_dir=tmp_path, component="help")
+    assert page.reviewed_english == "# Old\n"
+    assert page.english == "# New\n"
+    assert page.translation == "# Start\n"
+
+
+def test_plural_count_and_placeholder_access_contracts():
+    en = {"one": "One", "other": "{count} items"}
+    assert (
+        i18n.translation_contract_error(en, {"one": "{count} item", "other": "{count} items"})
+        is None
+    )
+    assert i18n.translation_contract_error(en, {"other": "items"})
+    assert i18n.translation_contract_error("{user}", "{user.name}")
+    assert i18n.markup_error("A & B")
+    assert i18n.markup_error("a < b")

@@ -8,7 +8,7 @@ import os
 import stat
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -61,12 +61,18 @@ def _write_bytes_atomic(path: Path, payload: bytes) -> None:
                 pass
 
 
+write_bytes_atomic = _write_bytes_atomic
+
+
 def _serialize_json_bytes(data: dict[str, Any]) -> bytes:
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def sync_dir(default_catalog: Path) -> Path:
-    return default_catalog.parent / freshness.METADATA_DIR_NAME / SYNC_DIR_NAME
+    path = default_catalog.parent / freshness.METADATA_DIR_NAME / SYNC_DIR_NAME
+    if path.is_symlink() or path.parent.is_symlink():
+        raise SyncError("Symlinked synchronization directory")
+    return path
 
 
 def migrations_path(default_catalog: Path) -> Path:
@@ -113,6 +119,12 @@ class MoveDeclaration:
     ) -> MoveDeclaration:
         if not from_owner or not from_key or not to_owner or not to_key:
             raise SyncError("Move declaration requires non-empty owner and key fields")
+        if any(
+            not part or part.strip() != part
+            for key in (from_key, to_key)
+            for part in key.split(".")
+        ):
+            raise SyncError("Invalid empty or padded key segment")
         if "::" in from_key or "::" in to_key:
             raise SyncError("Move declaration key fields must not contain '::'")
         if (from_owner, from_key) == (to_owner, to_key):
@@ -375,9 +387,11 @@ def _validate_move_plan(
             raise SyncError(f"Move destination collision on '{dst[0]}::{dst[1]}'")
 
     # Verify final destinations of chains exist in current English catalogs.
-    for move in pending_moves:
+    later_sources: set[tuple[str, str]] = set()
+    for move in reversed(pending_moves):
+        later_sources.add((move.from_owner, move.from_key))
         dst = (move.to_owner, move.to_key)
-        if dst in edges:
+        if dst in later_sources:
             # Intermediate node in a chain (e.g. A -> B -> C); final target checked on B -> C.
             continue
         owner_entries = english_by_owner.get(move.to_owner)
@@ -467,6 +481,11 @@ def synchronize_locales(
     4. Reconciles version-bound review approvals if provided.
     5. Writes only changed files atomically, rolling back every file if any write fails.
     """
+    for master in owner_masters.values():
+        if master.parent.resolve() != master.parent.absolute() or any(
+            path.is_symlink() for path in master.parent.rglob("*")
+        ):
+            raise SyncError(f"Symlinked catalog tree: {master.parent}")
     mig_path = migrations_path(default_catalog)
     chk_path = checkpoint_path(default_catalog)
     manifest = load_migrations(mig_path)
@@ -484,8 +503,8 @@ def synchronize_locales(
         )
 
     # Check undeclared owner removal before touching any locale.
-    current_owners = set(owner_masters)
     retired = set(manifest.retired_owners)
+    current_owners = {o for o, p in owner_masters.items() if o not in retired or p.is_file()}
     missing_owners = sorted(set(checkpoint.known_owners) - current_owners - retired)
     if missing_owners:
         raise SyncError(
@@ -496,6 +515,8 @@ def synchronize_locales(
     # Load and validate all English catalogs.
     english_by_owner: dict[str, dict[str, Any]] = {}
     for owner, master in sorted(owner_masters.items()):
+        if owner not in current_owners:
+            continue
         if not master.is_file():
             raise SyncError(f"English catalog missing for owner '{owner}': {master}")
         try:
@@ -508,15 +529,34 @@ def synchronize_locales(
     applied_set = set(checkpoint.applied_move_ids)
     pending_moves = [move for move in manifest.moves if move.move_id not in applied_set]
     _validate_move_plan(pending_moves, english_by_owner)
+    for move in pending_moves:
+        if move.from_owner not in owner_masters or move.to_owner not in owner_masters:
+            raise SyncError(f"Missing owner directory for move {move.move_id}")
 
+    # Keep retired catalogs available as move sources until their entries are transferred.
+    owner_masters = dict(owner_masters)
+    all_locales = set(locales)
+    for owner in retired - current_owners:
+        master = owner_masters.get(owner)
+        if master is None:
+            continue
+        english_by_owner[owner] = {}
+        for folder in (master.parent, master.parent / freshness.METADATA_DIR_NAME):
+            all_locales.update(
+                f.stem
+                for f in folder.glob("*.json")
+                if f.name not in {"aliases.json", "en-US.json"}
+            )
     # Plan all writes and removals in memory first.
     planned_writes: dict[Path, bytes] = {}
     planned_removals: set[Path] = set()
     pruned_keys: dict[str, list[str]] = {}
     affected_locales: set[str] = set()
 
-    for locale in sorted(set(locales)):
+    for locale in sorted(all_locales):
         safe_locale = freshness.validate_locale_code(locale)
+        if safe_locale.casefold() == "en-us":
+            raise SyncError("Cannot synchronize English as a community locale")
         locale_nested: dict[str, dict[str, Any]] = {}
         locale_flat: dict[str, dict[str, Any]] = {}
         locale_existed: dict[str, bool] = {}
@@ -561,9 +601,6 @@ def synchronize_locales(
             src_owner, src_key = move.from_owner, move.from_key
             dst_owner, dst_key = move.to_owner, move.to_key
 
-            if src_owner not in locale_flat or dst_owner not in locale_flat:
-                continue
-
             has_tr = src_key in locale_flat[src_owner]
             has_rec = src_key in records_by_owner[src_owner]
 
@@ -604,6 +641,13 @@ def synchronize_locales(
         locale_approvals = (
             list(approvals_by_locale.get(safe_locale, ())) if approvals_by_locale else []
         )
+        for move in pending_moves:
+            locale_approvals = [
+                replace(approval, owner=move.to_owner, key=move.to_key)
+                if (approval.owner, approval.key) == (move.from_owner, move.from_key)
+                else approval
+                for approval in locale_approvals
+            ]
         for owner in sorted(owner_masters):
             reconciled, _ = freshness.reconcile_approvals(
                 owner,
@@ -663,7 +707,7 @@ def synchronize_locales(
                 planned_removals.add(meta_file)
                 affected_locales.add(safe_locale)
 
-    # Plan checkpoint update ONLY if something changed or checkpoint needs to advance.
+    # Revision churn alone must never open a new synchronization PR.
     new_applied = list(checkpoint.applied_move_ids) + [m.move_id for m in pending_moves]
     new_checkpoint = SyncCheckpoint(
         last_synced_revision=(
@@ -673,12 +717,11 @@ def synchronize_locales(
         known_owners=tuple(sorted(current_owners)),
     )
     checkpoint_bytes = _serialize_json_bytes(new_checkpoint.to_dict())
-    old_checkpoint_bytes = chk_path.read_bytes() if chk_path.is_file() else None
     checkpoint_changed = (
         bool(planned_writes)
         or bool(planned_removals)
         or bool(pending_moves)
-        or (old_checkpoint_bytes != checkpoint_bytes)
+        or checkpoint.known_owners != new_checkpoint.known_owners
     )
     if checkpoint_changed:
         planned_writes[chk_path] = checkpoint_bytes

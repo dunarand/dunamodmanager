@@ -239,7 +239,7 @@ def test_dashboard_totals_empty_components_and_stale_reports(
     assert "| `de-DE` | Help | N/A (0/0) | N/A (0/0) |" in md
 
     # Verify stale detection directly on DashboardData:
-    stale_by_rev = report.DashboardData(
+    unchanged_since_checkpoint = report.DashboardData(
         analyzed_revision="rev-b",
         refreshed_at="2026-12-26T05:00:00Z",
         last_successful_refresh="2026-12-26T04:00:00Z",
@@ -251,7 +251,7 @@ def test_dashboard_totals_empty_components_and_stale_reports(
         locale_reports=(),
         help_totals_by_locale={},
     )
-    assert stale_by_rev.is_stale is True
+    assert unchanged_since_checkpoint.is_stale is False
 
     fresh_data = report.DashboardData(
         analyzed_revision="rev-b",
@@ -294,7 +294,6 @@ def test_fork_pr_and_dashboard_workflows_isolate_privileged_jobs() -> None:
     comment_events = pr_comment.get("on", pr_comment.get(True))
     assert set(comment_events) == {"workflow_run"}
     assert pr_comment["permissions"] == {
-        "actions": "read",
         "contents": "read",
         "pull-requests": "write",
     }
@@ -311,7 +310,12 @@ def test_fork_pr_and_dashboard_workflows_isolate_privileged_jobs() -> None:
     assert {"workflow_run", "schedule", "workflow_dispatch"} <= set(dash_events)
     assert "pull_request" not in dash_events
     assert "pull_request_target" not in dash_events
-    assert dashboard["permissions"] == {"contents": "read", "issues": "write"}
+    assert dashboard["permissions"] == {
+        "contents": "read",
+        "issues": "write",
+        "actions": "read",
+        "pull-requests": "read",
+    }
     for step in dashboard["jobs"]["dashboard"]["steps"]:
         if "run" in step:
             assert "${{" not in step["run"]
@@ -350,3 +354,23 @@ def test_dashboard_help_totals_exclude_generated_glossary(
     md = capsys.readouterr().out
     # Only Home and Guide are manual Help pages (1/2 = 50.0%); Glossary is excluded.
     assert "| `de-DE` | Help | 50.0% (1/2) | 50.0% (1/2) | 1 | 0 | 1 | 0 |" in md
+
+
+def test_dashboard_help_only_locale_and_filterable_report(report_workspace, capsys):
+    src = report_workspace["src"]
+    wiki = src.parent / "docs/wiki"
+    folder = wiki / "locales/fr-FR"
+    folder.mkdir(parents=True)
+    (wiki / "Guide.md").write_text("# Guide\n")
+    (folder / "Guide.md").write_text("# <script>test</script>\n")
+    (wiki / "Other.md").write_text("# Other\n")
+    (folder / "Other.md").write_text("# Autre\n")
+    (folder / "manifest.json").write_text(
+        json.dumps({"version": 1, "pages": {"Other": {"withdrawn": True}}})
+    )
+    output = src.parent / "reports"
+    assert i18n.main(["dashboard", "--path", str(src), "--details-dir", str(output)]) == 0
+    assert "| `fr-FR` | Help | 50.0% (1/2)" in capsys.readouterr().out
+    details = (output / "fr-FR.html").read_text()
+    assert "Guide.md" in details and "&lt;script&gt;test" in details
+    assert "just tr review fr-FR --component help" in details

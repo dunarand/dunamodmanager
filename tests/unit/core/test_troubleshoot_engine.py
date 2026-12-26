@@ -413,18 +413,14 @@ def test_execute_resolution_step_fallback_for_generic_placeholders():
     step = TroubleshootStep(
         id="generic_res",
         type=TroubleshootNodeType.RESOLUTION,
-        title="Faulting Mod Detected",
         severity=TroubleshootSeverity.ERROR,
-        description="Log inspection identified a crashing module associated with an installed mod.",
         actions=[
             ResolutionAction(
                 type="disable_mod",
-                label="Disable Culprit Mod",
                 target="$context.faulting_mod_uid",
             ),
             ResolutionAction(
                 type="reinstall_mod",
-                label="Clean Reinstall Mod",
                 target="$context.faulting_mod_uid",
             ),
         ],
@@ -761,3 +757,29 @@ def test_preflight_conflict_check_tool_with_resolved_variants():
     assert ctx.get_state("unresolved_conflicts_count") == 0
     assert ctx.get_state("unresolved_collisions") == []
     assert ctx.get_state("conflicting_mod_uids") == []
+
+
+def test_bundled_workflow_label_keeps_transition_and_source(tmp_path):
+    shared = tmp_path / "_workflows" / "test_flow"
+    game = tmp_path / "testgame"
+    for folder, text in ((shared, "Shared"), (game, "Custom")):
+        (folder / "translations").mkdir(parents=True)
+        (folder / "translations/en-US.json").write_text('{"text":"' + text + '"}')
+    (shared / "troubleshoot.yaml").write_text(
+        "entry_point: start\nsteps:\n  start:\n    type: question\n    title: i18n:local.text\n"
+        "    options: [{id: go, label: i18n:local.text, next: finish}]\n"
+        "  finish: {type: resolution}\n"
+    )
+    (game / "troubleshoot.yaml").write_text(
+        "workflow: test_flow\nsteps:\n  start:\n    options: [{id: go, label: i18n:local.text}]\n"
+    )
+    user = tmp_path / "user" / "Test Game"
+    user.mkdir(parents=True)
+    (user / "troubleshoot.yaml").write_text("steps: {finish: {title: i18n:local.text}}")
+    engine = TroubleshootingEngine(user_dir=user.parent, bundled_dir=tmp_path)
+    cfg = engine.load_config("Test Game")
+    step = cfg.steps["start"]
+    assert step.title == "Shared"
+    assert step.options[0].label == "Custom"
+    assert step.options[0].next == "finish"
+    assert cfg.steps["finish"].title == "Custom"

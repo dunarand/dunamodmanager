@@ -594,6 +594,8 @@ class TestTranslationCatalogRouting:
                 }
             }
         }
+        english = i18n._default_manager.translations_dir / "en-US.json"
+        (tmp_path / "en-US.json").write_bytes(english.read_bytes())
         (tmp_path / "de-DE.json").write_text(json.dumps(catalog), encoding="utf-8")
         monkeypatch.setattr(i18n, "_default_manager", i18n.I18nManager(translations_dir=tmp_path))
         i18n.set_locale("de-DE")

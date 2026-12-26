@@ -81,7 +81,7 @@ def matches_owner_scope(
     if norm_component == "game":
         return owner.startswith("plugin:")
     if norm_component == "help":
-        return False
+        return owner == "help"
     return False
 
 
@@ -621,6 +621,15 @@ def _prompt_new_translation(
     input_fn: Callable[[str], str],
     output_fn: Callable[[str], None],
 ) -> freshness.MessageValue | None:
+    if item.owner == "help":
+        try:
+            raw = input_fn("  Markdown file (@path) or text: ")
+            if raw.startswith("@"):
+                raw = Path(raw[1:]).read_text(encoding="utf-8")
+            return raw if raw.strip() else None
+        except (EOFError, OSError, ValueError) as exc:
+            output_fn(f"  Cannot read Markdown: {exc}")
+            return None
     if isinstance(item.english, dict):
         output_fn('  Enter plural forms as JSON object (e.g. {"one": "...", "other": "..."}):')
         try:

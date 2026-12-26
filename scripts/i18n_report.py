@@ -6,15 +6,18 @@ import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from html import escape
 from pathlib import Path
 from typing import Any
 
 if __package__:
     from . import i18n_freshness as freshness
     from . import i18n_sync as sync
+    from .i18n_review import PendingItem, format_message_value
 else:
     import i18n_freshness as freshness
     import i18n_sync as sync
+    from i18n_review import PendingItem, format_message_value
 
 PR_IMPACT_MARKER = "<!-- dmm-i18n-pr-impact -->"
 DASHBOARD_MARKER = "<!-- dmm-i18n-dashboard -->"
@@ -93,15 +96,8 @@ class DashboardData:
 
     @property
     def is_stale(self) -> bool:
-        if self.sync_status in {"pending", "failed", "stale"}:
-            return True
-        if (
-            self.checkpoint_revision is not None
-            and self.analyzed_revision
-            and self.checkpoint_revision != self.analyzed_revision
-        ):
-            return True
-        return False
+        # A successful no-op intentionally leaves the checkpoint behind HEAD.
+        return self.sync_status in {"pending", "failed", "stale"}
 
 
 def summarize_english_diff(
@@ -174,6 +170,7 @@ def analyze_pr_impact(
     quarantined: list[str] = []
 
     head_english: dict[str, dict[str, Any]] = {}
+    all_moves: tuple[sync.MoveDeclaration, ...] = ()
     for owner, master in sorted(owner_masters.items()):
         try:
             head_english[owner] = dict(flatten_catalog_fn(load_catalog_fn(master)))
@@ -183,7 +180,15 @@ def analyze_pr_impact(
 
     try:
         manifest = sync.load_migrations(sync.migrations_path(default_catalog))
+        all_moves = manifest.moves
         checkpoint = sync.load_checkpoint(sync.checkpoint_path(default_catalog))
+        missing = (
+            set(base_english)
+            - {o for o, m in owner_masters.items() if m.is_file()}
+            - set(manifest.retired_owners)
+        )
+        if missing:
+            raise sync.SyncError(f"Undeclared owner removal: {sorted(missing)}")
         applied_ids = set(checkpoint.applied_move_ids)
         pending_moves = [m for m in manifest.moves if m.move_id not in applied_ids]
     except sync.SyncError as exc:
@@ -204,7 +209,11 @@ def analyze_pr_impact(
             proj_masters: dict[str, Path] = {}
             for idx, (owner, master) in enumerate(sorted(owner_masters.items())):
                 owner_dir = tmp_root / f"owner_{idx}"
-                shutil.copytree(master.parent, owner_dir)
+                if master.parent.resolve() != master.parent.absolute() or any(
+                    p.is_symlink() for p in master.parent.rglob("*")
+                ):
+                    raise ValueError(f"Symlinked catalog tree: {master.parent}")
+                shutil.copytree(master.parent, owner_dir, symlinks=True)
                 proj_masters[owner] = owner_dir / master.name
 
             proj_default = proj_masters.get("app")
@@ -215,7 +224,7 @@ def analyze_pr_impact(
                     shutil.copyfile(default_catalog, proj_default)
                 src_sync_dir = sync.sync_dir(default_catalog)
                 if src_sync_dir.is_dir():
-                    shutil.copytree(src_sync_dir, sync.sync_dir(proj_default))
+                    shutil.copytree(src_sync_dir, sync.sync_dir(proj_default), symlinks=True)
 
             try:
                 sync_res = sync.synchronize_locales(
@@ -229,6 +238,22 @@ def analyze_pr_impact(
                 projected_moves = sync_res.applied_moves
                 projected_pruned = sync_res.pruned_keys
                 affected_locales = sync_res.affected_locales
+                # Projection must not hide an invalid new translation just because
+                # synchronization would delete it.
+                if base_locales is not None:
+                    for locale, keys in projected_pruned.items():
+                        originals: dict[str, dict[str, Any]] = {}
+                        for qualified in keys:
+                            owner, key = qualified.split("::", 1)
+                            before = base_locales.get(locale, {}).get(owner, {})
+                            path = owner_masters[owner].with_name(f"{locale}.json")
+                            if owner not in originals:
+                                originals[owner] = dict(flatten_catalog_fn(load_catalog_fn(path)))
+                            submitted = originals[owner]
+                            if key not in before or before[key] != submitted.get(key):
+                                contract_errors.append(
+                                    f"{locale} {qualified}: key absent from English catalog"
+                                )
             except sync.SyncError as exc:
                 sync_errors.append(str(exc))
 
@@ -253,11 +278,6 @@ def analyze_pr_impact(
                         )
 
                         # Validate translation contracts on the projected synchronized tree.
-                        base_loc_map = (
-                            base_locales.get(locale, {}).get(owner, {})
-                            if base_locales is not None
-                            else None
-                        )
                         for key, tr_val in sorted(loc_entries.items()):
                             if key not in en_entries:
                                 contract_errors.append(
@@ -269,21 +289,17 @@ def analyze_pr_impact(
                                 continue
                             # Distinguish newly submitted incompatible translations (reject)
                             # from untouched existing translations broken by an English contract change (quarantine).
-                            tr_unchanged_from_base = False
-                            if base_loc_map is not None and key in base_loc_map:
-                                try:
-                                    tr_unchanged_from_base = freshness.message_fingerprint(
-                                        base_loc_map[key]
-                                    ) == freshness.message_fingerprint(tr_val)
-                                except ValueError:
-                                    tr_unchanged_from_base = False
-                            english_changed = (
-                                owner in base_english
-                                and key in base_english[owner]
-                                and freshness.message_fingerprint(base_english[owner][key])
-                                != freshness.message_fingerprint(en_entries[key])
-                            )
-                            if tr_unchanged_from_base and english_changed:
+                            origin_owner, origin_key = owner, key
+                            # A bot PR already includes the checkpoint for the moves it
+                            # applied. Walk back only until a base translation is found.
+                            baseline = (base_locales or {}).get(locale, {})
+                            for move in reversed(all_moves):
+                                if origin_key in baseline.get(origin_owner, {}):
+                                    break
+                                if (move.to_owner, move.to_key) == (origin_owner, origin_key):
+                                    origin_owner, origin_key = move.from_owner, move.from_key
+                            previous = baseline.get(origin_owner, {}).get(origin_key)
+                            if previous == tr_val and previous is not None:
                                 quarantined.append(
                                     f"{locale} {owner}::{key}: quarantined after English contract change ({problem})"
                                 )
@@ -511,3 +527,46 @@ def render_dashboard_markdown(data: DashboardData) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def render_locale_details(locale: str, items: Sequence[PendingItem]) -> str:
+    """Standalone, searchable report. Keep all catalog data in escaped text nodes."""
+    rows = []
+    for item in items:
+        scope = "--component help" if item.owner == "help" else f"--owner {item.owner}"
+        fields = (
+            item.state.value,
+            item.owner,
+            item.key,
+            item.locale_file,
+            item.reviewed_english,
+            item.english,
+            item.translation,
+            f"just tr review {locale} {scope}",
+        )
+        rows.append(
+            "<tr>"
+            + "".join(
+                "<td>" + escape(format_message_value(value)) + "</td>"
+                if value is not None
+                else "<td></td>"
+                for value in fields
+            )
+            + "</tr>"
+        )
+    title = escape(locale) + " translation review"
+    return f"""<!doctype html><meta charset="utf-8"><title>{title}</title>
+<style>body{{font:1rem system-ui;margin:2rem;color-scheme:light dark}}
+td,th{{text-align:left;vertical-align:top;padding:.6rem;white-space:pre-wrap;overflow-wrap:anywhere;border-bottom:1px solid #aaa}}
+thead{{position:sticky;top:0;background:Canvas}}</style>
+<h1>{title}</h1>
+<label>Filter by status, owner, file or text <input type="search"></label>
+<table><thead><tr><th>Status<th>Owner<th>Key<th>File<th>Reviewed English<th>Current English<th>Translation<th>Review command</tr></thead>
+<tbody>{"".join(rows)}</tbody></table>
+<script>
+document.querySelector('input').oninput = function() {{
+  const filter = this.value.toLowerCase();
+  for (const row of document.querySelectorAll('tbody tr'))
+    row.hidden = !row.textContent.toLowerCase().includes(filter);
+}};
+</script>"""

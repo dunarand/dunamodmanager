@@ -273,6 +273,8 @@ class MainWindow(
         lang_menu = Gio.Menu.new()
 
         def populate_languages(locales: list[str]) -> None:
+            if getattr(self, "_subscriptions_cleaned", False):
+                return
             for loc in locales:
                 name = get_locale_display_name(loc)
                 item = Gio.MenuItem.new(name, f"win.change_language::{loc}")
@@ -1796,7 +1798,6 @@ class MainWindow(
 
     def destroy(self) -> None:
         """Clean up active timers and sources then destroy window."""
-        self._language_generation += 1
         self._cleanup_subscriptions()
         try:
             self._cleanup_sources()
@@ -1855,6 +1856,7 @@ class MainWindow(
         """
         if getattr(self, "_subscriptions_cleaned", False):
             return
+        self._language_generation += 1
         self._subscriptions_cleaned = True
         if PreferencesWindow._instance is not None:
             try:

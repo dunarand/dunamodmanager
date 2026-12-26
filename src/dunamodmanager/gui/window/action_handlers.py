@@ -411,9 +411,8 @@ class MainWindowActionsMixin:
             if generation != self._language_generation:
                 return
             set_locale(loc)
-            config.locale = loc
             action.set_state(new_state)
-            run_in_background(config.save_settings, saved, failed)
+            run_in_background(config.prepare_locale_save(loc), saved, failed)
             if self._modding_tools_pane is not None:
                 self._modding_tools_pane.refresh_language()
             self.troubleshoot_pane.refresh_language()
@@ -422,4 +421,10 @@ class MainWindowActionsMixin:
             if HelpWindow._instance is not None:
                 HelpWindow._instance.refresh_language()
 
-        run_in_background(lambda: _default_manager.prepare_switch(loc), publish, failed)
+        def load_failed(_error: Exception) -> None:
+            if generation == self._language_generation:
+                self.toast_overlay.add_toast(
+                    make_plain_toast(translate("ui.toasts.language_load_failed"))
+                )
+
+        run_in_background(lambda: _default_manager.prepare_switch(loc), publish, load_failed)
