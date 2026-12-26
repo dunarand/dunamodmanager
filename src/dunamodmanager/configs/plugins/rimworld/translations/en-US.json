@@ -1,0 +1,10 @@
+{
+  "tools": {
+    "rimsort_linux": {
+      "description": "Open-source RimWorld load-order sorter with community rule databases and Workshop metadata sync"
+    },
+    "rimsort_windows": {
+      "description": "Windows build of RimSort for Proton-based RimWorld setups"
+    }
+  }
+}

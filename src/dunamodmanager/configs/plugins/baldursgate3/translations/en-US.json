@@ -1,0 +1,54 @@
+{
+  "tools": {
+    "bg3_modders_multitool": {
+      "description": "Game asset unpacker, indexing tool, and UUID/PAK packaging suite for Baldur's Gate 3"
+    },
+    "bg3_toolkit": {
+      "description": "Official Larian Studios editor and modding toolchain for Baldur's Gate 3"
+    },
+    "lslib_converter": {
+      "description": "Norbyte's LSLib GUI for extracting, converting, and repacking BG3 .pak archives"
+    },
+    "lslib_divine": {
+      "description": "Command-line PAK, LSX, LSB, and GR2 asset processing utility from LSLib"
+    }
+  },
+  "troubleshoot": {
+    "clean_fail": "No, or the clean launch still needs testing",
+    "clean_pass": "Yes, the game reaches the menu after disabling mods",
+    "clean_test": "Does the game reach the menu with mods disabled?",
+    "clean_test_description": "Back up the profile and saves. Disable DMM-managed and in-game mods for the test and set aside backed-up manual Data overrides and injectors. Stop at the menu and restore your usual loadout before bisection.",
+    "extender_docs": "Open Script Extender documentation",
+    "extender_missing": "A mod that requires Script Extender does not work",
+    "extender_native": "The native Steam Deck build",
+    "extender_proton": "The Windows build through Proton",
+    "extender_runtime": "Which build is running the Script Extender mod?",
+    "extender_unsure": "I’m unsure which build launched",
+    "larian_mod_issues": "Open Larian’s mod troubleshooting guide",
+    "larian_sync": "Open Larian’s mod synchronization guide",
+    "native_docs": "Open Larian’s Steam Deck guide",
+    "native_extender": "Check the mod’s runtime requirements",
+    "native_extender_description": "Norbyte’s DWrite.dll loader is for the Windows build. If the mod requires that loader, select the Windows build in Steam and use the Proton setup, or use a mod release that explicitly supports your native build.",
+    "native_paks": "Check the native Mods folder and profile",
+    "native_paks_description": "The native Steam Deck build uses Larian Studios/Baldur’s Gate 3 under your Linux data directory (normally ~/.local/share). Check Mods and PlayerProfiles/Public/modsettings.lsx there. The bundled DMM deployment and manifest targets use Proton AppData. For native play, check the list in the in-game manager and follow Larian’s instructions to bring over compatible mods from Proton.",
+    "pak_missing": "A .pak mod is missing, disabled, or disappears after launch",
+    "pak_native": "The native Steam Deck build",
+    "pak_proton": "The Windows build through Proton",
+    "pak_runtime": "Which game build did you launch?",
+    "pak_runtime_description": "Check Steam’s Compatibility tab. Direct DX11 and direct Vulkan in DMM launch the Windows build through Proton.",
+    "pak_unsure": "I’m unsure which build launched",
+    "proton_extender": "Check whether Script Extender initialized under Proton",
+    "proton_extender_description": "Check that DWrite.dll is beside the Windows executable in bin/ and that Proton’s dwrite override applies to the launch method you use. Check that Script Extender and the mod support the installed game patch. Launch once and review the extender output. If you need a runtime log, enable LogRuntime in ScriptExtenderSettings.json as documented by Norbyte and relaunch.",
+    "proton_paks": "Check the mod files and active profile in the Proton prefix",
+    "proton_paks_description": "Check Deployment Health, then confirm the .pak files are under Local AppData/Larian Studios/Baldur’s Gate 3/Mods inside the prefix used to launch the game. Apply the intended order in DMM’s Deploy Order and check PlayerProfiles/Public/modsettings.lsx in that same prefix. If the game changes the list on startup, compare it with your enabled mods and check the first missing prerequisite or duplicate mod before applying it again.",
+    "runtime_help": "Identify the game build before checking mod paths",
+    "runtime_help_description": "Check Steam’s Compatibility tab for Linux Runtime or a Proton version. Both locations may exist after switching builds. Check the profile and Mods folder for the build you actually started.",
+    "save_or_multiplayer": "A save or multiplayer lobby asks me to change mods",
+    "select_symptom": "What problem do you see in Baldur’s Gate 3?",
+    "startup": "The game crashes before the main menu or reports a data mismatch",
+    "startup_help": "Check the base game and the launcher mismatch report",
+    "startup_help_description": "If the launcher reports a data mismatch, check its altered-files report for leftover manually installed files. Verify the base game through your storefront and retry with a clean profile. Open Game Logs for the failing launch if it still exits.",
+    "sync_help": "Match the mod versions the save or lobby expects",
+    "sync_help_description": "Use the game’s Verification Window to compare enabled mods and versions. For multiplayer, compare with the host, including any third-party mods that the in-game browser cannot supply. Back up an affected save before reopening it with a changed loadout."
+  }
+}

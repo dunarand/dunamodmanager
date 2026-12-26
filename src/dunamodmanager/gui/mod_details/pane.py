@@ -852,7 +852,7 @@ class ModDetailsPane(Gtk.Box):
             self.page_files.set_title(translate("ui.mod_details.tabs.files"))
 
     def _on_recipe_applied(self) -> None:
-        """Callback when a staging recipe is applied, updated, or reset."""
+        """Callback when a Mod Recipe is applied, updated, or reset."""
         if self.current_item:
             self.current_item.cached_staged_entries = None
             self.current_item.cached_staged_size = None

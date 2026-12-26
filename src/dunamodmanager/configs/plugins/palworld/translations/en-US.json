@@ -1,0 +1,31 @@
+{
+  "troubleshoot": {
+    "bisect_test": "Can you reproduce it with a DMM-managed test loadout?",
+    "bisect_test_description": "Back up the affected save and use a disposable test world. Disable interfering Workshop mods and set aside backed-up manual mods so DMM controls the mods you are testing.",
+    "loader_missing": "A UE4SS script or loader mod fails to start",
+    "managed": "DMM or a direct install to the game folder",
+    "managed_loader_help": "Check the direct UE4SS installation used by this launch",
+    "managed_loader_help_description": "Check Pal/Binaries/Win64 for the loader compatible with your game build. On Proton, check the DLL override for the proxy actually shipped by that loader. Look for a fresh UE4SS.log next to its main DLL, then check if the mod is enabled and its dependencies are installed.",
+    "managed_symptom": "What kind of directly installed mod fails?",
+    "managed_test_blocked": "I still have to check Workshop or manual installs",
+    "managed_test_ready": "Yes, I can reproduce it with the DMM-managed mods",
+    "mixed": "I use both installation methods or the game stopped starting",
+    "mixed_help": "Test one source of the mod or loader at a time",
+    "mixed_help_description": "Check both the in-game Mod Management list and DMM’s enabled mods. Look for a Workshop UE4SS under Mods/NativeMods/UE4SS and a manual loader under Pal/Binaries/Win64. Back up manual files and temporarily disable one copy through its installer before retesting. Keep a copy of any affected save.",
+    "pak_help": "Check the deployed pak and its companions",
+    "pak_help_description": "For a mod that uses the direct pak layout, check Pal/Content/Paks/~mods and keep the supplied .utoc, .ucas, or .sig files beside the pak. Use the author’s instructions for a mod designed for LogicMods. Check Deploy Order for which DMM-managed package wins.",
+    "pak_missing": "A pak or its assets are missing in game",
+    "repeatable": "A DMM-managed mod causes a repeatable issue",
+    "select_symptom": "Where did the affected Palworld mods come from?",
+    "ue4ss_docs": "Open UE4SS installation and log documentation",
+    "workshop": "Steam Workshop or the in-game Mod Management menu",
+    "workshop_docs": "Open Pocketpair’s official mod loader guide",
+    "workshop_help": "Check the official loader’s enabled mod list",
+    "workshop_help_description": "Confirm Steam finished downloading the item, then open Mod Management and enable mods globally and for that package. Restart the game so the loader can install the enabled package. Workshop paks use Pal/Content/Paks/~WorkshopMods. See Pocketpair’s guide for dedicated server setup.",
+    "workshop_loader": "A Workshop Lua or UE4SS mod fails to load",
+    "workshop_loader_help": "Check the Workshop copy of UE4SS",
+    "workshop_loader_help_description": "If the mod requires UE4SS, check that its Workshop package is enabled. Look for a fresh UE4SS.log under Mods/NativeMods/UE4SS. Confirm any other package requirements and check for a second copy of the same mod or loader in the manual install.",
+    "workshop_missing": "The installed mod does not appear or stays disabled",
+    "workshop_symptom": "What happens to the Workshop mod?"
+  }
+}

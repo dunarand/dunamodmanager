@@ -1,0 +1,127 @@
+name: Translation Catalog Synchronization
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/dunamodmanager/translations/**"
+      - "src/dunamodmanager/configs/plugins/**/translations/**"
+      - "docs/terminology.yaml"
+      - "docs/terminology/**"
+      - "docs/wiki/**"
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: i18n-sync-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Synchronize translation catalogs
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: false
+
+      - run: uv pip install --system pyyaml==6.0.5
+
+      - name: Reconcile against the latest main and update the rolling PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT: "github-actions[bot]"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: "!gh auth git-credential"
+        run: |
+          set -euo pipefail
+          branch=chore/i18n-sync
+          request_auto_merge() {
+            gh pr merge "$1" --auto --squash --match-head-commit "$2"
+          }
+          shopt -s nullglob
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin main
+            base=$(git rev-parse FETCH_HEAD)
+            work=$(mktemp -d)
+            git worktree add --detach "$work" "$base"
+            cd "$work"
+            evidence=$(mktemp -d)
+            python scripts/i18n_evidence.py "$evidence"
+            args=()
+            for file in "$evidence"/*.json; do args+=(--evidence "$file"); done
+            python scripts/i18n.py sync --revision "$base" --summary-file sync-summary.md "${args[@]}"
+            python scripts/terminology.py --write
+            I18N_BASE_REF="$base" python scripts/i18n.py audit --strict
+
+            # Include tracked deletions even if the last locale directory disappeared.
+            git add -A -- src/dunamodmanager/translations \
+               ':(glob)src/dunamodmanager/configs/plugins/**/translations/**' docs/wiki/Glossary.md
+            if [[ -d docs/wiki/locales || -n "$(git ls-files docs/wiki/locales)" ]]; then
+              git add -A -- docs/wiki/locales
+            fi
+            remote=$(git ls-remote origin "refs/heads/$branch")
+            lease=${remote%%[[:space:]]*}
+            pr=$(gh api "repos/{owner}/{repo}/pulls?state=open&base=main&head=$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0] // empty')
+            if [[ "$(gh api repos/{owner}/{repo}/commits/main --jq .sha)" != "$base" ]]; then
+              cd "$GITHUB_WORKSPACE"
+              continue
+            fi
+            if [[ -z "$pr" ]] && git diff --cached --quiet; then exit 0; fi
+            # Never overwrite a pre-existing non-bot branch.
+            if [[ -n "$lease" ]]; then
+              [[ "$(gh api "repos/{owner}/{repo}/commits/$lease" --jq .committer.login)" == "$BOT" ]]
+            fi
+            if [[ -n "$pr" ]]; then
+              jq -e --arg bot "$BOT" --arg sha "$lease" --arg repo "$GITHUB_REPOSITORY" \
+                 '.user.login == $bot and .head.sha == $sha and .head.repo.full_name == $repo' <<< "$pr" >/dev/null
+              number=$(jq -r .number <<< "$pr")
+              if git diff --cached --quiet; then
+                gh pr close "$number"
+                exit 0
+              fi
+              git fetch --no-tags origin "refs/heads/$branch"
+              [[ "$(git rev-parse FETCH_HEAD)" == "$lease" ]]
+              if [[ "$(git rev-parse "$lease^1")" == "$base" ]] && git diff --quiet --cached "$lease"; then
+                # Retry a failed auto-merge request without pushing another commit.
+                if jq -e '.auto_merge == null' <<< "$pr" >/dev/null; then
+                  request_auto_merge "$number" "$lease"
+                fi
+                exit 0
+              fi
+            fi
+            git -c user.name="$BOT" -c user.email="41898282+$BOT@users.noreply.github.com" \
+               commit -m "chore(i18n): synchronize translation catalogs"
+            git push --force-with-lease="refs/heads/$branch:$lease" origin "HEAD:refs/heads/$branch"
+            if [[ -n "$pr" ]]; then
+              gh api --silent --method PATCH "repos/{owner}/{repo}/pulls/$number" -F body=@sync-summary.md
+            else
+              url=$(gh pr create --base main --head "$branch" --title "chore(i18n): synchronize translation catalogs" --body-file sync-summary.md)
+              number=${url##*/}
+            fi
+            request_auto_merge "$number" "$(git rev-parse HEAD)"
+            exit 0
+          done
+          echo "::error::main changed during all synchronization attempts. Retry this run."
+          exit 1

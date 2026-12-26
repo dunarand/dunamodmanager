@@ -23,8 +23,8 @@ ignored:
 
 tools:
   - id: "enderalseedit"
-    name: "i18n:tools.presets.enderalseedit.name"
-    description: "i18n:tools.presets.enderalseedit.description"
+    name: "EnderalSEEdit (xEdit)"
+    description: "i18n:local.tools.enderalseedit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://github.com/TES5Edit/TES5Edit"
     match:
@@ -45,8 +45,8 @@ tools:
     auto_register: false
 
   - id: "pandora"
-    name: "i18n:tools.presets.pandora.name"
-    description: "i18n:tools.presets.pandora.description"
+    name: "Pandora Behaviour Engine+"
+    description: "i18n:shared.tools.pandora.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus"
     match:
@@ -63,8 +63,8 @@ tools:
     auto_register: false
 
   - id: "bodyslide"
-    name: "i18n:tools.presets.enderalspecialedition.bodyslide.name"
-    description: "i18n:tools.presets.enderalspecialedition.bodyslide.description"
+    name: "BodySlide and Outfit Studio"
+    description: "i18n:local.tools.bodyslide.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://github.com/ousnius/BodySlide-and-Outfit-Studio"
     match:
@@ -82,8 +82,8 @@ tools:
     auto_register: false
 
   - id: "dyndolod"
-    name: "i18n:tools.presets.enderalspecialedition.dyndolod.name"
-    description: "i18n:tools.presets.enderalspecialedition.dyndolod.description"
+    name: "DynDOLOD"
+    description: "i18n:local.tools.dyndolod.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://dyndolod.info/"
     match:
@@ -101,8 +101,8 @@ tools:
     auto_register: false
 
   - id: "texgen"
-    name: "i18n:tools.presets.enderalspecialedition.texgen.name"
-    description: "i18n:tools.presets.enderalspecialedition.texgen.description"
+    name: "TexGen (DynDOLOD)"
+    description: "i18n:shared.tools.texgen.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://dyndolod.info/"
     match:
@@ -118,8 +118,8 @@ tools:
     auto_register: false
 
   - id: "xlodgen"
-    name: "i18n:tools.presets.enderalspecialedition.xlodgen.name"
-    description: "i18n:tools.presets.enderalspecialedition.xlodgen.description"
+    name: "xLODGen"
+    description: "i18n:local.tools.xlodgen.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://dyndolod.info/Help/xLODGen"
     match:
@@ -137,8 +137,8 @@ tools:
     auto_register: false
 
   - id: "wrye_bash"
-    name: "i18n:tools.presets.enderalspecialedition.wrye_bash.name"
-    description: "i18n:tools.presets.enderalspecialedition.wrye_bash.description"
+    name: "Wrye Bash"
+    description: "i18n:local.tools.wrye_bash.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/site/mods/591"
     match:
@@ -155,8 +155,8 @@ tools:
     auto_register: false
 
   - id: "loot"
-    name: "i18n:tools.presets.enderalspecialedition.loot.name"
-    description: "i18n:tools.presets.enderalspecialedition.loot.description"
+    name: "LOOT (Load Order Optimisation Tool)"
+    description: "i18n:shared.tools.loot.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/loot/loot"
     match:
@@ -173,8 +173,8 @@ tools:
     auto_register: false
 
   - id: "bethini_pie"
-    name: "i18n:tools.presets.enderalspecialedition.bethini_pie.name"
-    description: "i18n:tools.presets.enderalspecialedition.bethini_pie.description"
+    name: "Bethini Pie"
+    description: "i18n:local.tools.bethini_pie.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/site/mods/631"
     match:
@@ -191,8 +191,8 @@ tools:
     auto_register: false
 
   - id: "cao"
-    name: "i18n:tools.presets.enderalspecialedition.cao.name"
-    description: "i18n:tools.presets.enderalspecialedition.cao.description"
+    name: "Cathedral Assets Optimizer"
+    description: "i18n:local.tools.cao.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://github.com/Guekka/cathedral-assets-optimizer"
     match:

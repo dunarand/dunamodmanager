@@ -17,8 +17,8 @@ ignored:
 
 tools:
   - id: "sf1edit"
-    name: "i18n:tools.presets.sf1edit.name"
-    description: "i18n:tools.presets.sf1edit.description"
+    name: "SF1Edit (xEdit)"
+    description: "i18n:local.tools.sf1edit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://github.com/TES5Edit/TES5Edit"
     match:
@@ -37,8 +37,8 @@ tools:
     auto_register: false
 
   - id: "loot"
-    name: "i18n:tools.presets.starfield.loot.name"
-    description: "i18n:tools.presets.starfield.loot.description"
+    name: "LOOT (Load Order Optimisation Tool)"
+    description: "i18n:shared.tools.loot.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/loot/loot"
     match:
@@ -55,8 +55,8 @@ tools:
     auto_register: false
 
   - id: "wrye_bash"
-    name: "i18n:tools.presets.starfield.wrye_bash.name"
-    description: "i18n:tools.presets.starfield.wrye_bash.description"
+    name: "Wrye Bash"
+    description: "i18n:local.tools.wrye_bash.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/site/mods/591"
     match:
@@ -73,8 +73,8 @@ tools:
     auto_register: false
 
   - id: "bethini_pie"
-    name: "i18n:tools.presets.starfield.bethini_pie.name"
-    description: "i18n:tools.presets.starfield.bethini_pie.description"
+    name: "Bethini Pie"
+    description: "i18n:shared.tools.bethini_pie.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/site/mods/631"
     match:
@@ -91,8 +91,8 @@ tools:
     auto_register: false
 
   - id: "synthesis"
-    name: "i18n:tools.presets.starfield.synthesis.name"
-    description: "i18n:tools.presets.starfield.synthesis.description"
+    name: "Synthesis"
+    description: "i18n:shared.tools.synthesis.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://github.com/Mutagen-Modding/Synthesis"
     match:
@@ -109,8 +109,8 @@ tools:
     auto_register: false
 
   - id: "creation_kit"
-    name: "i18n:tools.presets.starfield.creation_kit.name"
-    description: "i18n:tools.presets.starfield.creation_kit.description"
+    name: "Creation Kit"
+    description: "i18n:local.tools.creation_kit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://store.steampowered.com/app/2722710/"
     match:

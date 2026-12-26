@@ -64,7 +64,7 @@ def translate_markup(
     elif count is not None and "n" not in kwargs:
         kwargs["n"] = count
 
-    raw_template = mgr.get_raw_translation(key, default=default, count=count)
+    raw_template = mgr.get_raw_translation(key, default=default, count=count, markup=True)
 
     # Sanitize <code> to <tt> for Pango XML compliance
     sanitized = raw_template.replace("<code>", "<tt>").replace("</code>", "</tt>")

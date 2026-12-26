@@ -1,0 +1,10 @@
+{
+  "tools": {
+    "lml_mod_manager_ui": {
+      "description": "Official LML UI companion for configuring mods.xml load priorities and VFS options"
+    },
+    "rdr2_save_editor": {
+      "description": "Standalone save-game editor for Red Dead Redemption 2"
+    }
+  }
+}

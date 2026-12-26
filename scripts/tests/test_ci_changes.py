@@ -101,7 +101,27 @@ def git_repo(tmp_path: Path):
                 "run_wiki": False,
             },
         ),
-        # Regular wiki Markdown pages run only the lightweight wiki link validator.
+        # The registry, locale companions, and generated page share the wiki validation job.
+        (
+            ["docs/terminology.yaml"],
+            {
+                "full": False,
+                "run_scoped": False,
+                "run_i18n": False,
+                "run_packaging": False,
+                "run_wiki": True,
+            },
+        ),
+        (
+            ["docs/terminology/de-DE.yaml"],
+            {
+                "full": False,
+                "run_scoped": False,
+                "run_i18n": False,
+                "run_packaging": False,
+                "run_wiki": True,
+            },
+        ),
         (
             ["docs/wiki/FAQ.md", "docs/wiki/images/shot.png"],
             {
@@ -133,6 +153,19 @@ def git_repo(tmp_path: Path):
                 "run_wiki": False,
             },
         ),
+        (
+            [
+                "docs/wiki/locales/de-DE/Quickstart-Tutorial.md",
+                "docs/wiki/locales/de-DE/manifest.json",
+            ],
+            {
+                "full": False,
+                "run_scoped": True,
+                "run_i18n": False,
+                "run_packaging": False,
+                "run_wiki": False,
+            },
+        ),
         # Translation-only commits run the zero-apt i18n + lint_rules lane.
         (
             ["src/dunamodmanager/translations/en-US.json"],
@@ -145,7 +178,7 @@ def git_repo(tmp_path: Path):
             },
         ),
         (
-            ["src/dunamodmanager/translations/game_plugins/en-US.json"],
+            ["src/dunamodmanager/translations/.metadata/aliases.json"],
             {
                 "full": False,
                 "run_scoped": False,
@@ -168,7 +201,7 @@ def git_repo(tmp_path: Path):
         (
             [
                 "src/dunamodmanager/configs/plugins/test_game/game.yaml",
-                "src/dunamodmanager/translations/game_plugins/en-US.json",
+                "src/dunamodmanager/configs/plugins/test_game/translations/en-US.json",
                 "docs/examples/starter_plugin/tools.yaml.example",
             ],
             {

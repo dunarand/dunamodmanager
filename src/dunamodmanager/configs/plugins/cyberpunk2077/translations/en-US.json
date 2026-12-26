@@ -1,0 +1,89 @@
+{
+  "tools": {
+    "archive_conflict": {
+      "description": "A conflict-checker and load-order management app for Cyberpunk 2077 mods (archives)."
+    },
+    "cybercat": {
+      "description": "Cyberpunk 2077 Save Editor & Appearance Tool (SimpleGUI)"
+    },
+    "redmod": {
+      "description": "Official CD PROJEKT RED modding toolchain for Cyberpunk 2077"
+    },
+    "wolvenkit": {
+      "description": "The community modding and asset editing toolsuite for Cyberpunk 2077"
+    },
+    "wolvenkit_cli": {
+      "description": "Command-line asset packing, unbundling, and uncooking utility for Cyberpunk 2077"
+    }
+  },
+  "troubleshoot": {
+    "archive_triage": "Does the game reach the menu with mods disabled?",
+    "archive_triage_description": "Disable managed mods and set aside backed-up manual archives for a clean launch test. If the game launches, restore your original mod selection before using the assistant to isolate archive mods.",
+    "baseline_fail": "It still crashes, or I need help testing a clean launch",
+    "baseline_pass": "Yes, it reaches the menu without mods",
+    "bisect_redscript": "The error persists after checking requirements",
+    "bisection_complete": "Follow up on your bisection results",
+    "bisection_complete_description": "If the results name a mod, check that mod and its requirements for compatible updates. Keep the logs from the last test if you need to ask for help.",
+    "cet_docs": "Open CET installation and Proton instructions",
+    "cet_help": "Check whether Cyber Engine Tweaks loaded",
+    "cet_help_description": "Check for a fresh cyber_engine_tweaks.log after launch. If CET did not initialize, check its compatibility with the game version and confirm Proton loads version.dll. If CET initialized, check the overlay binding and the individual mod's log and requirements.",
+    "cet_missing": "The CET overlay or CET mods do not load",
+    "clean_launch": "Test a clean launch and check the base game",
+    "clean_launch_description": "Temporarily set aside manual mods and injectors as well as disabling managed mods. If a clean launch still fails, verify the game files through your storefront and try again. If it succeeds, restore your original mod selection and choose the successful clean-launch answer to isolate the cause.",
+    "collect_logs": "Collect logs after the next crash",
+    "collect_logs_description": "After the next crash, refresh Game Logs. Record the action or location, game version, and recent mod changes. Try temporarily turning off overlays, ReShade, or frame-generation injectors one at a time. Start mod bisection once you have a repeatable test.",
+    "content_missing": "Other mods or assets do not appear",
+    "deployment_help": "Check deployment and mod requirements",
+    "deployment_help_description": "Confirm the mod is enabled for the active game and open Deployment Health to check its files. Compare its install instructions with the deployed layout, check required frameworks and DLC, and review any file conflicts.",
+    "gameplay": "The game crashes during gameplay",
+    "gameplay_test": "Can you reproduce the crash consistently?",
+    "gameplay_test_description": "Try the same action or location on a test save. If the crash began after a game or mod update, check framework and mod compatibility first.",
+    "intermittent": "No, I can’t reproduce it reliably",
+    "load_save": "The game crashes while loading a save",
+    "loader_description": "These deployed loaders have no matching override in the Wine prefix or Steam launch options:\n\n{loaders}\n\nReview the DLL overrides for your actual launch method, then launch the game again and check for new framework logs.",
+    "loader_title": "Proton loader settings need attention",
+    "missing_archives": "Archives are missing or corrupted",
+    "missing_scripts": "Game scripts or game data are missing or corrupted",
+    "mod_glitch": "Something breaks in-game and I can reproduce it",
+    "mod_interaction": "Mods work alone, but break when enabled together",
+    "mod_symptom": "Which kind of mod problem do you see?",
+    "mods_broken": "The game runs, but mods are missing or behave incorrectly",
+    "new_game_crashes": "No, starting a new game also crashes",
+    "new_game_starts": "Yes, the crash only happens when loading existing saves",
+    "open_guide": "Open the Red Modding troubleshooting guide",
+    "open_reporting_guide": "Read the mod bug-reporting guide",
+    "open_update_guide": "Open troubleshooting after a game update",
+    "proton_docs": "Open the Cyberpunk modding guide for Linux",
+    "red4ext_help": "Match RED4ext to your game version",
+    "red4ext_help_description": "Read the RED4ext log from the failed launch and check which game patch the installed RED4ext release supports. Install a compatible RED4ext release and check its plugins for matching updates. If you still have cybercmd alongside modern RED4ext, disable cybercmd and retry.",
+    "red4ext_incompatible": "RED4ext reports an unsupported game patch",
+    "redmod_docs": "Open REDmod usage guide",
+    "redmod_help": "Check REDmod deployment and launch settings",
+    "redmod_help_description": "Confirm the REDmod add-on is installed, deploy the REDmods with the REDmod tool, and launch with REDmod enabled (-modded). Check that each REDmod has its own folder under mods/. Legacy archive mods normally belong in archive/pc/mod/.",
+    "redmod_missing": "Mods installed as REDmods do not appear",
+    "redscript_docs": "Open redscript troubleshooting",
+    "redscript_error": "Redscript failed to compile scripts",
+    "redscript_help": "Find the first redscript error",
+    "redscript_help_description": "Reproduce the error once, then refresh Game Logs and look for redscript errors from that launch. Update or reinstall the relevant script mod and its requirements together. If no fresh compiler log appears, check the RED4ext log and confirm redscript ran during that launch.",
+    "redscript_triage": "Check why scripts failed to compile",
+    "redscript_triage_description": "Start with the first compiler error in r6/logs/redscript_rCURRENT.log. Check the named script's mod and its requirements for compatible versions. A script listed in the error can depend on a different mod that is missing or outdated.",
+    "reproducible": "Yes, the same action or location triggers it",
+    "review_redscript": "Review the compiler log and suggested fixes",
+    "save_bisect": "I can reproduce the crash on a test save",
+    "save_general": "Can you reproduce the crash reliably on a new game or test save?",
+    "save_general_description": "If you test an existing playthrough, use a backup and pin the mods and dependencies it needs before isolating other mods.",
+    "save_specific": "Check the affected save's mod requirements",
+    "save_specific_description": "Restore the mod versions and requirements that were active when the affected save last worked, especially mods that store progression or world state. Retest using a backup or a separate save slot.",
+    "save_test": "Does a new game start with your current mods?",
+    "save_test_description": "Back up your saves, then try starting a new game before changing your loadout.",
+    "scanning_logs": "Checking recent crash and framework logs",
+    "select_symptom": "When does the problem happen?",
+    "startup": "The game fails to launch or crashes before the main menu",
+    "startup_baseline": "Does the game reach the menu without mods?",
+    "startup_baseline_description": "If the game recently updated, check that CET, RED4ext, redscript, and their dependents support your game version. For a clean launch test, disable managed mods and temporarily move manually installed mod files and injectors such as ReShade out of the game folder. Keep a backup and restore your original mod selection before starting bisection.",
+    "startup_error": "What does the startup error say?",
+    "startup_other": "The game flatlined, gave a different error, or closed silently",
+    "verify_game": "Verify the game installation",
+    "verify_game_description": "Close the game, disable managed mods, and set aside backed-up manual mod files. Verify the game files through your storefront, then try a clean launch. If it reaches the menu, re-enable compatible frameworks first, then restore the remaining mods in groups."
+  }
+}

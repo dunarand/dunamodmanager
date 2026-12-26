@@ -12,8 +12,8 @@ ignored:
 
 tools:
   - id: "smithbox"
-    name: "i18n:tools.presets.eldenring.smithbox.name"
-    description: "i18n:tools.presets.eldenring.smithbox.description"
+    name: "Smithbox"
+    description: "i18n:local.tools.smithbox.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://github.com/vawser/Smithbox"
     match:
@@ -32,8 +32,8 @@ tools:
     auto_register: false
 
   - id: "uxm_selective_unpacker"
-    name: "i18n:tools.presets.eldenring.uxm_selective_unpacker.name"
-    description: "i18n:tools.presets.eldenring.uxm_selective_unpacker.description"
+    name: "UXM Selective Unpacker"
+    description: "i18n:local.tools.uxm_selective_unpacker.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://github.com/Nordgaren/UXM-Selective-Unpack"
     match:
@@ -51,8 +51,8 @@ tools:
     auto_register: false
 
   - id: "witchybnd"
-    name: "i18n:tools.presets.eldenring.witchybnd.name"
-    description: "i18n:tools.presets.eldenring.witchybnd.description"
+    name: "WitchyBND"
+    description: "i18n:local.tools.witchybnd.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://github.com/ividyon/WitchyBND"
     match:
@@ -69,8 +69,8 @@ tools:
     auto_register: false
 
   - id: "elden_ring_save_copier"
-    name: "i18n:tools.presets.elden_ring_save_copier.name"
-    description: "i18n:tools.presets.elden_ring_save_copier.description"
+    name: "Elden Ring Save Copier"
+    description: "i18n:local.tools.elden_ring_save_copier.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://www.nexusmods.com/eldenring/mods/3657"
     match:

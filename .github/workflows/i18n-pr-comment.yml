@@ -1,0 +1,37 @@
+name: Localization PR Impact Comment
+
+on:
+  workflow_run:
+    workflows: ["Localization PR Impact"]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: i18n-pr-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    name: Publish PR impact summary comment
+    if: github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Only default-branch code runs with write permissions, including for fork PRs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      # Never ingest PR-produced artifacts in a job with write permissions.
+      - name: Link the read-only report using verified workflow and PR metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I scripts/i18n_comment.py

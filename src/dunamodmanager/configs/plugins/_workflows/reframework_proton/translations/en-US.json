@@ -1,0 +1,30 @@
+{
+  "troubleshoot": {
+    "base_game_help": "Check the clean install and startup logs",
+    "base_game_help_description": "Verify the game files through Steam and test with manually installed loaders and mods set aside. Check the game and Proton logs if the clean launch still fails.",
+    "clean_fail": "No, or I still need to test a clean launch",
+    "clean_pass": "Yes, the clean game starts",
+    "clean_test": "Does the game reach the menu with mods and REFramework disabled?",
+    "clean_test_description": "Disable managed mods and set aside backed-up manual paks, loaders, and other injectors. Stop at the menu and restore the managed loadout before isolation.",
+    "collect_logs": "Collect logs from a failing launch or session",
+    "collect_logs_description": "Compare fresh game and REFramework logs with the recent game, loader, or mod changes. Record an action that reproduces the problem before bisecting.",
+    "gameplay": "The game crashes or mods conflict during gameplay",
+    "interaction": "Yes, mods fail only when enabled together",
+    "intermittent": "No, the problem is intermittent",
+    "loader": "REFramework does not start or its menu is missing",
+    "loader_help": "Check the game-specific REFramework build and DLL override",
+    "loader_help_description": "Install the REFramework build recommended for your game and patch. Check that dinput8.dll is beside the game executable and that Proton’s dinput8 override applies to this launch. Relaunch and check the timestamp on re2_framework_log.txt in the game folder.",
+    "other_repeatable": "Yes, the issue can involve any mod type",
+    "pak": "A numbered pak is missing or overridden",
+    "pak_help": "Check the numbered pak sequence",
+    "pak_help_description": "Open Deploy Order to review the DMM-managed pak order. Check Deployment Health and compare manually copied paks with the stock patch files and the managed sequence. Let DMM assign the managed indices. Keep any game files and document manually installed packages before changing them.",
+    "pak_repeatable": "Yes, the issue is limited to pak mods",
+    "plugin": "REFramework starts, but a Lua script, DLL, or loose mod fails",
+    "plugin_help": "Check the first script or plugin error",
+    "plugin_help_description": "Read the first relevant error in the new framework log. Check requirements and the install layout from the mod author. Lua autorun scripts usually go in reframework/autorun and native framework plugins in reframework/plugins. Check the game update and loader version before reinstalling a mod.",
+    "reframework_docs": "Open the REFramework project and release guide",
+    "reproduce": "Can you reproduce the problem with a test save or session?",
+    "select_symptom": "What problem do you see with your RE Engine mods?",
+    "startup": "The game crashes before the menu"
+  }
+}

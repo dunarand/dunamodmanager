@@ -142,14 +142,24 @@ cp LICENSE THIRD_PARTY_LICENSES.md "$share/doc/dunamodmanager/"
 gcc -shared -fPIC -O2 -Wall -Wextra \
     -o "$lib/libdmm_webkit_reloc.so" \
     "$recipe_dir/webkit_reloc_shim.c" -ldl
-# Exercise the relocated runtime and verify no dev/build packages were bundled.
+# Exercise the relocated runtime and verify no dev/build packages were bundled,
+# and that localized catalogs, aliases, and offline Help assets are present.
 "$app/usr/bin/python3.14" -I -c "
-import importlib.metadata, sys, gi, cairo
+import importlib.metadata, pathlib, sys, gi, cairo
 from compression import zstd
 assert sys.version_info[:2] == (3, 14)
 bundled = {d.metadata['Name'].lower() for d in importlib.metadata.distributions()}
 forbidden = sorted(bundled & {'pytest', 'pytest-mock', 'pytest-cov', 'ruff', 'pyright', 'pygobject-stubs', 'hatchling', 'editables', 'pip'})
 assert not forbidden, f'Dev/build packages bundled in AppImage: {forbidden}'
+import dunamodmanager
+pkg_root = pathlib.Path(dunamodmanager.__file__).resolve().parent
+assert (pkg_root / 'translations' / 'en-US.json').is_file(), 'Missing app en-US.json'
+assert (pkg_root / 'translations' / '.metadata' / 'aliases.json').is_file(), 'Missing legacy aliases.json'
+assert list((pkg_root / 'configs' / 'plugins').rglob('translations/en-US.json')), 'Missing nested plugin translations'
+wiki_root = pathlib.Path(sys.prefix) / 'share' / 'doc' / 'dunamodmanager' / 'wiki'
+for page in ('Home.md', '_Sidebar.md', 'Glossary.md'):
+    assert (wiki_root / page).is_file(), f'Missing offline wiki page {page}'
+assert list((wiki_root / 'images').glob('*.png')), 'Missing offline wiki image assets'
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 gi.require_foreign('cairo')

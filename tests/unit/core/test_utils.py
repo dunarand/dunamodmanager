@@ -92,6 +92,8 @@ def test_date_and_relative_time_use_the_active_locale(tmp_path, monkeypatch):
             },
         },
     }
+    english = i18n._default_manager.translations_dir / "en-US.json"
+    (tmp_path / "en-US.json").write_bytes(english.read_bytes())
     (tmp_path / "fr-FR.json").write_text(json.dumps(catalog), encoding="utf-8")
     manager = i18n.I18nManager(tmp_path)
     monkeypatch.setattr(i18n, "_default_manager", manager)

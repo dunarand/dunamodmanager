@@ -12,8 +12,8 @@ ignored:
 # Known standalone user-facing modding tools
 tools:
   - id: "cybercat"
-    name: "i18n:tools.presets.cybercat.name"
-    description: "i18n:tools.presets.cybercat.description"
+    name: "CyberCAT - Save Editor"
+    description: "i18n:local.tools.cybercat.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://www.nexusmods.com/cyberpunk2077/mods/718"
     match:
@@ -33,8 +33,8 @@ tools:
     auto_register: true
 
   - id: "wolvenkit"
-    name: "i18n:tools.presets.cyberpunk2077.wolvenkit.name"
-    description: "i18n:tools.presets.cyberpunk2077.wolvenkit.description"
+    name: "WolvenKit"
+    description: "i18n:local.tools.wolvenkit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/cyberpunk2077/mods/2201"
     match:
@@ -53,8 +53,8 @@ tools:
     auto_register: true
 
   - id: "wolvenkit_cli"
-    name: "i18n:tools.presets.wolvenkit_cli.name"
-    description: "i18n:tools.presets.wolvenkit_cli.description"
+    name: "WolvenKit Console (CLI)"
+    description: "i18n:local.tools.wolvenkit_cli.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://github.com/WolvenKit/WolvenKit"
     match:
@@ -70,8 +70,8 @@ tools:
     auto_register: false
 
   - id: "redmod"
-    name: "i18n:tools.presets.redmod.name"
-    description: "i18n:tools.presets.redmod.description"
+    name: "REDmod CLI"
+    description: "i18n:local.tools.redmod.description"
     icon_name: "system-run-symbolic"
     url: "https://store.steampowered.com/app/2060310/Cyberpunk_2077_REDmod/"
     match:
@@ -88,8 +88,8 @@ tools:
     auto_register: false
 
   - id: "archive_conflict"
-    name: "i18n:tools.presets.archive_conflict.name"
-    description: "i18n:tools.presets.archive_conflict.description"
+    name: "Archive Conflict Checker"
+    description: "i18n:local.tools.archive_conflict.description"
     icon_name: ""
     url: "https://www.nexusmods.com/cyberpunk2077/mods/11126"
     match:

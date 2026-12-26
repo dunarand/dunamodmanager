@@ -1,12 +1,12 @@
 # Troubleshooter Configuration Guide (`troubleshoot.yaml`)
 
-`dunamodmanager` features a pluggable, interactive **Troubleshooting & Crash Analysis System**.
-Workflows are modeled as a declarative directed state machine in YAML (`troubleshoot.yaml`),
-optionally augmented by Python diagnostic hooks (`troubleshoot_hooks.py`).
+`dunamodmanager` features a pluggable, interactive **Troubleshooting Assistant**. Workflows are
+modeled as a declarative directed state machine in YAML (`troubleshoot.yaml`), optionally augmented
+by Python diagnostic hooks (`troubleshoot_hooks.py`).
 
-This allows community members and mod authors to build guided diagnostic wizards that detect common
-crash signatures, verify staging integrity, check missing prerequisites, and perform
-dependency-aware mod bisection without writing complex GUI code.
+This allows community members and mod authors to build diagnostic workflows that detect common crash
+signatures, verify staging integrity, check missing prerequisites, and perform dependency-aware mod
+bisection without writing complex GUI code.
 
 ---
 
@@ -50,13 +50,15 @@ regular graph schema and can omit `game_id`. Choose a workflow that matches the 
 and loader. For example, the BepInEx Mono workflow assumes a Windows build running under Proton with
 the `winhttp` loader.
 
-For bundled workflows, use `"i18n:<catalog.key>"` in display fields such as step titles,
-descriptions, and option or action labels. Define game-specific text in
-`src/dunamodmanager/translations/game_plugins/en-US.json`. Locale catalogs in `game_plugins/`
-provide translated entries, with English as the fallback. Community translation submissions are
-paused during alpha while we finalize the internationalization architecture ahead of beta. See the
-[contribution guide](Contributing.md) for the policy. Existing plugins and user overrides can also
-supply literal display text.
+For bundled workflows, use `"i18n:local.<key>"` for messages owned by that game or workflow and
+`"i18n:shared.<key>"` for shared generic messages in display fields such as step titles,
+descriptions, and option or action labels. Define owner-specific English text in a
+`translations/en-US.json` catalog beside the declaring `troubleshoot.yaml` (or in
+`src/dunamodmanager/configs/plugins/generic/translations/en-US.json` for shared entries). Sibling
+locale catalogs provide translated entries, with English as the fallback. Community translation
+submissions are paused during alpha while we finalize the internationalization architecture ahead of
+beta. See the [contribution guide](Contributing.md) for the policy. Existing plugins and user
+overrides can also supply literal display text.
 
 ---
 
@@ -89,7 +91,7 @@ preflight_checks:
     label: "Parse Latest Game Logs"
     description: "Scan recent game and engine logs for crash signatures, stack traces, and error messages."
 
-# The step ID where the wizard begins
+# The step ID where the workflow begins
 entry_point: "select_symptom"
 
 # =====================================================================
@@ -186,8 +188,7 @@ steps:
     actions:
       - type: "navigate_view"
         target: "list"
-        label: "Open Mod List"
-        label: "Restore Initial Mod Loadout"
+        label: "Open Mod Library"
 ```
 
 ---
@@ -374,10 +375,10 @@ def triage_redscript_errors(ctx: TroubleshootingContext) -> StepResult:
         return StepResult.next_step("start_bisection")
 
     return StepResult.resolution(
-        title="Redscript Compilation Failure",
+        title=ctx.translate("local.redscript_failed.title"),
         severity="error",
-        description="Inspect the compiler log for the script and line that failed.",
-        actions=[ResolutionAction.parse_logs(label="Open Game Logs")],
+        description=ctx.translate("local.redscript_failed.description"),
+        actions=[ResolutionAction.parse_logs(label=ctx.translate("local.redscript_failed.open_logs"))],
     )
 ```
 
@@ -393,6 +394,8 @@ def triage_redscript_errors(ctx: TroubleshootingContext) -> StepResult:
 - **`ctx.system`**: `LinuxEnvironmentService` for Proton and runner environment checks.
 - **`ctx.get_state(key, default)` / `ctx.set_state(key, value)`**: Session state storage across
   steps.
+- **`ctx.translate(key, **kwargs)`**: Resolves a localized message key (`"local.<key>"` or
+  `"shared.<key>"`) from the executing hook's packaged translation catalog, falling back to English.
 
 ---
 
@@ -414,8 +417,8 @@ Ensure that:
 
 ### Step 3: Test in the Application
 
-Launch `dunamodmanager`, navigate to **Game Tools → Troubleshooting Assistant**, and step through
-your decision tree.
+Launch `dunamodmanager`, navigate to **Game Tools → Troubleshooting**, and step through your
+decision tree.
 
 ### Step 4: Submit a Pull Request
 

@@ -384,7 +384,7 @@ Inside headless containers, desktop Secret Services (GNOME Keyring, KWallet) are
 
 ## 7. Scenario Testing Suite (Modlist Seeder)
 
-To test core subsystems like **Update Chains**, **Auto Version Switches & Staging Recipes**, and the
+To test core subsystems like **Update Chains**, **Auto Version Switches & Mod Recipes**, and the
 **Dependency Analyzer**, the container includes declarative scenario modlists for Cyberpunk 2077.
 
 Every mod is self-describing, with its code, name, and description clearly stating its test intent,
@@ -517,7 +517,7 @@ are container-protected and run via `just` or `./docker/run.sh`.
 ### Engine Performance Benchmarks (`benchmark`)
 
 Evaluates backend batch operations, filesystem symlink updates, SQLite autocommit batches,
-dependency DAG topological sorting, composite staging recipes, and bisection scaling:
+dependency DAG topological sorting, composite Mod Recipes, and bisection scaling:
 
 ```bash
 # Run all engine benchmark suites in default fast mock mode
@@ -549,8 +549,8 @@ Available sub-suites:
   (`save_local_files_batch`), and state queries.
 - `deploy-order`: Prefix discovery, DAG topological sorting, order renumbering, and staging prefix
   relinking (`archive/pc/mod/0010_*`).
-- `recipes`: Staging recipes extraction, folder mapping transformations, symlink deployment, batch
-  DB persistence, and drift check.
+- `recipes`: Mod Recipe extraction, folder mapping transformations, symlink deployment, batch DB
+  persistence, and drift check.
 - `bisect`: Bisection engine scaling, transitive closure DAG resolution, binary partition traversal,
   and culprit convergence ($O(\log N)$).
 - `game-switch`: Multi-game context switching, database profile swap, repository cache reload, and

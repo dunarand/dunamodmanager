@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from dunamodmanager.core.i18n.owners import MessageSource
 from dunamodmanager.core.models.enums import is_mod_dict_enabled
 from dunamodmanager.core.services.dependency.facade import DependencyService
 from dunamodmanager.core.services.logging.diagnostic import LogDiagnosticService
@@ -98,8 +100,18 @@ class LinuxEnvironmentService:
         )
 
 
+hook_messages: ContextVar[MessageSource | None] = ContextVar("hook_messages", default=None)
+
+
 class TroubleshootingContext:
     """Safe public context API passed into troubleshooting steps and community hooks."""
+
+    def translate(self, key: str, **kwargs: Any) -> str:
+        """Resolve a message in the currently executing hook's packaged source."""
+        source = hook_messages.get()
+        if source is None:
+            raise RuntimeError("No active troubleshooting hook")
+        return source.resolve(key, **kwargs)
 
     def __init__(
         self,

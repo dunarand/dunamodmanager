@@ -1,0 +1,16 @@
+{
+  "tools": {
+    "fo3_anniversary_patcher": {
+      "description": "Downgrades Fallout 3 to 1.7.0.4, enables 4GB Large Address Aware, and autoloads FOSE"
+    },
+    "fo3edit": {
+      "description": "xEdit conflict detector, record editor, and plugin cleaner for Fallout 3"
+    },
+    "fo3lodgen": {
+      "description": "Distant object and terrain LOD generator for Fallout 3"
+    },
+    "wrye_flash": {
+      "description": "Bashed Patch generator and plugin conflict manager for Fallout 3"
+    }
+  }
+}

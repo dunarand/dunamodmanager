@@ -46,6 +46,7 @@ class DiagnosticProgressView(Gtk.Box):
         self._idle_lock = threading.Lock()
         self._pending_idle_ids: set[int] = set()
         self._closed = False
+        self._reported_status = False
 
         self.set_halign(Gtk.Align.CENTER)
         self.set_valign(Gtk.Align.CENTER)
@@ -147,6 +148,16 @@ class DiagnosticProgressView(Gtk.Box):
 
         self.connect("destroy", DiagnosticProgressView._on_destroy)
 
+    def refresh_language(self, title: str, description: str) -> None:
+        if not self._reported_status:
+            self.update_status(title, description)
+        self.expander_row.set_title(translate("ui.troubleshooting.diagnostics.activity_details"))
+        self.expander_row.set_subtitle(
+            translate("ui.troubleshooting.diagnostics.activity_subtitle")
+        )
+        if self.on_cancel:
+            self.btn_cancel.set_label(translate("ui.common.cancel"))
+
     def update_status(self, title: str, description: str = "") -> None:
         """Update displayed title and description."""
         if self._closed:
@@ -193,6 +204,7 @@ class DiagnosticProgressView(Gtk.Box):
     def _on_status_event(self, event: DiagnosticStageEvent) -> bool:
         if self._closed:
             return GLib.SOURCE_REMOVE
+        self._reported_status = True
         self.update_status(event.title, event.description)
         return GLib.SOURCE_REMOVE
 

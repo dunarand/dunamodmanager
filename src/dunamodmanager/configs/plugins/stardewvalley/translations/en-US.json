@@ -1,0 +1,28 @@
+{
+  "troubleshoot": {
+    "collect_logs": "Collect the log from the failing session",
+    "collect_logs_description": "Open Game Logs after the next failure and note the action that triggered it and any recent changes. Check the first related SMAPI error, then start bisection when the problem is repeatable.",
+    "compatibility": "Check the SMAPI mod compatibility list",
+    "install_docs": "Open SMAPI installation for Linux and Proton",
+    "intermittent": "No, I need to collect more evidence",
+    "log_docs": "Open the SMAPI log guide",
+    "mod_problem": "A mod causes a repeatable problem during play",
+    "new_game_fails": "No, the same problem affects the test farm",
+    "new_game_starts": "Yes, the problem only affects my existing farm",
+    "no_loader": "The game or SMAPI fails to start, or it starts without SMAPI",
+    "repeatable": "Yes, it happens consistently on the test farm",
+    "reproduce": "Can you reproduce the problem on a disposable test farm?",
+    "reproduce_description": "Try the same action or location. Keep your original farm backed up.",
+    "save_help": "Restore the working setup for your farm",
+    "save_help_description": "Restore the versions of mods and content packs used when the farm last worked, especially ones that add locations, items, or characters. Retest a backed-up copy before saving again.",
+    "save_problem": "A save fails to load or breaks after changing mods",
+    "save_test": "Does a new test farm work with the same mods?",
+    "save_test_description": "Back up the affected farm first, then start a separate test farm with the same deployment.",
+    "select_symptom": "What happens when you play with SMAPI?",
+    "skipped_help": "Read SMAPI's skipped-mod reasons",
+    "skipped_help_description": "Check the skipped-mod section of the latest SMAPI log. Confirm each SMAPI mod or content pack has its own folder with manifest.json under Mods. Compare the skipped entries with the compatibility list and check their required mods or content-pack framework. Remove duplicate installations through your mod manager before retrying.",
+    "skipped_mods": "SMAPI starts, but it skips mods or content packs",
+    "startup_help": "Check which executable Steam launches",
+    "startup_help_description": "Check the SMAPI install steps for the game build you actually run. A native Linux game needs the Linux SMAPI setup. If you forced Proton, use the Windows SMAPI setup inside that game's Proton prefix. Reproduce once and check for a fresh SMAPI-crash.txt or SMAPI-latest.txt in StardewValley/ErrorLogs under the Linux config directory or the game's Proton AppData. If the game starts without a fresh SMAPI log, check Steam's launch options against the installation guide."
+  }
+}

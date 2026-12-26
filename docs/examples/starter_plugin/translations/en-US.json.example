@@ -1,0 +1,27 @@
+{
+  "tools": {
+    "sample_tool": {
+      "description": "Sample configuration tool for mod setup"
+    }
+  },
+  "troubleshoot": {
+    "select_symptom": {
+      "title": "Game Launch Issue",
+      "description": "Does the game crash immediately upon launch or during gameplay?",
+      "options": {
+        "startup_crash": "Crashes on launch before main menu",
+        "gameplay_crash": "Crashes during gameplay or loading a save"
+      }
+    },
+    "bisect_mods": {
+      "title": "Isolate a Faulting Mod"
+    },
+    "bisection_complete": {
+      "title": "Follow up on your bisection results",
+      "description": "Use the bisection results to decide which mods to check for updates.",
+      "actions": {
+        "open_library": "Open Mod Library"
+      }
+    }
+  }
+}

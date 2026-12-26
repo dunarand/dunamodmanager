@@ -1,4 +1,4 @@
-"""Interactive deployment recipe editor window for folder mappings and live preview."""
+"""Interactive Mod Recipe editor window for folder mappings and live preview."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ class _SourcePickerEntry:
 
 class RecipeEditorDialog(Adw.Window):
     """
-    Interactive deployment recipe editor window enabling:
+    Interactive Mod Recipe editor window enabling:
     - Multi-category variant option selection
     - Custom file and folder mappings to target game directories with optional subfolder wrapping
     - Live simulated deployment preview showing deployable, ignored, and dropped files

@@ -679,3 +679,95 @@ def test_view_tool_log_uses_tool_game_id(tools, tmp_path, monkeypatch):
 
     assert requested == [("tool_owner_game", "editor")]
     assert opened == [str(log_file)]
+
+
+def test_language_refresh_supersedes_pending_load_without_discarding_form(tools):
+    pane, _, _, queue, _ = tools
+    pane.load_tools()
+    queue.finish()
+    pane._open_add_dialog()
+    queue.finish()
+    pane.tool_config_view.name_row.set_text("Uncommitted")
+    pane.load_tools()
+    _, _, late_failure = queue.jobs.pop()
+    pane.refresh_language()
+    queue.finish()
+    late_failure(OSError("obsolete"))
+    assert pane.stack.get_visible_child_name() == "content"
+    assert pane.main_stack.get_visible_child_name() == "form"
+    assert pane.tool_config_view.name_row.get_text() == "Uncommitted"
+
+
+def _iter_labels(widget: Gtk.Widget) -> list[Gtk.Label]:
+    labels: list[Gtk.Label] = []
+    stack = [widget]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, Gtk.Label):
+            labels.append(current)
+        child = current.get_first_child()
+        while child is not None:
+            stack.append(child)
+            child = child.get_next_sibling()
+    return labels
+
+
+def test_tool_config_refresh_language_escapes_group_titles(tools):
+    pane, _, _, _, _ = tools
+    view = pane.tool_config_view
+    view.refresh_language()
+    title = view.group_exec.get_title()
+    assert "Execution" in title
+    assert "Deployment" in title
+    assert "&amp;" in title
+    rendered_texts = [label.get_text() for label in _iter_labels(view.group_exec)]
+    assert any("Execution & Deployment" in text for text in rendered_texts)
+    assert view.group_identity.get_title()
+    assert view.group_runtime.get_title()
+    for row in (
+        view.name_row,
+        view.exe_row,
+        view.working_dir_row,
+        view.args_row,
+        view.pre_launch_row,
+        view.post_launch_row,
+        view.standalone_folder_row,
+    ):
+        assert not row.get_use_markup()
+
+
+def test_save_and_delete_do_not_refresh_tool_config_language(tools, monkeypatch):
+    pane, _, plugin, queue, _ = tools
+    refresh_calls: list[bool] = []
+    monkeypatch.setattr(
+        pane.tool_config_view,
+        "refresh_language",
+        lambda: refresh_calls.append(True),
+    )
+    tool = Tool("sample_tool", plugin.game_id, "Sample Tool", "/tmp/sample_tool")
+    pane._on_tool_saved(tool)
+    queue.drain()
+    assert refresh_calls == []
+    pane._delete_tool(tool)
+    queue.drain()
+    assert refresh_calls == []
+
+
+def test_load_error_renders_single_escaped_description_and_plain_banner(tools, monkeypatch):
+    pane, manager, _, queue, _ = tools
+    message = "a & b < c"
+    monkeypatch.setattr(
+        manager,
+        "get_registered_tools",
+        lambda *_: (_ for _ in ()).throw(ValueError(message)),
+    )
+    pane.load_tools()
+    queue.drain()
+    assert pane.stack.get_visible_child_name() == "error"
+    description = pane.error_status.get_description()
+    assert description == "a &amp; b &lt; c"
+    assert "&amp;amp;" not in description
+    assert "&amp;lt;" not in description
+    rendered_texts = [label.get_text() for label in _iter_labels(pane.error_status)]
+    assert any(message in text for text in rendered_texts)
+    assert message in pane.feedback_banner.get_title()

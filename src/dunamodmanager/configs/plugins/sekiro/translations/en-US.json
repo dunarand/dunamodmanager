@@ -1,0 +1,13 @@
+{
+  "tools": {
+    "smithbox": {
+      "description": "Parameter, map, text, and asset modding studio for FromSoftware titles"
+    },
+    "uxm": {
+      "description": "Unpacks Sekiro BDT archives and patches the game for loose mods/"
+    },
+    "witchybnd": {
+      "description": "Unpacks and repacks BND, DCX, FMG, and Param files for Sekiro modding"
+    }
+  }
+}

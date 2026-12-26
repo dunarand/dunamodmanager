@@ -34,6 +34,7 @@
 
 ### Reference
 
+- [Glossary](Glossary.md)
 - [Supported Games](Supported-Games.md)
 - [Multi-Drive Staging](Multi-Drive-Staging.md)
 - [CLI Reference](CLI-Reference.md)

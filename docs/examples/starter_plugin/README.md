@@ -26,6 +26,8 @@ Companion optional files:
   framework/installer binaries.
 - [`troubleshoot.yaml.example`](troubleshoot.yaml.example): Interactive diagnostics, health checks,
   and automated fixers.
+- [`translations/en-US.json.example`](translations/en-US.json.example): English catalog for
+  `i18n:local.*` display prose referenced by `tools.yaml` and `troubleshoot.yaml`.
 
 ---
 
@@ -38,14 +40,17 @@ Companion optional files:
    directory, and replace all fictional identifiers, executables, paths, and Steam App IDs (always
    quote `steam_app_id`).
 
-3. Optionally copy `tools.yaml.example` to `tools.yaml` and `troubleshoot.yaml.example` to
-   `troubleshoot.yaml`. Keep `deployment_root`, `staging_root`, `cover_url`, and `custom_cover_path`
+3. Optionally copy `tools.yaml.example` to `tools.yaml`, `troubleshoot.yaml.example` to
+   `troubleshoot.yaml`, and `translations/en-US.json.example` to `translations/en-US.json`. Keep
+   tool names literal and reference display prose with `i18n:local.*` (or `i18n:shared.*` for
+   generic messages). Keep `deployment_root`, `staging_root`, `cover_url`, and `custom_cover_path`
    set to `null` in bundled configurations.
 
-4. Validate your plugin before committing:
+4. Validate your plugin and translation catalogs before committing:
 
    ```bash
-   python scripts/validate_plugin.py src/dunamodmanager/configs/plugins/<nexus_domain_name>/
+   just validate-plugin <nexus_domain_name>
+   just tr
    ```
 
 5. Read the

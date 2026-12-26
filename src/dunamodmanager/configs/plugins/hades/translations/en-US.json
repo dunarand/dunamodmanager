@@ -1,0 +1,7 @@
+{
+  "tools": {
+    "modimporter": {
+      "description": "Apply the current set of Mod Importer mods to the game scripts. Run this again after enabling or disabling mods, changing profiles, or updating the game."
+    }
+  }
+}

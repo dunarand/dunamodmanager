@@ -1,0 +1,34 @@
+{
+  "tools": {
+    "bethini": {
+      "description": "INI configuration tuner and preset utility for Fallout 4"
+    },
+    "bethini_pie": {
+      "description": "Modern cross-title INI configurator for Bethesda Creation Engine games"
+    },
+    "bodyslide": {
+      "description": "Body mesh customizer and outfit conversion studio for Fallout 4"
+    },
+    "cm_toolkit": {
+      "description": "Diagnostic and BA2/F4SE setup checker for Fallout 4 installations"
+    },
+    "creation_kit": {
+      "description": "Official Bethesda editor for creating and modifying Fallout 4 plugins"
+    },
+    "fo4edit": {
+      "description": "xEdit conflict detector, record editor, and plugin cleaner for Fallout 4"
+    },
+    "loot": {
+      "description": "Automated load-order sorter and compatibility advisor"
+    },
+    "synthesis": {
+      "description": "Automated Mutagen-based C# framework for dynamic Fallout 4 patching"
+    },
+    "wrye_bash": {
+      "description": "Bashed Patch generator and plugin conflict manager for Fallout 4"
+    },
+    "xlodgen": {
+      "description": "Terrain, tree, and object LOD generator for Fallout 4"
+    }
+  }
+}

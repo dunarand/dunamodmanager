@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  I18N_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -53,7 +56,10 @@ jobs:
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/check_protected_paths.py --base "$PR_BASE" --head "$PR_HEAD"
+          MACHINE_PR: ${{ github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'chore/i18n-sync' || startsWith(github.head_ref, 'chore/i18n-review-')) }}
+        run: |
+          git show "$PR_BASE:scripts/check_protected_paths.py" > "$RUNNER_TEMP/guard.py"
+          python -I "$RUNNER_TEMP/guard.py" --base "$PR_BASE" --head "$PR_HEAD"
 
       - name: Classify changed paths into CI lanes
         id: classify
@@ -83,6 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -171,6 +178,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

@@ -2173,6 +2173,9 @@ def test_image_block_double_click_and_keyboard_open_full_image(tmp_path: Path):
     try:
         picture = widget._picture
         assert picture is not None
+        from tests.async_helpers import wait_until
+
+        wait_until(lambda: picture.get_paintable() is not None)
         assert picture.get_tooltip_text() == translate(
             "ui.common.rich_text.double_click_image_tooltip"
         )
