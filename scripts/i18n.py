@@ -62,6 +62,18 @@ if __package__:
         render_review_preview,
         run_interactive_review,
     )
+    from .i18n_sync import (
+        MigrationManifest,
+        MoveDeclaration,
+        SyncError,
+        checkpoint_path,
+        load_checkpoint,
+        load_migrations,
+        migrations_path,
+        parse_qualified_key,
+        save_migrations,
+        synchronize_locales,
+    )
     from .plugin_messages import SCHEMAS, display_fields
 else:
     from i18n_freshness import (
@@ -90,6 +102,18 @@ else:
         render_pending_report,
         render_review_preview,
         run_interactive_review,
+    )
+    from i18n_sync import (
+        MigrationManifest,
+        MoveDeclaration,
+        SyncError,
+        checkpoint_path,
+        load_checkpoint,
+        load_migrations,
+        migrations_path,
+        parse_qualified_key,
+        save_migrations,
+        synchronize_locales,
     )
     from plugin_messages import SCHEMAS, display_fields
 
@@ -1609,6 +1633,139 @@ def _cmd_validate_locale(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rename(args: argparse.Namespace) -> int:
+    """Rename or move an English key and record the migration declaration without touching locales."""
+    src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    try:
+        from_owner, from_key = parse_qualified_key(args.old_key)
+        to_owner, to_key = parse_qualified_key(args.new_key)
+        move = MoveDeclaration.create(
+            from_owner,
+            from_key,
+            to_owner,
+            to_key,
+            move_id=getattr(args, "move_id", None),
+        )
+        catalog_paths = read_catalog_paths(args.file, src_dir)
+        owner_masters = {catalog_owner(path): path for path in catalog_paths}
+        if from_owner not in owner_masters:
+            raise SyncError(f"Unknown source owner '{from_owner}'")
+        if to_owner not in owner_masters:
+            raise SyncError(f"Unknown destination owner '{to_owner}'")
+
+        from_master = owner_masters[from_owner]
+        to_master = owner_masters[to_owner]
+        from_data = load_catalog(from_master)
+        from_flat = dict(flatten_catalog(from_data))
+        if from_key not in from_flat:
+            raise SyncError(f"Source English key '{from_owner}::{from_key}' does not exist")
+
+        to_data = from_data if from_master == to_master else load_catalog(to_master)
+        to_flat = from_flat if from_master == to_master else dict(flatten_catalog(to_data))
+        if to_key in to_flat:
+            raise SyncError(f"Destination English key '{to_owner}::{to_key}' already exists")
+
+        mig_file = migrations_path(DEFAULT_CATALOG)
+        manifest = load_migrations(mig_file)
+        if any(existing.move_id == move.move_id for existing in manifest.moves):
+            raise SyncError(f"Move declaration '{move.move_id}' already exists")
+
+        value = from_flat[from_key]
+        delete_nested(from_data, from_key)
+        set_nested(to_data, to_key, value)
+
+        save_catalog_atomic(from_master, from_data)
+        if to_master != from_master:
+            save_catalog_atomic(to_master, to_data)
+        save_migrations(
+            mig_file,
+            MigrationManifest(
+                moves=(*manifest.moves, move),
+                retired_owners=manifest.retired_owners,
+            ),
+        )
+    except (OSError, ValueError, SyncError, json.JSONDecodeError) as exc:
+        print(f"Error renaming key: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"✓ Renamed {from_owner}::{from_key} -> {to_owner}::{to_key}")
+    print(f"  Recorded migration '{move.move_id}' in {display_path(mig_file)}")
+    return 0
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    """Synchronize declared moves, deletions, and review records across all locales."""
+    src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    try:
+        catalog_paths = read_catalog_paths(args.file, src_dir)
+        owner_masters = {catalog_owner(path): path for path in catalog_paths}
+        locales = set(discover_locales(catalog_paths))
+        for master in catalog_paths:
+            meta_dir = master.parent / METADATA_DIR_NAME
+            if meta_dir.is_dir():
+                for meta_file in meta_dir.glob("*.json"):
+                    if meta_file.is_file():
+                        locales.add(meta_file.stem)
+
+        approvals_by_locale: dict[str, list[ReviewApproval]] = {}
+        for ev_path_str in getattr(args, "evidence", None) or ():
+            ev_locale, ev_approvals = load_review_evidence(Path(ev_path_str))
+            approvals_by_locale.setdefault(ev_locale, []).extend(ev_approvals)
+            locales.add(ev_locale)
+
+        result = synchronize_locales(
+            owner_masters=owner_masters,
+            default_catalog=DEFAULT_CATALOG,
+            locales=sorted(locales),
+            load_catalog_fn=load_catalog,
+            flatten_catalog_fn=flatten_catalog,
+            approvals_by_locale=approvals_by_locale or None,
+            target_revision=getattr(args, "revision", None),
+            dry_run=getattr(args, "dry_run", False),
+        )
+    except (OSError, ValueError, SyncError, json.JSONDecodeError) as exc:
+        print(f"Synchronization failed: {exc}", file=sys.stderr)
+        return 1
+
+    summary_lines = [
+        "## Translation Catalog Synchronization",
+        "",
+        f"- Changed: `{'yes' if result.changed else 'no'}`",
+        f"- Applied moves: `{len(result.applied_moves)}`",
+        f"- Pruned keys: `{sum(len(v) for v in result.pruned_keys.values())}`",
+        f"- Affected locales: `{', '.join(result.affected_locales) or 'none'}`",
+    ]
+    if result.applied_moves:
+        summary_lines.append("")
+        summary_lines.append("### Applied Moves")
+        for move_id in result.applied_moves:
+            summary_lines.append(f"- `{move_id}`")
+    if result.pruned_keys:
+        summary_lines.append("")
+        summary_lines.append("### Pruned Keys")
+        for loc, keys in sorted(result.pruned_keys.items()):
+            summary_lines.append(f"- `{loc}`: {len(keys)} key(s)")
+    summary_text = "\n".join(summary_lines) + "\n"
+
+    summary_file = getattr(args, "summary_file", None)
+    if summary_file:
+        out_path = Path(summary_file)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(summary_text, encoding="utf-8")
+
+    if not result.changed:
+        print("✓ All locale catalogs are already synchronized (no changes).")
+    else:
+        mode = "Dry run" if getattr(args, "dry_run", False) else "Synchronized"
+        print(
+            f"✓ {mode}: {len(result.applied_moves)} move(s), "
+            f"{sum(len(v) for v in result.pruned_keys.values())} pruned key(s), "
+            f"{len(result.files_written)} file(s) written, "
+            f"{len(result.files_removed)} file(s) removed."
+        )
+    return 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     if getattr(args, "locale", None):
         return _cmd_validate_locale(args)
@@ -2907,6 +3064,17 @@ def cmd_audit(args: argparse.Namespace) -> int:
                     except ValueError as exc:
                         extra_issues.append(f"{meta_file}: {exc}")
                         print(f"  ✗ {meta_file}: {exc}", file=sys.stderr)
+        for sync_file, loader in (
+            (migrations_path(DEFAULT_CATALOG), load_migrations),
+            (checkpoint_path(DEFAULT_CATALOG), load_checkpoint),
+        ):
+            if sync_file.is_file():
+                metadata_checked = True
+                try:
+                    loader(sync_file)
+                except (ValueError, SyncError) as exc:
+                    extra_issues.append(f"{sync_file}: {exc}")
+                    print(f"  ✗ {sync_file}: {exc}", file=sys.stderr)
         if locales:
             print(
                 f"\n[Additional Locales] Auditing {len(locales)} community translation locale(s)..."
@@ -3066,6 +3234,29 @@ def main(argv: list[str] | None = None) -> int:
         "--actor-role",
         help="Repository role/association of the confirming reviewer (used with --apply-confirmations)",
     )
+
+    p_rename = subparsers.add_parser(
+        "rename",
+        help="Rename or move an English key and record a migration declaration for CI",
+    )
+    p_rename.add_argument("old_key", help="Source key ([owner::]key, defaults to app)")
+    p_rename.add_argument("new_key", help="Destination key ([owner::]key, defaults to app)")
+    p_rename.add_argument("--path", help="Source directory (default: src/dunamodmanager)")
+    p_rename.add_argument("--id", dest="move_id", help="Optional explicit migration ID")
+
+    p_sync = subparsers.add_parser(
+        "sync",
+        help="Apply declared moves and prune deleted keys across all locales",
+    )
+    p_sync.add_argument("--path", help="Source directory (default: src/dunamodmanager)")
+    p_sync.add_argument("--revision", help="Revision SHA/identifier to record in checkpoint")
+    p_sync.add_argument(
+        "--evidence",
+        action="append",
+        help="Persisted review evidence JSON file to reconcile during sync (repeatable)",
+    )
+    p_sync.add_argument("--dry-run", action="store_true", help="Compute sync plan without writing")
+    p_sync.add_argument("--summary-file", help="Write Markdown synchronization summary to FILE")
 
     p_val = subparsers.add_parser(
         "validate", help="Validate catalog syntax and check code references (or validate a locale)"
@@ -3233,6 +3424,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_pending(args)
         case "review":
             return cmd_review(args)
+        case "rename":
+            return cmd_rename(args)
+        case "sync":
+            return cmd_sync(args)
         case "get":
             return cmd_get(args)
         case "set":

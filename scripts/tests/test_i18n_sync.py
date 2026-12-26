@@ -1,0 +1,377 @@
+"""Tests for CI catalog synchronization: moves, pruning, checkpoints, rollback, and workflow."""
+
+from __future__ import annotations
+
+import errno
+import json
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import i18n  # noqa: E402
+import i18n_freshness as freshness  # noqa: E402
+import i18n_sync as sync  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def sync_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """Build a multi-owner workspace with English and partial German catalogs."""
+    translations = tmp_path / "translations"
+    app_en = translations / "en-US.json"
+    app_en.parent.mkdir(parents=True)
+    app_en.write_text(
+        json.dumps(
+            {
+                "deployment": {"repair": "Repair deployment", "remove_me": "Old label"},
+                "chain": {"start": "Chained message"},
+                "common": {"stay": "Stay here", "absent_tr": "Not yet translated"},
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    app_de = app_en.with_name("de-DE.json")
+    app_de.write_text(
+        json.dumps(
+            {
+                "deployment": {"repair": "Deployment reparieren", "remove_me": "Altes Label"},
+                "chain": {"start": "Verkettete Nachricht"},
+                "common": {"stay": "Hier bleiben"},
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    freshness.save_review_metadata(
+        freshness.metadata_path(app_en, "de-DE"),
+        locale="de-DE",
+        owner="app",
+        records={
+            "deployment.repair": freshness.ReviewRecord.from_messages(
+                "Repair deployment", "Deployment reparieren"
+            ),
+            # Deliberately stale review record for chain.start (reviewed English differs):
+            "chain.start": freshness.ReviewRecord.from_messages(
+                "Older chained wording", "Verkettete Nachricht"
+            ),
+            "deployment.remove_me": freshness.ReviewRecord.from_messages(
+                "Old label", "Altes Label"
+            ),
+            "common.stay": freshness.ReviewRecord.from_messages("Stay here", "Hier bleiben"),
+        },
+    )
+
+    legacy_en = translations / "game_plugins" / "en-US.json"
+    legacy_en.parent.mkdir(parents=True)
+    legacy_en.write_text(json.dumps({"legacy": {"hint": "Legacy hint"}}), encoding="utf-8")
+
+    src = tmp_path / "source"
+    src.mkdir()
+    (src / "view.py").write_text(
+        'translate("deployment.repair")\ntranslate("common.stay")\n',
+        encoding="utf-8",
+    )
+
+    game_dir = src / "configs" / "plugins" / "test_game"
+    (game_dir / "translations").mkdir(parents=True)
+    game_en = game_dir / "translations" / "en-US.json"
+    game_en.write_text(json.dumps({"existing": "Existing game text"}), encoding="utf-8")
+    (game_dir / "tools.yaml").write_text(
+        "tools:\n  - name: Tool\n    description: i18n:local.existing\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(i18n, "DEFAULT_CATALOG", app_en)
+    monkeypatch.setattr(i18n, "DEFAULT_PLUGIN_CATALOG", legacy_en)
+
+    return {
+        "src": src,
+        "app_en": app_en,
+        "app_de": app_de,
+        "legacy_en": legacy_en,
+        "game_en": game_en,
+    }
+
+
+def test_rename_helper_cross_owner_chained_moves_pruning_and_idempotency(
+    sync_workspace: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = sync_workspace["src"]
+    app_en = sync_workspace["app_en"]
+    app_de = sync_workspace["app_de"]
+    game_en = sync_workspace["game_en"]
+    game_de = game_en.with_name("de-DE.json")
+
+    app_de_before = app_de.read_bytes()
+
+    # 1. CLI rename helper moves English key within app and across owners WITHOUT touching locales.
+    assert (
+        i18n.main(["rename", "deployment.repair", "deployment.actions.repair", "--path", str(src)])
+        == 0
+    )
+    assert i18n.main(["rename", "chain.start", "chain.mid", "--path", str(src)]) == 0
+    assert (
+        i18n.main(["rename", "chain.mid", "plugin:test_game::final_step", "--path", str(src)]) == 0
+    )
+    assert app_de.read_bytes() == app_de_before
+    assert not game_de.exists()
+
+    # Delete 'deployment.remove_me' and add a brand-new key 'common.brand_new' in English.
+    app_en_data = i18n.load_catalog(app_en)
+    i18n.delete_nested(app_en_data, "deployment.remove_me")
+    i18n.set_nested(app_en_data, "common.brand_new", "Brand new English text")
+    i18n.save_catalog_atomic(app_en, app_en_data)
+
+    # 2. Run sync: moves transfer translations + review records (preserving stale state!),
+    # deletions are pruned, empty 'chain' container removed, new key stays absent.
+    summary_file = src.parent / "sync-summary.md"
+    assert (
+        i18n.main(
+            [
+                "sync",
+                "--path",
+                str(src),
+                "--revision",
+                "rev-001",
+                "--summary-file",
+                str(summary_file),
+            ]
+        )
+        == 0
+    )
+    assert "Applied moves: `3`" in summary_file.read_text(encoding="utf-8")
+
+    # Verify app de-DE catalog.
+    app_de_after = i18n.load_catalog(app_de)
+    assert i18n.get_nested(app_de_after, "deployment.actions.repair") == "Deployment reparieren"
+    assert i18n.get_nested(app_de_after, "deployment.repair") is None
+    assert i18n.get_nested(app_de_after, "deployment.remove_me") is None
+    assert "chain" not in app_de_after  # empty container removed
+    assert i18n.get_nested(app_de_after, "common.brand_new") is None  # new key left absent
+    assert i18n.get_nested(app_de_after, "common.absent_tr") is None  # missing stays missing
+
+    # Verify cross-owner chained move landed in plugin:test_game with stale review record preserved.
+    game_de_after = i18n.load_catalog(game_de)
+    assert i18n.get_nested(game_de_after, "final_step") == "Verkettete Nachricht"
+    report = i18n.evaluate_locale_freshness(src, "de-DE")
+    app_report = report.owner_report("app")
+    game_report = report.owner_report("plugin:test_game")
+    assert app_report is not None and game_report is not None
+    assert set(app_report.keys_by_state(freshness.FreshnessState.CURRENT)) == {
+        "deployment.actions.repair",
+        "common.stay",
+    }
+    assert set(app_report.keys_by_state(freshness.FreshnessState.MISSING)) == {
+        "common.absent_tr",
+        "common.brand_new",
+    }
+    assert app_report.obsolete == 0
+    assert game_report.keys_by_state(freshness.FreshnessState.OUTDATED) == ["final_step"]
+    final_entry = next(e for e in game_report.entries if e.key == "final_step")
+    assert final_entry.reviewed_english == "Older chained wording"
+
+    # 3. Second run produces NO diff and no file writes.
+    capsys.readouterr()
+    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-001"]) == 0
+    assert "already synchronized (no changes)" in capsys.readouterr().out
+
+
+def test_never_infers_moves_from_equal_wording_and_supports_web_shorthand(
+    sync_workspace: dict[str, Path],
+) -> None:
+    src = sync_workspace["src"]
+    app_en = sync_workspace["app_en"]
+    app_de = sync_workspace["app_de"]
+
+    # Remove 'common.stay' and add 'common.renamed_without_declaration' with IDENTICAL wording.
+    base_en = {"app": dict(i18n.flatten_catalog(i18n.load_catalog(app_en)))}
+    en_data = i18n.load_catalog(app_en)
+    i18n.delete_nested(en_data, "common.stay")
+    i18n.set_nested(en_data, "common.renamed_without_declaration", "Stay here")
+    i18n.save_catalog_atomic(app_en, en_data)
+    head_en = {"app": dict(i18n.flatten_catalog(en_data))}
+
+    # Ambiguity detector flags it, but sync NEVER infers a move.
+    ambiguous = sync.detect_ambiguous_renames(base_en, head_en, declared_moves=())
+    assert ambiguous == [(("app", "common.stay"), ("app", "common.renamed_without_declaration"))]
+
+    assert i18n.main(["sync", "--path", str(src)]) == 0
+    de_after = i18n.load_catalog(app_de)
+    assert i18n.get_nested(de_after, "common.stay") is None
+    assert i18n.get_nested(de_after, "common.renamed_without_declaration") is None
+
+    # Web-editor shorthand declaration ({"from": ..., "to": ...} without explicit id) works.
+    en_data = i18n.load_catalog(app_en)
+    i18n.delete_nested(en_data, "deployment.repair")
+    i18n.set_nested(en_data, "deployment.fix", "Repair deployment")
+    i18n.save_catalog_atomic(app_en, en_data)
+    mig_file = sync.migrations_path(app_en)
+    mig_file.parent.mkdir(parents=True, exist_ok=True)
+    mig_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "moves": [{"from": "app::deployment.repair", "to": "app::deployment.fix"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert i18n.main(["sync", "--path", str(src)]) == 0
+    assert i18n.get_nested(i18n.load_catalog(app_de), "deployment.fix") == "Deployment reparieren"
+
+
+def test_stops_on_collision_cycle_malformed_input_and_undeclared_owner_removal(
+    sync_workspace: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = sync_workspace["src"]
+    app_en = sync_workspace["app_en"]
+    game_en = sync_workspace["game_en"]
+    game_de = game_en.with_name("de-DE.json")
+    mig_file = sync.migrations_path(app_en)
+
+    # 1. Concurrent edit collision: destination already has a translation in de-DE -> STOP!
+    game_de.write_text(json.dumps({"existing": "Übersetzer-Arbeit"}), encoding="utf-8")
+    mig_file.parent.mkdir(parents=True, exist_ok=True)
+    mig_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "moves": [{"from": "app::deployment.repair", "to": "plugin:test_game::existing"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    before_game_de = game_de.read_bytes()
+    assert i18n.main(["sync", "--path", str(src)]) == 1
+    assert "Collision" in capsys.readouterr().err
+    assert game_de.read_bytes() == before_game_de
+
+    # 2. Cycle in move declarations -> STOP!
+    mig_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "moves": [
+                    {"from": "app::deployment.repair", "to": "app::common.stay"},
+                    {"from": "app::common.stay", "to": "app::deployment.repair"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert i18n.main(["sync", "--path", str(src)]) == 1
+    assert "Cycle detected" in capsys.readouterr().err
+
+    # 3. Malformed locale JSON -> STOP before writing!
+    mig_file.unlink()
+    game_de.write_text("{broken json", encoding="utf-8")
+    assert i18n.main(["sync", "--path", str(src)]) == 1
+    assert "Malformed locale catalog" in capsys.readouterr().err
+
+    # Fix game_de and establish initial checkpoint with known owners.
+    game_de.write_text(json.dumps({"existing": "Übersetzer-Arbeit"}), encoding="utf-8")
+    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-clean"]) == 0
+
+    # 4. Undeclared owner removal -> STOP!
+    game_en.unlink()
+    game_de.unlink()
+    game_en.parent.rmdir()
+    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-removed"]) == 1
+    assert "Undeclared owner removal" in capsys.readouterr().err
+
+    # Explicitly declaring owner retirement allows sync to proceed.
+    sync.save_migrations(mig_file, sync.MigrationManifest(retired_owners=("plugin:test_game",)))
+    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-retired"]) == 0
+
+
+def test_failed_write_rolls_back_all_files_and_preserves_checkpoint(
+    sync_workspace: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = sync_workspace["src"]
+    app_en = sync_workspace["app_en"]
+    app_de = sync_workspace["app_de"]
+
+    # First establish a clean checkpoint.
+    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-good"]) == 0
+    chk_file = sync.checkpoint_path(app_en)
+    chk_before = chk_file.read_bytes()
+
+    # Delete a key in English so next sync must modify app_de, metadata, and checkpoint.
+    en_data = i18n.load_catalog(app_en)
+    i18n.delete_nested(en_data, "deployment.remove_me")
+    i18n.save_catalog_atomic(app_en, en_data)
+
+    app_de_before = app_de.read_bytes()
+    meta_before = freshness.metadata_path(app_en, "de-DE").read_bytes()
+
+    real_write = sync._write_bytes_atomic
+    writes_seen = 0
+
+    def fail_on_second_write(path: Path, payload: bytes) -> None:
+        nonlocal writes_seen
+        writes_seen += 1
+        if writes_seen == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_write(path, payload)
+
+    monkeypatch.setattr(sync, "_write_bytes_atomic", fail_on_second_write)
+    assert i18n.main(["sync", "--path", str(src), "--revision", "rev-failed"]) == 1
+
+    # Every file AND checkpoint were rolled back to their exact pre-operation state.
+    assert app_de.read_bytes() == app_de_before
+    assert freshness.metadata_path(app_en, "de-DE").read_bytes() == meta_before
+    assert chk_file.read_bytes() == chk_before
+
+
+def test_stale_checkpoint_revision_stops_synchronization(sync_workspace: dict[str, Path]) -> None:
+    src = sync_workspace["src"]
+    app_en = sync_workspace["app_en"]
+    assert i18n.main(["sync", "--path", str(src), "--revision", "deadbeef"]) == 0
+
+    owner_masters = {i18n.catalog_owner(p): p for p in i18n.read_catalog_paths(None, src)}
+    with pytest.raises(sync.SyncError, match="Stale or unreachable synchronization checkpoint"):
+        sync.synchronize_locales(
+            owner_masters=owner_masters,
+            default_catalog=app_en,
+            locales=["de-DE"],
+            load_catalog_fn=i18n.load_catalog,
+            flatten_catalog_fn=i18n.flatten_catalog,
+            target_revision="new-head",
+            verify_revision_fn=lambda rev: rev != "deadbeef",
+        )
+
+
+def test_github_sync_workflow_security_and_rolling_pr_contract() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/i18n-sync.yml").read_text(encoding="utf-8")
+    )
+    events = workflow.get("on", workflow.get(True))
+    assert {"push", "schedule", "workflow_dispatch"} <= set(events)
+    assert "pull_request" not in events
+    assert "pull_request_target" not in events
+    assert events["push"]["branches"] == ["main"]
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["concurrency"] == {
+        "group": "i18n-sync-main",
+        "cancel-in-progress": False,
+    }
+    sync_job = workflow["jobs"]["sync"]
+    assert sync_job["permissions"] == {"contents": "write", "pull-requests": "write"}
+    checkout = next(
+        step for step in sync_job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+    )
+    assert checkout["with"]["ref"] == "main"
+    assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["persist-credentials"] is False
+    for step in sync_job["steps"]:
+        if "run" in step:
+            assert "${{" not in step["run"]
