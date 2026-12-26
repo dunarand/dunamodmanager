@@ -296,7 +296,7 @@ class ToolDetectionSnapshot:
                     game_id=self.game_id,
                     name=preset.name,
                     executable_path=str(path.absolute()),
-                    description=preset.description,
+                    description=preset.registration_description or preset.description,
                     icon_name=preset.icon_name,
                     working_dir=preset.working_dir,
                     command_args=preset.command_args,

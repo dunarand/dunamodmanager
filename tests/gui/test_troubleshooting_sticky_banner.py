@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk  # noqa: E402  # type: ignore
 
+from dunamodmanager.core.i18n import translate  # noqa: E402
 from dunamodmanager.gui.components.troubleshooting.sticky_banner import (  # noqa: E402
     TroubleshootingStickyBanner,
 )
@@ -21,7 +22,7 @@ def test_sticky_banner_initialization() -> None:
     assert isinstance(banner, Gtk.Box)
     assert isinstance(banner.banner, Adw.Banner)
     assert not banner.get_revealed()
-    assert banner.get_button_label() == "Return to Wizard"
+    assert banner.get_button_label() == translate("ui.troubleshooting.sticky_banner.return_btn")
     assert banner.get_use_markup() is True
 
 

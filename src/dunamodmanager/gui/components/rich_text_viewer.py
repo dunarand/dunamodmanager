@@ -247,7 +247,6 @@ class ImageBlockWidget(Gtk.Box):
             max_height=max_height,
             **picture_kwargs,
         )
-        picture.set_filename(str(image_path))
         picture.set_halign(Gtk.Align.CENTER)
         picture.add_css_class("markdown-image")
         self.append(picture)
@@ -291,13 +290,23 @@ class ImageBlockWidget(Gtk.Box):
             self.add_controller(key_ctrl)
             self._key_controller = key_ctrl
             self._key_owner = self
-        elif picture.get_paintable() is not None:
+
+        owner_ref = weakref.ref(self)
+
+        def loaded(texture: Gdk.Texture) -> None:
+            owner = owner_ref()
+            if owner is None or owner._cleaned_up or owner._picture is None:
+                return
+            picture = owner._picture
+            picture.set_paintable(texture)
+            if url:
+                return
             open_tooltip = translate("ui.common.rich_text.double_click_image_tooltip")
             picture.set_tooltip_text(open_tooltip)
             picture.set_cursor_from_name("pointer")
             picture.set_focusable(True)
             a11y_label = (
-                alt_text.strip() if alt_text and alt_text.strip() else self._image_path.name
+                alt_text.strip() if alt_text and alt_text.strip() else owner._image_path.name
             )
             picture.update_property(
                 [Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
@@ -305,16 +314,22 @@ class ImageBlockWidget(Gtk.Box):
             )
             click = Gtk.GestureClick.new()
             click.set_button(1)
-            self._click_handler_id = _connect_weak(click, "pressed", self._on_image_click_pressed)
+            owner._click_handler_id = _connect_weak(click, "pressed", owner._on_image_click_pressed)
             picture.add_controller(click)
-            self._click_gesture = click
-            self._click_owner = picture
+            owner._click_gesture = click
+            owner._click_owner = picture
 
             key_ctrl = Gtk.EventControllerKey.new()
-            self._key_handler_id = _connect_weak(key_ctrl, "key-pressed", self._on_key_pressed)
+            owner._key_handler_id = _connect_weak(key_ctrl, "key-pressed", owner._on_key_pressed)
             picture.add_controller(key_ctrl)
-            self._key_controller = key_ctrl
-            self._key_owner = picture
+            owner._key_controller = key_ctrl
+            owner._key_owner = picture
+
+        run_in_background(
+            lambda: Gdk.Texture.new_from_filename(str(image_path)),
+            loaded,
+            lambda err: logger.warning("Cannot decode documentation image %s: %s", image_path, err),
+        )
 
     def _activate_link(self) -> None:
         if self._cleaned_up:
@@ -1627,12 +1642,19 @@ def _append_document_blocks(
     spans: list[FormattedSpan],
     on_url_hover: Callable[[str | None], None] | None,
     on_link_clicked: Callable[[str], bool | None] | None,
+    anchors: dict[str, Gtk.Widget] | None = None,
 ) -> list[Gtk.Widget]:
     # Keep Python wrappers alive for the widgets' weakly bound signal handlers.
     widgets: list[Gtk.Widget] = []
     current_text_spans: list[FormattedSpan] = []
 
+    pending: list[str] = []
+
     def append_block(widget: Gtk.Widget) -> None:
+        if anchors is not None:
+            for name in pending:
+                anchors[name] = widget
+            pending.clear()
         widgets.append(widget)
         box.append(widget)
 
@@ -1662,6 +1684,11 @@ def _append_document_blocks(
         current_text_spans.clear()
 
     for span in spans:
+        if "anchor" in span.tags and span.title:
+            if anchors is not None:
+                flush_text()
+                pending.append(span.title)
+            continue
         if "image_block" in span.tags and span.image_path:
             flush_text()
             append_block(
@@ -1749,6 +1776,8 @@ class RichTextContainer(Gtk.Overlay):
         )
         self._raw_text: str = ""
         self._markdown: bool = False
+        self._anchors: dict[str, Gtk.Widget] = {}
+        self._anchor_tick = 0
         self._scroll_idle_id: int = 0
         self._load_generation: int = 0
         self._cleaned_up: bool = False
@@ -1836,8 +1865,41 @@ class RichTextContainer(Gtk.Overlay):
 
         run_in_background(_task, _on_success, _on_error)
 
+    def _cancel_anchor_scroll(self) -> None:
+        if self._anchor_tick:
+            self.remove_tick_callback(self._anchor_tick)
+            self._anchor_tick = 0
+
+    def scroll_to_anchor(self, name: str) -> bool:
+        """Position the viewport once the target block has a layout."""
+        target = self._anchors.get(name.lower())
+        scroller = self.get_child()
+        if target is None or not isinstance(scroller, Gtk.ScrolledWindow):
+            return False
+        self._cancel_anchor_scroll()
+        if self._scroll_idle_id:
+            GLib.source_remove(self._scroll_idle_id)
+            self._scroll_idle_id = 0
+
+        wait_for_layout = True
+
+        def position(_widget: Gtk.Widget, _clock: Gdk.FrameClock) -> bool:
+            nonlocal wait_for_layout
+            if wait_for_layout or (isinstance(target, Gtk.TextView) and target.get_height() <= 0):
+                wait_for_layout = False
+                return GLib.SOURCE_CONTINUE
+            ok, bounds = target.compute_bounds(self.content_box)
+            if ok:
+                scroller.get_vadjustment().set_value(bounds.origin.y)
+            self._anchor_tick = 0
+            return GLib.SOURCE_REMOVE
+
+        self._anchor_tick = self.add_tick_callback(position)
+        return True
+
     def scroll_to_top(self) -> None:
         """Scrolls the document viewport cleanly to the top."""
+        self._cancel_anchor_scroll()
 
         def _get_scroller() -> Gtk.ScrolledWindow | None:
             c = self.get_child()
@@ -1896,6 +1958,8 @@ class RichTextContainer(Gtk.Overlay):
             sid = self._scroll_idle_id
             self._scroll_idle_id = 0
             GLib.source_remove(sid)
+        self._cancel_anchor_scroll()
+        self._anchors.clear()
         _clear_document_blocks(self.content_box)
         self._content_widgets.clear()
         if self._reader_view is not None:
@@ -1936,6 +2000,11 @@ class RichTextContainer(Gtk.Overlay):
         spans = self.parser.parse(raw, markdown=markdown)
         self._render_parsed_spans(raw, spans, markdown=markdown)
 
+    def set_markdown_spans(self, raw: str, spans: list[FormattedSpan]) -> None:
+        """Publish a document parsed by a worker."""
+        self._load_generation += 1
+        self._render_parsed_spans(raw, spans, markdown=True)
+
     def _render_parsed_spans(
         self, raw_text: str, spans: list[FormattedSpan], *, markdown: bool = False
     ) -> None:
@@ -1949,6 +2018,8 @@ class RichTextContainer(Gtk.Overlay):
             self._reader_view._render_document_spans(spans)
 
         # Clear existing dynamic block children from content_box
+        self._cancel_anchor_scroll()
+        self._anchors.clear()
         _clear_document_blocks(self.content_box)
 
         # Host the document unless the caller supplied its own scrolling layout.
@@ -1964,5 +2035,5 @@ class RichTextContainer(Gtk.Overlay):
             self.set_child(default_scroll)
 
         self._content_widgets = _append_document_blocks(
-            self.content_box, spans, self._on_url_hover, self.on_link_clicked
+            self.content_box, spans, self._on_url_hover, self.on_link_clicked, self._anchors
         )

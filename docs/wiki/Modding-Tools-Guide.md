@@ -247,8 +247,10 @@ Filename and archive-name matches can suggest an executable for manual registrat
 arguments, and launch hooks for a downloaded package require a matching Nexus source or settings you
 explicitly configure for that tool. Discovering a tool again preserves its saved settings.
 
-Bundled tool names and descriptions can reference the game plugin translation catalog using
-`i18n:<catalog.key>`.
+Bundled tool `name` fields stay literal so original tool identities are preserved across languages.
+Translate bundled `description` fields with `i18n:local.<key>` (owned by the sibling
+`translations/en-US.json` catalog beside `tools.yaml`) or `i18n:shared.<key>` (owned by
+`src/dunamodmanager/configs/plugins/generic/translations/en-US.json`).
 
 See the
 [starter tool preset](https://github.com/dunarand/dunamodmanager/blob/main/docs/examples/starter_plugin/tools.yaml.example)

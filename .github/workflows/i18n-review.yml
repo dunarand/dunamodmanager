@@ -1,0 +1,180 @@
+name: Translation Review
+
+on:
+  workflow_dispatch:
+    inputs:
+      locale:
+        description: "Locale code to review (for example, de-DE)"
+        required: true
+        type: string
+      component:
+        description: "Optional component filter"
+        required: false
+        type: choice
+        default: ""
+        options:
+          - ""
+          - app
+          - generic
+          - workflow
+          - game
+          - help
+      plugin:
+        description: "Optional plugin ID filter (for example, example_game)"
+        required: false
+        type: string
+        default: ""
+      confirmations:
+        description: "Paste the review header and checked rows from review-preview.md (one line)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: i18n-review-${{ inputs.locale }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: Translation review workflow
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: false
+
+      - run: uv pip install --system pyyaml==6.0.5
+
+      - name: Validate locale catalogs
+        env:
+          LOCALE: ${{ inputs.locale }}
+          COMPONENT: ${{ inputs.component }}
+          PLUGIN: ${{ inputs.plugin }}
+        run: |
+          args=(validate "$LOCALE")
+          if [ -n "$PLUGIN" ]; then
+            args+=(--plugin "$PLUGIN")
+          elif [ -n "$COMPONENT" ]; then
+            args+=(--component "$COMPONENT")
+          fi
+          python scripts/i18n.py "${args[@]}"
+
+      - name: Generate version-bound review preview
+        if: inputs.confirmations == ''
+        env:
+          LOCALE: ${{ inputs.locale }}
+          COMPONENT: ${{ inputs.component }}
+          PLUGIN: ${{ inputs.plugin }}
+        run: |
+          args=(review "$LOCALE" --prepare-review-list review-preview.md)
+          if [ -n "$PLUGIN" ]; then
+            args+=(--plugin "$PLUGIN")
+          elif [ -n "$COMPONENT" ]; then
+            args+=(--component "$COMPONENT")
+          fi
+          python scripts/i18n.py "${args[@]}"
+          cat review-preview.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify reviewer authority and apply version-bound confirmations
+        if: inputs.confirmations != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          LOCALE: ${{ inputs.locale }}
+          COMPONENT: ${{ inputs.component }}
+          PLUGIN: ${{ inputs.plugin }}
+          CONFIRMATIONS: ${{ inputs.confirmations }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+          from urllib.parse import quote
+          from urllib.request import Request, urlopen
+
+          repo = os.environ["REPO"]
+          actor = os.environ["ACTOR"]
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          url = f"https://api.github.com/repos/{repo}/collaborators/{quote(actor, safe='')}/permission"
+          with urlopen(Request(url, headers=headers), timeout=30) as resp:
+              permission = json.loads(resp.read()).get("permission", "")
+
+          confirm_file = Path("confirmations.md")
+          confirm_file.write_text(os.environ["CONFIRMATIONS"].replace("-->", "-->\n"), encoding="utf-8")
+          scope = []
+          if os.environ["PLUGIN"]:
+              scope = ["--plugin", os.environ["PLUGIN"]]
+          elif os.environ["COMPONENT"]:
+              scope = ["--component", os.environ["COMPONENT"]]
+          result = subprocess.run(
+              [
+                  sys.executable,
+                  "scripts/i18n.py",
+                  "review",
+                  os.environ["LOCALE"],
+                  "--apply-confirmations",
+                  str(confirm_file),
+                  "--actor-role",
+                  permission,
+                  *scope,
+              ],
+              check=False,
+          )
+          raise SystemExit(result.returncode)
+          PY
+
+      - name: Publish raw preview with version hashes
+        if: inputs.confirmations == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-preview
+          path: review-preview.md
+          retention-days: 7
+
+      - name: Submit confirmed review metadata for protected-branch validation
+        if: inputs.confirmations != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT: "github-actions[bot]"
+        run: |
+          set -euo pipefail
+          # Only version-bound review records may leave the runner.
+          git add -A -- src/dunamodmanager/translations src/dunamodmanager/configs/plugins docs/wiki
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              src/dunamodmanager/*translations/.metadata/*.json|docs/wiki/locales/*/manifest.json) ;;
+              *) echo "::error::Unexpected review output"; exit 1 ;;
+            esac
+          done < <(git diff --cached --name-only --no-renames -z)
+          if git diff --cached --quiet; then exit 0; fi
+          branch="chore/i18n-review-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git -c user.name="$BOT" -c user.email="41898282+$BOT@users.noreply.github.com" \
+            commit -m "chore(i18n): record confirmed translation reviews"
+          git -c credential.helper='!gh auth git-credential' push origin "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" --title "chore(i18n): record confirmed translation reviews" \
+            --body $'## Summary\n\nRecord reviews confirmed by a repository collaborator.\n\n## Validation\n\nValidated locale data, reviewer permissions and version-bound confirmations.'

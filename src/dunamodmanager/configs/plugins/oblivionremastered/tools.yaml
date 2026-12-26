@@ -17,8 +17,8 @@ ignored:
 
 tools:
   - id: "magicloader2"
-    name: "i18n:tools.presets.magicloader2.name"
-    description: "i18n:tools.presets.magicloader2.description"
+    name: "MagicLoader 2"
+    description: "i18n:local.tools.magicloader2.description"
     icon_name: "system-run-symbolic"
     url: "https://www.nexusmods.com/oblivionremastered/mods/1966"
     match:
@@ -37,8 +37,8 @@ tools:
     auto_register: true
 
   - id: "tes4redit"
-    name: "i18n:tools.presets.tes4redit.name"
-    description: "i18n:tools.presets.tes4redit.description"
+    name: "TES4REdit (xEdit)"
+    description: "i18n:local.tools.tes4redit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://github.com/TES5Edit/TES5Edit"
     match:
@@ -57,8 +57,8 @@ tools:
     auto_register: false
 
   - id: "loot"
-    name: "i18n:tools.presets.oblivionremastered.loot.name"
-    description: "i18n:tools.presets.oblivionremastered.loot.description"
+    name: "LOOT (Load Order Optimisation Tool)"
+    description: "i18n:local.tools.loot.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/loot/loot"
     match:
@@ -75,8 +75,8 @@ tools:
     auto_register: false
 
   - id: "wrye_bash"
-    name: "i18n:tools.presets.oblivionremastered.wrye_bash.name"
-    description: "i18n:tools.presets.oblivionremastered.wrye_bash.description"
+    name: "Wrye Bash"
+    description: "i18n:local.tools.wrye_bash.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/site/mods/591"
     match:

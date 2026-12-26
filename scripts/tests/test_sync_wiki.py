@@ -8,9 +8,22 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.i18n_tools.terminology import load_registry, render_glossary, sync_glossaries
 from scripts.sync_wiki import main, rewrite_markdown_for_wiki, sync_wiki_directory
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_published_glossary_matches_registry() -> None:
+    docs = ROOT / "docs"
+    published = (docs / "wiki" / "Glossary.md").read_text(encoding="utf-8")
+    assert published == render_glossary(load_registry(docs)), (
+        "Run python scripts/terminology.py --write"
+    )
+    stale, _stale_guidance = sync_glossaries(docs, write=False)
+    assert not stale, (
+        f"Stale generated glossaries: {stale}. Run python scripts/terminology.py --write"
+    )
 
 
 def _seed_source_wiki(source_dir: Path) -> None:
@@ -282,3 +295,25 @@ def test_wiki_sync_workflow_follows_repository_security_contracts():
     assert main_checkout["with"]["persist-credentials"] is False
     assert wiki_checkout["with"]["repository"] == "${{ github.repository }}.wiki"
     assert wiki_checkout["with"]["persist-credentials"] is True
+
+
+def test_sync_wiki_keeps_github_publication_english_only(tmp_path: Path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    (source / "Home.md").write_text("# Home\n", encoding="utf-8")
+    localized = source / "locales" / "de-DE"
+    localized.mkdir(parents=True)
+    (localized / "Home.md").write_text("# Startseite\n", encoding="utf-8")
+    (localized / "manifest.json").write_text("{}", encoding="utf-8")
+    (localized / "navigation.json").write_text("{}", encoding="utf-8")
+
+    result = sync_wiki_directory(
+        source_dir=source,
+        target_dir=target,
+        repo="example-org/sample-repo",
+        ref="main",
+    )
+    assert result.written == ("Home.md",)
+    assert not (target / "locales").exists()

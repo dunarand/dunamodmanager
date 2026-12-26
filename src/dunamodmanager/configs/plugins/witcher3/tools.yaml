@@ -9,8 +9,8 @@ ignored:
 
 tools:
   - id: "script_merger"
-    name: "i18n:tools.presets.script_merger.name"
-    description: "i18n:tools.presets.script_merger.description"
+    name: "Script Merger"
+    description: "i18n:local.tools.script_merger.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/witcher3/mods/8405"
     match:
@@ -32,8 +32,8 @@ tools:
     auto_register: true
 
   - id: "menu_filelist_updater"
-    name: "i18n:tools.presets.menu_filelist_updater.name"
-    description: "i18n:tools.presets.menu_filelist_updater.description"
+    name: "Menu Filelist Updater"
+    description: "i18n:local.tools.menu_filelist_updater.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://www.nexusmods.com/witcher3/mods/7171"
     match:
@@ -52,8 +52,8 @@ tools:
     auto_register: true
 
   - id: "wolvenkit"
-    name: "i18n:tools.presets.witcher3.wolvenkit.name"
-    description: "i18n:tools.presets.witcher3.wolvenkit.description"
+    name: "WolvenKit"
+    description: "i18n:local.tools.wolvenkit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/witcher3/mods/3161"
     match:

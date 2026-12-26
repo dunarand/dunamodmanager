@@ -1072,6 +1072,7 @@ def test_main_window_language_switching_action() -> None:
     with (
         patch("dunamodmanager.core.config.config.save_settings") as mock_save,
         patch("dunamodmanager.core.i18n.set_locale") as mock_set_locale,
+        patch("dunamodmanager.gui.utils.async_helpers.run_in_background", run_in_background_sync),
     ):
         win.on_change_language(lang_action, GLib.Variant.new_string("en-US"))
         assert lang_action.get_state().get_string() == "en-US"
@@ -2009,3 +2010,45 @@ def test_empty_state_refreshes_on_game_plugins_changed(tmp_path: Path) -> None:
             mock_open_url.assert_called_once_with("https://thunderstore.io/c/updated-ts-slug/")
         finally:
             win.destroy()
+
+
+def test_language_switch_only_publishes_latest_preload(monkeypatch, tmp_path):
+    from dunamodmanager.core import i18n
+    from dunamodmanager.core.config import config
+    from dunamodmanager.gui.window.action_handlers import MainWindowActionsMixin
+
+    monkeypatch.setattr(i18n, "_default_manager", i18n.I18nManager(tmp_path))
+    monkeypatch.setattr(config, "locale", "en-US")
+    saved = []
+    monkeypatch.setattr(config, "save_settings", lambda: saved.append(config.locale) or True)
+    pending = []
+    monkeypatch.setattr(
+        "dunamodmanager.gui.utils.async_helpers.run_in_background",
+        lambda task, success, error: pending.append((task, success)),
+    )
+    window = MagicMock(_language_generation=0)
+    action = MagicMock()
+    for code in ("de-DE", "fr-FR"):
+        MainWindowActionsMixin.on_change_language(window, action, GLib.Variant.new_string(code))
+    assert i18n.get_locale() == "en-US"
+    for index in (1, 0, 0):
+        task, success = pending.pop(index)
+        success(task())
+    assert i18n.get_locale() == config.locale == "fr-FR"
+    assert saved == ["fr-FR"]
+    action.set_state.assert_called_once()
+    window.troubleshoot_pane.refresh_language.assert_called_once()
+
+
+def test_language_saves_ignore_superseded_jobs(monkeypatch):
+    from dunamodmanager.core.config import config
+
+    monkeypatch.setattr(config, "locale", "en-US")
+    saved = []
+    monkeypatch.setattr(config, "save_settings", lambda: saved.append(config.locale) or True)
+    first = config.prepare_locale_save("de-DE")
+    second = config.prepare_locale_save("fr-FR")
+    assert second()
+    assert not first()
+    assert config.locale == "fr-FR"
+    assert saved == ["fr-FR"]

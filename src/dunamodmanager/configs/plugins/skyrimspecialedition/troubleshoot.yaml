@@ -5,56 +5,56 @@ game_id: skyrimspecialedition
 preflight_checks:
   - id: staging_integrity
     tool: verify_deployments
-    label: i18n:ui.troubleshooting.bundled.preflight_deployment
-    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+    label: i18n:shared.troubleshoot.preflight.deployment.label
+    description: i18n:shared.troubleshoot.preflight.deployment.description
   - id: dependency_check
     tool: check_dependencies
-    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
-    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+    label: i18n:shared.troubleshoot.preflight.dependencies.label
+    description: i18n:shared.troubleshoot.preflight.dependencies.description
   - id: conflict_check
     tool: check_conflicts
-    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
-    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+    label: i18n:shared.troubleshoot.preflight.conflicts.label
+    description: i18n:shared.troubleshoot.preflight.conflicts.description
   - id: gamelogs_parser
     tool: gamelogs_parser
-    label: i18n:ui.troubleshooting.bundled.preflight_logs
-    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+    label: i18n:shared.troubleshoot.preflight.logs.label
+    description: i18n:shared.troubleshoot.preflight.logs.description
 
 entry_point: select_symptom
 steps:
 
   select_symptom:
     type: question
-    title: i18n:ui.troubleshooting.skyrimse.select_symptom
+    title: i18n:local.troubleshoot.select_symptom
     options:
       - id: startup
-        label: i18n:ui.troubleshooting.skyrimse.startup
+        label: i18n:local.troubleshoot.startup
         next: startup_symptom
       - id: save_failure
-        label: i18n:ui.troubleshooting.skyrimse.save_failure
+        label: i18n:local.troubleshoot.save_failure
         next: save_test
       - id: gameplay
-        label: i18n:ui.troubleshooting.skyrimse.gameplay
+        label: i18n:local.troubleshoot.gameplay
         next: reproduce
       - id: mods_broken
-        label: i18n:ui.troubleshooting.skyrimse.mods_broken
+        label: i18n:local.troubleshoot.mods_broken
         next: mod_symptom
 
   startup_symptom:
     type: question
-    title: i18n:ui.troubleshooting.skyrimse.startup_symptom
+    title: i18n:local.troubleshoot.startup_symptom
     options:
       - id: loader_error
-        label: i18n:ui.troubleshooting.skyrimse.loader_error
+        label: i18n:local.troubleshoot.loader_error
         next: skse_help
       - id: missing_master
-        label: i18n:ui.troubleshooting.skyrimse.missing_master
+        label: i18n:local.troubleshoot.missing_master
         next: master_help
       - id: preloader_error
-        label: i18n:ui.troubleshooting.skyrimse.preloader_error
+        label: i18n:local.troubleshoot.preloader_error
         next: preloader_help
       - id: silent_crash
-        label: i18n:ui.troubleshooting.skyrimse.silent_crash
+        label: i18n:local.troubleshoot.silent_crash
         next: scan_startup
 
   scan_startup:
@@ -74,73 +74,73 @@ steps:
 
   clean_launch_test:
     type: question
-    title: i18n:ui.troubleshooting.skyrimse.clean_launch_test
-    description: i18n:ui.troubleshooting.skyrimse.clean_launch_test_description
+    title: i18n:local.troubleshoot.clean_launch_test
+    description: i18n:local.troubleshoot.clean_launch_test_description
     options:
       - id: clean_pass
-        label: i18n:ui.troubleshooting.skyrimse.clean_pass
+        label: i18n:local.troubleshoot.clean_pass
         next: bisect_all
       - id: clean_fail
-        label: i18n:ui.troubleshooting.skyrimse.clean_fail
+        label: i18n:local.troubleshoot.clean_fail
         next: clean_launch_help
 
   save_test:
     type: question
-    title: i18n:ui.troubleshooting.skyrimse.save_test
-    description: i18n:ui.troubleshooting.skyrimse.save_test_description
+    title: i18n:local.troubleshoot.save_test
+    description: i18n:local.troubleshoot.save_test_description
     options:
       - id: new_game_starts
-        label: i18n:ui.troubleshooting.skyrimse.new_game_starts
+        label: i18n:local.troubleshoot.new_game_starts
         next: save_help
       - id: new_game_crashes
-        label: i18n:ui.troubleshooting.skyrimse.new_game_crashes
+        label: i18n:local.troubleshoot.new_game_crashes
         next: reproduce
 
   reproduce:
     type: question
-    title: i18n:ui.troubleshooting.skyrimse.reproduce
-    description: i18n:ui.troubleshooting.skyrimse.reproduce_description
+    title: i18n:local.troubleshoot.reproduce
+    description: i18n:local.troubleshoot.reproduce_description
     options:
       - id: repeatable
-        label: i18n:ui.troubleshooting.skyrimse.repeatable
+        label: i18n:local.troubleshoot.repeatable
         next: bisect_all
       - id: intermittent
-        label: i18n:ui.troubleshooting.skyrimse.intermittent
+        label: i18n:local.troubleshoot.intermittent
         next: collect_logs
 
   mod_symptom:
     type: question
-    title: i18n:ui.troubleshooting.skyrimse.mod_symptom
+    title: i18n:local.troubleshoot.mod_symptom
     options:
       - id: skse_missing
-        label: i18n:ui.troubleshooting.skyrimse.skse_missing
+        label: i18n:local.troubleshoot.skse_missing
         next: skse_help
       - id: plugin_missing
-        label: i18n:ui.troubleshooting.skyrimse.plugin_missing
+        label: i18n:local.troubleshoot.plugin_missing
         next: master_help
       - id: animation_broken
-        label: i18n:ui.troubleshooting.skyrimse.animation_broken
+        label: i18n:local.troubleshoot.animation_broken
         next: animation_help
       - id: assets_missing
-        label: i18n:ui.troubleshooting.skyrimse.assets_missing
+        label: i18n:local.troubleshoot.assets_missing
         next: verify_files
       - id: dll_repeatable
-        label: i18n:ui.troubleshooting.skyrimse.dll_repeatable
+        label: i18n:local.troubleshoot.dll_repeatable
         next: dll_scope
       - id: interaction
-        label: i18n:ui.troubleshooting.skyrimse.interaction
+        label: i18n:local.troubleshoot.interaction
         next: bisect_conflicts
 
   dll_scope:
     type: question
-    title: i18n:ui.troubleshooting.skyrimse.dll_scope
-    description: i18n:ui.troubleshooting.skyrimse.dll_scope_description
+    title: i18n:local.troubleshoot.dll_scope
+    description: i18n:local.troubleshoot.dll_scope_description
     options:
       - id: requirements_checked
-        label: i18n:ui.troubleshooting.skyrimse.requirements_checked
+        label: i18n:local.troubleshoot.requirements_checked
         next: bisect_dlls
       - id: requirements_unchecked
-        label: i18n:ui.troubleshooting.skyrimse.requirements_unchecked
+        label: i18n:local.troubleshoot.requirements_unchecked
         next: skse_help
 
   verify_files:
@@ -150,117 +150,117 @@ steps:
 
   skse_help:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.skse_help
+    title: i18n:local.troubleshoot.skse_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.skyrimse.skse_help_description
+    description: i18n:local.troubleshoot.skse_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.skyrimse.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://skse.silverlock.org/
-        label: i18n:ui.troubleshooting.skyrimse.skse_docs
+        label: i18n:local.troubleshoot.skse_docs
 
   dll_log_help:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.dll_log_help
+    title: i18n:local.troubleshoot.dll_log_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.skyrimse.dll_log_help_description
+    description: i18n:local.troubleshoot.dll_log_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.skyrimse.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://skse.silverlock.org/
-        label: i18n:ui.troubleshooting.skyrimse.skse_docs
+        label: i18n:local.troubleshoot.skse_docs
 
   preloader_help:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.preloader_help
+    title: i18n:local.troubleshoot.preloader_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.skyrimse.preloader_help_description
+    description: i18n:local.troubleshoot.preloader_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.skyrimse.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://github.com/aers/EngineFixesSkyrim64
-        label: i18n:ui.troubleshooting.skyrimse.engine_fixes_docs
+        label: i18n:local.troubleshoot.engine_fixes_docs
 
   master_help:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.master_help
+    title: i18n:local.troubleshoot.master_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.skyrimse.master_help_description
+    description: i18n:local.troubleshoot.master_help_description
     actions:
       - type: navigate_view
         target: deploy_order
-        label: i18n:ui.troubleshooting.skyrimse.open_order
+        label: i18n:shared.troubleshoot.actions.open_order
       - type: navigate_view
         target: dependency_analyzer
-        label: i18n:ui.troubleshooting.skyrimse.open_dependencies
+        label: i18n:shared.troubleshoot.actions.open_dependencies
 
   animation_help:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.animation_help
+    title: i18n:local.troubleshoot.animation_help
     severity: INFO
-    description: i18n:ui.troubleshooting.skyrimse.animation_help_description
+    description: i18n:local.troubleshoot.animation_help_description
     actions:
       - type: navigate_view
         target: modding_tools
-        label: i18n:ui.troubleshooting.skyrimse.open_tools
+        label: i18n:shared.troubleshoot.actions.open_tools
       - type: open_url
         url: https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus/wiki
-        label: i18n:ui.troubleshooting.skyrimse.pandora_docs
+        label: i18n:local.troubleshoot.pandora_docs
 
   asset_help:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.asset_help
+    title: i18n:local.troubleshoot.asset_help
     severity: INFO
-    description: i18n:ui.troubleshooting.skyrimse.asset_help_description
+    description: i18n:local.troubleshoot.asset_help_description
     actions:
       - type: navigate_view
         target: deployment_health
-        label: i18n:ui.troubleshooting.skyrimse.open_deployment
+        label: i18n:shared.troubleshoot.actions.open_deployment
       - type: navigate_view
         target: deploy_order
-        label: i18n:ui.troubleshooting.skyrimse.open_order
+        label: i18n:shared.troubleshoot.actions.open_order
 
   save_help:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.save_help
+    title: i18n:local.troubleshoot.save_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.skyrimse.save_help_description
+    description: i18n:local.troubleshoot.save_help_description
     actions:
       - type: navigate_view
         target: deploy_order
-        label: i18n:ui.troubleshooting.skyrimse.open_order
+        label: i18n:shared.troubleshoot.actions.open_order
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.skyrimse.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   clean_launch_help:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.clean_launch_help
+    title: i18n:local.troubleshoot.clean_launch_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.skyrimse.clean_launch_help_description
+    description: i18n:local.troubleshoot.clean_launch_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.skyrimse.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://github.com/ValveSoftware/Proton#runtime-config-options
-        label: i18n:ui.troubleshooting.skyrimse.proton_docs
+        label: i18n:local.troubleshoot.proton_docs
 
   collect_logs:
     type: resolution
-    title: i18n:ui.troubleshooting.skyrimse.collect_logs
+    title: i18n:local.troubleshoot.collect_logs
     severity: INFO
-    description: i18n:ui.troubleshooting.skyrimse.collect_logs_description
+    description: i18n:local.troubleshoot.collect_logs_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.skyrimse.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   bisect_all:
     type: bisector

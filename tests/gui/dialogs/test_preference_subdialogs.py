@@ -510,7 +510,7 @@ def test_first_run_game_save_reaches_library(
 
 def test_add_custom_game_dialog_validation_empty():
     dialog = AddCustomGameDialog()
-    assert dialog.get_title() == "Add Game Profile"
+    assert dialog.get_title() == translate("ui.preferences.dialogs.custom_game.window_title")
 
     btn_add = _find_button_by_label(dialog, "Add Game")
     assert btn_add is not None

@@ -6,16 +6,20 @@ import os
 import stat
 import threading
 import weakref
+from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from dunamodmanager.core.i18n.owners import MessageSource, game_owner
 from dunamodmanager.core.models.tool_config import (
     PreconfiguredTool,
     ToolConfig,
     validate_tools_config,
 )
+from dunamodmanager.core.plugin_fields import TOOL_FIELDS
 
 
 def _deep_merge_tools_dict(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -238,6 +242,13 @@ def _file_signature(path: Path | None) -> tuple[str, int, int] | None:
         return None
 
 
+@dataclass
+class _Definition:
+    merged: dict[str, Any]
+    sources: dict[tuple[str, str], MessageSource]
+    override: dict[str, Any]
+
+
 class ToolConfigLoader:
     """Loads, merges, and caches game-specific and generic tools.yaml configurations."""
 
@@ -262,7 +273,7 @@ class ToolConfigLoader:
             self.user_dir = user_dir
 
         self._lock = threading.RLock()
-        self._cache: dict[str, tuple[tuple[tuple[str, int, int] | None, ...], ToolConfig]] = {}
+        self._cache: dict[str, tuple[tuple[tuple[str, int, int] | None, ...], _Definition]] = {}
         with ToolConfigLoader._instances_lock:
             ToolConfigLoader._instances.add(self)
 
@@ -295,10 +306,9 @@ class ToolConfigLoader:
         if not self.has_game_config(game_id):
             return False
 
-        tool_cfg = self.load_config(game_id)
-        return len(tool_cfg.tools) > 0
+        return bool(self._load_definition(game_id).merged.get("tools"))
 
-    def load_config(self, game_id: str) -> ToolConfig:
+    def _load_definition(self, game_id: str) -> _Definition:
         """
         Loads the merged ToolConfig for the specified game_id.
         Merges generic baseline + bundled game tools.yaml + user override tools.yaml.
@@ -327,6 +337,8 @@ class ToolConfigLoader:
                 return cached[1]
 
         base_data: dict[str, Any] = {}
+        sources: dict[tuple[str, str], MessageSource] = {}
+        override: dict[str, Any] = {}
 
         for path in (generic_yaml, bundled_game_yaml, user_yaml):
             if path is None or not path.is_file():
@@ -338,6 +350,15 @@ class ToolConfigLoader:
             errors = validate_tools_config(data, partial=path == user_yaml)
             if errors:
                 raise ValueError(f"Invalid tool configuration {path}: {'; '.join(errors)}")
+            declaration = path
+            if path == user_yaml:
+                override = data
+                declaration = bundled_game_yaml or path
+            source = MessageSource(self.bundled_dir, game_owner(declaration.parent.name))
+            for tool in data.get("tools", []):
+                for field in TOOL_FIELDS:
+                    if field in tool:
+                        sources[tool["id"].strip(), field] = source
             base_data = _deep_merge_tools_dict(base_data, data)
 
         errors = validate_tools_config(base_data)
@@ -345,7 +366,19 @@ class ToolConfigLoader:
             detail = "; ".join(errors)
             raise ValueError(f"Invalid merged tool configuration for {game_id}: {detail}")
 
-        # Convert to typed ToolConfig
+        definition = _Definition(base_data, sources, override)
+        with self._lock:
+            self._cache[cache_key] = (signature, definition)
+        return definition
+
+    def load_override(self, game_id: str) -> dict[str, Any]:
+        """Editable sparse source, without merged defaults or translated prose."""
+        return deepcopy(self._load_definition(game_id).override)
+
+    def load_config(self, game_id: str) -> ToolConfig:
+        """Materialize a fresh display copy from cached, source-bound definitions."""
+        definition = self._load_definition(game_id)
+        base_data = definition.merged
         ignored_section = base_data.get("ignored", {})
         ignored_nexus_mod_ids = {
             str(m).strip() for m in ignored_section.get("mod_ids", []) if str(m).strip()
@@ -357,15 +390,21 @@ class ToolConfigLoader:
         parsed_tools: list[PreconfiguredTool] = []
         for t in base_data.get("tools", []):
             if isinstance(t, dict) and t.get("name"):
-                parsed_tools.append(PreconfiguredTool.from_dict(t))
+                preset = PreconfiguredTool.from_dict(t)
+                for field in TOOL_FIELDS:
+                    raw = t.get(field, "").strip()
+                    if not raw.startswith("i18n:"):
+                        continue
+                    source = definition.sources[preset.id, field]
+                    if field == "name":
+                        preset.name = source.english(raw)
+                    else:
+                        preset.description = source.resolve(raw)
+                        preset.registration_description = source.english(raw)
+                parsed_tools.append(preset)
 
-        tool_config = ToolConfig(
+        return ToolConfig(
             ignored_nexus_mod_ids=ignored_nexus_mod_ids,
             ignored_exe_names=ignored_exe_names,
             tools=parsed_tools,
         )
-
-        with self._lock:
-            self._cache[cache_key] = (signature, tool_config)
-
-        return tool_config

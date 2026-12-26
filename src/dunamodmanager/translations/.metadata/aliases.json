@@ -1,0 +1,2486 @@
+{
+  "tools.presets.archive_conflict.description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "tools.archive_conflict.description"
+  },
+  "tools.presets.archive_conflict.name": {
+    "literal": "Archive Conflict Checker"
+  },
+  "tools.presets.baldursgate3.lslib_converter.description": {
+    "owner": "plugin:baldursgate3",
+    "key": "tools.lslib_converter.description"
+  },
+  "tools.presets.baldursgate3.lslib_converter.name": {
+    "literal": "LSLib ConverterApp"
+  },
+  "tools.presets.baldursgate3.lslib_divine.description": {
+    "owner": "plugin:baldursgate3",
+    "key": "tools.lslib_divine.description"
+  },
+  "tools.presets.baldursgate3.lslib_divine.name": {
+    "literal": "LSLib Divine CLI"
+  },
+  "tools.presets.bg3_modders_multitool.description": {
+    "owner": "plugin:baldursgate3",
+    "key": "tools.bg3_modders_multitool.description"
+  },
+  "tools.presets.bg3_modders_multitool.name": {
+    "literal": "BG3 Modder's Multitool"
+  },
+  "tools.presets.bg3_toolkit.description": {
+    "owner": "plugin:baldursgate3",
+    "key": "tools.bg3_toolkit.description"
+  },
+  "tools.presets.bg3_toolkit.name": {
+    "literal": "Baldur's Gate 3 Toolkit"
+  },
+  "tools.presets.boss.description": {
+    "owner": "plugin:oblivion",
+    "key": "tools.boss.description"
+  },
+  "tools.presets.boss.name": {
+    "literal": "BOSS (Better Oblivion Sorting Software)"
+  },
+  "tools.presets.chargenmorph_compiler.description": {
+    "owner": "plugin:dragonage",
+    "key": "tools.chargenmorph_compiler.description"
+  },
+  "tools.presets.chargenmorph_compiler.name": {
+    "literal": "CharGenMorph Compiler"
+  },
+  "tools.presets.cm_toolkit.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.cm_toolkit.description"
+  },
+  "tools.presets.cm_toolkit.name": {
+    "literal": "Collective Modding Toolkit"
+  },
+  "tools.presets.cybercat.description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "tools.cybercat.description"
+  },
+  "tools.presets.cybercat.name": {
+    "literal": "CyberCAT - Save Editor"
+  },
+  "tools.presets.cyberpunk2077.wolvenkit.description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "tools.wolvenkit.description"
+  },
+  "tools.presets.cyberpunk2077.wolvenkit.name": {
+    "literal": "WolvenKit"
+  },
+  "tools.presets.darksouls3.smithbox.description": {
+    "owner": "plugin:darksouls3",
+    "key": "tools.smithbox.description"
+  },
+  "tools.presets.darksouls3.smithbox.name": {
+    "literal": "Smithbox"
+  },
+  "tools.presets.darksouls3.uxm_selective_unpacker.description": {
+    "owner": "plugin:darksouls3",
+    "key": "tools.uxm_selective_unpacker.description"
+  },
+  "tools.presets.darksouls3.uxm_selective_unpacker.name": {
+    "literal": "UXM Selective Unpacker"
+  },
+  "tools.presets.darksouls3.witchybnd.description": {
+    "owner": "plugin:darksouls3",
+    "key": "tools.witchybnd.description"
+  },
+  "tools.presets.darksouls3.witchybnd.name": {
+    "literal": "WitchyBND"
+  },
+  "tools.presets.daupdater.description": {
+    "owner": "plugin:dragonage",
+    "key": "tools.daupdater.description"
+  },
+  "tools.presets.daupdater.name": {
+    "literal": "DAUpdater"
+  },
+  "tools.presets.elden_ring_save_copier.description": {
+    "owner": "plugin:eldenring",
+    "key": "tools.elden_ring_save_copier.description"
+  },
+  "tools.presets.elden_ring_save_copier.name": {
+    "literal": "Elden Ring Save Copier"
+  },
+  "tools.presets.eldenring.smithbox.description": {
+    "owner": "plugin:eldenring",
+    "key": "tools.smithbox.description"
+  },
+  "tools.presets.eldenring.smithbox.name": {
+    "literal": "Smithbox"
+  },
+  "tools.presets.eldenring.uxm_selective_unpacker.description": {
+    "owner": "plugin:eldenring",
+    "key": "tools.uxm_selective_unpacker.description"
+  },
+  "tools.presets.eldenring.uxm_selective_unpacker.name": {
+    "literal": "UXM Selective Unpacker"
+  },
+  "tools.presets.eldenring.witchybnd.description": {
+    "owner": "plugin:eldenring",
+    "key": "tools.witchybnd.description"
+  },
+  "tools.presets.eldenring.witchybnd.name": {
+    "literal": "WitchyBND"
+  },
+  "tools.presets.enderalseedit.description": {
+    "owner": "plugin:enderalspecialedition",
+    "key": "tools.enderalseedit.description"
+  },
+  "tools.presets.enderalseedit.name": {
+    "literal": "EnderalSEEdit (xEdit)"
+  },
+  "tools.presets.enderalspecialedition.bethini_pie.description": {
+    "owner": "plugin:enderalspecialedition",
+    "key": "tools.bethini_pie.description"
+  },
+  "tools.presets.enderalspecialedition.bethini_pie.name": {
+    "literal": "Bethini Pie"
+  },
+  "tools.presets.enderalspecialedition.bodyslide.description": {
+    "owner": "plugin:enderalspecialedition",
+    "key": "tools.bodyslide.description"
+  },
+  "tools.presets.enderalspecialedition.bodyslide.name": {
+    "literal": "BodySlide and Outfit Studio"
+  },
+  "tools.presets.enderalspecialedition.cao.description": {
+    "owner": "plugin:enderalspecialedition",
+    "key": "tools.cao.description"
+  },
+  "tools.presets.enderalspecialedition.cao.name": {
+    "literal": "Cathedral Assets Optimizer"
+  },
+  "tools.presets.enderalspecialedition.dyndolod.description": {
+    "owner": "plugin:enderalspecialedition",
+    "key": "tools.dyndolod.description"
+  },
+  "tools.presets.enderalspecialedition.dyndolod.name": {
+    "literal": "DynDOLOD"
+  },
+  "tools.presets.enderalspecialedition.loot.description": {
+    "owner": "generic",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.enderalspecialedition.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.enderalspecialedition.texgen.description": {
+    "owner": "generic",
+    "key": "tools.texgen.description"
+  },
+  "tools.presets.enderalspecialedition.texgen.name": {
+    "literal": "TexGen (DynDOLOD)"
+  },
+  "tools.presets.enderalspecialedition.wrye_bash.description": {
+    "owner": "plugin:enderalspecialedition",
+    "key": "tools.wrye_bash.description"
+  },
+  "tools.presets.enderalspecialedition.wrye_bash.name": {
+    "literal": "Wrye Bash"
+  },
+  "tools.presets.enderalspecialedition.xlodgen.description": {
+    "owner": "plugin:enderalspecialedition",
+    "key": "tools.xlodgen.description"
+  },
+  "tools.presets.enderalspecialedition.xlodgen.name": {
+    "literal": "xLODGen"
+  },
+  "tools.presets.fallout3.loot.description": {
+    "owner": "generic",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.fallout3.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.fallout3.wrye_flash.description": {
+    "owner": "plugin:fallout3",
+    "key": "tools.wrye_flash.description"
+  },
+  "tools.presets.fallout3.wrye_flash.name": {
+    "literal": "Wrye Flash"
+  },
+  "tools.presets.fallout4.bethini.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.bethini.description"
+  },
+  "tools.presets.fallout4.bethini.name": {
+    "literal": "BethINI"
+  },
+  "tools.presets.fallout4.bethini_pie.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.bethini_pie.description"
+  },
+  "tools.presets.fallout4.bethini_pie.name": {
+    "literal": "Bethini Pie"
+  },
+  "tools.presets.fallout4.bodyslide.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.bodyslide.description"
+  },
+  "tools.presets.fallout4.bodyslide.name": {
+    "literal": "BodySlide and Outfit Studio"
+  },
+  "tools.presets.fallout4.creation_kit.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.creation_kit.description"
+  },
+  "tools.presets.fallout4.creation_kit.name": {
+    "literal": "Creation Kit"
+  },
+  "tools.presets.fallout4.loot.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.fallout4.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.fallout4.outfit_studio.description": {
+    "owner": "generic",
+    "key": "tools.outfit_studio.description"
+  },
+  "tools.presets.fallout4.outfit_studio.name": {
+    "literal": "Outfit Studio"
+  },
+  "tools.presets.fallout4.synthesis.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.synthesis.description"
+  },
+  "tools.presets.fallout4.synthesis.name": {
+    "literal": "Synthesis"
+  },
+  "tools.presets.fallout4.wrye_bash.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.wrye_bash.description"
+  },
+  "tools.presets.fallout4.wrye_bash.name": {
+    "literal": "Wrye Bash"
+  },
+  "tools.presets.fallout4.xlodgen.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.xlodgen.description"
+  },
+  "tools.presets.fallout4.xlodgen.name": {
+    "literal": "xLODGen / FO4LODGen"
+  },
+  "tools.presets.fallrimtools_resaver.description": {
+    "owner": "generic",
+    "key": "tools.fallrimtools_resaver.description"
+  },
+  "tools.presets.fallrimtools_resaver.name": {
+    "literal": "FallrimTools (ReSaver)"
+  },
+  "tools.presets.fnis.description": {
+    "owner": "generic",
+    "key": "tools.fnis.description"
+  },
+  "tools.presets.fnis.name": {
+    "literal": "FNIS (GenerateFNISforUsers)"
+  },
+  "tools.presets.fnv_4gb_patcher.description": {
+    "owner": "plugin:newvegas",
+    "key": "tools.fnv_4gb_patcher.description"
+  },
+  "tools.presets.fnv_4gb_patcher.name": {
+    "literal": "FNV 4GB Patcher"
+  },
+  "tools.presets.fnvedit.description": {
+    "owner": "plugin:newvegas",
+    "key": "tools.fnvedit.description"
+  },
+  "tools.presets.fnvedit.name": {
+    "literal": "FNVEdit"
+  },
+  "tools.presets.fnvlodgen.description": {
+    "owner": "plugin:newvegas",
+    "key": "tools.fnvlodgen.description"
+  },
+  "tools.presets.fnvlodgen.name": {
+    "literal": "FNVLODGen"
+  },
+  "tools.presets.fo3_anniversary_patcher.description": {
+    "owner": "plugin:fallout3",
+    "key": "tools.fo3_anniversary_patcher.description"
+  },
+  "tools.presets.fo3_anniversary_patcher.name": {
+    "literal": "Fallout Anniversary Patcher"
+  },
+  "tools.presets.fo3edit.description": {
+    "owner": "plugin:fallout3",
+    "key": "tools.fo3edit.description"
+  },
+  "tools.presets.fo3edit.name": {
+    "literal": "FO3Edit"
+  },
+  "tools.presets.fo3lodgen.description": {
+    "owner": "plugin:fallout3",
+    "key": "tools.fo3lodgen.description"
+  },
+  "tools.presets.fo3lodgen.name": {
+    "literal": "FO3LODGen"
+  },
+  "tools.presets.fo4edit.description": {
+    "owner": "plugin:fallout4",
+    "key": "tools.fo4edit.description"
+  },
+  "tools.presets.fo4edit.name": {
+    "literal": "FO4Edit"
+  },
+  "tools.presets.lml_mod_manager_ui.description": {
+    "owner": "plugin:reddeadredemption2",
+    "key": "tools.lml_mod_manager_ui.description"
+  },
+  "tools.presets.lml_mod_manager_ui.name": {
+    "literal": "Lenny's Mod Loader UI"
+  },
+  "tools.presets.lslib_converter.description": {
+    "owner": "plugin:divinityoriginalsin2definitiveedition",
+    "key": "tools.lslib_converter.description"
+  },
+  "tools.presets.lslib_converter.name": {
+    "literal": "LSLib ConverterApp"
+  },
+  "tools.presets.lslib_divine.description": {
+    "owner": "plugin:divinityoriginalsin2definitiveedition",
+    "key": "tools.lslib_divine.description"
+  },
+  "tools.presets.lslib_divine.name": {
+    "literal": "LSLib Divine CLI"
+  },
+  "tools.presets.magicloader2.description": {
+    "owner": "plugin:oblivionremastered",
+    "key": "tools.magicloader2.description"
+  },
+  "tools.presets.magicloader2.name": {
+    "literal": "MagicLoader 2"
+  },
+  "tools.presets.menu_filelist_updater.description": {
+    "owner": "plugin:witcher3",
+    "key": "tools.menu_filelist_updater.description"
+  },
+  "tools.presets.menu_filelist_updater.name": {
+    "literal": "Menu Filelist Updater"
+  },
+  "tools.presets.modimporter.description": {
+    "owner": "plugin:hades",
+    "key": "tools.modimporter.description"
+  },
+  "tools.presets.modimporter.name": {
+    "literal": "Mod Importer (Linux)"
+  },
+  "tools.presets.nemesis.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.nemesis.description"
+  },
+  "tools.presets.nemesis.name": {
+    "literal": "Nemesis Unlimited Behavior Engine"
+  },
+  "tools.presets.newvegas.bethini_pie.description": {
+    "owner": "generic",
+    "key": "tools.bethini_pie.description"
+  },
+  "tools.presets.newvegas.bethini_pie.name": {
+    "literal": "Bethini Pie"
+  },
+  "tools.presets.newvegas.loot.description": {
+    "owner": "generic",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.newvegas.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.newvegas.wrye_flash.description": {
+    "owner": "plugin:newvegas",
+    "key": "tools.wrye_flash.description"
+  },
+  "tools.presets.newvegas.wrye_flash.name": {
+    "literal": "Wrye Flash NV"
+  },
+  "tools.presets.oblivion.loot.description": {
+    "owner": "generic",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.oblivion.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.oblivion.wrye_bash.description": {
+    "owner": "plugin:oblivion",
+    "key": "tools.wrye_bash.description"
+  },
+  "tools.presets.oblivion.wrye_bash.name": {
+    "literal": "Wrye Bash"
+  },
+  "tools.presets.oblivion_4gb_patch.description": {
+    "owner": "plugin:oblivion",
+    "key": "tools.oblivion_4gb_patch.description"
+  },
+  "tools.presets.oblivion_4gb_patch.name": {
+    "literal": "4GB Patch (NTCore)"
+  },
+  "tools.presets.oblivionremastered.loot.description": {
+    "owner": "plugin:oblivionremastered",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.oblivionremastered.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.oblivionremastered.wrye_bash.description": {
+    "owner": "plugin:oblivionremastered",
+    "key": "tools.wrye_bash.description"
+  },
+  "tools.presets.oblivionremastered.wrye_bash.name": {
+    "literal": "Wrye Bash"
+  },
+  "tools.presets.pandora.description": {
+    "owner": "generic",
+    "key": "tools.pandora.description"
+  },
+  "tools.presets.pandora.name": {
+    "literal": "Pandora Behaviour Engine+"
+  },
+  "tools.presets.pgpatcher.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.pgpatcher.description"
+  },
+  "tools.presets.pgpatcher.name": {
+    "literal": "PGPatcher (ParallaxGen)"
+  },
+  "tools.presets.rdr2_save_editor.description": {
+    "owner": "plugin:reddeadredemption2",
+    "key": "tools.rdr2_save_editor.description"
+  },
+  "tools.presets.rdr2_save_editor.name": {
+    "literal": "Red Dead Redemption 2 Save Editor"
+  },
+  "tools.presets.redmod.description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "tools.redmod.description"
+  },
+  "tools.presets.redmod.name": {
+    "literal": "REDmod CLI"
+  },
+  "tools.presets.retool.description": {
+    "owner": "generic",
+    "key": "tools.retool.description"
+  },
+  "tools.presets.retool.name": {
+    "literal": "REtool"
+  },
+  "tools.presets.rimsort_linux.description": {
+    "owner": "plugin:rimworld",
+    "key": "tools.rimsort_linux.description"
+  },
+  "tools.presets.rimsort_linux.name": {
+    "literal": "RimSort (Linux Native)"
+  },
+  "tools.presets.rimsort_windows.description": {
+    "owner": "plugin:rimworld",
+    "key": "tools.rimsort_windows.description"
+  },
+  "tools.presets.rimsort_windows.name": {
+    "literal": "RimSort (Proton)"
+  },
+  "tools.presets.script_merger.description": {
+    "owner": "plugin:witcher3",
+    "key": "tools.script_merger.description"
+  },
+  "tools.presets.script_merger.name": {
+    "literal": "Script Merger"
+  },
+  "tools.presets.scs_extractor.description": {
+    "owner": "generic",
+    "key": "tools.scs_extractor.description"
+  },
+  "tools.presets.scs_extractor.name": {
+    "literal": "SCS Game Archive Extractor"
+  },
+  "tools.presets.sekiro.smithbox.description": {
+    "owner": "plugin:sekiro",
+    "key": "tools.smithbox.description"
+  },
+  "tools.presets.sekiro.smithbox.name": {
+    "literal": "Smithbox"
+  },
+  "tools.presets.sekiro.witchybnd.description": {
+    "owner": "plugin:sekiro",
+    "key": "tools.witchybnd.description"
+  },
+  "tools.presets.sekiro.witchybnd.name": {
+    "literal": "WitchyBND"
+  },
+  "tools.presets.sf1edit.description": {
+    "owner": "plugin:starfield",
+    "key": "tools.sf1edit.description"
+  },
+  "tools.presets.sf1edit.name": {
+    "literal": "SF1Edit (xEdit)"
+  },
+  "tools.presets.sims4_tray_importer.description": {
+    "owner": "plugin:thesims4",
+    "key": "tools.sims4_tray_importer.description"
+  },
+  "tools.presets.sims4_tray_importer.name": {
+    "literal": "Sims 4 Tray Importer"
+  },
+  "tools.presets.sims4studio.description": {
+    "owner": "plugin:thesims4",
+    "key": "tools.sims4studio.description"
+  },
+  "tools.presets.sims4studio.name": {
+    "literal": "Sims 4 Studio"
+  },
+  "tools.presets.skyrim.bethini.description": {
+    "owner": "plugin:skyrim",
+    "key": "tools.bethini.description"
+  },
+  "tools.presets.skyrim.bethini.name": {
+    "literal": "BethINI"
+  },
+  "tools.presets.skyrim.bodyslide.description": {
+    "owner": "plugin:skyrim",
+    "key": "tools.bodyslide.description"
+  },
+  "tools.presets.skyrim.bodyslide.name": {
+    "literal": "BodySlide and Outfit Studio"
+  },
+  "tools.presets.skyrim.dyndolod.description": {
+    "owner": "plugin:skyrim",
+    "key": "tools.dyndolod.description"
+  },
+  "tools.presets.skyrim.dyndolod.name": {
+    "literal": "DynDOLOD"
+  },
+  "tools.presets.skyrim.loot.description": {
+    "owner": "generic",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.skyrim.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.skyrim.outfit_studio.description": {
+    "owner": "generic",
+    "key": "tools.outfit_studio.description"
+  },
+  "tools.presets.skyrim.outfit_studio.name": {
+    "literal": "Outfit Studio"
+  },
+  "tools.presets.skyrim.texgen.description": {
+    "owner": "plugin:skyrim",
+    "key": "tools.texgen.description"
+  },
+  "tools.presets.skyrim.texgen.name": {
+    "literal": "TexGen (DynDOLOD)"
+  },
+  "tools.presets.skyrim.wrye_bash.description": {
+    "owner": "plugin:skyrim",
+    "key": "tools.wrye_bash.description"
+  },
+  "tools.presets.skyrim.wrye_bash.name": {
+    "literal": "Wrye Bash"
+  },
+  "tools.presets.skyrimspecialedition.bethini_pie.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.bethini_pie.description"
+  },
+  "tools.presets.skyrimspecialedition.bethini_pie.name": {
+    "literal": "Bethini Pie"
+  },
+  "tools.presets.skyrimspecialedition.bodyslide.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.bodyslide.description"
+  },
+  "tools.presets.skyrimspecialedition.bodyslide.name": {
+    "literal": "BodySlide and Outfit Studio"
+  },
+  "tools.presets.skyrimspecialedition.cao.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.cao.description"
+  },
+  "tools.presets.skyrimspecialedition.cao.name": {
+    "literal": "Cathedral Assets Optimizer"
+  },
+  "tools.presets.skyrimspecialedition.creation_kit.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.creation_kit.description"
+  },
+  "tools.presets.skyrimspecialedition.creation_kit.name": {
+    "literal": "Creation Kit"
+  },
+  "tools.presets.skyrimspecialedition.dyndolod.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.dyndolod.description"
+  },
+  "tools.presets.skyrimspecialedition.dyndolod.name": {
+    "literal": "DynDOLOD"
+  },
+  "tools.presets.skyrimspecialedition.loot.description": {
+    "owner": "generic",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.skyrimspecialedition.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.skyrimspecialedition.outfit_studio.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.outfit_studio.description"
+  },
+  "tools.presets.skyrimspecialedition.outfit_studio.name": {
+    "literal": "Outfit Studio"
+  },
+  "tools.presets.skyrimspecialedition.synthesis.description": {
+    "owner": "generic",
+    "key": "tools.synthesis.description"
+  },
+  "tools.presets.skyrimspecialedition.synthesis.name": {
+    "literal": "Synthesis"
+  },
+  "tools.presets.skyrimspecialedition.texgen.description": {
+    "owner": "generic",
+    "key": "tools.texgen.description"
+  },
+  "tools.presets.skyrimspecialedition.texgen.name": {
+    "literal": "TexGen (DynDOLOD)"
+  },
+  "tools.presets.skyrimspecialedition.wrye_bash.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.wrye_bash.description"
+  },
+  "tools.presets.skyrimspecialedition.wrye_bash.name": {
+    "literal": "Wrye Bash"
+  },
+  "tools.presets.skyrimspecialedition.xlodgen.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.xlodgen.description"
+  },
+  "tools.presets.skyrimspecialedition.xlodgen.name": {
+    "literal": "xLODGen"
+  },
+  "tools.presets.sseedit.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.sseedit.description"
+  },
+  "tools.presets.sseedit.name": {
+    "literal": "SSEEdit"
+  },
+  "tools.presets.sseedit_qac.description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "tools.sseedit_qac.description"
+  },
+  "tools.presets.sseedit_qac.name": {
+    "literal": "SSEEdit Quick Auto Clean"
+  },
+  "tools.presets.starfield.bethini_pie.description": {
+    "owner": "generic",
+    "key": "tools.bethini_pie.description"
+  },
+  "tools.presets.starfield.bethini_pie.name": {
+    "literal": "Bethini Pie"
+  },
+  "tools.presets.starfield.creation_kit.description": {
+    "owner": "plugin:starfield",
+    "key": "tools.creation_kit.description"
+  },
+  "tools.presets.starfield.creation_kit.name": {
+    "literal": "Creation Kit"
+  },
+  "tools.presets.starfield.loot.description": {
+    "owner": "generic",
+    "key": "tools.loot.description"
+  },
+  "tools.presets.starfield.loot.name": {
+    "literal": "LOOT (Load Order Optimisation Tool)"
+  },
+  "tools.presets.starfield.synthesis.description": {
+    "owner": "generic",
+    "key": "tools.synthesis.description"
+  },
+  "tools.presets.starfield.synthesis.name": {
+    "literal": "Synthesis"
+  },
+  "tools.presets.starfield.wrye_bash.description": {
+    "owner": "plugin:starfield",
+    "key": "tools.wrye_bash.description"
+  },
+  "tools.presets.starfield.wrye_bash.name": {
+    "literal": "Wrye Bash"
+  },
+  "tools.presets.tes4edit.description": {
+    "owner": "plugin:oblivion",
+    "key": "tools.tes4edit.description"
+  },
+  "tools.presets.tes4edit.name": {
+    "literal": "TES4Edit"
+  },
+  "tools.presets.tes4lodgen.description": {
+    "owner": "plugin:oblivion",
+    "key": "tools.tes4lodgen.description"
+  },
+  "tools.presets.tes4lodgen.name": {
+    "literal": "TES4LODGen"
+  },
+  "tools.presets.tes4redit.description": {
+    "owner": "plugin:oblivionremastered",
+    "key": "tools.tes4redit.description"
+  },
+  "tools.presets.tes4redit.name": {
+    "literal": "TES4REdit (xEdit)"
+  },
+  "tools.presets.tes5edit.description": {
+    "owner": "plugin:skyrim",
+    "key": "tools.tes5edit.description"
+  },
+  "tools.presets.tes5edit.name": {
+    "literal": "TES5Edit"
+  },
+  "tools.presets.uxm.description": {
+    "owner": "plugin:sekiro",
+    "key": "tools.uxm.description"
+  },
+  "tools.presets.uxm.name": {
+    "literal": "UXM / UXM Selective Unpacker"
+  },
+  "tools.presets.witcher3.wolvenkit.description": {
+    "owner": "plugin:witcher3",
+    "key": "tools.wolvenkit.description"
+  },
+  "tools.presets.witcher3.wolvenkit.name": {
+    "literal": "WolvenKit"
+  },
+  "tools.presets.wolvenkit_cli.description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "tools.wolvenkit_cli.description"
+  },
+  "tools.presets.wolvenkit_cli.name": {
+    "literal": "WolvenKit Console (CLI)"
+  },
+  "ui.troubleshooting.bannerlord.blse_docs": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.blse_docs"
+  },
+  "ui.troubleshooting.bannerlord.blse_help": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.blse_help"
+  },
+  "ui.troubleshooting.bannerlord.blse_help_description": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.blse_help_description"
+  },
+  "ui.troubleshooting.bannerlord.collect_logs": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.collect_logs"
+  },
+  "ui.troubleshooting.bannerlord.collect_logs_description": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.collect_logs_description"
+  },
+  "ui.troubleshooting.bannerlord.fresh_fails": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.fresh_fails"
+  },
+  "ui.troubleshooting.bannerlord.fresh_works": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.fresh_works"
+  },
+  "ui.troubleshooting.bannerlord.gameplay": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.gameplay"
+  },
+  "ui.troubleshooting.bannerlord.interaction": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.interaction"
+  },
+  "ui.troubleshooting.bannerlord.intermittent": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.intermittent"
+  },
+  "ui.troubleshooting.bannerlord.launcher": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.launcher"
+  },
+  "ui.troubleshooting.bannerlord.launcher_test": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.launcher_test"
+  },
+  "ui.troubleshooting.bannerlord.launcher_test_description": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.launcher_test_description"
+  },
+  "ui.troubleshooting.bannerlord.metadata_docs": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.metadata_docs"
+  },
+  "ui.troubleshooting.bannerlord.mods_trigger": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.mods_trigger"
+  },
+  "ui.troubleshooting.bannerlord.module": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.module"
+  },
+  "ui.troubleshooting.bannerlord.module_help": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.module_help"
+  },
+  "ui.troubleshooting.bannerlord.module_help_description": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.module_help_description"
+  },
+  "ui.troubleshooting.bannerlord.open_dependencies": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_dependencies"
+  },
+  "ui.troubleshooting.bannerlord.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.bannerlord.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.bannerlord.repeatable": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.repeatable"
+  },
+  "ui.troubleshooting.bannerlord.reproduce": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.reproduce"
+  },
+  "ui.troubleshooting.bannerlord.reproduce_description": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.reproduce_description"
+  },
+  "ui.troubleshooting.bannerlord.save": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.save"
+  },
+  "ui.troubleshooting.bannerlord.save_help": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.save_help"
+  },
+  "ui.troubleshooting.bannerlord.save_help_description": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.save_help_description"
+  },
+  "ui.troubleshooting.bannerlord.save_test": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.save_test"
+  },
+  "ui.troubleshooting.bannerlord.save_test_description": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.save_test_description"
+  },
+  "ui.troubleshooting.bannerlord.select_symptom": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.bannerlord.steam_fails": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.steam_fails"
+  },
+  "ui.troubleshooting.bannerlord.steam_works": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.steam_works"
+  },
+  "ui.troubleshooting.bannerlord.vanilla_help": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.vanilla_help"
+  },
+  "ui.troubleshooting.bannerlord.vanilla_help_description": {
+    "owner": "plugin:mountandblade2bannerlord",
+    "key": "troubleshoot.vanilla_help_description"
+  },
+  "ui.troubleshooting.bg3.clean_fail": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.clean_fail"
+  },
+  "ui.troubleshooting.bg3.clean_pass": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.clean_pass"
+  },
+  "ui.troubleshooting.bg3.clean_test": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.clean_test"
+  },
+  "ui.troubleshooting.bg3.clean_test_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.clean_test_description"
+  },
+  "ui.troubleshooting.bg3.extender_docs": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.extender_docs"
+  },
+  "ui.troubleshooting.bg3.extender_missing": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.extender_missing"
+  },
+  "ui.troubleshooting.bg3.extender_native": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.extender_native"
+  },
+  "ui.troubleshooting.bg3.extender_proton": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.extender_proton"
+  },
+  "ui.troubleshooting.bg3.extender_runtime": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.extender_runtime"
+  },
+  "ui.troubleshooting.bg3.extender_unsure": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.extender_unsure"
+  },
+  "ui.troubleshooting.bg3.larian_mod_issues": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.larian_mod_issues"
+  },
+  "ui.troubleshooting.bg3.larian_sync": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.larian_sync"
+  },
+  "ui.troubleshooting.bg3.native_docs": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.native_docs"
+  },
+  "ui.troubleshooting.bg3.native_extender": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.native_extender"
+  },
+  "ui.troubleshooting.bg3.native_extender_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.native_extender_description"
+  },
+  "ui.troubleshooting.bg3.native_paks": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.native_paks"
+  },
+  "ui.troubleshooting.bg3.native_paks_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.native_paks_description"
+  },
+  "ui.troubleshooting.bg3.open_dependencies": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_dependencies"
+  },
+  "ui.troubleshooting.bg3.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.bg3.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.bg3.open_order": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_order"
+  },
+  "ui.troubleshooting.bg3.pak_missing": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.pak_missing"
+  },
+  "ui.troubleshooting.bg3.pak_native": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.pak_native"
+  },
+  "ui.troubleshooting.bg3.pak_proton": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.pak_proton"
+  },
+  "ui.troubleshooting.bg3.pak_runtime": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.pak_runtime"
+  },
+  "ui.troubleshooting.bg3.pak_runtime_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.pak_runtime_description"
+  },
+  "ui.troubleshooting.bg3.pak_unsure": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.pak_unsure"
+  },
+  "ui.troubleshooting.bg3.proton_extender": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.proton_extender"
+  },
+  "ui.troubleshooting.bg3.proton_extender_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.proton_extender_description"
+  },
+  "ui.troubleshooting.bg3.proton_paks": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.proton_paks"
+  },
+  "ui.troubleshooting.bg3.proton_paks_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.proton_paks_description"
+  },
+  "ui.troubleshooting.bg3.runtime_help": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.runtime_help"
+  },
+  "ui.troubleshooting.bg3.runtime_help_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.runtime_help_description"
+  },
+  "ui.troubleshooting.bg3.save_or_multiplayer": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.save_or_multiplayer"
+  },
+  "ui.troubleshooting.bg3.select_symptom": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.bg3.startup": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.startup"
+  },
+  "ui.troubleshooting.bg3.startup_help": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.startup_help"
+  },
+  "ui.troubleshooting.bg3.startup_help_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.startup_help_description"
+  },
+  "ui.troubleshooting.bg3.sync_help": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.sync_help"
+  },
+  "ui.troubleshooting.bg3.sync_help_description": {
+    "owner": "plugin:baldursgate3",
+    "key": "troubleshoot.sync_help_description"
+  },
+  "ui.troubleshooting.bundled.preflight_conflicts": {
+    "owner": "generic",
+    "key": "troubleshoot.preflight.conflicts.label"
+  },
+  "ui.troubleshooting.bundled.preflight_conflicts_description": {
+    "owner": "generic",
+    "key": "troubleshoot.preflight.conflicts.description"
+  },
+  "ui.troubleshooting.bundled.preflight_dependencies": {
+    "owner": "generic",
+    "key": "troubleshoot.preflight.dependencies.label"
+  },
+  "ui.troubleshooting.bundled.preflight_dependencies_description": {
+    "owner": "generic",
+    "key": "troubleshoot.preflight.dependencies.description"
+  },
+  "ui.troubleshooting.bundled.preflight_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.preflight.deployment.label"
+  },
+  "ui.troubleshooting.bundled.preflight_deployment_description": {
+    "owner": "generic",
+    "key": "troubleshoot.preflight.deployment.description"
+  },
+  "ui.troubleshooting.bundled.preflight_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.preflight.logs.label"
+  },
+  "ui.troubleshooting.bundled.preflight_logs_description": {
+    "owner": "generic",
+    "key": "troubleshoot.preflight.logs.description"
+  },
+  "ui.troubleshooting.creation_engine_plugins.clean_fail": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.clean_fail"
+  },
+  "ui.troubleshooting.creation_engine_plugins.clean_help": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.clean_help"
+  },
+  "ui.troubleshooting.creation_engine_plugins.clean_help_description": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.clean_help_description"
+  },
+  "ui.troubleshooting.creation_engine_plugins.clean_pass": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.clean_pass"
+  },
+  "ui.troubleshooting.creation_engine_plugins.conflict": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.conflict"
+  },
+  "ui.troubleshooting.creation_engine_plugins.master_help": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.master_help"
+  },
+  "ui.troubleshooting.creation_engine_plugins.master_help_description": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.master_help_description"
+  },
+  "ui.troubleshooting.creation_engine_plugins.missing_master": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.missing_master"
+  },
+  "ui.troubleshooting.creation_engine_plugins.new_game_fails": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.new_game_fails"
+  },
+  "ui.troubleshooting.creation_engine_plugins.new_game_starts": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.new_game_starts"
+  },
+  "ui.troubleshooting.creation_engine_plugins.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.creation_engine_plugins.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.creation_engine_plugins.open_order": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_order"
+  },
+  "ui.troubleshooting.creation_engine_plugins.save_failure": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.save_failure"
+  },
+  "ui.troubleshooting.creation_engine_plugins.save_help": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.save_help"
+  },
+  "ui.troubleshooting.creation_engine_plugins.save_help_description": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.save_help_description"
+  },
+  "ui.troubleshooting.creation_engine_plugins.save_test": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.save_test"
+  },
+  "ui.troubleshooting.creation_engine_plugins.save_test_description": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.save_test_description"
+  },
+  "ui.troubleshooting.creation_engine_plugins.select_symptom": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.creation_engine_plugins.startup": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.startup"
+  },
+  "ui.troubleshooting.creation_engine_plugins.startup_test": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.startup_test"
+  },
+  "ui.troubleshooting.creation_engine_plugins.startup_test_description": {
+    "owner": "workflow:creation_engine_plugins",
+    "key": "troubleshoot.startup_test_description"
+  },
+  "ui.troubleshooting.cyberpunk.archive_triage": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.archive_triage"
+  },
+  "ui.troubleshooting.cyberpunk.archive_triage_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.archive_triage_description"
+  },
+  "ui.troubleshooting.cyberpunk.baseline_fail": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.baseline_fail"
+  },
+  "ui.troubleshooting.cyberpunk.baseline_pass": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.baseline_pass"
+  },
+  "ui.troubleshooting.cyberpunk.bisect_redscript": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.bisect_redscript"
+  },
+  "ui.troubleshooting.cyberpunk.bisection_complete": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.bisection_complete"
+  },
+  "ui.troubleshooting.cyberpunk.bisection_complete_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.bisection_complete_description"
+  },
+  "ui.troubleshooting.cyberpunk.cet_docs": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.cet_docs"
+  },
+  "ui.troubleshooting.cyberpunk.cet_help": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.cet_help"
+  },
+  "ui.troubleshooting.cyberpunk.cet_help_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.cet_help_description"
+  },
+  "ui.troubleshooting.cyberpunk.cet_missing": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.cet_missing"
+  },
+  "ui.troubleshooting.cyberpunk.clean_launch": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.clean_launch"
+  },
+  "ui.troubleshooting.cyberpunk.clean_launch_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.clean_launch_description"
+  },
+  "ui.troubleshooting.cyberpunk.collect_logs": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.collect_logs"
+  },
+  "ui.troubleshooting.cyberpunk.collect_logs_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.collect_logs_description"
+  },
+  "ui.troubleshooting.cyberpunk.content_missing": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.content_missing"
+  },
+  "ui.troubleshooting.cyberpunk.deployment_help": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.deployment_help"
+  },
+  "ui.troubleshooting.cyberpunk.deployment_help_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.deployment_help_description"
+  },
+  "ui.troubleshooting.cyberpunk.gameplay": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.gameplay"
+  },
+  "ui.troubleshooting.cyberpunk.gameplay_test": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.gameplay_test"
+  },
+  "ui.troubleshooting.cyberpunk.gameplay_test_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.gameplay_test_description"
+  },
+  "ui.troubleshooting.cyberpunk.intermittent": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.intermittent"
+  },
+  "ui.troubleshooting.cyberpunk.load_save": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.load_save"
+  },
+  "ui.troubleshooting.cyberpunk.loader_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.loader_description"
+  },
+  "ui.troubleshooting.cyberpunk.loader_title": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.loader_title"
+  },
+  "ui.troubleshooting.cyberpunk.missing_archives": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.missing_archives"
+  },
+  "ui.troubleshooting.cyberpunk.missing_scripts": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.missing_scripts"
+  },
+  "ui.troubleshooting.cyberpunk.mod_glitch": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.mod_glitch"
+  },
+  "ui.troubleshooting.cyberpunk.mod_interaction": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.mod_interaction"
+  },
+  "ui.troubleshooting.cyberpunk.mod_symptom": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.mod_symptom"
+  },
+  "ui.troubleshooting.cyberpunk.mods_broken": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.mods_broken"
+  },
+  "ui.troubleshooting.cyberpunk.new_game_crashes": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.new_game_crashes"
+  },
+  "ui.troubleshooting.cyberpunk.new_game_starts": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.new_game_starts"
+  },
+  "ui.troubleshooting.cyberpunk.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.cyberpunk.open_guide": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.open_guide"
+  },
+  "ui.troubleshooting.cyberpunk.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.cyberpunk.open_reporting_guide": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.open_reporting_guide"
+  },
+  "ui.troubleshooting.cyberpunk.open_update_guide": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.open_update_guide"
+  },
+  "ui.troubleshooting.cyberpunk.proton_docs": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.proton_docs"
+  },
+  "ui.troubleshooting.cyberpunk.red4ext_help": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.red4ext_help"
+  },
+  "ui.troubleshooting.cyberpunk.red4ext_help_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.red4ext_help_description"
+  },
+  "ui.troubleshooting.cyberpunk.red4ext_incompatible": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.red4ext_incompatible"
+  },
+  "ui.troubleshooting.cyberpunk.redmod_docs": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redmod_docs"
+  },
+  "ui.troubleshooting.cyberpunk.redmod_help": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redmod_help"
+  },
+  "ui.troubleshooting.cyberpunk.redmod_help_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redmod_help_description"
+  },
+  "ui.troubleshooting.cyberpunk.redmod_missing": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redmod_missing"
+  },
+  "ui.troubleshooting.cyberpunk.redscript_docs": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redscript_docs"
+  },
+  "ui.troubleshooting.cyberpunk.redscript_error": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redscript_error"
+  },
+  "ui.troubleshooting.cyberpunk.redscript_help": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redscript_help"
+  },
+  "ui.troubleshooting.cyberpunk.redscript_help_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redscript_help_description"
+  },
+  "ui.troubleshooting.cyberpunk.redscript_triage": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redscript_triage"
+  },
+  "ui.troubleshooting.cyberpunk.redscript_triage_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.redscript_triage_description"
+  },
+  "ui.troubleshooting.cyberpunk.reproducible": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.reproducible"
+  },
+  "ui.troubleshooting.cyberpunk.review_redscript": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.review_redscript"
+  },
+  "ui.troubleshooting.cyberpunk.save_bisect": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.save_bisect"
+  },
+  "ui.troubleshooting.cyberpunk.save_general": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.save_general"
+  },
+  "ui.troubleshooting.cyberpunk.save_general_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.save_general_description"
+  },
+  "ui.troubleshooting.cyberpunk.save_specific": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.save_specific"
+  },
+  "ui.troubleshooting.cyberpunk.save_specific_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.save_specific_description"
+  },
+  "ui.troubleshooting.cyberpunk.save_test": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.save_test"
+  },
+  "ui.troubleshooting.cyberpunk.save_test_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.save_test_description"
+  },
+  "ui.troubleshooting.cyberpunk.scanning_logs": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.scanning_logs"
+  },
+  "ui.troubleshooting.cyberpunk.select_symptom": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.cyberpunk.startup": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.startup"
+  },
+  "ui.troubleshooting.cyberpunk.startup_baseline": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.startup_baseline"
+  },
+  "ui.troubleshooting.cyberpunk.startup_baseline_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.startup_baseline_description"
+  },
+  "ui.troubleshooting.cyberpunk.startup_error": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.startup_error"
+  },
+  "ui.troubleshooting.cyberpunk.startup_other": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.startup_other"
+  },
+  "ui.troubleshooting.cyberpunk.verify_game": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.verify_game"
+  },
+  "ui.troubleshooting.cyberpunk.verify_game_description": {
+    "owner": "plugin:cyberpunk2077",
+    "key": "troubleshoot.verify_game_description"
+  },
+  "ui.troubleshooting.generic.conflict_check_description": {
+    "owner": "generic",
+    "key": "troubleshoot.conflict_check_description"
+  },
+  "ui.troubleshooting.generic.conflict_check_label": {
+    "owner": "generic",
+    "key": "troubleshoot.conflict_check_label"
+  },
+  "ui.troubleshooting.generic.dependency_check_description": {
+    "owner": "generic",
+    "key": "troubleshoot.dependency_check_description"
+  },
+  "ui.troubleshooting.generic.dependency_check_label": {
+    "owner": "generic",
+    "key": "troubleshoot.dependency_check_label"
+  },
+  "ui.troubleshooting.generic.select_symptom_conflict_logic_label": {
+    "owner": "generic",
+    "key": "troubleshoot.select_symptom_conflict_logic_label"
+  },
+  "ui.troubleshooting.generic.select_symptom_crash_gameplay_label": {
+    "owner": "generic",
+    "key": "troubleshoot.select_symptom_crash_gameplay_label"
+  },
+  "ui.troubleshooting.generic.select_symptom_crash_startup_label": {
+    "owner": "generic",
+    "key": "troubleshoot.select_symptom_crash_startup_label"
+  },
+  "ui.troubleshooting.generic.select_symptom_description": {
+    "owner": "generic",
+    "key": "troubleshoot.select_symptom_description"
+  },
+  "ui.troubleshooting.generic.select_symptom_missing_content_label": {
+    "owner": "generic",
+    "key": "troubleshoot.select_symptom_missing_content_label"
+  },
+  "ui.troubleshooting.generic.select_symptom_title": {
+    "owner": "generic",
+    "key": "troubleshoot.select_symptom_title"
+  },
+  "ui.troubleshooting.generic.show_deployment_resolution_description": {
+    "owner": "generic",
+    "key": "troubleshoot.show_deployment_resolution_description"
+  },
+  "ui.troubleshooting.generic.show_deployment_resolution_title": {
+    "owner": "generic",
+    "key": "troubleshoot.show_deployment_resolution_title"
+  },
+  "ui.troubleshooting.generic.staging_integrity_description": {
+    "owner": "generic",
+    "key": "troubleshoot.staging_integrity_description"
+  },
+  "ui.troubleshooting.generic.staging_integrity_label": {
+    "owner": "generic",
+    "key": "troubleshoot.staging_integrity_label"
+  },
+  "ui.troubleshooting.palworld.bisect_test": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.bisect_test"
+  },
+  "ui.troubleshooting.palworld.bisect_test_description": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.bisect_test_description"
+  },
+  "ui.troubleshooting.palworld.loader_missing": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.loader_missing"
+  },
+  "ui.troubleshooting.palworld.managed": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.managed"
+  },
+  "ui.troubleshooting.palworld.managed_loader_help": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.managed_loader_help"
+  },
+  "ui.troubleshooting.palworld.managed_loader_help_description": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.managed_loader_help_description"
+  },
+  "ui.troubleshooting.palworld.managed_symptom": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.managed_symptom"
+  },
+  "ui.troubleshooting.palworld.managed_test_blocked": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.managed_test_blocked"
+  },
+  "ui.troubleshooting.palworld.managed_test_ready": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.managed_test_ready"
+  },
+  "ui.troubleshooting.palworld.mixed": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.mixed"
+  },
+  "ui.troubleshooting.palworld.mixed_help": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.mixed_help"
+  },
+  "ui.troubleshooting.palworld.mixed_help_description": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.mixed_help_description"
+  },
+  "ui.troubleshooting.palworld.open_dependencies": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_dependencies"
+  },
+  "ui.troubleshooting.palworld.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.palworld.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.palworld.open_order": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_order"
+  },
+  "ui.troubleshooting.palworld.pak_help": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.pak_help"
+  },
+  "ui.troubleshooting.palworld.pak_help_description": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.pak_help_description"
+  },
+  "ui.troubleshooting.palworld.pak_missing": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.pak_missing"
+  },
+  "ui.troubleshooting.palworld.repeatable": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.repeatable"
+  },
+  "ui.troubleshooting.palworld.select_symptom": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.palworld.ue4ss_docs": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.ue4ss_docs"
+  },
+  "ui.troubleshooting.palworld.workshop": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop"
+  },
+  "ui.troubleshooting.palworld.workshop_docs": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop_docs"
+  },
+  "ui.troubleshooting.palworld.workshop_help": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop_help"
+  },
+  "ui.troubleshooting.palworld.workshop_help_description": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop_help_description"
+  },
+  "ui.troubleshooting.palworld.workshop_loader": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop_loader"
+  },
+  "ui.troubleshooting.palworld.workshop_loader_help": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop_loader_help"
+  },
+  "ui.troubleshooting.palworld.workshop_loader_help_description": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop_loader_help_description"
+  },
+  "ui.troubleshooting.palworld.workshop_missing": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop_missing"
+  },
+  "ui.troubleshooting.palworld.workshop_symptom": {
+    "owner": "plugin:palworld",
+    "key": "troubleshoot.workshop_symptom"
+  },
+  "ui.troubleshooting.reframework_proton.base_game_help": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.base_game_help"
+  },
+  "ui.troubleshooting.reframework_proton.base_game_help_description": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.base_game_help_description"
+  },
+  "ui.troubleshooting.reframework_proton.clean_fail": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.clean_fail"
+  },
+  "ui.troubleshooting.reframework_proton.clean_pass": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.clean_pass"
+  },
+  "ui.troubleshooting.reframework_proton.clean_test": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.clean_test"
+  },
+  "ui.troubleshooting.reframework_proton.clean_test_description": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.clean_test_description"
+  },
+  "ui.troubleshooting.reframework_proton.collect_logs": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.collect_logs"
+  },
+  "ui.troubleshooting.reframework_proton.collect_logs_description": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.collect_logs_description"
+  },
+  "ui.troubleshooting.reframework_proton.gameplay": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.gameplay"
+  },
+  "ui.troubleshooting.reframework_proton.interaction": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.interaction"
+  },
+  "ui.troubleshooting.reframework_proton.intermittent": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.intermittent"
+  },
+  "ui.troubleshooting.reframework_proton.loader": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.loader"
+  },
+  "ui.troubleshooting.reframework_proton.loader_help": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.loader_help"
+  },
+  "ui.troubleshooting.reframework_proton.loader_help_description": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.loader_help_description"
+  },
+  "ui.troubleshooting.reframework_proton.open_dependencies": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_dependencies"
+  },
+  "ui.troubleshooting.reframework_proton.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.reframework_proton.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.reframework_proton.open_order": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_order"
+  },
+  "ui.troubleshooting.reframework_proton.other_repeatable": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.other_repeatable"
+  },
+  "ui.troubleshooting.reframework_proton.pak": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.pak"
+  },
+  "ui.troubleshooting.reframework_proton.pak_help": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.pak_help"
+  },
+  "ui.troubleshooting.reframework_proton.pak_help_description": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.pak_help_description"
+  },
+  "ui.troubleshooting.reframework_proton.pak_repeatable": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.pak_repeatable"
+  },
+  "ui.troubleshooting.reframework_proton.plugin": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.plugin"
+  },
+  "ui.troubleshooting.reframework_proton.plugin_help": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.plugin_help"
+  },
+  "ui.troubleshooting.reframework_proton.plugin_help_description": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.plugin_help_description"
+  },
+  "ui.troubleshooting.reframework_proton.reframework_docs": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.reframework_docs"
+  },
+  "ui.troubleshooting.reframework_proton.reproduce": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.reproduce"
+  },
+  "ui.troubleshooting.reframework_proton.select_symptom": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.reframework_proton.startup": {
+    "owner": "workflow:reframework_proton",
+    "key": "troubleshoot.startup"
+  },
+  "ui.troubleshooting.skyrimse.animation_broken": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.animation_broken"
+  },
+  "ui.troubleshooting.skyrimse.animation_help": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.animation_help"
+  },
+  "ui.troubleshooting.skyrimse.animation_help_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.animation_help_description"
+  },
+  "ui.troubleshooting.skyrimse.asset_help": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.asset_help"
+  },
+  "ui.troubleshooting.skyrimse.asset_help_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.asset_help_description"
+  },
+  "ui.troubleshooting.skyrimse.assets_missing": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.assets_missing"
+  },
+  "ui.troubleshooting.skyrimse.clean_fail": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.clean_fail"
+  },
+  "ui.troubleshooting.skyrimse.clean_launch_help": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.clean_launch_help"
+  },
+  "ui.troubleshooting.skyrimse.clean_launch_help_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.clean_launch_help_description"
+  },
+  "ui.troubleshooting.skyrimse.clean_launch_test": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.clean_launch_test"
+  },
+  "ui.troubleshooting.skyrimse.clean_launch_test_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.clean_launch_test_description"
+  },
+  "ui.troubleshooting.skyrimse.clean_pass": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.clean_pass"
+  },
+  "ui.troubleshooting.skyrimse.collect_logs": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.collect_logs"
+  },
+  "ui.troubleshooting.skyrimse.collect_logs_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.collect_logs_description"
+  },
+  "ui.troubleshooting.skyrimse.dll_log_help": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.dll_log_help"
+  },
+  "ui.troubleshooting.skyrimse.dll_log_help_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.dll_log_help_description"
+  },
+  "ui.troubleshooting.skyrimse.dll_repeatable": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.dll_repeatable"
+  },
+  "ui.troubleshooting.skyrimse.dll_scope": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.dll_scope"
+  },
+  "ui.troubleshooting.skyrimse.dll_scope_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.dll_scope_description"
+  },
+  "ui.troubleshooting.skyrimse.engine_fixes_docs": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.engine_fixes_docs"
+  },
+  "ui.troubleshooting.skyrimse.gameplay": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.gameplay"
+  },
+  "ui.troubleshooting.skyrimse.interaction": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.interaction"
+  },
+  "ui.troubleshooting.skyrimse.intermittent": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.intermittent"
+  },
+  "ui.troubleshooting.skyrimse.loader_error": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.loader_error"
+  },
+  "ui.troubleshooting.skyrimse.master_help": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.master_help"
+  },
+  "ui.troubleshooting.skyrimse.master_help_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.master_help_description"
+  },
+  "ui.troubleshooting.skyrimse.missing_master": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.missing_master"
+  },
+  "ui.troubleshooting.skyrimse.mod_symptom": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.mod_symptom"
+  },
+  "ui.troubleshooting.skyrimse.mods_broken": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.mods_broken"
+  },
+  "ui.troubleshooting.skyrimse.new_game_crashes": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.new_game_crashes"
+  },
+  "ui.troubleshooting.skyrimse.new_game_starts": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.new_game_starts"
+  },
+  "ui.troubleshooting.skyrimse.open_dependencies": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_dependencies"
+  },
+  "ui.troubleshooting.skyrimse.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.skyrimse.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.skyrimse.open_order": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_order"
+  },
+  "ui.troubleshooting.skyrimse.open_tools": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_tools"
+  },
+  "ui.troubleshooting.skyrimse.pandora_docs": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.pandora_docs"
+  },
+  "ui.troubleshooting.skyrimse.plugin_missing": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.plugin_missing"
+  },
+  "ui.troubleshooting.skyrimse.preloader_error": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.preloader_error"
+  },
+  "ui.troubleshooting.skyrimse.preloader_help": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.preloader_help"
+  },
+  "ui.troubleshooting.skyrimse.preloader_help_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.preloader_help_description"
+  },
+  "ui.troubleshooting.skyrimse.proton_docs": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.proton_docs"
+  },
+  "ui.troubleshooting.skyrimse.repeatable": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.repeatable"
+  },
+  "ui.troubleshooting.skyrimse.reproduce": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.reproduce"
+  },
+  "ui.troubleshooting.skyrimse.reproduce_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.reproduce_description"
+  },
+  "ui.troubleshooting.skyrimse.requirements_checked": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.requirements_checked"
+  },
+  "ui.troubleshooting.skyrimse.requirements_unchecked": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.requirements_unchecked"
+  },
+  "ui.troubleshooting.skyrimse.save_failure": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.save_failure"
+  },
+  "ui.troubleshooting.skyrimse.save_help": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.save_help"
+  },
+  "ui.troubleshooting.skyrimse.save_help_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.save_help_description"
+  },
+  "ui.troubleshooting.skyrimse.save_test": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.save_test"
+  },
+  "ui.troubleshooting.skyrimse.save_test_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.save_test_description"
+  },
+  "ui.troubleshooting.skyrimse.select_symptom": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.skyrimse.silent_crash": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.silent_crash"
+  },
+  "ui.troubleshooting.skyrimse.skse_docs": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.skse_docs"
+  },
+  "ui.troubleshooting.skyrimse.skse_help": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.skse_help"
+  },
+  "ui.troubleshooting.skyrimse.skse_help_description": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.skse_help_description"
+  },
+  "ui.troubleshooting.skyrimse.skse_missing": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.skse_missing"
+  },
+  "ui.troubleshooting.skyrimse.startup": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.startup"
+  },
+  "ui.troubleshooting.skyrimse.startup_symptom": {
+    "owner": "plugin:skyrimspecialedition",
+    "key": "troubleshoot.startup_symptom"
+  },
+  "ui.troubleshooting.stardew.collect_logs": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.collect_logs"
+  },
+  "ui.troubleshooting.stardew.collect_logs_description": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.collect_logs_description"
+  },
+  "ui.troubleshooting.stardew.compatibility": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.compatibility"
+  },
+  "ui.troubleshooting.stardew.install_docs": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.install_docs"
+  },
+  "ui.troubleshooting.stardew.intermittent": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.intermittent"
+  },
+  "ui.troubleshooting.stardew.log_docs": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.log_docs"
+  },
+  "ui.troubleshooting.stardew.mod_problem": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.mod_problem"
+  },
+  "ui.troubleshooting.stardew.new_game_fails": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.new_game_fails"
+  },
+  "ui.troubleshooting.stardew.new_game_starts": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.new_game_starts"
+  },
+  "ui.troubleshooting.stardew.no_loader": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.no_loader"
+  },
+  "ui.troubleshooting.stardew.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.stardew.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.stardew.repeatable": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.repeatable"
+  },
+  "ui.troubleshooting.stardew.reproduce": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.reproduce"
+  },
+  "ui.troubleshooting.stardew.reproduce_description": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.reproduce_description"
+  },
+  "ui.troubleshooting.stardew.save_help": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.save_help"
+  },
+  "ui.troubleshooting.stardew.save_help_description": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.save_help_description"
+  },
+  "ui.troubleshooting.stardew.save_problem": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.save_problem"
+  },
+  "ui.troubleshooting.stardew.save_test": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.save_test"
+  },
+  "ui.troubleshooting.stardew.save_test_description": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.save_test_description"
+  },
+  "ui.troubleshooting.stardew.select_symptom": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.stardew.skipped_help": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.skipped_help"
+  },
+  "ui.troubleshooting.stardew.skipped_help_description": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.skipped_help_description"
+  },
+  "ui.troubleshooting.stardew.skipped_mods": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.skipped_mods"
+  },
+  "ui.troubleshooting.stardew.startup_help": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.startup_help"
+  },
+  "ui.troubleshooting.stardew.startup_help_description": {
+    "owner": "plugin:stardewvalley",
+    "key": "troubleshoot.startup_help_description"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.base_game_help": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.base_game_help"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.base_game_help_description": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.base_game_help_description"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.bepinex_docs": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.bepinex_docs"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.collect_logs": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.collect_logs"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.collect_logs_description": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.collect_logs_description"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.gameplay": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.gameplay"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.interaction": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.interaction"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.intermittent": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.intermittent"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.loader_help": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.loader_help"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.loader_help_description": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.loader_help_description"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.loader_missing": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.loader_missing"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.loader_started": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.loader_started"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.loader_test": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.loader_test"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.no_loader": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.no_loader"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.open_dependencies": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_dependencies"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.plugin_help": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.plugin_help"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.plugin_help_description": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.plugin_help_description"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.plugin_missing": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.plugin_missing"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.repeatable": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.repeatable"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.reproduce": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.reproduce"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.reproduce_description": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.reproduce_description"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.select_symptom": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.unity_bepinex_mono_proton.vanilla_fail": {
+    "owner": "workflow:unity_bepinex_mono_proton",
+    "key": "troubleshoot.vanilla_fail"
+  },
+  "ui.troubleshooting.unreal_ue4ss.clean_fail": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.clean_fail"
+  },
+  "ui.troubleshooting.unreal_ue4ss.clean_help": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.clean_help"
+  },
+  "ui.troubleshooting.unreal_ue4ss.clean_help_description": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.clean_help_description"
+  },
+  "ui.troubleshooting.unreal_ue4ss.clean_pass": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.clean_pass"
+  },
+  "ui.troubleshooting.unreal_ue4ss.clean_test": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.clean_test"
+  },
+  "ui.troubleshooting.unreal_ue4ss.clean_test_description": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.clean_test_description"
+  },
+  "ui.troubleshooting.unreal_ue4ss.collect_logs": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.collect_logs"
+  },
+  "ui.troubleshooting.unreal_ue4ss.collect_logs_description": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.collect_logs_description"
+  },
+  "ui.troubleshooting.unreal_ue4ss.gameplay": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.gameplay"
+  },
+  "ui.troubleshooting.unreal_ue4ss.interaction": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.interaction"
+  },
+  "ui.troubleshooting.unreal_ue4ss.intermittent": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.intermittent"
+  },
+  "ui.troubleshooting.unreal_ue4ss.loader_help": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.loader_help"
+  },
+  "ui.troubleshooting.unreal_ue4ss.loader_help_description": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.loader_help_description"
+  },
+  "ui.troubleshooting.unreal_ue4ss.loader_missing": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.loader_missing"
+  },
+  "ui.troubleshooting.unreal_ue4ss.loader_problem": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.loader_problem"
+  },
+  "ui.troubleshooting.unreal_ue4ss.loader_started": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.loader_started"
+  },
+  "ui.troubleshooting.unreal_ue4ss.loader_test": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.loader_test"
+  },
+  "ui.troubleshooting.unreal_ue4ss.loader_test_description": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.loader_test_description"
+  },
+  "ui.troubleshooting.unreal_ue4ss.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.unreal_ue4ss.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.unreal_ue4ss.open_order": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_order"
+  },
+  "ui.troubleshooting.unreal_ue4ss.other_repeatable": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.other_repeatable"
+  },
+  "ui.troubleshooting.unreal_ue4ss.pak_help": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.pak_help"
+  },
+  "ui.troubleshooting.unreal_ue4ss.pak_help_description": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.pak_help_description"
+  },
+  "ui.troubleshooting.unreal_ue4ss.pak_missing": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.pak_missing"
+  },
+  "ui.troubleshooting.unreal_ue4ss.repeatable": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.repeatable"
+  },
+  "ui.troubleshooting.unreal_ue4ss.reproduce": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.reproduce"
+  },
+  "ui.troubleshooting.unreal_ue4ss.script_help": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.script_help"
+  },
+  "ui.troubleshooting.unreal_ue4ss.script_help_description": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.script_help_description"
+  },
+  "ui.troubleshooting.unreal_ue4ss.select_symptom": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.unreal_ue4ss.startup": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.startup"
+  },
+  "ui.troubleshooting.unreal_ue4ss.ue4ss_docs": {
+    "owner": "workflow:unreal_ue4ss",
+    "key": "troubleshoot.ue4ss_docs"
+  },
+  "ui.troubleshooting.witcher3.all_renderers": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.all_renderers"
+  },
+  "ui.troubleshooting.witcher3.clean_fail": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.clean_fail"
+  },
+  "ui.troubleshooting.witcher3.clean_help": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.clean_help"
+  },
+  "ui.troubleshooting.witcher3.clean_help_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.clean_help_description"
+  },
+  "ui.troubleshooting.witcher3.clean_pass": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.clean_pass"
+  },
+  "ui.troubleshooting.witcher3.clean_test": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.clean_test"
+  },
+  "ui.troubleshooting.witcher3.clean_test_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.clean_test_description"
+  },
+  "ui.troubleshooting.witcher3.collect_logs": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.collect_logs"
+  },
+  "ui.troubleshooting.witcher3.collect_logs_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.collect_logs_description"
+  },
+  "ui.troubleshooting.witcher3.content_help": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.content_help"
+  },
+  "ui.troubleshooting.witcher3.content_help_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.content_help_description"
+  },
+  "ui.troubleshooting.witcher3.content_missing": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.content_missing"
+  },
+  "ui.troubleshooting.witcher3.gameplay": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.gameplay"
+  },
+  "ui.troubleshooting.witcher3.interaction": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.interaction"
+  },
+  "ui.troubleshooting.witcher3.intermittent": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.intermittent"
+  },
+  "ui.troubleshooting.witcher3.launch_menu_filelist_updater": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.launch_menu_filelist_updater"
+  },
+  "ui.troubleshooting.witcher3.launch_script_merger": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.launch_script_merger"
+  },
+  "ui.troubleshooting.witcher3.menu_help": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.menu_help"
+  },
+  "ui.troubleshooting.witcher3.menu_help_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.menu_help_description"
+  },
+  "ui.troubleshooting.witcher3.menu_missing": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.menu_missing"
+  },
+  "ui.troubleshooting.witcher3.merge_help": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.merge_help"
+  },
+  "ui.troubleshooting.witcher3.merge_help_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.merge_help_description"
+  },
+  "ui.troubleshooting.witcher3.needs_merge": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.needs_merge"
+  },
+  "ui.troubleshooting.witcher3.open_dependencies": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_dependencies"
+  },
+  "ui.troubleshooting.witcher3.open_deployment": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_deployment"
+  },
+  "ui.troubleshooting.witcher3.open_logs": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_logs"
+  },
+  "ui.troubleshooting.witcher3.open_tools": {
+    "owner": "generic",
+    "key": "troubleshoot.actions.open_tools"
+  },
+  "ui.troubleshooting.witcher3.renderer_help": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.renderer_help"
+  },
+  "ui.troubleshooting.witcher3.renderer_help_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.renderer_help_description"
+  },
+  "ui.troubleshooting.witcher3.renderer_only": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.renderer_only"
+  },
+  "ui.troubleshooting.witcher3.renderer_test": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.renderer_test"
+  },
+  "ui.troubleshooting.witcher3.renderer_test_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.renderer_test_description"
+  },
+  "ui.troubleshooting.witcher3.repeatable": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.repeatable"
+  },
+  "ui.troubleshooting.witcher3.reproduce": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.reproduce"
+  },
+  "ui.troubleshooting.witcher3.script_error": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.script_error"
+  },
+  "ui.troubleshooting.witcher3.script_test": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.script_test"
+  },
+  "ui.troubleshooting.witcher3.script_test_description": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.script_test_description"
+  },
+  "ui.troubleshooting.witcher3.select_symptom": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.select_symptom"
+  },
+  "ui.troubleshooting.witcher3.startup": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.startup"
+  },
+  "ui.troubleshooting.witcher3.still_fails": {
+    "owner": "plugin:witcher3",
+    "key": "troubleshoot.still_fails"
+  }
+}

@@ -2,8 +2,8 @@ schema_version: 1
 
 tools:
   - id: "retool"
-    name: "i18n:tools.presets.retool.name"
-    description: "i18n:tools.presets.retool.description"
+    name: "REtool"
+    description: "i18n:shared.tools.retool.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://www.patreon.com/FluffyQuack/posts/retool-modding-36746173"
     match:

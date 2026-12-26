@@ -1,7 +1,7 @@
 # Game Log Parser
 
 Open **Game Tools** → **Game Log Parser** to read the engine and framework logs supported by the
-active game's profile. This is useful when a game starts with errors or closes during startup.
+active game's configuration. This is useful when a game starts with errors or closes during startup.
 
 1. Select the game and parse the latest session. Press `F5` in the log parser to run it again.
 2. Use the source list and time window to focus on the failed run. Search for a loader name, a
@@ -12,6 +12,6 @@ active game's profile. This is useful when a game starts with errors or closes d
 
 ![Game Log Parser showing a detected crash banner, suspect mod identification, severity filters, source and session selectors, and parsed warnings](images/dmm-game-log-parser.png)
 
-If DMM reports that log parsing is unavailable, check whether your game profile defines log
+If DMM reports that log parsing is unavailable, check whether your game configuration defines log
 locations and whether the game or framework has run far enough to write a log.
 [Game Troubleshooting](Game-Troubleshooting-Guide.md)

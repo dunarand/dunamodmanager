@@ -1,0 +1,10 @@
+{
+  "tools": {
+    "lslib_converter": {
+      "description": "Inspect and convert Divinity: Original Sin 2 Definitive Edition assets with Norbyte’s GUI. Requires the Windows x64 .NET 8 Desktop runtime in the game’s Proton prefix."
+    },
+    "lslib_divine": {
+      "description": "Inspect and convert PAK, LSX, LSB, and GR2 files from the command line. Requires the Windows x64 .NET 8 runtime in the game’s Proton prefix."
+    }
+  }
+}

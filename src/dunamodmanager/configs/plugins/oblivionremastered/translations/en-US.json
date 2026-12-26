@@ -1,0 +1,16 @@
+{
+  "tools": {
+    "loot": {
+      "description": "Automated Plugins.txt load-order sorter for Oblivion Remastered"
+    },
+    "magicloader2": {
+      "description": "String and cell data patch builder for Oblivion Remastered mods"
+    },
+    "tes4redit": {
+      "description": "xEdit ESP/ESM record editor and conflict analyzer for Oblivion Remastered"
+    },
+    "wrye_bash": {
+      "description": "Plugin management and Bashed Patch utility for Bethesda titles"
+    }
+  }
+}

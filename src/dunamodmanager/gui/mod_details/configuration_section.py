@@ -93,7 +93,7 @@ class ModConfigurationSection(Gtk.Box):
 
     - FOMOD installer re-run
     - Root variant elevation switching
-    - Deployment Recipe Editor launcher with active recipe summary
+    - Mod Recipe Editor launcher with active recipe summary
     - Profile-specific vs global recipe scope
     - Resetting customizations back to pristine archive
     """
@@ -228,9 +228,7 @@ class ModConfigurationSection(Gtk.Box):
 
         # 3. Recipe Editor Dedicated Info Row
         self._recipe_editor_row = Adw.ActionRow()
-        self._recipe_editor_row.set_title(
-            safe_markup_escape(translate("ui.recipe_editor.header", default="Deployment Recipe"))
-        )
+        self._recipe_editor_row.set_title(safe_markup_escape(translate("ui.recipe_editor.header")))
         self._recipe_editor_row.set_subtitle(
             safe_markup_escape(translate("ui.mod_details.configuration.edit_recipe_tooltip"))
         )

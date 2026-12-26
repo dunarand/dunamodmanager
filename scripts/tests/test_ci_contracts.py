@@ -52,6 +52,7 @@ def repository(tmp_path):
         )
 
     git("init", "--initial-branch=main")
+    git("config", "commit.gpgsign", "false")
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@example.invalid")
     (tmp_path / "file.txt").write_text("base")
@@ -64,6 +65,10 @@ def repository(tmp_path):
     "path,expected",
     [
         ("src/example.py", 0),
+        ("src/dunamodmanager/translations/.metadata/sync/checkpoint.json", 1),
+        ("src/dunamodmanager/configs/plugins/test_game/translations/.metadata/de-DE.json", 1),
+        ("src/dunamodmanager/translations/.metadata/aliases.json", 0),
+        ("src/dunamodmanager/translations/.metadata/sync/migrations.json", 0),
         ("LICENSE", 1),
         (".codex/config.toml", 1),
         (".agents/name with spaces.md", 1),
@@ -616,6 +621,8 @@ def test_appimage_build_uses_runtime_only_venv_and_blocks_dev_packages():
     assert "/opt/venv/lib/python3.14/site-packages" not in build_script
     for package in ("pytest", "ruff", "pyright", "pygobject-stubs", "hatchling", "editables"):
         assert package in build_script
+    for asset in ("translations", "aliases.json", "Glossary.md", "Home.md"):
+        assert asset in build_script
 
 
 def test_appimage_bundles_dconf_and_preserves_host_desktop_gsettings_schemas():

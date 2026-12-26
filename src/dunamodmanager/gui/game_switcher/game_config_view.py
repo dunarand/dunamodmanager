@@ -2172,7 +2172,7 @@ class GameConfigView(Gtk.Box):
             if isinstance(err, GameDownloadInProgressError):
                 message = translate("ui.game_config.delete_downloads_busy")
             else:
-                logger.error("Failed deleting game profile %s: %s", domain, err)
+                logger.error("Failed deleting game configuration %s: %s", domain, err)
                 message = translate("ui.game_config.delete_failed_toast", name=plugin.display_name)
             _finish_batch_task(message, success=False)
             if self._disposed:

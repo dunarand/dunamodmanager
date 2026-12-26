@@ -1,0 +1,13 @@
+{
+  "tools": {
+    "smithbox": {
+      "description": "Parameter, map, text, and asset modding studio for FromSoftware games"
+    },
+    "uxm_selective_unpacker": {
+      "description": "Extracts Dark Souls III Data*.bdt archives for loose asset editing"
+    },
+    "witchybnd": {
+      "description": "Unpacks and repacks BND, DCX, FMG, and Param files for Soulsborne titles"
+    }
+  }
+}

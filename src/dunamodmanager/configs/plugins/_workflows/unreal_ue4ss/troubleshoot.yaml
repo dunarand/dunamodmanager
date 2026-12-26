@@ -4,39 +4,39 @@ schema_version: 1
 preflight_checks:
   - id: staging_integrity
     tool: verify_deployments
-    label: i18n:ui.troubleshooting.bundled.preflight_deployment
-    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+    label: i18n:shared.troubleshoot.preflight.deployment.label
+    description: i18n:shared.troubleshoot.preflight.deployment.description
   - id: dependency_check
     tool: check_dependencies
-    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
-    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+    label: i18n:shared.troubleshoot.preflight.dependencies.label
+    description: i18n:shared.troubleshoot.preflight.dependencies.description
   - id: conflict_check
     tool: check_conflicts
-    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
-    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+    label: i18n:shared.troubleshoot.preflight.conflicts.label
+    description: i18n:shared.troubleshoot.preflight.conflicts.description
   - id: gamelogs_parser
     tool: gamelogs_parser
-    label: i18n:ui.troubleshooting.bundled.preflight_logs
-    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+    label: i18n:shared.troubleshoot.preflight.logs.label
+    description: i18n:shared.troubleshoot.preflight.logs.description
 
 entry_point: select_symptom
 steps:
 
   select_symptom:
     type: question
-    title: i18n:ui.troubleshooting.unreal_ue4ss.select_symptom
+    title: i18n:local.troubleshoot.select_symptom
     options:
       - id: startup
-        label: i18n:ui.troubleshooting.unreal_ue4ss.startup
+        label: i18n:local.troubleshoot.startup
         next: scan_startup
       - id: pak_missing
-        label: i18n:ui.troubleshooting.unreal_ue4ss.pak_missing
+        label: i18n:local.troubleshoot.pak_missing
         next: verify_paks
       - id: loader_problem
-        label: i18n:ui.troubleshooting.unreal_ue4ss.loader_problem
+        label: i18n:local.troubleshoot.loader_problem
         next: scan_loader
       - id: gameplay
-        label: i18n:ui.troubleshooting.unreal_ue4ss.gameplay
+        label: i18n:local.troubleshoot.gameplay
         next: reproduce
 
   scan_startup:
@@ -48,25 +48,25 @@ steps:
 
   clean_test:
     type: question
-    title: i18n:ui.troubleshooting.unreal_ue4ss.clean_test
-    description: i18n:ui.troubleshooting.unreal_ue4ss.clean_test_description
+    title: i18n:local.troubleshoot.clean_test
+    description: i18n:local.troubleshoot.clean_test_description
     options:
       - id: clean_pass
-        label: i18n:ui.troubleshooting.unreal_ue4ss.clean_pass
+        label: i18n:local.troubleshoot.clean_pass
         next: bisect_all
       - id: clean_fail
-        label: i18n:ui.troubleshooting.unreal_ue4ss.clean_fail
+        label: i18n:local.troubleshoot.clean_fail
         next: clean_help
 
   clean_help:
     type: resolution
-    title: i18n:ui.troubleshooting.unreal_ue4ss.clean_help
+    title: i18n:local.troubleshoot.clean_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.unreal_ue4ss.clean_help_description
+    description: i18n:local.troubleshoot.clean_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.unreal_ue4ss.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   verify_paks:
     type: action
@@ -75,16 +75,16 @@ steps:
 
   pak_help:
     type: resolution
-    title: i18n:ui.troubleshooting.unreal_ue4ss.pak_help
+    title: i18n:local.troubleshoot.pak_help
     severity: INFO
-    description: i18n:ui.troubleshooting.unreal_ue4ss.pak_help_description
+    description: i18n:local.troubleshoot.pak_help_description
     actions:
       - type: navigate_view
         target: deployment_health
-        label: i18n:ui.troubleshooting.unreal_ue4ss.open_deployment
+        label: i18n:shared.troubleshoot.actions.open_deployment
       - type: navigate_view
         target: deploy_order
-        label: i18n:ui.troubleshooting.unreal_ue4ss.open_order
+        label: i18n:shared.troubleshoot.actions.open_order
 
   scan_loader:
     type: action
@@ -95,68 +95,68 @@ steps:
 
   loader_test:
     type: question
-    title: i18n:ui.troubleshooting.unreal_ue4ss.loader_test
-    description: i18n:ui.troubleshooting.unreal_ue4ss.loader_test_description
+    title: i18n:local.troubleshoot.loader_test
+    description: i18n:local.troubleshoot.loader_test_description
     options:
       - id: loader_started
-        label: i18n:ui.troubleshooting.unreal_ue4ss.loader_started
+        label: i18n:local.troubleshoot.loader_started
         next: script_help
       - id: loader_missing
-        label: i18n:ui.troubleshooting.unreal_ue4ss.loader_missing
+        label: i18n:local.troubleshoot.loader_missing
         next: loader_help
 
   loader_help:
     type: resolution
-    title: i18n:ui.troubleshooting.unreal_ue4ss.loader_help
+    title: i18n:local.troubleshoot.loader_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.unreal_ue4ss.loader_help_description
+    description: i18n:local.troubleshoot.loader_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.unreal_ue4ss.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://docs.ue4ss.com/installation-guide.html
-        label: i18n:ui.troubleshooting.unreal_ue4ss.ue4ss_docs
+        label: i18n:local.troubleshoot.ue4ss_docs
 
   script_help:
     type: resolution
-    title: i18n:ui.troubleshooting.unreal_ue4ss.script_help
+    title: i18n:local.troubleshoot.script_help
     severity: INFO
-    description: i18n:ui.troubleshooting.unreal_ue4ss.script_help_description
+    description: i18n:local.troubleshoot.script_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.unreal_ue4ss.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://docs.ue4ss.com/installation-guide.html
-        label: i18n:ui.troubleshooting.unreal_ue4ss.ue4ss_docs
+        label: i18n:local.troubleshoot.ue4ss_docs
 
   reproduce:
     type: question
-    title: i18n:ui.troubleshooting.unreal_ue4ss.reproduce
+    title: i18n:local.troubleshoot.reproduce
     options:
       - id: repeatable
-        label: i18n:ui.troubleshooting.unreal_ue4ss.repeatable
+        label: i18n:local.troubleshoot.repeatable
         next: bisect_paks
       - id: interaction
-        label: i18n:ui.troubleshooting.unreal_ue4ss.interaction
+        label: i18n:local.troubleshoot.interaction
         next: bisect_conflicts
       - id: other_repeatable
-        label: i18n:ui.troubleshooting.unreal_ue4ss.other_repeatable
+        label: i18n:local.troubleshoot.other_repeatable
         next: bisect_all
       - id: intermittent
-        label: i18n:ui.troubleshooting.unreal_ue4ss.intermittent
+        label: i18n:local.troubleshoot.intermittent
         next: collect_logs
 
   collect_logs:
     type: resolution
-    title: i18n:ui.troubleshooting.unreal_ue4ss.collect_logs
+    title: i18n:local.troubleshoot.collect_logs
     severity: INFO
-    description: i18n:ui.troubleshooting.unreal_ue4ss.collect_logs_description
+    description: i18n:local.troubleshoot.collect_logs_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.unreal_ue4ss.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   bisect_all:
     type: bisector

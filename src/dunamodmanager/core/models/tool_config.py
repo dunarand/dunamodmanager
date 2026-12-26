@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from dunamodmanager.core.i18n import translate_config_text
 from dunamodmanager.core.models.enums import ToolDeploymentStrategy, ToolRunnerType
 
 
@@ -148,6 +147,8 @@ class PreconfiguredTool:
     auto_register: bool = False
     url: str = ""
 
+    registration_description: str | None = None
+
     def get_url(self, game_domain: str = "") -> str:
         """Returns the explicit URL or generated Nexus Mods URL if mod_id is present."""
         if self.url:
@@ -172,8 +173,8 @@ class PreconfiguredTool:
 
         return cls(
             id=str(data.get("id", "")).strip(),
-            name=translate_config_text(data.get("name", "").strip()),
-            description=translate_config_text(data.get("description", "").strip()),
+            name=data.get("name", "").strip(),
+            description=data.get("description", "").strip(),
             icon_name=str(data.get("icon_name", "utilities-terminal-symbolic")).strip(),
             match=ToolMatchRule.from_dict(data.get("match")),
             executable_path=config_data.get("executable_path"),

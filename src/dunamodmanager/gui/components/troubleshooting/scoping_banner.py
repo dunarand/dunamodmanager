@@ -22,7 +22,7 @@ class BisectionScopingBanner(Gtk.Box):
     """
     Action banner attached directly above the mod table during Bisection Scoping Mode.
     Offers 1-click batch actions to Pin, Exclude, or Clear troubleshooter tags
-    on selected mods, and return back to the bisection wizard.
+    on selected mods, and return to the Troubleshooting Assistant.
     """
 
     def __init__(

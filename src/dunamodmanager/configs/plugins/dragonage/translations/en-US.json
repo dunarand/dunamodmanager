@@ -1,0 +1,10 @@
+{
+  "tools": {
+    "chargenmorph_compiler": {
+      "description": "Merges conflicting chargenmorphcfg.xml definitions across character creation mods"
+    },
+    "daupdater": {
+      "description": "Official BioWare .dazip AddIn package installer in bin_ship/"
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "tools": {
+    "menu_filelist_updater": {
+      "description": "Registers custom mod menu XML entries into Next-Gen DX11/DX12 menu filelists"
+    },
+    "script_merger": {
+      "description": "Detects and merges conflicting WitcherScript (.ws) and XML bundle files across mods"
+    },
+    "wolvenkit": {
+      "description": "REDengine asset authoring, bundling, and mod project editor for The Witcher 3"
+    }
+  },
+  "troubleshoot": {
+    "all_renderers": "No, or only one renderer is available",
+    "clean_fail": "No, or I still need to test a clean launch",
+    "clean_help": "Check the base installation and collect a startup log",
+    "clean_help_description": "Verify files through your storefront and retry a clean launch. If startup still fails, open the logs from that exact attempt.",
+    "clean_pass": "Yes, the clean launch works",
+    "clean_test": "Does a clean launch reach the main menu?",
+    "clean_test_description": "Disable managed mods and set aside backed-up manual mods, generated merges, and injectors. Stop at the menu and restore your normal loadout before bisection.",
+    "collect_logs": "Collect logs from the failing session",
+    "collect_logs_description": "Record the renderer, action or location, and recent mod or merge changes. Review fresh logs and use a backed-up test save when the problem becomes repeatable.",
+    "content_help": "Check the mod and add-on folders",
+    "content_help_description": "Confirm the mod’s mod folder is deployed under mods/ and any bundled add-on under dlc/. Check Deployment Health for missing files and review conflicts between mods that replace the same resource.",
+    "content_missing": "A mod or its add-on content is missing in game",
+    "gameplay": "Mods break during gameplay or conflict with each other",
+    "interaction": "Yes, the problem appears only with certain mods together",
+    "intermittent": "No, I need to collect more evidence",
+    "launch_menu_filelist_updater": "Open Menu Filelist Updater",
+    "launch_script_merger": "Open Script Merger",
+    "menu_help": "Check the menu XML and the renderer’s file list",
+    "menu_help_description": "Confirm the mod’s menu XML is deployed and follow its instructions for adding it to the Next-Gen DX11 or DX12 menu file list. Review existing file-list overrides before running the updater. For Classic, follow the mod’s Classic-specific installation steps.",
+    "menu_missing": "A mod works but its configuration menu is missing",
+    "merge_help": "Review script conflicts and rebuild affected merges",
+    "merge_help_description": "Use Script Merger on the currently deployed loadout. Review conflicts that require a manual choice and keep a backup of existing merge output. A missing function can also indicate an incompatible mod or missing dependency. Check those requirements before rebuilding.",
+    "needs_merge": "I need to check compatibility or rebuild script merges",
+    "renderer_help": "Check the failing renderer’s injectors and settings",
+    "renderer_help_description": "Set aside backed-up ReShade or other renderer-specific files for the failing executable. Review the renderer’s log and its matching settings file, then retry the same target.",
+    "renderer_only": "Yes, one renderer fails but the other reaches the menu",
+    "renderer_test": "Does the problem only occur with one DirectX launch target?",
+    "renderer_test_description": "Compare the DirectX 11 and DirectX 12 targets if both are available for your installed build. Keep mods and other settings the same between tests.",
+    "repeatable": "Yes, a consistent action triggers the problem",
+    "reproduce": "Can you reproduce the problem on a test save?",
+    "script_error": "The game reports a script compilation error",
+    "script_test": "Have you checked game-version support and rebuilt your merges?",
+    "script_test_description": "Read the first error in the compilation dialog. Check the mod’s requirements and that the files match your Classic or Next-Gen game build. After changing scripts, back up the old merge output before rebuilding.",
+    "select_symptom": "What problem do you see in The Witcher 3?",
+    "startup": "The game closes on launch without a script error",
+    "still_fails": "The error persists and I can test with the old merge output set aside"
+  }
+}

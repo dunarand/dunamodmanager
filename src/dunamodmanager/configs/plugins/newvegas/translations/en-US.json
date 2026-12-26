@@ -1,0 +1,16 @@
+{
+  "tools": {
+    "fnv_4gb_patcher": {
+      "description": "Makes FalloutNV.exe Large Address Aware and enables automatic xNVSE loading"
+    },
+    "fnvedit": {
+      "description": "xEdit conflict resolver, plugin editor, and record cleaner for Fallout: New Vegas"
+    },
+    "fnvlodgen": {
+      "description": "Object and terrain LOD mesh/texture generator for Fallout: New Vegas"
+    },
+    "wrye_flash": {
+      "description": "Bashed Patch generator and plugin conflict utility for Fallout: New Vegas"
+    }
+  }
+}

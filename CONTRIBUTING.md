@@ -73,7 +73,7 @@ concrete request.
   request. See [Requesting Features](#requesting-features) for when to open an issue.
 - **General**: Share your setup, modding experiences, introductions, and broad feedback. A casual
   report that you enjoy using DMM belongs here.
-- **Compatibility Testing**: Record reproducible distro or bundled game profile test results,
+- **Compatibility Testing**: Record reproducible distro or bundled game configuration test results,
   including DMM version, environment, checks exercised, and outcomes. Use the structured form even
   when every check passes. These reports provide evidence for the compatibility matrix; general
   impressions belong in General. For a failure, also open or link a bug issue to track the fix.
@@ -144,16 +144,87 @@ To request or contribute game plugins:
 
 ### Localization & Translations
 
-Community translation contributions are paused during alpha while we finalize the
-internationalization architecture. We want translators to start with a stable catalog structure and
-translation keys. Please hold off on new language catalogs and updates to non-English translations
-until translation pull requests open in beta.
+Use the [Glossary](docs/wiki/Glossary.md) for feature names. Edit
+[the terminology registry](docs/terminology.yaml) to change an English concept while preserving its
+stable ID, including an example, guide link, related concepts, implementation identifiers, and
+translation guidance. Locale maintainers can add optional companion files under
+`docs/terminology/<locale>.yaml` keyed by concept ID to supply preferred locale terms and usage
+notes. Run `python scripts/terminology.py --write` to regenerate `docs/wiki/Glossary.md` and
+available localized glossaries (`docs/wiki/locales/<locale>/Glossary.md`), and
+`python scripts/terminology.py --audit` to review discouraged wording in context.
 
-English copy fixes and improvements to the localization system are welcome. Define new or changed
-user-facing text in `src/dunamodmanager/translations/en-US.json` for application UI or
-`src/dunamodmanager/translations/game_plugins/en-US.json` for game-specific text. Preserve
-formatting placeholders, give each key one owner, and validate catalog changes with `just tr`.
-Locale catalogs can be partial because missing entries fall back to English.
+The localization architecture, review tooling, CI synchronization, and packaged resource contracts
+are ready for reopening community translations in beta (tracked in #34; the first reviewed
+non-English release is tracked separately in #38). Community translation PRs remain paused until
+beta opens; English copy fixes and localization tooling improvements are welcome now.
+
+#### Maintaining the translation tools
+
+Run `just tr` for the strict audit or `just tr --help` for the command list. The entry points
+`scripts/i18n.py`, `scripts/terminology.py`, and `scripts/i18n_evidence.py` load the
+[translation tools](scripts/i18n_tools/). The application uses
+[core/i18n](src/dunamodmanager/core/i18n/) at runtime and does not import the tools.
+
+- Start in `cli.py` for argument parsing and command dispatch. The `*_commands.py` modules
+  coordinate catalog edits, reviews, synchronization, and reporting.
+- For audit changes, see `audit.py` and `validation.py`. The scanners in `references.py` and
+  `hardcoded.py` inspect source code. `coverage.py` combines usage, catalogs, and review metadata.
+- Keep plugin field discovery in `scripts/plugin_messages.py` so plugin validation and translation
+  checks agree. Keep the privileged PR comment publisher in `scripts/i18n_comment.py` standalone.
+
+Import the relevant module from `scripts.i18n_tools` in regression tests. Run `just test-scripts`
+after changing the tools, alongside `just tr` to check the repository catalogs.
+
+#### Catalog Ownership
+
+Keep every message in the catalog owned by its declaring source:
+
+- **Application UI, CLI, and common errors**: `src/dunamodmanager/translations/<locale>.json`
+- **Game plugins**: `src/dunamodmanager/configs/plugins/<game_domain>/translations/<locale>.json`
+  (referenced via `i18n:local.<key>`)
+- **Shared troubleshooting workflows**:
+  `src/dunamodmanager/configs/plugins/_workflows/<workflow_id>/translations/<locale>.json`
+  (referenced via `i18n:local.<key>`)
+- **Shared generic plugin messages**:
+  `src/dunamodmanager/configs/plugins/generic/translations/<locale>.json` (referenced via
+  `i18n:shared.<key>`)
+- **Optional in-app Help pages**: `docs/wiki/locales/<locale>/<Page>.md` with optional
+  `navigation.json` labels and a `manifest.json` tracking reviewed English digests. Complete Help
+  coverage is optional; untranslated, unreadable, or withdrawn pages fall back to English by whole
+  page, and generated `Glossary.md` pages are excluded from manual Help translation queues.
+
+Keep tool names, game names, identifiers, paths, commands, and URLs literal. Preserve formatting
+placeholders and plural forms, and validate changes with `just tr`
+(`python scripts/i18n.py audit --strict`). Locale catalogs can be partial because missing entries
+fall back to English.
+
+#### Beta Translator & Maintainer Workflow
+
+Translators can edit JSON catalogs or Help Markdown directly in the GitHub web editor or locally
+without manually editing `.metadata/` files or calculating hashes:
+
+- **Inspect pending work**: `just tr pending <locale>` (supports `--plugin <id>`, `--workflow <id>`,
+  `--component app|generic|workflow|game`, `--missing`, and `--outdated`). Shows file usage,
+  previous/current English, existing translation, and locale terminology guidance with fallback and
+  stale-guidance indicators. Use `--component help` with `pending` or `review` for Markdown pages.
+  Enter `@path/to/page.md` to import a translated page. Accepting a page saves the reviewed English
+  text and its digest in the locale manifest.
+- **Review locally or via GitHub**: `just tr review <locale>` supports editing, accepting unchanged
+  wording, skipping, or quitting. Use `--prepare-review-list <file>` or the **Translation Review**
+  GitHub Actions workflow (`i18n-review.yml`) to confirm unchanged wording without editing catalog
+  files.
+- **Validate locally**: `just tr validate <locale>` runs the same contract, metadata, Help, and
+  terminology checks as CI.
+- **Rename or move English keys**: Developers declare key moves once with
+  `just tr rename <old_key> <new_key>` (supporting `[owner::]key`). CI (`i18n-sync.yml`) propagates
+  declared moves, prunes deleted keys, reconciles confirmed reviews, regenerates derived glossaries,
+  and maintains one rolling synchronization PR. Pull requests receive a read-only projected impact
+  report (`i18n-pr-impact.yml`), and the pinned **Translation Progress Dashboard**
+  (`i18n-dashboard.yml`) tracks Application, Plugins, and Help progress separately.
+
+For GitHub review, download `review-preview.md`, check the approved entries, then submit the header
+and checked rows together on one line in the workflow’s confirmations field. The bot opens a PR with
+the resulting metadata.
 
 ### Code Contributions
 
@@ -601,6 +672,11 @@ flags and incomplete source scans fail rather than certify unchecked inputs. The
 documented syntactic cases; passing them does not replace review of ownership, trust boundaries, or
 failure behavior.
 
+Run `just tr inventory --json` to capture the English baseline, including plural forms, catalog
+files and caller locations. Use `--owner app`, `--owner generic`, `--plugin ID` or `--workflow ID`
+to select messages owned or used there. Shared messages retain all callers. Tool names are excluded.
+An empty usage list flags entries with no detected caller for review.
+
 Translation orphan scans are previews. Destructive pruning requires a complete scan and explicit
 repeated `--prune-key KEY` selections, for example:
 
@@ -642,8 +718,9 @@ To keep the codebase maintainable, secure, and robust, adhere to these key archi
 2. **Mandatory Internationalization (i18n)**:
    - **Zero hardcoded user-facing strings in Python source code.**
    - Define application labels, dialog titles, button text, toasts, and tooltips in
-     `src/dunamodmanager/translations/en-US.json`. Define bundled game-specific troubleshooting text
-     in `src/dunamodmanager/translations/game_plugins/en-US.json`.
+     `src/dunamodmanager/translations/en-US.json`. Define bundled plugin, shared workflow, and
+     generic prose in the sibling `translations/en-US.json` beside the declaring YAML file using
+     `i18n:local.<key>` or `i18n:shared.<key>`.
    - Access strings using `translate("key.path", **kwargs)` or
      `translate_markup("key.path", **kwargs)`.
 3. **Pango Markup Safety**:

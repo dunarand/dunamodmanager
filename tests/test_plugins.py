@@ -652,7 +652,11 @@ def test_bundled_plugin_loads_and_round_trips(
     bundled_workflow = troubleshooting_engine.bundled_dir / domain / "troubleshoot.yaml"
     expected_graph = domain if bundled_workflow.is_file() else "generic"
     assert troubleshooting.game_id == expected_graph
-    assert TroubleshootConfig.from_dict(troubleshooting.to_dict()) == troubleshooting
+    assert (
+        TroubleshootConfig.from_dict(troubleshooting.to_dict()).to_dict()
+        == troubleshooting.to_dict()
+    )
+    assert troubleshooting.localized() == troubleshooting
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,5 @@
 """Read-only checks for Cyberpunk 2077 framework loaders."""
 
-from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models.enums import OverrideStatus
 from dunamodmanager.core.troubleshooting.context import TroubleshootingContext
 from dunamodmanager.core.troubleshooting.models import (
@@ -21,20 +20,20 @@ def check_proton_loaders(context: TroubleshootingContext) -> StepResult:
         return StepResult.next_step("startup_baseline")
 
     return StepResult.resolution(
-        title=translate("ui.troubleshooting.cyberpunk.loader_title"),
+        title=context.translate("local.troubleshoot.loader_title"),
         severity=TroubleshootSeverity.WARNING,
-        description=translate(
-            "ui.troubleshooting.cyberpunk.loader_description", loaders="\n".join(missing)
+        description=context.translate(
+            "local.troubleshoot.loader_description", loaders="\n".join(missing)
         ),
         actions=[
             ResolutionAction(
                 type="navigate_view",
                 target="game_logs",
-                label=translate("ui.troubleshooting.cyberpunk.open_logs"),
+                label=context.translate("shared.troubleshoot.actions.open_logs"),
             ),
             ResolutionAction.open_url(
                 url="https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/users-modding-cyberpunk-2077/modding-on-linux",
-                label=translate("ui.troubleshooting.cyberpunk.proton_docs"),
+                label=context.translate("local.troubleshoot.proton_docs"),
             ),
         ],
     )

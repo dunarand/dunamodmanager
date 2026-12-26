@@ -1,0 +1,25 @@
+{
+  "tools": {
+    "bethini_pie": {
+      "description": "Performance and visual INI configurator for Creation Engine titles"
+    },
+    "bodyslide": {
+      "description": "Mesh and body morph builder for Enderal SE outfits and character bodies"
+    },
+    "cao": {
+      "description": "Batch optimizer for NIF meshes, BSA archives, and textures"
+    },
+    "dyndolod": {
+      "description": "Dynamic distant object LOD generator targeting Enderal SE"
+    },
+    "enderalseedit": {
+      "description": "xEdit conflict detector, record editor, and plugin cleaner for Enderal SE"
+    },
+    "wrye_bash": {
+      "description": "Bashed Patch generator and plugin conflict utility for Enderal SE"
+    },
+    "xlodgen": {
+      "description": "Terrain and object LOD mesh/texture generator targeting Enderal SE"
+    }
+  }
+}

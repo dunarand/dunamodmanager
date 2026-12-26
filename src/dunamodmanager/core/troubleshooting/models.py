@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from dunamodmanager.core.i18n import translate_config_text
+from dunamodmanager.core.i18n import translate, translate_config_text
+from dunamodmanager.core.i18n.owners import Message
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +62,36 @@ class ResolutionActionType(StrEnum):
 
 
 @dataclass
-class ResolutionAction:
+class _DisplayFields:
+    """Keep references alongside display values for lossless configuration edits."""
+
+    _references: dict[str, tuple[str, str | Message, str]] = field(
+        default_factory=dict, init=False, compare=False, repr=False
+    )
+
+    def _localize(self, raw: dict[str, Any], **fields: str) -> None:
+        for attr, source_key in fields.items():
+            value = raw.get(source_key)
+            if isinstance(value, Message) or (isinstance(value, str) and value.startswith("i18n:")):
+                text = translate_config_text(value)
+                setattr(self, attr, text)
+                self._references[attr] = (source_key, value, text)
+
+    def refresh_text(self) -> None:
+        for attr, (source_key, reference, previous) in self._references.items():
+            if getattr(self, attr) == previous:
+                self._localize({source_key: reference}, **{attr: source_key})
+
+    def _serialize(self, result: dict[str, Any]) -> dict[str, Any]:
+        for attr, (source_key, ref, text) in self._references.items():
+            if getattr(self, attr) == text:
+                result.pop(attr, None)
+                result[source_key] = ref.reference if isinstance(ref, Message) else ref
+        return result
+
+
+@dataclass
+class ResolutionAction(_DisplayFields):
     """An executable action presented on a resolution card."""
 
     type: str | ResolutionActionType
@@ -85,41 +116,63 @@ class ResolutionAction:
             return ResolutionActionType.CUSTOM
 
     @classmethod
-    def disable_mod(cls, mod_uid: str, label: str = "Disable Mod") -> ResolutionAction:
+    def disable_mod(cls, mod_uid: str, label: str = "") -> ResolutionAction:
         """Factory for mod disable action."""
-        return cls(type=ResolutionActionType.DISABLE_MOD, label=label, target=str(mod_uid))
+        return cls(
+            type=ResolutionActionType.DISABLE_MOD,
+            label=label or translate("ui.troubleshooting.messages.disable_mod"),
+            target=str(mod_uid),
+        )
 
     @classmethod
-    def reinstall_mod(cls, mod_uid: str, label: str = "Clean Reinstall Mod") -> ResolutionAction:
+    def reinstall_mod(cls, mod_uid: str, label: str = "") -> ResolutionAction:
         """Factory for mod reinstall action."""
-        return cls(type=ResolutionActionType.REINSTALL_MOD, label=label, target=str(mod_uid))
+        return cls(
+            type=ResolutionActionType.REINSTALL_MOD,
+            label=label or translate("ui.troubleshooting.messages.reinstall_mod"),
+            target=str(mod_uid),
+        )
 
     @classmethod
-    def open_url(cls, url: str, label: str = "Open Web Page") -> ResolutionAction:
+    def open_url(cls, url: str, label: str = "") -> ResolutionAction:
         """Factory for URL opening action."""
-        return cls(type=ResolutionActionType.OPEN_URL, label=label, url=url, target=url)
+        return cls(
+            type=ResolutionActionType.OPEN_URL,
+            label=label or translate("ui.troubleshooting.messages.open_web_page"),
+            url=url,
+            target=url,
+        )
 
     @classmethod
-    def restore_snapshot(cls, label: str = "Restore Initial Mod Loadout") -> ResolutionAction:
+    def restore_snapshot(cls, label: str = "") -> ResolutionAction:
         """Factory for snapshot restoration action."""
-        return cls(type=ResolutionActionType.RESTORE_SNAPSHOT, label=label, target="session")
+        return cls(
+            type=ResolutionActionType.RESTORE_SNAPSHOT,
+            label=label or translate("ui.troubleshooting.messages.restore_initial_mod_loadout"),
+            target="session",
+        )
 
     @classmethod
-    def capture_snapshot(cls, label: str = "Capture Initial Mod Loadout") -> ResolutionAction:
+    def capture_snapshot(cls, label: str = "") -> ResolutionAction:
         """Factory for snapshot capture action."""
-        return cls(type=ResolutionActionType.CAPTURE_SNAPSHOT, label=label, target="session")
+        return cls(
+            type=ResolutionActionType.CAPTURE_SNAPSHOT,
+            label=label or translate("ui.troubleshooting.messages.capture_initial_mod_loadout"),
+            target="session",
+        )
 
     @classmethod
     def parse_logs(
         cls,
-        label: str = "Open Game Logs",
-        description: str = "Inspect latest game logs for crash and conflict signatures",
+        label: str = "",
+        description: str = "",
     ) -> ResolutionAction:
         """Factory for game log parser opening action."""
         return cls(
             type=ResolutionActionType.PARSE_LOGS,
-            label=label,
-            description=description,
+            label=label or translate("ui.troubleshooting.messages.open_game_logs"),
+            description=description
+            or translate("ui.troubleshooting.messages.inspect_latest_game_logs_for_crash"),
             target="gamelogs_parser",
         )
 
@@ -127,7 +180,7 @@ class ResolutionAction:
     def launch_tool(
         cls,
         tool_id: str,
-        label: str = "Launch Tool",
+        label: str = "",
         description: str = "",
         fallback_url: str | None = None,
         fallback_name: str | None = None,
@@ -135,7 +188,7 @@ class ResolutionAction:
         """Factory for launching a registered or suggested modding tool."""
         return cls(
             type=ResolutionActionType.LAUNCH_TOOL,
-            label=label,
+            label=label or translate("ui.troubleshooting.messages.launch_tool"),
             description=description,
             target=tool_id,
             url=fallback_url,
@@ -157,25 +210,27 @@ class ResolutionAction:
             d["url"] = self.url
         if self.payload:
             d["payload"] = self.payload
-        return d
+        return self._serialize(d)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ResolutionAction:
         """Deserialize action from dictionary."""
         label = d.get("label") or d.get("title") or ""
-        return cls(
+        result = cls(
             type=d.get("type", ResolutionActionType.CUSTOM),
-            label=translate_config_text(label),
-            description=translate_config_text(d.get("description", "")),
+            label=label,
+            description=d.get("description", ""),
             target=d.get("target"),
             url=d.get("url"),
             enabled=d.get("enabled", True),
             payload=d.get("payload", {}),
         )
+        result._localize(d, label="label" if d.get("label") else "title", description="description")
+        return result
 
 
 @dataclass
-class QuestionOption:
+class QuestionOption(_DisplayFields):
     """An option available in a QUESTION node."""
 
     id: str
@@ -197,20 +252,22 @@ class QuestionOption:
             d["description"] = self.description
         if self.set_state:
             d["set_state"] = self.set_state
-        return d
+        return self._serialize(d)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> QuestionOption:
         """Deserialize question option from dictionary."""
         label = d.get("label") or d.get("text") or ""
-        return cls(
+        result = cls(
             id=str(d.get("id", "")),
-            label=translate_config_text(label),
+            label=label,
             icon=d.get("icon", "dialog-information-symbolic"),
-            description=translate_config_text(d.get("description", "")),
+            description=d.get("description", ""),
             next=str(d.get("next", "")),
             set_state=d.get("set_state", {}),
         )
+        result._localize(d, label="label" if d.get("label") else "text", description="description")
+        return result
 
 
 @dataclass
@@ -266,7 +323,7 @@ VALID_PREFLIGHT_TOOLS: frozenset[str] = frozenset(
 
 
 @dataclass
-class PreflightCheck:
+class PreflightCheck(_DisplayFields):
     """A baseline check offered before deep troubleshooting."""
 
     id: str
@@ -275,6 +332,23 @@ class PreflightCheck:
     description: str = ""
     params: dict[str, Any] = field(default_factory=dict)
 
+    def _default_description(self) -> str:
+        tool = self.tool.lower()
+        if "deploy" in tool or "staging" in tool:
+            return translate("ui.troubleshooting.messages.deployment_description")
+        if "depend" in tool or "prereq" in tool:
+            return translate("ui.troubleshooting.messages.dependencies_description")
+        if "log" in tool or "parser" in tool:
+            return translate("ui.troubleshooting.messages.logs_description")
+        return ""
+
+    _implicit_description: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    def refresh_text(self) -> None:
+        super().refresh_text()
+        if self.description == self._implicit_description:
+            self.description = self._implicit_description = self._default_description()
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize preflight check to dictionary."""
         d: dict[str, Any] = {
@@ -282,11 +356,11 @@ class PreflightCheck:
             "tool": self.tool,
             "label": self.label,
         }
-        if self.description:
+        if self.description and self.description != self._implicit_description:
             d["description"] = self.description
         if self.params:
             d["params"] = self.params
-        return d
+        return self._serialize(d)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> PreflightCheck:
@@ -295,34 +369,21 @@ class PreflightCheck:
         if tool and tool not in VALID_PREFLIGHT_TOOLS:
             logger.warning("Unrecognized preflight tool %r in configuration", tool)
         desc = d.get("description", "")
-        if not desc:
-            tool_l = tool.lower()
-            if "deploy" in tool_l or "staging" in tool_l:
-                desc = (
-                    "Scan deployed game directory for broken links, "
-                    "missing assets, or desynchronized files."
-                )
-            elif "depend" in tool_l or "prereq" in tool_l:
-                desc = (
-                    "Verify all required framework libraries, "
-                    "core dependencies, and prerequisite mods are installed."
-                )
-            elif "log" in tool_l or "parser" in tool_l:
-                desc = (
-                    "Scan recent game and engine logs for crash "
-                    "signatures, stack traces, and error messages."
-                )
-        return cls(
+        result = cls(
             id=str(d.get("id", "")),
             tool=tool,
-            label=translate_config_text(str(d.get("label", ""))),
-            description=translate_config_text(desc),
+            label=d.get("label", ""),
+            description=desc,
             params=d.get("params", {}),
         )
+        if not desc:
+            result.description = result._implicit_description = result._default_description()
+        result._localize(d, label="label", description="description")
+        return result
 
 
 @dataclass
-class TroubleshootStep:
+class TroubleshootStep(_DisplayFields):
     """A single step or node in the troubleshooting state machine."""
 
     id: str
@@ -400,7 +461,7 @@ class TroubleshootStep:
             d["metadata"] = self.metadata
         if self.capture_snapshot:
             d["capture_snapshot"] = self.capture_snapshot
-        return d
+        return self._serialize(d)
 
     @classmethod
     def from_dict(cls, step_id: str, d: dict[str, Any]) -> TroubleshootStep:
@@ -440,11 +501,11 @@ class TroubleshootStep:
         if path_patterns and "path_patterns" not in filter_rules:
             filter_rules["path_patterns"] = path_patterns
 
-        return cls(
+        result = cls(
             id=step_id,
             type=node_type,
-            title=translate_config_text(d.get("title", "")),
-            description=translate_config_text(d.get("description", "")),
+            title=d.get("title", ""),
+            description=d.get("description", ""),
             options=options,
             tool=d.get("tool"),
             params=d.get("params", {}),
@@ -467,6 +528,8 @@ class TroubleshootStep:
             metadata=d.get("metadata", {}),
             capture_snapshot=capture_snapshot,
         )
+        result._localize(d, title="title", description="description")
+        return result
 
 
 @dataclass
@@ -478,6 +541,17 @@ class TroubleshootConfig:
     entry_point: str = "select_symptom"
     preflight_checks: list[PreflightCheck] = field(default_factory=list)
     steps: dict[str, TroubleshootStep] = field(default_factory=dict)
+
+    def localized(self) -> TroubleshootConfig:
+        """Rebuild only the display text, preserving the session's original graph."""
+        result = deepcopy(self)
+        for check in result.preflight_checks:
+            check.refresh_text()
+        for step in result.steps.values():
+            step.refresh_text()
+            for child in (*step.options, *step.actions):
+                child.refresh_text()
+        return result
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize configuration to dictionary."""

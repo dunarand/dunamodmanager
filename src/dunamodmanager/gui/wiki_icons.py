@@ -33,6 +33,7 @@ WIKI_TOPIC_ICONS: dict[str, str] = {
     "Game-Troubleshooting-Guide.md": icons.GAME_DIAGNOSTICS,
     "DMM-Troubleshooting-Guide.md": icons.NEEDS_REPAIR,
     "Supported-Games.md": icons.GAME,
+    "Glossary.md": icons.DOCUMENT,
     "FAQ.md": icons.HELP,
     "Game-Config-Schema.md": icons.SETTINGS_FILE,
     "Plugin-Archetypes-Guide.md": icons.LAYOUT_GRID,

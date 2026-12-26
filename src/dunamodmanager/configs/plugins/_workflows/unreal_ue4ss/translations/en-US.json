@@ -1,0 +1,33 @@
+{
+  "troubleshoot": {
+    "clean_fail": "No, or I need to test a clean launch",
+    "clean_help": "Check the base game and recent logs",
+    "clean_help_description": "Verify the game files and try a clean launch before changing mod order. Check Game Logs for files from that launch. Some Unreal shipping builds do not write an engine log. If the Windows build still fails through Steam, a Proton log can show where startup stopped.",
+    "clean_pass": "Yes, the game works with mods disabled",
+    "clean_test": "Does the game reach the menu with mods disabled?",
+    "clean_test_description": "Disable managed mods and set aside backed-up manual files and loaders. Stop at the menu. Restore your usual loadout before starting bisection.",
+    "collect_logs": "Collect logs from the failing session",
+    "collect_logs_description": "Record the action or location and recent game or mod updates. Review fresh engine and loader logs if available. Use a backed-up test save and a repeatable symptom before starting bisection.",
+    "gameplay": "A crash or mod conflict happens after startup",
+    "interaction": "Yes, mods fail only when used together",
+    "intermittent": "No, the issue is intermittent",
+    "loader_help": "Check UE4SS installation and the Proton override",
+    "loader_help_description": "Use the UE4SS build and any game-specific configuration recommended for the installed game patch. Check that the loader proxy sits next to the shipping executable and that Proton's DLL override matches the proxy shipped with your build. For example, dwmapi.dll needs the dwmapi override. Relaunch and check for a fresh UE4SS.log.",
+    "loader_missing": "No, or UE4SS failed to initialize",
+    "loader_problem": "A UE4SS script or plugin fails to load",
+    "loader_started": "Yes, UE4SS starts but a mod fails to load",
+    "loader_test": "Did UE4SS write a fresh UE4SS.log?",
+    "loader_test_description": "Check for UE4SS.log next to UE4SS.dll in the installation used by this launch.",
+    "other_repeatable": "Yes, but I don't know which kind of mod is involved",
+    "pak_help": "Check the mounted package and its companions",
+    "pak_help_description": "Compare the deployed package path and filename with the mod author's instructions. Keep any supplied .utoc, .ucas, or .sig companions together with the package and preserve their matching names. Check whether another mod overrides the same assets and whether the package supports the installed game build.",
+    "pak_missing": "A pak or packaged asset mod is missing or overridden",
+    "repeatable": "Yes, a packaged asset mod is involved",
+    "reproduce": "Can you reproduce the issue on a test save?",
+    "script_help": "Check the UE4SS mod's startup entry",
+    "script_help_description": "Read UE4SS.log for the named script, plugin, or failed signature. Check the mod's requirements, the UE4SS version and game patch it supports, and whether it is enabled in the configured mod directory using the loader version's enablement rules.",
+    "select_symptom": "Which Unreal mod problem do you see?",
+    "startup": "The game exits before the main menu",
+    "ue4ss_docs": "Open the UE4SS installation guide"
+  }
+}

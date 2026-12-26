@@ -83,7 +83,7 @@ class KeybindsController(BaseController):
             focus_widget, active_search_entry
         )
 
-        # 1. Escape: route to the active view's search entry before falling back to mod list
+        # 1. Escape: route to the active view's search entry before returning to the Mod Library
         if keyval == Gdk.KEY_Escape and not (ctrl or shift or alt):
             if is_typing and not in_active_search:
                 return False

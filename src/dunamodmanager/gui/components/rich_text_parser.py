@@ -184,10 +184,8 @@ class RichTextParser:
     ) -> None:
         self.render_local_images = render_local_images
         self.base_dir = base_dir
-        self._cached_base_dir: Path | None = base_dir
-        self._allowed_roots: list[Path] = (
-            [base_dir.resolve(), base_dir.parent.resolve()] if base_dir is not None else []
-        )
+        self._cached_base_dir: Path | None = None
+        self._allowed_roots: list[Path] = []
 
     def _get_allowed_roots(self) -> list[Path]:
         if self.base_dir is None:
@@ -779,6 +777,12 @@ class RichTextParser:
         norm = self.normalize(text, markdown=markdown)
         lines = norm.split("\n")
         spans: list[FormattedSpan] = []
+        anchors: dict[int, list[str]] = {}
+        if markdown:
+            from dunamodmanager.core.services.wiki_docs_service import WikiDocsService
+
+            for name, index in WikiDocsService.anchor_lines(norm).items():
+                anchors.setdefault(index, []).append(name)
 
         in_code_block = False
         code_lines: list[str] = []
@@ -794,6 +798,14 @@ class RichTextParser:
         idx = 0
         while idx < len(lines):
             line = lines[idx]
+
+            if idx in anchors:
+                for name in anchors[idx]:
+                    spans.append(FormattedSpan("", {"anchor"}, title=name))
+                line = re.sub(r"\{#[A-Za-z0-9_-]+\}\s*$", "", line)
+                line = re.sub(
+                    r"""<a\b[^>]*\b(?:name|id)\s*=\s*["'][^"']+["'][^>]*>\s*</a>""", "", line
+                )
 
             # 1. Code block handling
             if in_code_block:

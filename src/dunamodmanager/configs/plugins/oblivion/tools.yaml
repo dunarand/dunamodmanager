@@ -17,8 +17,8 @@ ignored:
 
 tools:
   - id: "tes4edit"
-    name: "i18n:tools.presets.tes4edit.name"
-    description: "i18n:tools.presets.tes4edit.description"
+    name: "TES4Edit"
+    description: "i18n:local.tools.tes4edit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/oblivion/mods/11536"
     match:
@@ -38,8 +38,8 @@ tools:
     auto_register: true
 
   - id: "wrye_bash"
-    name: "i18n:tools.presets.oblivion.wrye_bash.name"
-    description: "i18n:tools.presets.oblivion.wrye_bash.description"
+    name: "Wrye Bash"
+    description: "i18n:local.tools.wrye_bash.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/oblivion/mods/22368"
     match:
@@ -58,8 +58,8 @@ tools:
     auto_register: true
 
   - id: "tes4lodgen"
-    name: "i18n:tools.presets.tes4lodgen.name"
-    description: "i18n:tools.presets.tes4lodgen.description"
+    name: "TES4LODGen"
+    description: "i18n:local.tools.tes4lodgen.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://www.nexusmods.com/oblivion/mods/15781"
     match:
@@ -78,8 +78,8 @@ tools:
     auto_register: true
 
   - id: "oblivion_4gb_patch"
-    name: "i18n:tools.presets.oblivion_4gb_patch.name"
-    description: "i18n:tools.presets.oblivion_4gb_patch.description"
+    name: "4GB Patch (NTCore)"
+    description: "i18n:local.tools.oblivion_4gb_patch.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://www.nexusmods.com/oblivion/mods/45576"
     match:
@@ -98,8 +98,8 @@ tools:
     auto_register: true
 
   - id: "loot"
-    name: "i18n:tools.presets.oblivion.loot.name"
-    description: "i18n:tools.presets.oblivion.loot.description"
+    name: "LOOT (Load Order Optimisation Tool)"
+    description: "i18n:shared.tools.loot.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/loot/loot"
     match:
@@ -116,8 +116,8 @@ tools:
     auto_register: false
 
   - id: "boss"
-    name: "i18n:tools.presets.boss.name"
-    description: "i18n:tools.presets.boss.description"
+    name: "BOSS (Better Oblivion Sorting Software)"
+    description: "i18n:local.tools.boss.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/boss-developers/boss"
     match:

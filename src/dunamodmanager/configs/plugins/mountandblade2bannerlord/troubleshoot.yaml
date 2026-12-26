@@ -5,38 +5,38 @@ game_id: mountandblade2bannerlord
 preflight_checks:
   - id: staging_integrity
     tool: verify_deployments
-    label: i18n:ui.troubleshooting.bundled.preflight_deployment
-    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+    label: i18n:shared.troubleshoot.preflight.deployment.label
+    description: i18n:shared.troubleshoot.preflight.deployment.description
   - id: dependency_check
     tool: check_dependencies
-    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
-    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+    label: i18n:shared.troubleshoot.preflight.dependencies.label
+    description: i18n:shared.troubleshoot.preflight.dependencies.description
   - id: conflict_check
     tool: check_conflicts
-    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
-    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+    label: i18n:shared.troubleshoot.preflight.conflicts.label
+    description: i18n:shared.troubleshoot.preflight.conflicts.description
   - id: gamelogs_parser
     tool: gamelogs_parser
-    label: i18n:ui.troubleshooting.bundled.preflight_logs
-    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+    label: i18n:shared.troubleshoot.preflight.logs.label
+    description: i18n:shared.troubleshoot.preflight.logs.description
 
 entry_point: select_symptom
 steps:
   select_symptom:
     type: question
-    title: i18n:ui.troubleshooting.bannerlord.select_symptom
+    title: i18n:local.troubleshoot.select_symptom
     options:
       - id: launcher
-        label: i18n:ui.troubleshooting.bannerlord.launcher
+        label: i18n:local.troubleshoot.launcher
         next: scan_startup
       - id: module
-        label: i18n:ui.troubleshooting.bannerlord.module
+        label: i18n:local.troubleshoot.module
         next: verify_modules
       - id: save
-        label: i18n:ui.troubleshooting.bannerlord.save
+        label: i18n:local.troubleshoot.save
         next: save_test
       - id: gameplay
-        label: i18n:ui.troubleshooting.bannerlord.gameplay
+        label: i18n:local.troubleshoot.gameplay
         next: reproduce
 
   scan_startup:
@@ -48,44 +48,44 @@ steps:
 
   launcher_test:
     type: question
-    title: i18n:ui.troubleshooting.bannerlord.launcher_test
-    description: i18n:ui.troubleshooting.bannerlord.launcher_test_description
+    title: i18n:local.troubleshoot.launcher_test
+    description: i18n:local.troubleshoot.launcher_test_description
     options:
       - id: steam_works
-        label: i18n:ui.troubleshooting.bannerlord.steam_works
+        label: i18n:local.troubleshoot.steam_works
         next: blse_help
       - id: mods_trigger
-        label: i18n:ui.troubleshooting.bannerlord.mods_trigger
+        label: i18n:local.troubleshoot.mods_trigger
         next: reproduce
       - id: steam_fails
-        label: i18n:ui.troubleshooting.bannerlord.steam_fails
+        label: i18n:local.troubleshoot.steam_fails
         next: vanilla_help
 
   blse_help:
     type: resolution
-    title: i18n:ui.troubleshooting.bannerlord.blse_help
+    title: i18n:local.troubleshoot.blse_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.bannerlord.blse_help_description
+    description: i18n:local.troubleshoot.blse_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.bannerlord.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://github.com/BUTR/Bannerlord.BLSE
-        label: i18n:ui.troubleshooting.bannerlord.blse_docs
+        label: i18n:local.troubleshoot.blse_docs
       - type: navigate_view
         target: deployment_health
-        label: i18n:ui.troubleshooting.bannerlord.open_deployment
+        label: i18n:shared.troubleshoot.actions.open_deployment
 
   vanilla_help:
     type: resolution
-    title: i18n:ui.troubleshooting.bannerlord.vanilla_help
+    title: i18n:local.troubleshoot.vanilla_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.bannerlord.vanilla_help_description
+    description: i18n:local.troubleshoot.vanilla_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.bannerlord.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   verify_modules:
     type: action
@@ -94,72 +94,72 @@ steps:
 
   module_help:
     type: resolution
-    title: i18n:ui.troubleshooting.bannerlord.module_help
+    title: i18n:local.troubleshoot.module_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.bannerlord.module_help_description
+    description: i18n:local.troubleshoot.module_help_description
     actions:
       - type: navigate_view
         target: deployment_health
-        label: i18n:ui.troubleshooting.bannerlord.open_deployment
+        label: i18n:shared.troubleshoot.actions.open_deployment
       - type: navigate_view
         target: dependency_analyzer
-        label: i18n:ui.troubleshooting.bannerlord.open_dependencies
+        label: i18n:shared.troubleshoot.actions.open_dependencies
       - type: open_url
         url: https://github.com/BUTR/Bannerlord.BLSE#community-dependency-metadata
-        label: i18n:ui.troubleshooting.bannerlord.metadata_docs
+        label: i18n:local.troubleshoot.metadata_docs
 
   save_test:
     type: question
-    title: i18n:ui.troubleshooting.bannerlord.save_test
-    description: i18n:ui.troubleshooting.bannerlord.save_test_description
+    title: i18n:local.troubleshoot.save_test
+    description: i18n:local.troubleshoot.save_test_description
     options:
       - id: fresh_works
-        label: i18n:ui.troubleshooting.bannerlord.fresh_works
+        label: i18n:local.troubleshoot.fresh_works
         next: save_help
       - id: fresh_fails
-        label: i18n:ui.troubleshooting.bannerlord.fresh_fails
+        label: i18n:local.troubleshoot.fresh_fails
         next: reproduce
 
   save_help:
     type: resolution
-    title: i18n:ui.troubleshooting.bannerlord.save_help
+    title: i18n:local.troubleshoot.save_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.bannerlord.save_help_description
+    description: i18n:local.troubleshoot.save_help_description
     actions:
       - type: open_url
         url: https://github.com/BUTR/Bannerlord.BLSE
-        label: i18n:ui.troubleshooting.bannerlord.blse_docs
+        label: i18n:local.troubleshoot.blse_docs
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.bannerlord.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   reproduce:
     type: question
-    title: i18n:ui.troubleshooting.bannerlord.reproduce
-    description: i18n:ui.troubleshooting.bannerlord.reproduce_description
+    title: i18n:local.troubleshoot.reproduce
+    description: i18n:local.troubleshoot.reproduce_description
     options:
       - id: repeatable
-        label: i18n:ui.troubleshooting.bannerlord.repeatable
+        label: i18n:local.troubleshoot.repeatable
         next: bisect_modules
       - id: interaction
-        label: i18n:ui.troubleshooting.bannerlord.interaction
+        label: i18n:local.troubleshoot.interaction
         next: bisect_conflicts
       - id: intermittent
-        label: i18n:ui.troubleshooting.bannerlord.intermittent
+        label: i18n:local.troubleshoot.intermittent
         next: collect_logs
 
   collect_logs:
     type: resolution
-    title: i18n:ui.troubleshooting.bannerlord.collect_logs
+    title: i18n:local.troubleshoot.collect_logs
     severity: INFO
-    description: i18n:ui.troubleshooting.bannerlord.collect_logs_description
+    description: i18n:local.troubleshoot.collect_logs_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.bannerlord.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
       - type: open_url
         url: https://github.com/BUTR/Bannerlord.BLSE
-        label: i18n:ui.troubleshooting.bannerlord.blse_docs
+        label: i18n:local.troubleshoot.blse_docs
 
   bisect_modules:
     type: bisector

@@ -2,8 +2,8 @@ schema_version: 1
 
 tools:
   - id: "scs_extractor"
-    name: "i18n:tools.presets.scs_extractor.name"
-    description: "i18n:tools.presets.scs_extractor.description"
+    name: "SCS Game Archive Extractor"
+    description: "i18n:shared.tools.scs_extractor.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://modding.scssoft.com/wiki/Documentation/Tools/Game_Archive_Extractor"
     match:

@@ -155,7 +155,7 @@ class ToolDiscoveryService:
             game_id=game_id,
             mod_uid=mod_uid,
             name=preset.name,
-            description=preset.description,
+            description=preset.registration_description or preset.description,
             icon_name=preset.icon_name,
             executable_path=path,
             working_dir=preset.working_dir,

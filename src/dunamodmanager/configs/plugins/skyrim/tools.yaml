@@ -21,8 +21,8 @@ ignored:
 
 tools:
   - id: "tes5edit"
-    name: "i18n:tools.presets.tes5edit.name"
-    description: "i18n:tools.presets.tes5edit.description"
+    name: "TES5Edit"
+    description: "i18n:local.tools.tes5edit.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/skyrim/mods/25859"
     match:
@@ -42,8 +42,8 @@ tools:
     auto_register: true
 
   - id: "fnis"
-    name: "i18n:tools.presets.fnis.name"
-    description: "i18n:tools.presets.fnis.description"
+    name: "FNIS (GenerateFNISforUsers)"
+    description: "i18n:shared.tools.fnis.description"
     icon_name: "system-run-symbolic"
     url: "https://www.nexusmods.com/skyrim/mods/11811"
     match:
@@ -62,8 +62,8 @@ tools:
     auto_register: true
 
   - id: "bodyslide"
-    name: "i18n:tools.presets.skyrim.bodyslide.name"
-    description: "i18n:tools.presets.skyrim.bodyslide.description"
+    name: "BodySlide and Outfit Studio"
+    description: "i18n:local.tools.bodyslide.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://www.nexusmods.com/skyrim/mods/49015"
     match:
@@ -83,8 +83,8 @@ tools:
     auto_register: true
 
   - id: "outfit_studio"
-    name: "i18n:tools.presets.skyrim.outfit_studio.name"
-    description: "i18n:tools.presets.skyrim.outfit_studio.description"
+    name: "Outfit Studio"
+    description: "i18n:shared.tools.outfit_studio.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://www.nexusmods.com/skyrim/mods/49015"
     match:
@@ -100,8 +100,8 @@ tools:
     auto_register: false
 
   - id: "wrye_bash"
-    name: "i18n:tools.presets.skyrim.wrye_bash.name"
-    description: "i18n:tools.presets.skyrim.wrye_bash.description"
+    name: "Wrye Bash"
+    description: "i18n:local.tools.wrye_bash.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/skyrim/mods/1840"
     match:
@@ -120,8 +120,8 @@ tools:
     auto_register: true
 
   - id: "dyndolod"
-    name: "i18n:tools.presets.skyrim.dyndolod.name"
-    description: "i18n:tools.presets.skyrim.dyndolod.description"
+    name: "DynDOLOD"
+    description: "i18n:local.tools.dyndolod.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/skyrim/mods/59721"
     match:
@@ -141,8 +141,8 @@ tools:
     auto_register: true
 
   - id: "texgen"
-    name: "i18n:tools.presets.skyrim.texgen.name"
-    description: "i18n:tools.presets.skyrim.texgen.description"
+    name: "TexGen (DynDOLOD)"
+    description: "i18n:local.tools.texgen.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/skyrim/mods/59721"
     match:
@@ -158,8 +158,8 @@ tools:
     auto_register: false
 
   - id: "bethini"
-    name: "i18n:tools.presets.skyrim.bethini.name"
-    description: "i18n:tools.presets.skyrim.bethini.description"
+    name: "BethINI"
+    description: "i18n:local.tools.bethini.description"
     icon_name: "applications-engineering-symbolic"
     url: "https://www.nexusmods.com/skyrim/mods/69787"
     match:
@@ -178,8 +178,8 @@ tools:
     auto_register: true
 
   - id: "loot"
-    name: "i18n:tools.presets.skyrim.loot.name"
-    description: "i18n:tools.presets.skyrim.loot.description"
+    name: "LOOT (Load Order Optimisation Tool)"
+    description: "i18n:shared.tools.loot.description"
     icon_name: "system-run-symbolic"
     url: "https://github.com/loot/loot"
     match:

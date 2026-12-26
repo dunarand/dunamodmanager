@@ -1,0 +1,16 @@
+{
+  "tools": {
+    "elden_ring_save_copier": {
+      "description": "Copies character slots between vanilla saves and Seamless Co-op or modded save files"
+    },
+    "smithbox": {
+      "description": "Regulation parameter, map, text, and model modding studio for FromSoftware titles"
+    },
+    "uxm_selective_unpacker": {
+      "description": "Extracts and patches BDT game archives for loose-file Elden Ring modding"
+    },
+    "witchybnd": {
+      "description": "Formats BND, DCX, Regulation, FMG, and Param files into XML/JSON and repacks them"
+    }
+  }
+}

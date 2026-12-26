@@ -1,0 +1,97 @@
+{
+  "tools": {
+    "bethini_pie": {
+      "description": "Performance and visual INI configurator for Bethesda Creation Engine titles"
+    },
+    "bodyslide": {
+      "description": "Mesh and body morph builder for Skyrim Special Edition outfits and character bodies"
+    },
+    "cao": {
+      "description": "Batch optimizer for NIF meshes, BSA archives, textures, and animations"
+    },
+    "creation_kit": {
+      "description": "Official Bethesda editor for creating and porting Skyrim Special Edition plugins"
+    },
+    "dyndolod": {
+      "description": "Dynamic distant object LOD generator for Skyrim Special Edition"
+    },
+    "nemesis": {
+      "description": "Animation behavior engine patcher for Skyrim Special Edition combat and movement mods"
+    },
+    "outfit_studio": {
+      "description": "Weight painting, mesh conversion, and outfit sculpting companion to BodySlide"
+    },
+    "pgpatcher": {
+      "description": "Mesh and Complex Material / Parallax shader patcher for Skyrim Special Edition"
+    },
+    "sseedit": {
+      "description": "xEdit conflict detector, plugin editor, and record cleaner for Skyrim Special Edition"
+    },
+    "sseedit_qac": {
+      "description": "Automated ITM and deleted navmesh plugin cleaning mode for SSEEdit"
+    },
+    "wrye_bash": {
+      "description": "Mod management utility focused on Bashed Patch record merging and BAIN packages"
+    },
+    "xlodgen": {
+      "description": "Terrain, occlusion, and object LOD mesh/texture generator"
+    }
+  },
+  "troubleshoot": {
+    "animation_broken": "Actors are stuck in a T-pose or modded animations are missing",
+    "animation_help": "Rebuild animation behavior output",
+    "animation_help_description": "Check that your animation mods support the same behavior generator. Run the generator required by those mods from Modding Tools, use its documented patch choices, and deploy its generated output for the active loadout. If switching generators, set aside stale generated output first.",
+    "asset_help": "Check the deployed asset layout",
+    "asset_help_description": "Check Deployment Health for missing files and confirm the mod's files are under Data in the expected folders. Check conflicts for the same asset. For BSA mods that rely on an associated plugin, confirm its filename matches the archive's naming requirements and the plugin is active.",
+    "assets_missing": "Meshes, textures, or other assets are missing",
+    "clean_fail": "No, or I still need to test a clean launch",
+    "clean_launch_help": "Check the unmodded game first",
+    "clean_launch_help_description": "With managed mods disabled and backed-up manual files and injectors set aside, verify the game files in Steam and retry the Vanilla target. Review the game's Proton log if it still fails. Check the SKSE build against the installed runtime after verification, which can update game files.",
+    "clean_launch_test": "Does a clean Skyrim launch reach the main menu?",
+    "clean_launch_test_description": "Disable managed mods and set aside backed-up manual mods and root injectors. Use the Vanilla launch target, then stop at the menu. Restore your original mod selection and files before starting bisection.",
+    "clean_pass": "Yes, the clean game reaches the menu",
+    "collect_logs": "Collect a fresh crash log",
+    "collect_logs_description": "If you use a crash logger compatible with your runtime, look for a new crash log in its documented folder after the next crash. Record the action or location and recent mod changes. A module named in the stack is a lead. Use a repeatable test before starting bisection.",
+    "dll_log_help": "Review the missing-module error",
+    "dll_log_help_description": "Open the most recent startup log and check which module failed to load. A DLL can be present and still fail because one of its dependencies is missing or incompatible. Check the named mod's requirements and ensure the DLL build supports this game runtime.",
+    "dll_repeatable": "A reproducible problem is limited to SKSE DLL plugins",
+    "dll_scope": "Have the SKSE runtime and DLL requirements been checked?",
+    "dll_scope_description": "Use a disposable test save. Match SKSE, its DLL plugins, and any required Address Library files to the installed game runtime first.",
+    "engine_fixes_docs": "Open the SSE Engine Fixes project",
+    "gameplay": "The game crashes during gameplay",
+    "interaction": "Two or more mods work separately but fail together",
+    "intermittent": "No, the crash is intermittent",
+    "loader_error": "SKSE reports an unsupported game version, DLL, or Address Library error",
+    "master_help": "Check required masters and plugin deployment",
+    "master_help_description": "Open Deploy Order and review missing, disabled, or out-of-order masters and plugin limits. Install or enable the required version of each master, including required DLC or Creations, then apply the order so DMM writes plugins.txt. If you used an external sorter, import the intended order into DMM before applying it.",
+    "missing_master": "The game or a tool reports a missing master or disabled plugin",
+    "mod_symptom": "Which kind of mod fails?",
+    "mods_broken": "The game starts, but mods are missing or broken",
+    "new_game_crashes": "No, a new game also crashes",
+    "new_game_starts": "Yes, the crash is specific to the existing save",
+    "pandora_docs": "Open the Pandora behavior engine guide",
+    "plugin_missing": "An ESP, ESM, or ESL is missing in game",
+    "preloader_error": "SSE Engine Fixes or its preloader reports an error",
+    "preloader_help": "Check the SSE Engine Fixes preloader",
+    "preloader_help_description": "Check SSE Engine Fixes' instructions for your exact game runtime. If your release uses the d3dx9_42.dll preloader, confirm it is beside SkyrimSE.exe and that Proton's d3dx9_42 override is active for the launch you use. Check the preloader and plugin logs after retrying.",
+    "proton_docs": "Open Valve's Proton logging reference",
+    "repeatable": "Yes, I can reproduce it consistently on a test save",
+    "reproduce": "Can you reproduce the crash on a disposable test save?",
+    "reproduce_description": "Try the same action or location and keep the affected playthrough backed up.",
+    "requirements_checked": "Yes, isolate the deployed SKSE DLL mods",
+    "requirements_unchecked": "I need to check SKSE and its requirements",
+    "save_failure": "The game crashes while loading a save",
+    "save_help": "Restore the working loadout for this save",
+    "save_help_description": "Restore the plugin names, required masters, and mod versions present when the save last worked. Retest a backup. Avoid overwriting the original save while its required mods are missing.",
+    "save_test": "Does a new game start with the same loadout?",
+    "save_test_description": "Back up the affected save and start a new game with the same deployment.",
+    "select_symptom": "When does the problem happen?",
+    "silent_crash": "The game closes or shows a different crash error",
+    "skse_docs": "Open SKSE downloads and compatibility notes",
+    "skse_help": "Check the SKSE runtime and launch target",
+    "skse_help_description": "Match the installed SkyrimSE.exe version and storefront to the SKSE build and each DLL plugin's compatibility notes. Install the matching Address Library files if required. Keep skse64_loader.exe and its runtime DLL beside SkyrimSE.exe, and check that plugin DLLs land in Data/SKSE/Plugins. Launch through DMM's SKSE64 target and check for fresh skse64_loader.log and skse64.log under Documents/My Games/Skyrim Special Edition/SKSE in the game's Proton prefix.",
+    "skse_missing": "SKSE features or a DLL plugin never load",
+    "startup": "The game fails to launch or crashes before the main menu",
+    "startup_symptom": "What do you see at startup?"
+  }
+}

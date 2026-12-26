@@ -21,9 +21,12 @@ on:
       - 'tests/conftest.py'
       # Runtime contracts exercised by validator/model compatibility tests.
       - 'src/dunamodmanager/core/plugins/models.py'
+      - 'src/dunamodmanager/core/plugin_fields.py'
+      - 'src/dunamodmanager/core/message_contracts.py'
       - 'src/dunamodmanager/core/models/tool_config.py'
       - 'src/dunamodmanager/core/models/enums.py'
       - 'src/dunamodmanager/core/troubleshooting/models.py'
+      - 'src/dunamodmanager/core/services/wiki_docs_service.py'
   push:
     branches: ['master', 'main']
     paths:
@@ -44,9 +47,12 @@ on:
       - 'tests/conftest.py'
       # Runtime contracts exercised by validator/model compatibility tests.
       - 'src/dunamodmanager/core/plugins/models.py'
+      - 'src/dunamodmanager/core/plugin_fields.py'
+      - 'src/dunamodmanager/core/message_contracts.py'
       - 'src/dunamodmanager/core/models/tool_config.py'
       - 'src/dunamodmanager/core/models/enums.py'
       - 'src/dunamodmanager/core/troubleshooting/models.py'
+      - 'src/dunamodmanager/core/services/wiki_docs_service.py'
 
 permissions:
   contents: read

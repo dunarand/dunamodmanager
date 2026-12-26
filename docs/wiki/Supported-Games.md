@@ -3,8 +3,8 @@
 **Duna Mod Manager** uses a declarative, plugin-based architecture. Games are configured via
 lightweight `game.yaml` manifests rather than hardcoded logic.
 
-The **99 dedicated game profiles** below are grouped by engine and modding framework. DMM also
-includes the **Universal / Generic Profile**. Some plugins ship pre-configured `tools.yaml`
+The **99 dedicated game configurations** below are grouped by engine and modding framework. DMM also
+includes the **generic game configuration**. Some plugins ship pre-configured `tools.yaml`
 toolchains and ignored framework binaries. See **Plugin Tool Presets** in the
 [Modding Tools Guide](Modding-Tools-Guide.md).
 
@@ -21,7 +21,7 @@ Remake share REFramework and numbered pak guidance.
 
 ---
 
-## Dedicated Game Profiles (Out of the Box)
+## Dedicated Game Configurations (Out of the Box)
 
 ### Reference, Action & Story RPGs
 
@@ -182,17 +182,17 @@ layout.
 
 ---
 
-## The Universal / Generic Game Profile
+## Generic Game Configuration
 
-For a game without a dedicated profile, use the generic setup from **Managed Games** → **Add Game**
-and select the game's installation folder. When you add a mod, check that the archive's folder
-layout matches the destinations the game expects. Stage the mod before enabling it so you can
+For a game without a dedicated configuration, use the generic setup from **Managed Games** →
+**Add Game** and select the game's installation folder. When you add a mod, check that the archive's
+folder layout matches the destinations the game expects. Stage the mod before enabling it so you can
 inspect the files in the library. [Managed Games](Managed-Games.md) ·
 [Mod Library](Managing-Mods.md)
 
 ---
 
-## Adding Your Own Game Profile (Zero Coding)
+## Adding Your Own Game Configuration (Zero Coding)
 
 You can customize any game—or add support for a new one—without writing code:
 

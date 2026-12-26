@@ -8,8 +8,8 @@ ignored:
 
 tools:
   - id: "rdr2_save_editor"
-    name: "i18n:tools.presets.rdr2_save_editor.name"
-    description: "i18n:tools.presets.rdr2_save_editor.description"
+    name: "Red Dead Redemption 2 Save Editor"
+    description: "i18n:local.tools.rdr2_save_editor.description"
     icon_name: "accessories-character-map-symbolic"
     url: "https://www.nexusmods.com/reddeadredemption2/mods/55"
     match:
@@ -28,8 +28,8 @@ tools:
     auto_register: true
 
   - id: "lml_mod_manager_ui"
-    name: "i18n:tools.presets.lml_mod_manager_ui.name"
-    description: "i18n:tools.presets.lml_mod_manager_ui.description"
+    name: "Lenny's Mod Loader UI"
+    description: "i18n:local.tools.lml_mod_manager_ui.description"
     icon_name: "system-run-symbolic"
     url: "https://www.rdr2mods.com/"
     match:

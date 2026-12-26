@@ -18,7 +18,8 @@ tools:
     # Match the entry point, not every executable shipped in its archive.
     match:
       exe_names: ["SampleTool.exe"]
-    description: "Sample configuration tool for mod setup"
+    # Tool names stay literal; translate descriptions via i18n:local. or i18n:shared.
+    description: "i18n:local.tools.sample_tool.description"
     config:
       executable_path: "Tools/SampleTool.exe"
       runner_type: "proton"

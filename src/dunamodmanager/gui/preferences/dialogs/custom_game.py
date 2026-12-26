@@ -1,4 +1,4 @@
-"""Modal dialog to create or auto-detect a custom game profile."""
+"""Modal dialog to create or auto-detect a custom game configuration."""
 
 import logging
 from dataclasses import replace
@@ -35,7 +35,7 @@ def _steam_cover_url(steam_id: str) -> str:
 
 
 class AddCustomGameDialog(Adw.Window):
-    """Presents a native libadwaita modal window to add/configure a game profile."""
+    """Presents a native libadwaita modal window to add/configure a game configuration."""
 
     def __init__(
         self,

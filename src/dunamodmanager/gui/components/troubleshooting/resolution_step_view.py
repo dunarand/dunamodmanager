@@ -116,12 +116,20 @@ class ResolutionStepView(Gtk.Box):
         """Create an executable row for a resolution action."""
         row = Adw.ActionRow()
         label = action.label or translate("ui.troubleshooting.resolution.default_action")
-        if label in ("Disable Culprit Mod", "Disable Mod") and action.target:
+        if (
+            not action.label
+            and action.action_type == ResolutionActionType.DISABLE_MOD
+            and action.target
+        ):
             label = translate(
                 "ui.troubleshooting.resolution.disable_culprit_mod",
                 target=action.target,
             )
-        elif label in ("Clean Reinstall Mod", "Reinstall Mod") and action.target:
+        elif (
+            not action.label
+            and action.action_type == ResolutionActionType.REINSTALL_MOD
+            and action.target
+        ):
             label = translate(
                 "ui.troubleshooting.resolution.reinstall_mod",
                 target=action.target,

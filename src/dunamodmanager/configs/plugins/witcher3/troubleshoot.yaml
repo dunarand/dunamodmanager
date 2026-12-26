@@ -5,71 +5,71 @@ game_id: witcher3
 preflight_checks:
   - id: staging_integrity
     tool: verify_deployments
-    label: i18n:ui.troubleshooting.bundled.preflight_deployment
-    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+    label: i18n:shared.troubleshoot.preflight.deployment.label
+    description: i18n:shared.troubleshoot.preflight.deployment.description
   - id: dependency_check
     tool: check_dependencies
-    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
-    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+    label: i18n:shared.troubleshoot.preflight.dependencies.label
+    description: i18n:shared.troubleshoot.preflight.dependencies.description
   - id: conflict_check
     tool: check_conflicts
-    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
-    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+    label: i18n:shared.troubleshoot.preflight.conflicts.label
+    description: i18n:shared.troubleshoot.preflight.conflicts.description
   - id: gamelogs_parser
     tool: gamelogs_parser
-    label: i18n:ui.troubleshooting.bundled.preflight_logs
-    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+    label: i18n:shared.troubleshoot.preflight.logs.label
+    description: i18n:shared.troubleshoot.preflight.logs.description
 
 entry_point: select_symptom
 steps:
   select_symptom:
     type: question
-    title: i18n:ui.troubleshooting.witcher3.select_symptom
+    title: i18n:local.troubleshoot.select_symptom
     options:
       - id: script_error
-        label: i18n:ui.troubleshooting.witcher3.script_error
+        label: i18n:local.troubleshoot.script_error
         next: script_test
       - id: menu_missing
-        label: i18n:ui.troubleshooting.witcher3.menu_missing
+        label: i18n:local.troubleshoot.menu_missing
         next: verify_menu
       - id: content_missing
-        label: i18n:ui.troubleshooting.witcher3.content_missing
+        label: i18n:local.troubleshoot.content_missing
         next: verify_content
       - id: startup
-        label: i18n:ui.troubleshooting.witcher3.startup
+        label: i18n:local.troubleshoot.startup
         next: scan_startup
       - id: gameplay
-        label: i18n:ui.troubleshooting.witcher3.gameplay
+        label: i18n:local.troubleshoot.gameplay
         next: reproduce
 
   script_test:
     type: question
-    title: i18n:ui.troubleshooting.witcher3.script_test
-    description: i18n:ui.troubleshooting.witcher3.script_test_description
+    title: i18n:local.troubleshoot.script_test
+    description: i18n:local.troubleshoot.script_test_description
     options:
       - id: needs_merge
-        label: i18n:ui.troubleshooting.witcher3.needs_merge
+        label: i18n:local.troubleshoot.needs_merge
         next: merge_help
       - id: still_fails
-        label: i18n:ui.troubleshooting.witcher3.still_fails
+        label: i18n:local.troubleshoot.still_fails
         next: bisect_scripts
 
   merge_help:
     type: resolution
-    title: i18n:ui.troubleshooting.witcher3.merge_help
+    title: i18n:local.troubleshoot.merge_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.witcher3.merge_help_description
+    description: i18n:local.troubleshoot.merge_help_description
     actions:
       - type: launch_tool
         url: https://www.nexusmods.com/witcher3/mods/8405
-        label: i18n:ui.troubleshooting.witcher3.launch_script_merger
+        label: i18n:local.troubleshoot.launch_script_merger
         target: script_merger
       - type: navigate_view
         target: modding_tools
-        label: i18n:ui.troubleshooting.witcher3.open_tools
+        label: i18n:shared.troubleshoot.actions.open_tools
       - type: navigate_view
         target: dependency_analyzer
-        label: i18n:ui.troubleshooting.witcher3.open_dependencies
+        label: i18n:shared.troubleshoot.actions.open_dependencies
 
   verify_menu:
     type: action
@@ -78,17 +78,17 @@ steps:
 
   menu_help:
     type: resolution
-    title: i18n:ui.troubleshooting.witcher3.menu_help
+    title: i18n:local.troubleshoot.menu_help
     severity: INFO
-    description: i18n:ui.troubleshooting.witcher3.menu_help_description
+    description: i18n:local.troubleshoot.menu_help_description
     actions:
       - type: launch_tool
         url: https://www.nexusmods.com/witcher3/mods/7171
-        label: i18n:ui.troubleshooting.witcher3.launch_menu_filelist_updater
+        label: i18n:local.troubleshoot.launch_menu_filelist_updater
         target: menu_filelist_updater
       - type: navigate_view
         target: deployment_health
-        label: i18n:ui.troubleshooting.witcher3.open_deployment
+        label: i18n:shared.troubleshoot.actions.open_deployment
 
   verify_content:
     type: action
@@ -97,16 +97,16 @@ steps:
 
   content_help:
     type: resolution
-    title: i18n:ui.troubleshooting.witcher3.content_help
+    title: i18n:local.troubleshoot.content_help
     severity: INFO
-    description: i18n:ui.troubleshooting.witcher3.content_help_description
+    description: i18n:local.troubleshoot.content_help_description
     actions:
       - type: navigate_view
         target: deployment_health
-        label: i18n:ui.troubleshooting.witcher3.open_deployment
+        label: i18n:shared.troubleshoot.actions.open_deployment
       - type: navigate_view
         target: dependency_analyzer
-        label: i18n:ui.troubleshooting.witcher3.open_dependencies
+        label: i18n:shared.troubleshoot.actions.open_dependencies
 
   scan_startup:
     type: action
@@ -117,71 +117,71 @@ steps:
 
   renderer_test:
     type: question
-    title: i18n:ui.troubleshooting.witcher3.renderer_test
-    description: i18n:ui.troubleshooting.witcher3.renderer_test_description
+    title: i18n:local.troubleshoot.renderer_test
+    description: i18n:local.troubleshoot.renderer_test_description
     options:
       - id: renderer_only
-        label: i18n:ui.troubleshooting.witcher3.renderer_only
+        label: i18n:local.troubleshoot.renderer_only
         next: renderer_help
       - id: all_renderers
-        label: i18n:ui.troubleshooting.witcher3.all_renderers
+        label: i18n:local.troubleshoot.all_renderers
         next: clean_test
 
   renderer_help:
     type: resolution
-    title: i18n:ui.troubleshooting.witcher3.renderer_help
+    title: i18n:local.troubleshoot.renderer_help
     severity: INFO
-    description: i18n:ui.troubleshooting.witcher3.renderer_help_description
+    description: i18n:local.troubleshoot.renderer_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.witcher3.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   clean_test:
     type: question
-    title: i18n:ui.troubleshooting.witcher3.clean_test
-    description: i18n:ui.troubleshooting.witcher3.clean_test_description
+    title: i18n:local.troubleshoot.clean_test
+    description: i18n:local.troubleshoot.clean_test_description
     options:
       - id: clean_pass
-        label: i18n:ui.troubleshooting.witcher3.clean_pass
+        label: i18n:local.troubleshoot.clean_pass
         next: bisect_all
       - id: clean_fail
-        label: i18n:ui.troubleshooting.witcher3.clean_fail
+        label: i18n:local.troubleshoot.clean_fail
         next: clean_help
 
   clean_help:
     type: resolution
-    title: i18n:ui.troubleshooting.witcher3.clean_help
+    title: i18n:local.troubleshoot.clean_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.witcher3.clean_help_description
+    description: i18n:local.troubleshoot.clean_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.witcher3.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   reproduce:
     type: question
-    title: i18n:ui.troubleshooting.witcher3.reproduce
+    title: i18n:local.troubleshoot.reproduce
     options:
       - id: repeatable
-        label: i18n:ui.troubleshooting.witcher3.repeatable
+        label: i18n:local.troubleshoot.repeatable
         next: bisect_all
       - id: interaction
-        label: i18n:ui.troubleshooting.witcher3.interaction
+        label: i18n:local.troubleshoot.interaction
         next: bisect_conflicts
       - id: intermittent
-        label: i18n:ui.troubleshooting.witcher3.intermittent
+        label: i18n:local.troubleshoot.intermittent
         next: collect_logs
 
   collect_logs:
     type: resolution
-    title: i18n:ui.troubleshooting.witcher3.collect_logs
+    title: i18n:local.troubleshoot.collect_logs
     severity: INFO
-    description: i18n:ui.troubleshooting.witcher3.collect_logs_description
+    description: i18n:local.troubleshoot.collect_logs_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.witcher3.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   bisect_scripts:
     type: bisector

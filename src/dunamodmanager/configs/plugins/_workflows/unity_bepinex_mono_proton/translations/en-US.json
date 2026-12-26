@@ -1,0 +1,26 @@
+{
+  "troubleshoot": {
+    "base_game_help": "Check the base game without BepInEx",
+    "base_game_help_description": "With managed mods disabled and backed-up manual mod files set aside, verify the game files and test the base game. If it reaches the menu, restore the original loadout and check the loader before starting mod isolation.",
+    "bepinex_docs": "Open the BepInEx Steam and Proton guide",
+    "collect_logs": "Collect the BepInEx log from the failing session",
+    "collect_logs_description": "Refresh Game Logs after the next failure. Record the first error, recent mod changes, and the action that triggered it. Start bisection when you have a test you can repeat.",
+    "gameplay": "The problem appears during gameplay",
+    "interaction": "Yes, the problem appears only with certain mods together",
+    "intermittent": "No, it happens intermittently",
+    "loader_help": "Check the BepInEx pack and winhttp override",
+    "loader_help_description": "Use the Windows Mono BepInEx pack for this game and match the executable architecture. Check that winhttp.dll and the Doorstop configuration are beside the game executable, with BepInEx in the same directory. Confirm that Steam or the game's Proton prefix applies the winhttp native override. Launch again and look for a fresh BepInEx/LogOutput.log.",
+    "loader_missing": "No, BepInEx did not initialize",
+    "loader_started": "Yes, BepInEx started and logged errors",
+    "loader_test": "Is there a fresh BepInEx log or console output?",
+    "no_loader": "The game exits early or BepInEx never seems to start",
+    "plugin_help": "Read the BepInEx chainloader messages",
+    "plugin_help_description": "Find the first plugin error in BepInEx/LogOutput.log. Check whether the named plugin and its dependencies are deployed under BepInEx/plugins and support the current game and BepInEx versions. Follow the mod's instructions for patchers that belong under BepInEx/patchers. Check for duplicate installs or a plugin meant for a different game build.",
+    "plugin_missing": "BepInEx starts, but one or more plugins do not load",
+    "repeatable": "Yes, the same action or location triggers the problem",
+    "reproduce": "Can you reproduce the problem consistently?",
+    "reproduce_description": "Use a test save or test session. For a multiplayer issue, confirm the mod's requirements for the host and each player before isolating mods.",
+    "select_symptom": "What happens when you start the modded game?",
+    "vanilla_fail": "The game also fails with the loader and mods disabled"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "troubleshoot": {
+    "clean_fail": "No, or the clean launch still needs testing",
+    "clean_help": "Check a clean launch and the base game",
+    "clean_help_description": "Verify the game files through the storefront if a clean launch fails. If the game recently updated, compare any script extender, its installed DLL plugins, and their requirements with the installed runtime before restoring mods.",
+    "clean_pass": "Yes, the clean game reaches the menu",
+    "conflict": "Mods work alone but fail when enabled together",
+    "master_help": "Review plugin and master status in Deploy Order",
+    "master_help_description": "Look for missing, disabled, or out-of-order masters and plugin limit warnings. Restore the required versions of dependencies and apply the intended order in DMM to update plugins.txt. Confirm any manually installed DLC or Creations in the deployment used by this profile.",
+    "missing_master": "The game reports a missing master or a plugin is missing",
+    "new_game_fails": "No, a new game fails consistently as well",
+    "new_game_starts": "Yes, only the existing save fails",
+    "save_failure": "An existing save fails to load",
+    "save_help": "Restore the mod setup the save expects",
+    "save_help_description": "Confirm the affected save's plugins and master files. Restore the known working versions and make sure DMM has applied the intended order for this profile. Retest a copy of the save.",
+    "save_test": "Does a new game start with the same set of mods?",
+    "save_test_description": "Back up the affected save before testing on a separate playthrough.",
+    "select_symptom": "Which Creation Engine mod problem do you see?",
+    "startup": "The game crashes before the menu",
+    "startup_test": "Does a clean launch reach the main menu?",
+    "startup_test_description": "Use the Vanilla launch target if available. Disable managed mods and set aside backed-up manual mods and injectors. Stop at the menu and restore the original loadout before bisection."
+  }
+}

@@ -4,39 +4,39 @@ schema_version: 1
 preflight_checks:
   - id: staging_integrity
     tool: verify_deployments
-    label: i18n:ui.troubleshooting.bundled.preflight_deployment
-    description: i18n:ui.troubleshooting.bundled.preflight_deployment_description
+    label: i18n:shared.troubleshoot.preflight.deployment.label
+    description: i18n:shared.troubleshoot.preflight.deployment.description
   - id: dependency_check
     tool: check_dependencies
-    label: i18n:ui.troubleshooting.bundled.preflight_dependencies
-    description: i18n:ui.troubleshooting.bundled.preflight_dependencies_description
+    label: i18n:shared.troubleshoot.preflight.dependencies.label
+    description: i18n:shared.troubleshoot.preflight.dependencies.description
   - id: conflict_check
     tool: check_conflicts
-    label: i18n:ui.troubleshooting.bundled.preflight_conflicts
-    description: i18n:ui.troubleshooting.bundled.preflight_conflicts_description
+    label: i18n:shared.troubleshoot.preflight.conflicts.label
+    description: i18n:shared.troubleshoot.preflight.conflicts.description
   - id: gamelogs_parser
     tool: gamelogs_parser
-    label: i18n:ui.troubleshooting.bundled.preflight_logs
-    description: i18n:ui.troubleshooting.bundled.preflight_logs_description
+    label: i18n:shared.troubleshoot.preflight.logs.label
+    description: i18n:shared.troubleshoot.preflight.logs.description
 
 entry_point: select_symptom
 steps:
 
   select_symptom:
     type: question
-    title: i18n:ui.troubleshooting.creation_engine_plugins.select_symptom
+    title: i18n:local.troubleshoot.select_symptom
     options:
       - id: missing_master
-        label: i18n:ui.troubleshooting.creation_engine_plugins.missing_master
+        label: i18n:local.troubleshoot.missing_master
         next: verify_plugins
       - id: startup
-        label: i18n:ui.troubleshooting.creation_engine_plugins.startup
+        label: i18n:local.troubleshoot.startup
         next: scan_startup
       - id: save_failure
-        label: i18n:ui.troubleshooting.creation_engine_plugins.save_failure
+        label: i18n:local.troubleshoot.save_failure
         next: save_test
       - id: conflict
-        label: i18n:ui.troubleshooting.creation_engine_plugins.conflict
+        label: i18n:local.troubleshoot.conflict
         next: bisect_conflicts
 
   verify_plugins:
@@ -46,16 +46,16 @@ steps:
 
   master_help:
     type: resolution
-    title: i18n:ui.troubleshooting.creation_engine_plugins.master_help
+    title: i18n:local.troubleshoot.master_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.creation_engine_plugins.master_help_description
+    description: i18n:local.troubleshoot.master_help_description
     actions:
       - type: navigate_view
         target: deploy_order
-        label: i18n:ui.troubleshooting.creation_engine_plugins.open_order
+        label: i18n:shared.troubleshoot.actions.open_order
       - type: navigate_view
         target: deployment_health
-        label: i18n:ui.troubleshooting.creation_engine_plugins.open_deployment
+        label: i18n:shared.troubleshoot.actions.open_deployment
 
   scan_startup:
     type: action
@@ -66,50 +66,50 @@ steps:
 
   startup_test:
     type: question
-    title: i18n:ui.troubleshooting.creation_engine_plugins.startup_test
-    description: i18n:ui.troubleshooting.creation_engine_plugins.startup_test_description
+    title: i18n:local.troubleshoot.startup_test
+    description: i18n:local.troubleshoot.startup_test_description
     options:
       - id: clean_pass
-        label: i18n:ui.troubleshooting.creation_engine_plugins.clean_pass
+        label: i18n:local.troubleshoot.clean_pass
         next: bisect_all
       - id: clean_fail
-        label: i18n:ui.troubleshooting.creation_engine_plugins.clean_fail
+        label: i18n:local.troubleshoot.clean_fail
         next: clean_help
 
   clean_help:
     type: resolution
-    title: i18n:ui.troubleshooting.creation_engine_plugins.clean_help
+    title: i18n:local.troubleshoot.clean_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.creation_engine_plugins.clean_help_description
+    description: i18n:local.troubleshoot.clean_help_description
     actions:
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.creation_engine_plugins.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   save_test:
     type: question
-    title: i18n:ui.troubleshooting.creation_engine_plugins.save_test
-    description: i18n:ui.troubleshooting.creation_engine_plugins.save_test_description
+    title: i18n:local.troubleshoot.save_test
+    description: i18n:local.troubleshoot.save_test_description
     options:
       - id: new_game_starts
-        label: i18n:ui.troubleshooting.creation_engine_plugins.new_game_starts
+        label: i18n:local.troubleshoot.new_game_starts
         next: save_help
       - id: new_game_fails
-        label: i18n:ui.troubleshooting.creation_engine_plugins.new_game_fails
+        label: i18n:local.troubleshoot.new_game_fails
         next: bisect_all
 
   save_help:
     type: resolution
-    title: i18n:ui.troubleshooting.creation_engine_plugins.save_help
+    title: i18n:local.troubleshoot.save_help
     severity: WARNING
-    description: i18n:ui.troubleshooting.creation_engine_plugins.save_help_description
+    description: i18n:local.troubleshoot.save_help_description
     actions:
       - type: navigate_view
         target: deploy_order
-        label: i18n:ui.troubleshooting.creation_engine_plugins.open_order
+        label: i18n:shared.troubleshoot.actions.open_order
       - type: navigate_view
         target: game_logs
-        label: i18n:ui.troubleshooting.creation_engine_plugins.open_logs
+        label: i18n:shared.troubleshoot.actions.open_logs
 
   bisect_all:
     type: bisector

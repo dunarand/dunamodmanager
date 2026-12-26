@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 
@@ -37,10 +38,20 @@ PROTECTED_FILES = {
 }
 
 
+def machine_owned(path: str) -> bool:
+    """Only alias definitions and developer migration declarations are source files."""
+    prefix, separator, suffix = path.partition("/translations/.metadata")
+    if not separator or (suffix and not suffix.startswith("/")):
+        return False
+    if prefix == "src/dunamodmanager":
+        return suffix not in {"/aliases.json", "/sync/migrations.json"}
+    return prefix.startswith("src/dunamodmanager/configs/plugins/")
+
+
 def protected_paths(base: str, head: str) -> list[str]:
     """Fail closed if history is unavailable; never split filenames on whitespace."""
     result = subprocess.run(
-        ["git", "diff", "--name-only", "-z", f"{base}...{head}", "--"],
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
         check=True,
         capture_output=True,
     )
@@ -49,6 +60,7 @@ def protected_paths(base: str, head: str) -> list[str]:
         path
         for path in paths
         if path in PROTECTED_FILES
+        or (machine_owned(path) and os.environ.get("MACHINE_PR") != "true")
         or any(path == folder or path.startswith(folder + "/") for folder in PROTECTED_DIRS)
     ]
 

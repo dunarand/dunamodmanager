@@ -40,7 +40,7 @@ class TroubleshootingStickyBanner(Gtk.Box):
         self.append(self.banner)
 
     def _on_button_clicked(self, *_: Any) -> None:
-        """Handle clicking 'Return to Wizard'."""
+        """Return to the active Troubleshooting Assistant session."""
         if self.on_return_to_wizard:
             try:
                 self.on_return_to_wizard()

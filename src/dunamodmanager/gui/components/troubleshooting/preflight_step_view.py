@@ -50,7 +50,7 @@ class PreflightStepView(Gtk.Box):
         **kwargs: Any,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=16, **kwargs)
-        self.checks_results = checks_results
+        self.checks_results = [dict(item) for item in checks_results]
         self.on_continue = on_continue
         self.on_open_log_parser = on_open_log_parser
         self.on_run_preflights = on_run_preflights
@@ -252,7 +252,9 @@ class PreflightStepView(Gtk.Box):
         """Create a summary row for a preflight check."""
         row = Adw.ActionRow()
         check_id = str(item.get("id", ""))
-        raw_label = str(item.get("label") or check_id or "Check")
+        raw_label = str(
+            item.get("label") or check_id or translate("ui.troubleshooting.messages.check")
+        )
         label_text = safe_markup_escape(raw_label)
         msg_text = safe_markup_escape(item.get("message") or "")
 
@@ -318,6 +320,10 @@ class PreflightStepView(Gtk.Box):
         if not row:
             return
 
+        for record in self.checks_results:
+            if record.get("id") == cid:
+                record.update(item)
+                break
         msg_text = safe_markup_escape(item.get("message") or "")
         if msg_text:
             row.set_subtitle(msg_text)

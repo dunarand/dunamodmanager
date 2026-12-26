@@ -1,8 +1,8 @@
 schema_version: 1
 tools:
   - id: "modimporter"
-    name: "i18n:tools.presets.modimporter.name"
-    description: "i18n:tools.presets.modimporter.description"
+    name: "Mod Importer (Linux)"
+    description: "i18n:local.tools.modimporter.description"
     icon_name: "utilities-terminal-symbolic"
     url: "https://github.com/SGG-Modding/ModImporter/releases"
     config:
