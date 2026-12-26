@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import datetime
 import json
 import os
 import re
 import stat
 import string
+import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -50,6 +52,12 @@ if __package__:
         reconcile_approvals,
         save_review_metadata,
         validate_locale_code,
+    )
+    from .i18n_report import (
+        DashboardData,
+        analyze_pr_impact,
+        render_dashboard_markdown,
+        render_pr_impact_markdown,
     )
     from .i18n_review import (
         PendingItem,
@@ -91,6 +99,12 @@ else:
         reconcile_approvals,
         save_review_metadata,
         validate_locale_code,
+    )
+    from i18n_report import (
+        DashboardData,
+        analyze_pr_impact,
+        render_dashboard_markdown,
+        render_pr_impact_markdown,
     )
     from i18n_review import (
         PendingItem,
@@ -1766,6 +1780,137 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_git_catalog(base_ref: str, path: Path) -> dict[str, Any] | None:
+    """Read a JSON catalog at a git ref without checking out untrusted code."""
+    try:
+        rel = path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return None
+    proc = subprocess.run(
+        ["git", "show", f"{base_ref}:{rel}"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    data = json.loads(proc.stdout, object_pairs_hook=unique_catalog_object)
+    if not isinstance(data, dict):
+        raise ValueError(f"{base_ref}:{rel}: catalog root must be a JSON object")
+    return data
+
+
+def cmd_pr_impact(args: argparse.Namespace) -> int:
+    """Run read-only PR validation on the projected synchronized tree and emit an impact report."""
+    src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    try:
+        catalog_paths = read_catalog_paths(args.file, src_dir)
+        owner_masters = {catalog_owner(path): path for path in catalog_paths}
+        locales = discover_locales(catalog_paths)
+        all_entries, _ = catalog_entries_and_sources(catalog_paths)
+        usage: dict[str, list[CodeReference]] = {}
+        if src_dir.is_dir():
+            refs = extract_code_references(src_dir, set(all_entries))
+            usage = usage_by_key(refs, set(all_entries))
+        invariant_by_owner: dict[str, frozenset[str]] = {}
+        for owner, master in owner_masters.items():
+            prefix = catalog_prefix(master)
+            en_flat = dict(flatten_catalog(load_catalog(master)))
+            invariant_by_owner[owner] = frozenset(
+                k for k in en_flat if invariant_only(usage.get(prefix + k, []))
+            )
+
+        base_ref = getattr(args, "base_ref", None)
+        base_english: dict[str, dict[str, Any]] = {}
+        base_locales: dict[str, dict[str, dict[str, Any]]] | None = None
+        if base_ref:
+            base_locales = {}
+            for owner, master in owner_masters.items():
+                raw_en = _load_git_catalog(base_ref, master)
+                base_english[owner] = dict(flatten_catalog(raw_en)) if raw_en is not None else {}
+                for locale in locales:
+                    raw_loc = _load_git_catalog(base_ref, master.parent / f"{locale}.json")
+                    if raw_loc is not None:
+                        base_locales.setdefault(locale, {})[owner] = dict(
+                            flatten_catalog(raw_loc, master_keys=set(base_english[owner]))
+                        )
+        else:
+            for owner, master in owner_masters.items():
+                base_english[owner] = dict(flatten_catalog(load_catalog(master)))
+
+        report = analyze_pr_impact(
+            owner_masters=owner_masters,
+            default_catalog=DEFAULT_CATALOG,
+            locales=locales,
+            base_english=base_english,
+            base_locales=base_locales,
+            load_catalog_fn=load_catalog,
+            flatten_catalog_fn=flatten_catalog,
+            contract_error_fn=translation_contract_error,
+            invariant_keys_by_owner=invariant_by_owner,
+        )
+    except (OSError, ValueError, SyncError, json.JSONDecodeError) as exc:
+        print(f"PR impact analysis failed: {exc}", file=sys.stderr)
+        return 1
+
+    rendered = render_pr_impact_markdown(report)
+    out_file = getattr(args, "output", None)
+    if out_file:
+        out_path = Path(out_file)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+    else:
+        print(rendered, end="")
+
+    return 0 if report.passed else 1
+
+
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    """Render the pinned GitHub translation progress dashboard Markdown."""
+    src_dir = Path(args.path) if getattr(args, "path", None) else SRC_DIR
+    try:
+        catalog_paths = read_catalog_paths(args.file, src_dir)
+        locales = discover_locales(catalog_paths)
+        reports = tuple(
+            evaluate_locale_freshness(src_dir, locale, catalog_paths=catalog_paths)
+            for locale in locales
+        )
+        checkpoint = load_checkpoint(checkpoint_path(DEFAULT_CATALOG))
+    except (OSError, ValueError, SyncError, json.JSONDecodeError) as exc:
+        print(f"Dashboard generation failed: {exc}", file=sys.stderr)
+        return 1
+
+    now_iso = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    refreshed_at = getattr(args, "refreshed_at", None) or now_iso
+    sync_status = getattr(args, "sync_status", None) or "ok"
+    last_ok = getattr(args, "last_successful_refresh", None)
+    if last_ok is None and sync_status == "ok":
+        last_ok = refreshed_at
+
+    data = DashboardData(
+        analyzed_revision=getattr(args, "revision", None) or "unknown",
+        refreshed_at=refreshed_at,
+        last_successful_refresh=last_ok,
+        checkpoint_revision=checkpoint.last_synced_revision,
+        sync_status=sync_status,
+        sync_detail=getattr(args, "sync_detail", None),
+        repo_url=getattr(args, "repo_url", None),
+        open_sync_pr_url=getattr(args, "open_sync_pr_url", None),
+        locale_reports=reports,
+        help_totals_by_locale={},
+    )
+    rendered = render_dashboard_markdown(data)
+    out_file = getattr(args, "output", None)
+    if out_file:
+        out_path = Path(out_file)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+    else:
+        print(rendered, end="")
+    return 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     if getattr(args, "locale", None):
         return _cmd_validate_locale(args)
@@ -3258,6 +3403,35 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--dry-run", action="store_true", help="Compute sync plan without writing")
     p_sync.add_argument("--summary-file", help="Write Markdown synchronization summary to FILE")
 
+    p_pr_impact = subparsers.add_parser(
+        "pr-impact",
+        help="Run read-only PR validation on the projected synchronized tree",
+    )
+    p_pr_impact.add_argument("--path", help="Source directory (default: src/dunamodmanager)")
+    p_pr_impact.add_argument("--base-ref", help="Git ref for base English/locale comparison")
+    p_pr_impact.add_argument("--output", help="Write Markdown PR impact report to FILE")
+
+    p_dashboard = subparsers.add_parser(
+        "dashboard",
+        help="Render the translation progress dashboard Markdown",
+    )
+    p_dashboard.add_argument("--path", help="Source directory (default: src/dunamodmanager)")
+    p_dashboard.add_argument("--revision", help="Analyzed git revision SHA")
+    p_dashboard.add_argument("--refreshed-at", help="ISO-8601 UTC timestamp of this refresh")
+    p_dashboard.add_argument(
+        "--last-successful-refresh", help="ISO-8601 UTC timestamp of last successful refresh"
+    )
+    p_dashboard.add_argument(
+        "--sync-status",
+        choices=["ok", "pending", "failed", "stale"],
+        default="ok",
+        help="Current synchronization status",
+    )
+    p_dashboard.add_argument("--sync-detail", help="Optional status detail or diagnostic")
+    p_dashboard.add_argument("--repo-url", help="Repository URL for review workflow links")
+    p_dashboard.add_argument("--open-sync-pr-url", help="URL of open rolling sync PR, if any")
+    p_dashboard.add_argument("--output", help="Write dashboard Markdown to FILE")
+
     p_val = subparsers.add_parser(
         "validate", help="Validate catalog syntax and check code references (or validate a locale)"
     )
@@ -3428,6 +3602,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_rename(args)
         case "sync":
             return cmd_sync(args)
+        case "pr-impact":
+            return cmd_pr_impact(args)
+        case "dashboard":
+            return cmd_dashboard(args)
         case "get":
             return cmd_get(args)
         case "set":

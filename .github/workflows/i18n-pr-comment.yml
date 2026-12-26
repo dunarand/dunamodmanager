@@ -1,0 +1,124 @@
+name: Localization PR Impact Comment
+
+on:
+  workflow_run:
+    workflows: ["Localization PR Impact"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: i18n-pr-comment-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    name: Publish PR impact summary comment
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Only default-branch code runs with write permissions, including for fork PRs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Publish bounded PR impact comment from artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          python - <<'PY'
+          import io
+          import json
+          import os
+          import zipfile
+          from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+
+          MARKER = "<!-- dmm-i18n-pr-impact -->"
+
+          class _StripAuthRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+                  if new_req is not None:
+                      new_req.remove_header("Authorization")
+                  return new_req
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["RUN_ID"]
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          with urlopen(
+              Request(
+                  f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts",
+                  headers=headers,
+              ),
+              timeout=30,
+          ) as resp:
+              artifacts = json.loads(resp.read())["artifacts"]
+          artifact = next(
+              (a for a in artifacts if a["name"] == "i18n-pr-impact" and not a["expired"]),
+              None,
+          )
+          if artifact is None:
+              raise SystemExit("i18n-pr-impact artifact not found.")
+
+          opener = build_opener(_StripAuthRedirect())
+          with opener.open(
+              Request(artifact["archive_download_url"], headers=headers), timeout=30
+          ) as resp:
+              raw = resp.read(65537)
+          if len(raw) > 65536:
+              raise SystemExit("i18n-pr-impact artifact exceeded size limit.")
+
+          with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+              names = set(zf.namelist())
+              if names != {"pr-meta.json", "i18n-pr-impact.md"}:
+                  raise SystemExit(f"Unexpected archive contents: {sorted(names)}")
+              meta = json.loads(zf.read("pr-meta.json"))
+              body = zf.read("i18n-pr-impact.md").decode("utf-8")
+
+          number = meta.get("number")
+          if type(number) is not int or number <= 0:
+              raise SystemExit("Invalid pull request number in artifact.")
+          if not body.startswith(MARKER):
+              raise SystemExit("Invalid PR impact report marker.")
+
+          comments_url = f"https://api.github.com/repos/{repo}/issues/{number}/comments?per_page=100"
+          with urlopen(Request(comments_url, headers=headers), timeout=30) as resp:
+              comments = json.loads(resp.read())
+
+          existing = next(
+              (c for c in comments if isinstance(c.get("body"), str) and MARKER in c["body"]),
+              None,
+          )
+          payload = json.dumps({"body": body}).encode("utf-8")
+          if existing is not None:
+              req = Request(
+                  f"https://api.github.com/repos/{repo}/issues/comments/{existing['id']}",
+                  data=payload,
+                  headers={**headers, "Content-Type": "application/json"},
+                  method="PATCH",
+              )
+          else:
+              req = Request(
+                  f"https://api.github.com/repos/{repo}/issues/{number}/comments",
+                  data=payload,
+                  headers={**headers, "Content-Type": "application/json"},
+                  method="POST",
+              )
+          with urlopen(req, timeout=30) as resp:
+              resp.read()
+          PY
