@@ -369,7 +369,14 @@ def test_github_sync_workflow_security_and_rolling_pr_contract() -> None:
         "cancel-in-progress": False,
     }
     sync_job = workflow["jobs"]["sync"]
-    assert sync_job["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert sync_job["permissions"] == {"contents": "write", "pull-requests": "write"}
+    publish = sync_job["steps"][-1]
+    assert publish["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert publish["env"]["BOT"] == "github-actions[bot]"
+    assert (
+        "gh pr merge" in publish["run"] and "--auto --squash --match-head-commit" in publish["run"]
+    )
+    assert "gh api user" not in publish["run"]
     checkout = next(
         step for step in sync_job["steps"] if step.get("uses", "").startswith("actions/checkout@")
     )

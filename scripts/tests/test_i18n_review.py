@@ -549,7 +549,13 @@ def test_github_review_workflow_contract() -> None:
     assert workflow["permissions"] == {"contents": "read"}
     events = workflow.get("on", workflow.get(True))
     assert "workflow_dispatch" in events
-    steps = workflow["jobs"]["review"]["steps"]
+    job = workflow["jobs"]["review"]
+    assert job["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+    steps = job["steps"]
+    assert steps[-1]["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert steps[-1]["env"]["BOT"] == "github-actions[bot]"
+    assert all("gh pr merge" not in step.get("run", "") for step in steps)
     checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert checkout["with"]["persist-credentials"] is False

@@ -41,6 +41,9 @@ jobs:
   review:
     name: Translation review workflow
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -156,8 +159,8 @@ jobs:
       - name: Submit confirmed review metadata for protected-branch validation
         if: inputs.confirmations != ''
         env:
-          GH_TOKEN: ${{ secrets.I18N_BOT_TOKEN }}
-          BOT: ${{ vars.I18N_BOT_LOGIN }}
+          GH_TOKEN: ${{ github.token }}
+          BOT: "github-actions[bot]"
         run: |
           set -euo pipefail
           # Only version-bound review records may leave the runner.
@@ -169,10 +172,8 @@ jobs:
             esac
           done < <(git diff --cached --name-only --no-renames -z)
           if git diff --cached --quiet; then exit 0; fi
-          [[ "$(gh api user --jq .login)" == "$BOT" ]]
-          bot_id=$(gh api user --jq .id)
           branch="chore/i18n-review-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          git -c user.name="$BOT" -c user.email="$bot_id+$BOT@users.noreply.github.com" \
+          git -c user.name="$BOT" -c user.email="41898282+$BOT@users.noreply.github.com" \
             commit -m "chore(i18n): record confirmed translation reviews"
           git -c credential.helper='!gh auth git-credential' push origin "HEAD:refs/heads/$branch"
           gh pr create --base main --head "$branch" --title "chore(i18n): record confirmed translation reviews" \

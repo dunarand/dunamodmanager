@@ -56,7 +56,7 @@ jobs:
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          MACHINE_PR: ${{ vars.I18N_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.I18N_BOT_LOGIN && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'chore/i18n-sync' || startsWith(github.head_ref, 'chore/i18n-review-')) }}
+          MACHINE_PR: ${{ github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'chore/i18n-sync' || startsWith(github.head_ref, 'chore/i18n-review-')) }}
         run: |
           git show "$PR_BASE:scripts/check_protected_paths.py" > "$RUNNER_TEMP/guard.py"
           python -I "$RUNNER_TEMP/guard.py" --base "$PR_BASE" --head "$PR_HEAD"

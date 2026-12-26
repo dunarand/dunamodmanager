@@ -27,8 +27,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: read
-      pull-requests: read
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,14 +50,16 @@ jobs:
       - name: Reconcile against the latest main and update the rolling PR
         env:
           GH_TOKEN: ${{ github.token }}
-          I18N_BOT_TOKEN: ${{ secrets.I18N_BOT_TOKEN }}
-          I18N_BOT_LOGIN: ${{ vars.I18N_BOT_LOGIN }}
+          BOT: "github-actions[bot]"
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: credential.helper
           GIT_CONFIG_VALUE_0: "!gh auth git-credential"
         run: |
           set -euo pipefail
           branch=chore/i18n-sync
+          request_auto_merge() {
+            gh pr merge "$1" --auto --squash --match-head-commit "$2"
+          }
           shopt -s nullglob
           for attempt in 1 2 3; do
             git fetch --no-tags origin main
@@ -87,17 +89,12 @@ jobs:
               continue
             fi
             if [[ -z "$pr" ]] && git diff --cached --quiet; then exit 0; fi
-            : "${I18N_BOT_TOKEN:?Configure a dedicated bot PAT with contents and pull requests write access}"
-            : "${I18N_BOT_LOGIN:?Configure the dedicated bot login}"
-            export GH_TOKEN="$I18N_BOT_TOKEN"
-            [[ "$(gh api user --jq .login)" == "$I18N_BOT_LOGIN" ]]
-            bot_id=$(gh api user --jq .id)
             # Never overwrite a pre-existing non-bot branch.
             if [[ -n "$lease" ]]; then
-              [[ "$(gh api "repos/{owner}/{repo}/commits/$lease" --jq .committer.login)" == "$I18N_BOT_LOGIN" ]]
+              [[ "$(gh api "repos/{owner}/{repo}/commits/$lease" --jq .committer.login)" == "$BOT" ]]
             fi
             if [[ -n "$pr" ]]; then
-              jq -e --arg bot "$I18N_BOT_LOGIN" --arg sha "$lease" --arg repo "$GITHUB_REPOSITORY" \
+              jq -e --arg bot "$BOT" --arg sha "$lease" --arg repo "$GITHUB_REPOSITORY" \
                  '.user.login == $bot and .head.sha == $sha and .head.repo.full_name == $repo' <<< "$pr" >/dev/null
               number=$(jq -r .number <<< "$pr")
               if git diff --cached --quiet; then
@@ -107,21 +104,23 @@ jobs:
               git fetch --no-tags origin "refs/heads/$branch"
               [[ "$(git rev-parse FETCH_HEAD)" == "$lease" ]]
               if [[ "$(git rev-parse "$lease^1")" == "$base" ]] && git diff --quiet --cached "$lease"; then
-                echo "Existing synchronization PR already contains this result."
+                # Retry a failed auto-merge request without pushing another commit.
+                if jq -e '.auto_merge == null' <<< "$pr" >/dev/null; then
+                  request_auto_merge "$number" "$lease"
+                fi
                 exit 0
               fi
             fi
-            git -c user.name="$I18N_BOT_LOGIN" -c user.email="$bot_id+$I18N_BOT_LOGIN@users.noreply.github.com" \
+            git -c user.name="$BOT" -c user.email="41898282+$BOT@users.noreply.github.com" \
                commit -m "chore(i18n): synchronize translation catalogs"
             git push --force-with-lease="refs/heads/$branch:$lease" origin "HEAD:refs/heads/$branch"
             if [[ -n "$pr" ]]; then
-              gh pr edit "$number" --body-file sync-summary.md
+              gh api --silent --method PATCH "repos/{owner}/{repo}/pulls/$number" -F body=@sync-summary.md
             else
               url=$(gh pr create --base main --head "$branch" --title "chore(i18n): synchronize translation catalogs" --body-file sync-summary.md)
               number=${url##*/}
             fi
-            gh pr merge "$number" --auto --squash --match-head-commit "$(git rev-parse HEAD)" \
-               || echo "::warning::Auto-merge unavailable, check the rolling PR."
+            request_auto_merge "$number" "$(git rev-parse HEAD)"
             exit 0
           done
           echo "::error::main changed during all synchronization attempts. Retry this run."
