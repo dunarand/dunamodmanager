@@ -16,7 +16,7 @@ from dunamodmanager.core.models.tool import Tool
 from dunamodmanager.core.services.tool_config_loader import ToolConfigLoader
 from dunamodmanager.gui.library_pane.tools_section import ToolsSection
 from dunamodmanager.gui.views.modding_tools_pane import ModdingToolsPane
-from tests.async_helpers import wait_until
+from tests.async_helpers import wait_until, widget_markup_label
 
 
 class Deferred:
@@ -716,7 +716,7 @@ def test_tool_config_refresh_language_escapes_group_titles(tools):
     pane, _, _, _, _ = tools
     view = pane.tool_config_view
     view.refresh_language()
-    title = view.group_exec.get_title()
+    title = widget_markup_label(view.group_exec, "title")
     assert "Execution" in title
     assert "Deployment" in title
     assert "&amp;" in title
