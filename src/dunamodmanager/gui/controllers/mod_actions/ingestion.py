@@ -10,8 +10,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gio", "2.0")
-from gi.repository import Gio, Gtk
+from gi.repository import Adw, Gio, Gtk
 
+from dunamodmanager.core.archive_publication import parse_archive_name_heuristics
 from dunamodmanager.core.constants.archive import JAVA_MOD_EXTENSION
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.i18n import translate, translate_plural
@@ -89,16 +90,8 @@ class IngestionActionsMixin(ControllerAccessMixin):
         """Open the Add Mod from Thunderstore dialog."""
         return self._open_provider_mod_dialog(AddThunderstoreModDialog)
 
-    def on_add_mod_archive(self: Any, _action: Any = None, _param: Any = None) -> None:
-        """Open a file chooser dialog to select mod archive(s) for ingestion."""
-        file_dialog = getattr(Gtk, "FileDialog", None)
-        if not file_dialog:
-            self.show_toast(translate("ui.profiles.toasts.file_picker_not_supported"))
-            return
-
-        fd = Gtk.FileDialog.new()
-        fd.set_title(translate("ui.controllers.mod_actions.ingestion.dialog_add_archive_title"))
-
+    @staticmethod
+    def _configure_archive_filters(fd: Gtk.FileDialog) -> None:
         try:
             filters = Gio.ListStore.new(Gtk.FileFilter)
 
@@ -120,6 +113,131 @@ class IngestionActionsMixin(ControllerAccessMixin):
             fd.set_default_filter(f_archives)
         except Exception as e:
             logger.debug("Could not configure FileDialog filters: %s", e)
+
+    def on_add_local_version(self: Any, _action: Any, param: Any) -> None:
+        """Choose one package for a specific local mod in the current game."""
+        group, folder = param.unpack()
+        item = self.window.get_mod_item_by_id(group)
+        game = getattr(self.window, "current_game", None) or get_active_game_id()
+        if not game or not item or not item.is_offsite:
+            return
+        uid, title = item.mod_uid, item.title
+
+        def current() -> bool:
+            active = getattr(self.window, "current_game", None) or get_active_game_id()
+            return (
+                is_window_game_current(self.window, game, active)
+                and getattr(self.window, "is_viewing_inactive_profile", False) is not True
+            )
+
+        if not current():
+            return
+        if not getattr(Gtk, "FileDialog", None):
+            self.show_toast(translate("ui.profiles.toasts.file_picker_not_supported"))
+            return
+        picker = Gtk.FileDialog.new()
+        picker.set_title(translate("ui.menus.mod.add_version"))
+        if not folder:
+            self._configure_archive_filters(picker)
+
+        def picked(dialog: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
+            if not current():
+                return
+            try:
+                selected = (
+                    dialog.select_folder_finish(result) if folder else dialog.open_finish(result)
+                )
+            except Exception as exc:
+                logger.debug("Version selection cancelled or failed: %s", exc)
+                return
+            path = selected.get_path() if selected else None
+            if not path:
+                return
+            source = Path(path)
+            prompt = Adw.AlertDialog.new(translate("ui.menus.mod.add_version"), "")
+            prompt.set_body_use_markup(False)
+            prompt.set_body(
+                translate(
+                    "ui.controllers.mod_actions.ingestion.version_prompt",
+                    file=source.name,
+                    title=title,
+                )
+            )
+            entry = Gtk.Entry()
+            entry.set_placeholder_text(translate("ui.mod_details.properties_window.field_version"))
+            entry.set_text(parse_archive_name_heuristics(source.name, is_directory=folder)[1])
+            entry.set_activates_default(True)
+            prompt.set_extra_child(entry)
+            prompt.add_response("cancel", translate("ui.common.cancel"))
+            prompt.add_response("add", translate("ui.common.add"))
+            prompt.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
+            validation_handler = entry.connect(
+                "changed",
+                lambda field: prompt.set_response_enabled("add", bool(field.get_text().strip())),
+            )
+            prompt.set_default_response("add")
+            prompt.set_close_response("cancel")
+
+            def confirmed(_dialog: Adw.AlertDialog, response: str) -> None:
+                entry.disconnect(validation_handler)
+                if response == "add" and current():
+                    self._add_local_version(game, uid, source, entry.get_text().strip())
+
+            prompt.connect("response", confirmed)
+            prompt.present(self.window)
+
+        if folder:
+            picker.select_folder(self.window, None, picked)
+        else:
+            picker.open(self.window, None, picked)
+
+    def _add_local_version(self: Any, game: str, uid: str, source: Path, version: str) -> None:
+        manager = self.manager
+        self._begin_busy()
+
+        def task() -> tuple[str, bool]:
+            return manager.add_offsite_version(game, uid, source, version)
+
+        def finish() -> bool:
+            self._end_busy()
+            active = getattr(self.window, "current_game", None) or get_active_game_id()
+            return is_window_game_current(self.window, game, active)
+
+        def success(result: tuple[str, bool]) -> None:
+            if not finish():
+                return
+            name, added = result
+            if added:
+                self.window.reload_mod_item(uid)
+                self.show_toast(
+                    translate("ui.controllers.mod_actions.ingestion.version_added", file=name)
+                )
+            else:
+                self.show_toast(
+                    translate("ui.controllers.mod_actions.ingestion.version_exists", file=name)
+                )
+
+        def failure(error: Exception) -> None:
+            if finish():
+                self.show_toast(
+                    translate(
+                        "ui.controllers.mod_actions.ingestion.version_failed", error=str(error)
+                    )
+                )
+
+        run_in_background(task, success, failure, heavy=True)
+
+    def on_add_mod_archive(self: Any, _action: Any = None, _param: Any = None) -> None:
+        """Open a file chooser dialog to select mod archive(s) for ingestion."""
+        file_dialog = getattr(Gtk, "FileDialog", None)
+        if not file_dialog:
+            self.show_toast(translate("ui.profiles.toasts.file_picker_not_supported"))
+            return
+
+        fd = Gtk.FileDialog.new()
+        fd.set_title(translate("ui.controllers.mod_actions.ingestion.dialog_add_archive_title"))
+
+        self._configure_archive_filters(fd)
 
         def _on_open_multiple_finish(_fd: Any, task_res: Any) -> None:
             if getattr(self.window, "_subscriptions_cleaned", False) is True:

@@ -8,10 +8,8 @@ from gi.repository import Adw, Gio, GLib, Gtk  # type: ignore
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models import ModStatus
 from dunamodmanager.gui import symbolic_icons as icons
-from dunamodmanager.gui.menus.wrapping import (
-    append_wrapping_menu_item,
-    set_wrapping_menu_model,
-)
+from dunamodmanager.gui.menus.versions import version_menu
+from dunamodmanager.gui.menus.wrapping import set_wrapping_menu_model
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.mod_display import MOD_STATUS_CSS_CLASSES, MOD_STATUS_ICONS
 
@@ -192,20 +190,10 @@ def build_status_menu(
     other_section = Gio.Menu.new()
     # Multi-file version picker in dropdown (disabled when viewing an inactive profile)
     if len(item.files) > 1 and not is_viewing_inactive:
-        version_menu = Gio.Menu.new()
-        for f in item.files:
-            f_name = f.get("file_name")
-            f_version = f.get("local_version", "Unknown")
-            f_status = f.get("status", "Unknown")
-            ver_label = f"{f_version} ({f_status})"
-            if f_name == item.active_file_name:
-                ver_label = "✓ " + ver_label
-            variant = GLib.Variant.new_tuple(
-                GLib.Variant.new_string(item.group_id),
-                GLib.Variant.new_string(f_name),
-            )
-            append_wrapping_menu_item(version_menu, ver_label, "win.set_active_version", variant)
-        other_section.append_submenu(translate("ui.library.status.change_version"), version_menu)
+        other_section.append_submenu(
+            translate("ui.library.status.change_version"),
+            version_menu(item.files, item.group_id, item.active_file_name),
+        )
 
     if other_section.get_n_items() > 0:
         menu.append_section(None, other_section)

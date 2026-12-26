@@ -1123,3 +1123,171 @@ def test_github_save_summary_with_preserve_existing_keeps_user_edits(
         assert saved["description"] == "User written notes"
     finally:
         svc.close()
+
+
+def test_local_version_roundtrip(isolated_db, tmp_path, monkeypatch):
+    game = "test_game"
+    root = tmp_path / "game"
+    root.mkdir()
+    plugin = BaseGamePlugin(
+        game_id=game,
+        display_name="Test Game",
+        domain_name=game,
+        deployment_root=root,
+        deployment_rules=[DeploymentRule(pattern="**", strategy="copy")],
+    )
+    monkeypatch.setattr(plugin_registry, "find_plugin", lambda _g: plugin)
+    monkeypatch.setattr(plugin_registry, "get_plugin", lambda _g: plugin)
+    first = _write_zip(tmp_path / "one" / "sample.zip", {"content.bin": "first"})
+    second = _write_zip(tmp_path / "two" / "sample.zip", {"content.bin": "second"})
+    with ModManager(db=isolated_db) as manager:
+        uid = manager.ingest_offsite_mod(game, first, custom_name="Sample", custom_version="1")
+        manager.enable_mod(game, uid, "Sample", first.name)
+        name, added = manager.add_offsite_version(game, uid, second, "2")
+        assert added and name != first.name
+        assert (root / "content.bin").read_text() == "first"
+        assert (config.get_game_download_dir(game) / first.name).read_bytes() == first.read_bytes()
+        assert manager.add_offsite_version(game, uid, first, "unexpected") == (first.name, False)
+        (group,) = manager.get_local_mods(game)
+        assert group["mod_uid"] == uid
+        assert group["active_file_name"] == first.name
+        assert group["local_version"] == "1"
+        assert {f["file_name"]: (f["local_version"], f["status"]) for f in group["files"]} == {
+            first.name: ("1", ModStatus.ENABLED),
+            name: ("2", ModStatus.DOWNLOADED),
+        }
+        for target, version, content in ((name, "2", "second"), (first.name, "1", "first")):
+            manager.set_active_version(game, uid, "Sample", target, preserve_status=True)
+            assert (root / "content.bin").read_text() == content
+            (group,) = manager.get_local_mods(game, mod_uids=[uid])
+            assert group["version"] == version
+            assert group["active_file_name"] == target
+            assert not group.get("has_duplicate_enabled")
+        manager.delete_local_file(game, name, uid, "Sample")
+        assert (root / "content.bin").read_text() == "first"
+        assert isolated_db.count_local_files_for_mod(game, uid) == 1
+
+
+@pytest.fixture
+def local_versions(isolated_db, test_plugin, tmp_path):
+    game = test_plugin.domain_name
+    first = _write_zip(tmp_path / "first.zip", {"asset.bin": "one"})
+    second = _write_zip(tmp_path / "second.zip", {"asset.bin": "two"})
+    with ModManager(db=isolated_db) as manager:
+        isolated_db.profiles.ensure_default_profile(game)
+        uid = manager.ingest_offsite_mod(game, first, custom_name="Sample", custom_version="1")
+        manager.add_offsite_version(game, uid, second, "2")
+        manager.enable_mod(game, uid, "Sample", first.name)
+        yield manager, game, uid, test_plugin.deployment_root / "asset.bin"
+
+
+def test_local_version_profile_preview_and_activation(local_versions):
+    manager, game, uid, deployed = local_versions
+    profiles = manager.db.profiles
+    profiles.create_profile(game, "alt", "Alternate")
+    profiles.save_profile_state(
+        game,
+        "alt",
+        [
+            {"mod_uid": uid, "file_name": "second.zip", "status": ModStatus.ENABLED},
+        ],
+    )
+    (preview,) = manager.get_local_mods(game, profile_id="alt")
+    assert preview["active_file_name"] == "second.zip"
+    assert preview["active_status"] == ModStatus.ENABLED
+    assert preview["version"] == preview["local_version"] == "2"
+    assert deployed.read_text() == "one"
+    for profile, version, payload in (("alt", "2", "two"), ("default", "1", "one")):
+        manager.profile_service.apply_profile_loadout(game, profile, manager)
+        (group,) = manager.get_local_mods(game)
+        assert group["local_version"] == version
+        assert deployed.read_text() == payload
+
+
+@pytest.mark.parametrize("change", ["missing", "substituted", "symlink", "deleted"])
+def test_local_version_stale_switch_preserves_deployment(local_versions, monkeypatch, change):
+    manager, game, uid, deployed = local_versions
+    monkeypatch.setattr(config, "unstage_previous_version_on_change", True)
+    manager.db.reset_download_history(game)
+    target = config.get_game_download_dir(game) / "second.zip"
+    if change == "deleted":
+        manager.delete_local_file(game, target.name, uid, "Sample")
+    else:
+        target.unlink()
+        if change == "substituted":
+            _write_zip(target, {"asset.bin": "changed"})
+        elif change == "symlink":
+            target.symlink_to(target.with_name("first.zip"))
+    with pytest.raises((ValueError, OSError)):
+        manager.set_active_version(game, uid, "Sample", target.name, preserve_status=False)
+    assert deployed.read_text() == "one"
+    assert manager.db.get_local_file_status(game, "first.zip") == ModStatus.ENABLED
+    options = manager.db.get_mod_user_options(game, uid)
+    assert options[f"{uid}_Sample"]["active_file_name"] == "first.zip"
+
+
+def test_local_version_switch_rollback_after_deployment(local_versions, monkeypatch):
+    manager, game, uid, deployed = local_versions
+    real_enable = manager.enable_mod
+
+    def fail_after_enable(*args, **kwargs):
+        real_enable(*args, **kwargs)
+        assert deployed.read_text() == "two"
+        raise PermissionError("cannot finalize deployment")
+
+    monkeypatch.setattr(manager, "enable_mod", fail_after_enable)
+    with pytest.raises(PermissionError, match="cannot finalize"):
+        manager.set_active_version(game, uid, "Sample", "second.zip", preserve_status=True)
+    assert deployed.read_text() == "one"
+    (group,) = manager.get_local_mods(game)
+    assert group["active_file_name"] == "first.zip"
+    assert {f["local_version"]: f["status"] for f in group["files"]} == {
+        "1": ModStatus.ENABLED,
+        "2": ModStatus.DOWNLOADED,
+    }
+
+
+def test_local_version_rejects_stale_selection_and_keeps_current_file(local_versions):
+    manager, game, uid, deployed = local_versions
+    with pytest.raises(ValueError):
+        manager.set_active_version(
+            game, uid, "Sample", "second.zip", previous_file="stale.zip", preserve_status=True
+        )
+    assert deployed.read_text() == "one"
+    manager.delete_local_file(game, "first.zip", uid, "Sample")
+    assert not deployed.exists()
+    (group,) = manager.get_local_mods(game)
+    assert group["active_file_name"] == "second.zip"
+    assert group["local_version"] == "2"
+    assert group["active_status"] == ModStatus.DOWNLOADED
+
+
+@pytest.mark.parametrize("unstage", [False, True])
+def test_local_selection_only_honors_unstage_setting(local_versions, monkeypatch, unstage):
+    manager, game, uid, deployed = local_versions
+    monkeypatch.setattr(config, "unstage_previous_version_on_change", unstage)
+    manager.set_active_version(game, uid, "Sample", "second.zip", preserve_status=False)
+    (group,) = manager.get_local_mods(game)
+    assert group["active_file_name"] == "second.zip"
+    assert group["active_status"] == ModStatus.DOWNLOADED
+    if unstage:
+        assert not deployed.exists()
+        assert manager.db.get_local_file_status(game, "first.zip") == ModStatus.DOWNLOADED
+    else:
+        assert deployed.read_text() == "one"
+        assert manager.db.get_local_file_status(game, "first.zip") == ModStatus.ENABLED
+    manager.enable_mod(game, uid, "Sample", "second.zip")
+    assert deployed.read_text() == "two"
+
+
+def test_local_switch_while_disabled_stays_disabled(local_versions):
+    manager, game, uid, deployed = local_versions
+    manager.disable_mod(game, uid, "Sample", "first.zip")
+    manager.set_active_version(game, uid, "Sample", "second.zip", preserve_status=True)
+    assert not deployed.exists()
+    (group,) = manager.get_local_mods(game)
+    assert group["local_version"] == "2"
+    assert group["active_status"] == ModStatus.DISABLED
+    assert manager.db.get_local_file_status(game, "first.zip") == ModStatus.DOWNLOADED
+    manager.enable_mod(game, uid, "Sample", "second.zip")
+    assert deployed.read_text() == "two"

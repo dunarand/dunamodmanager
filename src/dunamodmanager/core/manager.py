@@ -1038,6 +1038,12 @@ class ModManager:
             description=description,
         )
 
+    def add_offsite_version(
+        self, game_name: str, mod_uid: str, source_path: Path | str, version: str | None = None
+    ) -> tuple[str, bool]:
+        """Add a local version without changing the selected archive."""
+        return self.offsite_service.add_version(game_name, mod_uid, source_path, version)
+
     def update_offsite_metadata(
         self,
         game_name: str,
@@ -1049,6 +1055,7 @@ class ModManager:
         description: str = "",
         custom_url: str | None = None,
         picture_url: str | None = None,
+        file_name: str | None = None,
     ) -> tuple[ModIdentity, dict[str, Any]] | None:
         """Save editable metadata and return fetched metadata when linking a provider."""
         return self.offsite_service.update_offsite_metadata(
@@ -1061,6 +1068,7 @@ class ModManager:
             description=description,
             custom_url=custom_url,
             picture_url=picture_url,
+            file_name=file_name,
         )
 
     def fetch_github_repo_summary(

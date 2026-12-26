@@ -748,6 +748,7 @@ class ModPropertiesWindow(Adw.Window):
         author_row.set_editable(is_offsite)
         info_group.add(author_row)
 
+        edited_file = item.active_file_name if item.is_offsite else None
         version_row = Adw.EntryRow(
             title=translate("ui.mod_details.properties_window.field_version")
         )
@@ -1079,6 +1080,7 @@ class ModPropertiesWindow(Adw.Window):
                         description=new_desc,
                         custom_url=new_url or None,
                         picture_url=new_picture_url or None,
+                        file_name=edited_file,
                     )
                     return new_picture_url, linked
 
@@ -1141,6 +1143,8 @@ class ModPropertiesWindow(Adw.Window):
                 )
                 if new_version:
                     for f in item.files:
+                        if edited_file and f.get("file_name") != edited_file:
+                            continue
                         f["local_version"] = new_version
                         f["version"] = new_version
                     item.invalidate_staging_cache()

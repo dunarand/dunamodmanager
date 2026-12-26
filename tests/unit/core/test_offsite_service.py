@@ -674,3 +674,208 @@ class TestDirectoryWatcherIntegration:
         assert mod_entry["title"] == "Awesome Offsite Hair"
         assert mod_entry["version"] == "2.0"
         assert not mod_entry["url"]
+
+
+def test_local_labels_survive_history_reset_rename_and_reopen(offsite_service, mock_db, tmp_path):
+    game = "test_game"
+    src = tmp_path / "sample_v1.0.zip"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("content.bin", "one")
+    uid = offsite_service.ingest_from_path(game, src, custom_name="Sample", author="Original")
+    folder = tmp_path / "sample_v2.0"
+    folder.mkdir()
+    (folder / "content.bin").write_text("two")
+    second, added = offsite_service.add_version(game, uid, folder)
+    assert added
+    assert mock_db.get_mod_metadata(game, uid)["author"] == "Original"
+    mock_db.reset_download_history(game)
+    alias = tmp_path / "renamed.zip"
+    alias.write_bytes(src.read_bytes())
+    assert offsite_service.add_version(game, uid, alias, "duplicate") == (src.name, False)
+    mock_db.set_active_file(game, uid, "Sample", second)
+    offsite_service.update_offsite_metadata(
+        game, uid, "Renamed", "custom", "Author", file_name=src.name
+    )
+    with pytest.raises(ValueError):
+        offsite_service.update_offsite_metadata(
+            game, uid, "Wrong", "other", "Author", file_name="missing.zip"
+        )
+    reopened = DatabaseManager(mock_db.db_path)
+    try:
+        scanner = LocalModScanner(reopened, manager=offsite_service.manager)
+        (group,) = scanner.scan_local_mods(game)
+        assert group["title"] == "Renamed"
+        assert group["active_file_name"] == second
+        assert group["local_version"] == "2.0"
+        assert {f["file_name"]: f["version"] for f in group["files"]} == {
+            src.name: "custom",
+            second: "2.0",
+        }
+    finally:
+        reopened.close()
+
+
+def test_local_version_rejects_unrelated_targets_and_corrupt_source(
+    offsite_service, mock_db, tmp_path
+):
+    from dunamodmanager.core.archive import InvalidArchiveError
+
+    game = "test_game"
+    src = tmp_path / "sample.zip"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("content.bin", "one")
+    uid = offsite_service.ingest_from_path(game, src)
+    remote = mock_db.identities.get_or_create(ProviderModReference(game, ModSourceType.NEXUS, "12"))
+    with pytest.raises(ValueError):
+        offsite_service.add_version(game, remote.mod_uid, src)
+    with pytest.raises(ValueError):
+        offsite_service.add_version("other_game", uid, src)
+    src.write_bytes(b"broken")
+    with pytest.raises(InvalidArchiveError):
+        offsite_service.add_version(game, uid, src)
+    assert mock_db.count_local_files_for_mod(game, uid) == 1
+    assert zipfile.is_zipfile(tmp_path / "downloads" / src.name)
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "Denied"), OSError(28, "Full")])
+def test_local_version_label_failure_rolls_back(
+    offsite_service, mock_db, tmp_path, monkeypatch, error
+):
+    src = tmp_path / "sample.zip"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("content.bin", "one")
+    uid = offsite_service.ingest_from_path("test_game", src)
+    original = src.read_bytes()
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("content.bin", "two")
+    monkeypatch.setattr(mock_db.mods.local_files, "set_local_version", MagicMock(side_effect=error))
+    with pytest.raises(OSError) as exc:
+        offsite_service.add_version("test_game", uid, src, "2")
+    assert exc.value.errno == error.errno
+    assert mock_db.count_local_files_for_mod("test_game", uid) == 1
+    with mock_db.get_connection() as conn:
+        rows = conn.execute("SELECT file_name FROM downloaded_archives WHERE mod_uid = ?", (uid,))
+        assert [row["file_name"] for row in rows] == [src.name]
+    (stored,) = (tmp_path / "downloads").iterdir()
+    assert stored.read_bytes() == original
+
+
+def test_local_version_upgrade_preserves_unscanned_file(tmp_path):
+    from dunamodmanager.core.db.schema import create_tables, init_schema
+
+    game = "test_game"
+    uid = str(uuid4())
+    directory = tmp_path / "downloads"
+    directory.mkdir()
+    old = directory / "z_old.zip"
+    new = tmp_path / "a_new.zip"
+    for path in (old, new):
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("asset.bin", path.name)
+    path = tmp_path / "legacy.sqlite"
+    conn = sqlite3.connect(path)
+    try:
+        create_tables(conn)
+        conn.execute("INSERT INTO mod_identities VALUES (?, ?, 'offsite', NULL)", (uid, game))
+        conn.execute(
+            "INSERT INTO mod_metadata (game_id, mod_uid, name, version) "
+            "VALUES (?, ?, 'Sample', 'legacy')",
+            (game, uid),
+        )
+        conn.execute(
+            "INSERT INTO local_files (game_id, mod_uid, file_name, status) "
+            "VALUES (?, ?, ?, 'Downloaded')",
+            (game, uid, old.name),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    db = DatabaseManager(path)
+    try:
+        manager = SimpleNamespace(config=SimpleNamespace(get_game_download_dir=lambda _: directory))
+        service = OffsiteModService(db, manager)
+        assert service.add_version(game, uid, new, "new") == (new.name, True)
+        init_schema(db.conn_mgr)
+        assert db.get_mod_user_options(game, uid)[f"{uid}_Sample"]["active_file_name"] == old.name
+        (group,) = LocalModScanner(db, manager=manager).scan_local_mods(game)
+        assert group["local_version"] == "legacy"
+        assert {f["version"] for f in group["files"]} == {"legacy", "new"}
+    finally:
+        db.close()
+
+
+def test_concurrent_version_import_and_watcher_rename(offsite_service, mock_db, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    game = "test_game"
+    src = tmp_path / "sample.zip"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("asset.bin", "first")
+    uid = offsite_service.ingest_from_path(game, src)
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("asset.bin", "second")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(lambda _: offsite_service.add_version(game, uid, src, "second"), range(2))
+        )
+    assert sorted(added for name, added in results) == [False, True]
+    assert results[0][0] == results[1][0]
+    assert mock_db.count_local_files_for_mod(game, uid) == 2
+    stored = tmp_path / "downloads" / results[0][0]
+    renamed = stored.rename(stored.with_name("renamed.zip"))
+    watcher = DirectoryWatcher(mock_db, manager=offsite_service.manager)
+    try:
+        assert watcher._reconcile_present_archive(renamed, game)
+    finally:
+        watcher.stop()
+    (group,) = LocalModScanner(mock_db, manager=offsite_service.manager).scan_local_mods(game)
+    assert {f["file_name"]: f["version"] for f in group["files"]} == {
+        src.name: "1.0",
+        renamed.name: "second",
+    }
+
+
+@pytest.mark.parametrize(
+    "kind", ["empty", "downloads", "parent", "unknown", "empty_tar", "empty_7z", "provider"]
+)
+def test_invalid_version_leaves_library_unchanged(kind, offsite_service, mock_db, tmp_path):
+    game = "test_game"
+    original = tmp_path / "sample.zip"
+    with zipfile.ZipFile(original, "w") as package:
+        package.writestr("asset.bin", "one")
+    uid = offsite_service.ingest_from_path(game, original)
+    downloads = tmp_path / "downloads"
+    if kind == "empty":
+        source = tmp_path / "empty"
+        source.mkdir()
+    elif kind == "downloads":
+        source = downloads
+    elif kind == "parent":
+        source = tmp_path
+    elif kind == "unknown":
+        source = tmp_path / "not_a_package.txt"
+        source.write_text("unrelated")
+    elif kind == "empty_tar":
+        import tarfile
+
+        source = tmp_path / "empty.tar"
+        with tarfile.open(source, "w"):
+            pass
+    elif kind == "empty_7z":
+        import py7zr
+
+        source = tmp_path / "empty.7z"
+        with py7zr.SevenZipFile(source, "w"):
+            pass
+    else:
+        source = tmp_path / "Team-Package-1.0.0.zip"
+        with zipfile.ZipFile(source, "w") as package:
+            package.writestr(
+                "manifest.json", '{"name":"Package","version_number":"1.0.0","dependencies":[]}'
+            )
+    with pytest.raises(ValueError):
+        offsite_service.add_version(game, uid, source, "2")
+    assert mock_db.identities.get(uid).source == ModSourceType.OFFSITE
+    assert mock_db.count_local_files_for_mod(game, uid) == 1
+    assert list(downloads.iterdir()) == [downloads / original.name]
+    assert (downloads / original.name).read_bytes() == original.read_bytes()

@@ -107,6 +107,34 @@ class LocalFilesRepo:
         for game_id in {record[0] for record in records}:
             self.invalidate_game_cache(game_id)
 
+    def preserve_previous_selection(self, game_id: str, mod_uid: str, added_file: str) -> None:
+        """Pin the original archive when adding a second file before the first scan."""
+        with self.conn_mgr.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO mod_user_options (game_id, mod_uid, title, active_file_name) "
+                "SELECT l.game_id, l.mod_uid, m.name, MIN(l.file_name) FROM local_files l "
+                "JOIN mod_metadata m ON m.mod_uid = l.mod_uid AND m.game_id = l.game_id "
+                "WHERE l.game_id = ? AND l.mod_uid = ? AND l.file_name != ? AND m.name IS NOT NULL "
+                "GROUP BY l.game_id, l.mod_uid, m.name HAVING COUNT(*) = 1 "
+                "ON CONFLICT(game_id, mod_uid, title) DO NOTHING",
+                (game_id, mod_uid, added_file),
+            )
+        self.invalidate_game_cache(game_id)
+
+    def set_local_version(self, game_id: str, mod_uid: str, file_name: str, version: str) -> None:
+        """Label an owned file independently of resettable download history."""
+        if not version.strip():
+            raise ValueError("A local version is required")
+        with self.conn_mgr.get_connection() as conn:
+            updated = conn.execute(
+                "UPDATE local_files SET local_version = ? "
+                "WHERE game_id = ? AND mod_uid = ? AND file_name = ?",
+                (version.strip(), game_id, mod_uid, file_name),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("Local file no longer belongs to this mod")
+        self.invalidate_game_cache(game_id)
+
     def update_local_file_status(
         self,
         game_id: str,

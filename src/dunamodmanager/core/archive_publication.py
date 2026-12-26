@@ -18,7 +18,7 @@ from typing import Any
 from dunamodmanager.core.archive import is_archive_file_ready, validate_archive_integrity
 from dunamodmanager.core.constants.archive import COMPOUND_ARCHIVE_EXTENSIONS
 from dunamodmanager.core.db.manager import DatabaseManager
-from dunamodmanager.core.models.enums import ModStatus
+from dunamodmanager.core.models.enums import ModSourceType, ModStatus
 from dunamodmanager.core.utils.fs import compute_file_md5, rename_without_replacing
 
 logger = logging.getLogger(__name__)
@@ -111,6 +111,47 @@ def _publish_new_file(source: Path, target: Path) -> bool:
     return False
 
 
+def _existing_local_version(
+    conn: sqlite3.Connection,
+    game_domain: str,
+    mod_uid: str,
+    source: Path,
+    target: Path,
+    digest: str,
+    previous: str | None,
+) -> Path | None:
+    """Recheck the target and compare potential duplicates under the publication lock."""
+    rows = conn.execute(
+        "SELECT l.file_name, a.md5_hash FROM local_files l "
+        "JOIN mod_identities i ON i.mod_uid = l.mod_uid AND i.game_domain = l.game_id "
+        "LEFT JOIN downloaded_archives a ON a.game_id = l.game_id AND a.mod_uid = l.mod_uid "
+        "AND a.file_name = l.file_name "
+        "WHERE l.game_id = ? AND l.mod_uid = ? AND i.source = ?",
+        (game_domain, mod_uid, ModSourceType.OFFSITE),
+    ).fetchall()
+    if not rows:
+        raise ValueError("The local mod is no longer available")
+    for row in rows:
+        name = row["file_name"]
+        # History can be cleared independently of the library.
+        if row["md5_hash"] and row["md5_hash"] != digest and name != previous:
+            if source == target and name == target.name:
+                raise ValueError("Registered archive contents changed")
+            continue
+        validate_archive_filename(name)
+        candidate = target.with_name(name)
+        if (
+            candidate.is_file()
+            and not candidate.is_symlink()
+            and registered_archive_owners(conn, game_domain, name) == {mod_uid}
+            and _same_contents(source, candidate)
+        ):
+            return candidate
+    if previous or any(row["md5_hash"] == digest for row in rows):
+        raise FileExistsError("Cannot replace an existing local version")
+    return None
+
+
 def publish_archive(
     db: DatabaseManager,
     game_domain: str,
@@ -121,6 +162,7 @@ def publish_archive(
     *,
     md5_hash: str = "",
     local_import: bool = False,
+    adding_version: bool = False,
     before_publish: Callable[[], None] | None = None,
     after_register: Callable[[Path], None] | None = None,
 ) -> Path:
@@ -132,13 +174,24 @@ def publish_archive(
     if not is_archive_file_ready(source):
         raise ValueError(f"Archive file is not ready or currently locked: {source.name}")
     if local_import:
-        validate_archive_integrity(source, expected_filename=target.name, verify_checksums=True)
+        validate_archive_integrity(
+            source,
+            expected_filename=target.name,
+            verify_checksums=True,
+            require_payload=adding_version,
+        )
     with db.get_connection() as conn:
         # Keep database ownership stable through the link and commit, including
         # when another app instance publishes to the same download directory.
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
         previous = db.get_downloaded_archive_filename(game_domain, mod_uid, file_id)
+        if adding_version:
+            existing = _existing_local_version(
+                conn, game_domain, mod_uid, source, target, md5_hash, previous
+            )
+            if existing is not None:
+                return existing
         candidates = [target]
         if source != target:
             if previous and Path(previous).name == previous and previous != target.name:
@@ -151,10 +204,13 @@ def publish_archive(
         for candidate in dict.fromkeys(candidates):
             owners = registered_archive_owners(conn, game_domain, candidate.name)
             if owners - {mod_uid}:
-                if local_import and candidate == target:
+                if local_import and candidate == target and not adding_version:
                     raise ValueError("Archive filename belongs to a different mod")
                 continue
 
+            if adding_version and owners:
+                # Keep even missing/staged registrations reserved for their original file.
+                continue
             exists = os.path.lexists(candidate)
             if exists:
                 can_reuse = (
@@ -396,6 +452,7 @@ def import_archive_to_downloads(
     mod_uid: str,
     file_id: str | None = None,
     *,
+    adding_version: bool = False,
     after_register: Callable[[Path], None] | None = None,
 ) -> Path:
     """Copy, package, or adopt a local archive into download_dir and register its final name."""
@@ -405,7 +462,8 @@ def import_archive_to_downloads(
     target = download_dir / archive_name
     if source == target:
         md5_hash = compute_file_md5(source)
-        file_id = file_id or db.get_file_id_by_filename(game_domain, mod_uid, archive_name)
+        if not adding_version:
+            file_id = file_id or db.get_file_id_by_filename(game_domain, mod_uid, archive_name)
         return publish_archive(
             db,
             game_domain,
@@ -415,6 +473,7 @@ def import_archive_to_downloads(
             target,
             md5_hash=md5_hash,
             local_import=True,
+            adding_version=adding_version,
             after_register=after_register,
         )
 
@@ -441,6 +500,7 @@ def import_archive_to_downloads(
             target,
             md5_hash=md5_hash,
             local_import=True,
+            adding_version=adding_version,
             after_register=after_register,
         )
     finally:

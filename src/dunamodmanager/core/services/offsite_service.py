@@ -21,6 +21,7 @@ from dunamodmanager.core.archive_publication import (
 from dunamodmanager.core.config import config
 from dunamodmanager.core.constants.archive import COMPOUND_ARCHIVE_EXTENSIONS
 from dunamodmanager.core.db.manager import DatabaseManager
+from dunamodmanager.core.deployment_lock import hold_deployment_lock
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.image_cache import sanitize_remote_cover_url
 from dunamodmanager.core.models import ModIdentity, ModSourceType, ProviderModReference
@@ -73,6 +74,48 @@ class OffsiteModService:
             after_register=after_register,
         )
 
+    def add_version(
+        self, game_id: str, mod_uid: str, source_path: Path | str, version: str | None = None
+    ) -> tuple[str, bool]:
+        """Return the registered filename and whether this created a new version."""
+        from dunamodmanager.core.services.thunderstore_service import ThunderstoreModService
+
+        domain = get_game_domain(game_id)
+        identity = ProviderIdentityService(self.db).require(domain, mod_uid, ModSourceType.OFFSITE)
+        source = Path(source_path).resolve(strict=True)
+        if not source.is_dir() and not is_archive_file_ready(source):
+            raise ValueError(f"Archive file is not ready or currently locked: {source.name}")
+        if ThunderstoreModService.is_thunderstore_archive(source):
+            raise ValueError("Import Thunderstore packages as provider mods")
+        label = (version or "").strip() or self.parse_archive_name_heuristics(
+            source.name, is_directory=source.is_dir()
+        )[1]
+        cfg = getattr(self.manager, "config", None) or config
+        directory = cfg.get_game_download_dir(domain)
+        if source.is_dir() and directory.resolve().is_relative_to(source):
+            raise ValueError("The selected folder contains the downloads directory")
+        added = False
+
+        def register(dest: Path) -> None:
+            nonlocal added
+            self.db.mods.local_files.set_local_version(domain, identity.mod_uid, dest.name, label)
+            self.db.mods.local_files.preserve_previous_selection(
+                domain, identity.mod_uid, dest.name
+            )
+            added = True
+
+        with hold_deployment_lock(game_id, manager=self.manager, db=self.db):
+            dest = import_archive_to_downloads(
+                self.db,
+                source,
+                directory,
+                domain,
+                identity.mod_uid,
+                adding_version=True,
+                after_register=register,
+            )
+        return dest.name, added
+
     def ingest_from_path(
         self,
         game_id: str,
@@ -83,10 +126,11 @@ class OffsiteModService:
         description: str | None = None,
         mod_uid: str | None = None,
     ) -> str:
-        """Copies or packages source_path into the game downloads dir, registers
-
-        metadata, attaches the Offsite system tag, and returns its permanent mod UUID.
-        """
+        """Register a local package, including first imports for metadata-only identities."""
+        game_domain = get_game_domain(game_id)
+        if mod_uid is not None and self.db.count_local_files_for_mod(game_domain, mod_uid):
+            self.add_version(game_id, mod_uid, source_path, custom_version)
+            return mod_uid
         source = Path(source_path).resolve()
         if not source.exists():
             raise FileNotFoundError(f"Source path does not exist: {source}")
@@ -96,7 +140,6 @@ class OffsiteModService:
                 raise ValueError(f"Archive file is not ready or currently locked: {source.name}")
             validate_archive_integrity(source, expected_filename=source.name, verify_checksums=True)
 
-        game_domain = get_game_domain(game_id)
         cfg = getattr(self.manager, "config", None) or config
         download_dir = cfg.get_game_download_dir(game_domain)
         download_dir.mkdir(parents=True, exist_ok=True)
@@ -122,26 +165,20 @@ class OffsiteModService:
                 ts_svc.close()
 
         identity_service = ProviderIdentityService(self.db)
-        is_new_external = mod_uid is None
         archive_name = f"{source.name}.zip" if source.is_dir() else source.name
         in_place_adoption = source == download_dir.resolve() / archive_name
+        owners: set[str] = set()
+        if in_place_adoption:
+            with self.db.get_connection() as conn:
+                owners = registered_archive_owners(conn, game_domain, archive_name)
+        if len(owners) > 1:
+            raise ValueError("Archive filename has multiple mod owners")
         if mod_uid is not None:
-            identity = identity_service.require(game_domain, mod_uid)
-            is_new_external = False
+            identity = identity_service.require(game_domain, mod_uid, ModSourceType.OFFSITE)
+        elif owners:
+            identity = identity_service.require(game_domain, next(iter(owners)))
         else:
-            owners = set()
-            if in_place_adoption:
-                with self.db.get_connection() as conn:
-                    if not conn.in_transaction:
-                        conn.execute("BEGIN IMMEDIATE")
-                    owners = registered_archive_owners(conn, game_domain, archive_name)
-            if len(owners) > 1:
-                raise ValueError("Archive filename has multiple mod owners")
-            if owners:
-                identity = identity_service.require(game_domain, owners.pop())
-                is_new_external = False
-            else:
-                identity = self.db.identities.allocate_offsite(game_domain)
+            identity = self.db.identities.allocate_offsite(game_domain)
         mod_uid = identity.mod_uid
         inferred_name, inferred_ver = self.parse_archive_name_heuristics(
             source.name, is_directory=source.is_dir()
@@ -170,9 +207,14 @@ class OffsiteModService:
                 description=description,
             )
             self.db.save_mod_metadata(game_domain, mod_uid, mod_meta)
+            if not owners and identity.source == ModSourceType.OFFSITE:
+                self.db.mods.local_files.set_local_version(
+                    game_domain, mod_uid, _dest.name, mod_meta["version"]
+                )
+                self.db.set_active_file(game_domain, mod_uid, mod_meta["name"], _dest.name)
 
         needs_alternate_name = False
-        if is_new_external and not in_place_adoption:
+        if not in_place_adoption:
             with self.db.get_connection() as conn:
                 existing_owners = registered_archive_owners(conn, game_domain, archive_name)
             if existing_owners - {mod_uid}:
@@ -228,6 +270,7 @@ class OffsiteModService:
         description: str = "",
         custom_url: str | None = None,
         picture_url: str | None = None,
+        file_name: str | None = None,
     ) -> tuple[ModIdentity, dict[str, Any]] | None:
         """Save editable metadata and return fetched metadata when linking a provider."""
         game_domain = get_game_domain(game_id)
@@ -276,7 +319,29 @@ class OffsiteModService:
                 "updated_timestamp": int(time.time()),
                 "contains_adult_content": current_dict.get("contains_adult_content", 0),
             }
+            if file_name and (
+                identity.source != ModSourceType.OFFSITE
+                or registered_archive_owners(conn, game_domain, file_name) != {mod_uid}
+            ):
+                raise ValueError("Local file association changed")
             if reference is None:
+                if identity.source == ModSourceType.OFFSITE:
+                    old_title = current_dict.get("name")
+                    selection = (
+                        self.db.get_mod_user_options(game_domain, mod_uid)
+                        .get(f"{mod_uid}_{old_title}", {})
+                        .get("active_file_name")
+                    )
+                    target = file_name or selection
+                    if target and version.strip():
+                        self.db.mods.local_files.set_local_version(
+                            game_domain, mod_uid, target, version
+                        )
+                    if self.db.count_local_files_for_mod(game_domain, mod_uid) > 1:
+                        # Legacy files without a label still inherit the original value.
+                        meta["version"] = current_dict.get("version")
+                    if selection and old_title != meta["name"]:
+                        self.db.set_active_file(game_domain, mod_uid, meta["name"], selection)
                 self.db.save_mod_metadata(game_domain, mod_uid, meta)
                 return None
 

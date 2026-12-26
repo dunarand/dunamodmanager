@@ -104,7 +104,10 @@ when correcting a game association.
 
 Mod UUIDs identify parent mods; downloadable files and installed variants still need their own
 identities. These operations perform blocking database work and must run outside the GTK main loop.
-Database initialization creates the baseline schema; it does not convert existing layouts.
+Database initialization validates the baseline and adds optional columns on writable opens. Each
+local mod has one UUID and stores its archive labels in `local_files.local_version`. Older entries
+inherit `mod_metadata.version` until labeled. Clearing download history preserves these labels.
+Selection stays keyed by game, UUID, and title in `mod_user_options`.
 
 Persisted mod relationships use `mod_uid`. `mod_metadata` is optional data with one row per UUID;
 files, local archives, tags, profiles, tools, order rules, and recipes reference the identity rather

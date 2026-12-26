@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from dunamodmanager.core.archive import is_archive_file_ready, validate_archive_integrity
 from dunamodmanager.core.cleanup import start_deferred_cleanup_pipeline_async
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
@@ -29,7 +30,7 @@ from dunamodmanager.core.fomod import (
     apply_fomod_installation,
 )
 from dunamodmanager.core.game_domain import get_game_domain
-from dunamodmanager.core.models.enums import DeployOrderTier, ModStatus
+from dunamodmanager.core.models.enums import DeployOrderTier, ModSourceType, ModStatus
 from dunamodmanager.core.models.mod_identity import normalize_mod_uid
 from dunamodmanager.core.models.recipe import RecipeType, StagingRecipe
 from dunamodmanager.core.models.tool import Tool, ToolDeploymentStrategy
@@ -70,7 +71,7 @@ from dunamodmanager.core.staging import (
     unstage_mod as staging_unstage_mod,
 )
 from dunamodmanager.core.utils.atomic_io import atomic_write_json, atomic_write_text
-from dunamodmanager.core.utils.fs import is_manager_metadata_path, safe_rmtree
+from dunamodmanager.core.utils.fs import compute_file_md5, is_manager_metadata_path, safe_rmtree
 
 logger = logging.getLogger(__name__)
 
@@ -1907,7 +1908,7 @@ class ModService:
         previously Staged, Enabled, or Disabled, the new version is preserved accordingly.
         """
         game_domain = get_game_domain(game_name)
-        self._validate_archive_owner(game_domain, mod_uid, file_name or "")
+        source = self._validate_archive_owner(game_domain, mod_uid, file_name or "")
         unstage_on_change = self.config.unstage_previous_version_on_change
         is_preserve = (
             preserve_status
@@ -1989,6 +1990,14 @@ class ModService:
                 "previous_status": prev_status,
                 "replaced_files": [],
             }
+
+        if source == ModSourceType.OFFSITE:
+            selected = user_opts.get(opt_key, {}).get("active_file_name")
+            if previous_file and selected and previous_file != selected:
+                raise ValueError("The selected local version changed")
+            if prev_active_file:
+                self._validate_archive_owner(game_domain, mod_uid, prev_active_file)
+            self._check_local_version(game_domain, mod_uid, file_name)
 
         new_status = self.db.get_local_file_status(game_domain, file_name) or ModStatus.DOWNLOADED
         replaced: list[str] = []
@@ -2305,16 +2314,39 @@ class ModService:
         """Records custom folders or files as allowed for a game in its plugin."""
         self.inspector_service.allow_custom_folders(game_name, folders)
 
-    def _validate_archive_owner(self, game_domain: str, mod_uid: str, file_name: str) -> None:
+    def _check_local_version(self, game_domain: str, mod_uid: str, file_name: str) -> None:
+        """Check the target before unstaging anything, even on a selection-only switch."""
+        path = self.config.get_game_download_dir(game_domain) / file_name
+        if (
+            not self._has_local_file_record(game_domain, file_name)
+            or path.is_symlink()
+            or not is_archive_file_ready(path)
+        ):
+            raise ValueError("Local version is unavailable")
+        records = self.db.mods.get_archive_records_by_name(game_domain, file_name)
+        hashes = {
+            row["md5_hash"] for row in records if row["mod_uid"] == mod_uid and row["md5_hash"]
+        }
+        if hashes:
+            if compute_file_md5(path) not in hashes:
+                raise ValueError("Local archive contents changed")
+        else:
+            # A user may have cleared the download history.
+            validate_archive_integrity(path, expected_filename=file_name, require_payload=True)
+
+    def _validate_archive_owner(
+        self, game_domain: str, mod_uid: str, file_name: str
+    ) -> ModSourceType:
         from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
 
-        ProviderIdentityService(self.db).require(game_domain, mod_uid)
+        identity = ProviderIdentityService(self.db).require(game_domain, mod_uid)
         if file_name:
             if Path(file_name).name != file_name or "\\" in file_name:
                 raise ValueError("Archive filename must be a single path segment")
             owner = self._get_registered_archive(game_domain, file_name)
             if owner and owner["mod_uid"] != mod_uid:
                 raise ValueError("Archive belongs to another mod")
+        return identity.source
 
     def _get_registered_archive(self, game_domain: str, file_name: str) -> dict[str, Any] | None:
         from dunamodmanager.core.archive_publication import registered_archive_owners

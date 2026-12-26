@@ -345,7 +345,10 @@ def test_properties_window_save_metadata_action(description_edit):
         description=original_description,
         url="https://example.com/original",
         active_file_name="mod.zip",
-        files=[{"file_name": "mod.zip", "local_version": "1.0.0", "status": "Installed"}],
+        files=[
+            {"file_name": "mod.zip", "local_version": "1.0.0", "status": "Installed"},
+            {"file_name": "other.zip", "local_version": "0.9", "status": "Downloaded"},
+        ],
     )
 
     mock_manager = MagicMock()
@@ -389,6 +392,8 @@ def test_properties_window_save_metadata_action(description_edit):
         assert call_kwargs["name"] == "Updated Offsite Title"
         assert call_kwargs["author"] == "Updated Offsite Author"
         assert call_kwargs["version"] == "2.5.0"
+        assert call_kwargs["file_name"] == "mod.zip"
+        assert item.files[1]["local_version"] == "0.9"
         assert call_kwargs["custom_url"] == "https://example.com/updated"
         assert call_kwargs["description"] == expected_description
 

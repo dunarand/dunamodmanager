@@ -285,6 +285,7 @@ def validate_archive_integrity(
     *,
     expected_filename: str | None = None,
     verify_checksums: bool = True,
+    require_payload: bool = False,
 ) -> None:
     """Validate that a downloaded archive is non-empty and readable in its format."""
     if not archive_path.is_file():
@@ -297,6 +298,8 @@ def validate_archive_integrity(
         try:
             with open_zip(archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES) as zf:
                 _check_zip_limits(zf)
+                if require_payload and not any(not info.is_dir() for info in zf.infolist()):
+                    raise InvalidArchiveError("Archive contains no files")
                 if verify_checksums:
                     total_read = 0
                     for info in zf.infolist():
@@ -323,7 +326,11 @@ def validate_archive_integrity(
     elif fmt == "7z":
         try:
             with py7zr.SevenZipFile(archive_path, mode="r") as szf:
-                szf.getnames()
+                if require_payload:
+                    if not any(not info.is_directory for info in szf.list()):
+                        raise InvalidArchiveError("Archive contains no files")
+                else:
+                    szf.getnames()
                 if verify_checksums:
                     bad = szf.testzip()
                     if bad is not None:
@@ -347,6 +354,8 @@ def validate_archive_integrity(
                 archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES, errors="strict"
             ) as rf:
                 _check_rar_limits(rf)
+                if require_payload and not any(info.is_file() for info in rf.infolist()):
+                    raise InvalidArchiveError("Archive contains no files")
                 if verify_checksums:
                     bad = rf.testrar()
                     if bad is not None:
@@ -363,8 +372,12 @@ def validate_archive_integrity(
                 archive_path, MAX_FILES, MAX_ARCHIVE_METADATA_BYTES, MAX_UNCOMPRESSED_SIZE
             ) as tf:
                 total_read = 0
+                has_payload = False
                 for member in tf:
-                    if not verify_checksums or not member.isfile():
+                    if not member.isfile():
+                        continue
+                    has_payload = True
+                    if not verify_checksums:
                         continue
                     extracted = tf.extractfile(member)
                     if extracted is None:
@@ -378,8 +391,12 @@ def validate_archive_integrity(
                                 raise ArchiveLimitError(
                                     "Archive exceeds maximum uncompressed size."
                                 )
+                if require_payload and not has_payload:
+                    raise InvalidArchiveError("Archive contains no files")
         except (tarfile.TarError, ArchiveLimitError, EOFError, zlib.error, OSError) as exc:
             raise InvalidArchiveError(f"Invalid TAR archive: {exc}") from exc
+    elif require_payload:
+        raise InvalidArchiveError("Unsupported archive format")
 
 
 def _zip_directory_prefix(source: BinaryIO, eocd_offset: int, record: bytes) -> int | None:

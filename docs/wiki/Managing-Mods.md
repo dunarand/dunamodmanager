@@ -54,7 +54,14 @@ requirement overrides and replacement aliases, or edit metadata for local mods.
 
 ## Switch mod versions
 
-DMM keeps track of every downloaded version of a mod so you can upgrade or roll back cleanly:
+To keep another version of a local mod, right-click it and choose **Add Version**. Select an archive
+or uncompressed folder, check the suggested version, and choose **Add**. DMM keeps the current
+version selected and leaves deployed files alone. Using **Add Mod** instead creates a separate
+library entry for a new external import.
+
+If two versions share a label, use their filenames to tell them apart. To correct a label, select
+that version and edit **Version** in **Properties → Metadata**. The title, author, and description
+apply to every version of that mod.
 
 - Right-click a mod and choose **Change Version** (or use the version selector in the **Files** tab)
   to switch between downloaded archives for that mod.

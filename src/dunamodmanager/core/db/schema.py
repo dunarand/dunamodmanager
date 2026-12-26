@@ -707,6 +707,10 @@ def init_schema(connection_mgr: ConnectionManager) -> None:
             conn.execute(
                 "ALTER TABLE mod_metadata_provenance ADD COLUMN upstream_status TEXT DEFAULT NULL"
             )
+        # Keep the read-only baseline compatible with libraries predating local versions.
+        local_cols = {row[1] for row in conn.execute("PRAGMA table_info(local_files)")}
+        if "local_version" not in local_cols:
+            conn.execute("ALTER TABLE local_files ADD COLUMN local_version TEXT")
         override_cols = {
             row[1]
             for row in conn.execute("PRAGMA table_info(mod_requirement_overrides)").fetchall()

@@ -73,6 +73,7 @@ class _ScanContext:
     target_ids: set[str] | None
     staging_index: StagingIndex | None = None
     registered_tools_map: dict[str, list[Tool]] = field(default_factory=dict)
+    local_versions: dict[tuple[str, str], str] = field(default_factory=dict)
     archive_meta_map: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     upstream_status_map: dict[str, str] = field(default_factory=dict)
     stat_cache: dict[Path, os.stat_result] = field(default_factory=dict)
@@ -210,7 +211,7 @@ class LocalModScanner:
                     mod_files_by_id[str(r["mod_uid"])].append(dict(r))
 
                 cur = conn.execute(
-                    "SELECT file_name, status, mod_uid FROM local_files "
+                    "SELECT file_name, status, mod_uid, local_version FROM local_files "
                     f"WHERE game_id = ? AND mod_uid IN ({placeholders})",
                     (game_domain, *resolved_target_ids),
                 )
@@ -240,7 +241,8 @@ class LocalModScanner:
                     mod_files_by_id[str(r["mod_uid"])].append(dict(r))
 
                 cur = conn.execute(
-                    "SELECT file_name, status, mod_uid FROM local_files WHERE game_id = ?",
+                    "SELECT file_name, status, mod_uid, local_version FROM local_files "
+                    "WHERE game_id = ?",
                     (game_domain,),
                 )
                 local_files_rows = cur.fetchall()
@@ -326,6 +328,11 @@ class LocalModScanner:
             cached_metadata=cached_metadata,
             mod_files_by_id=mod_files_by_id,
             local_status_map=local_status_map,
+            local_versions={
+                (row["mod_uid"], row["file_name"]): row["local_version"]
+                for row in local_files_rows
+                if row["local_version"]
+            },
             archive_file_id_map=archive_file_id_map,
             archive_mod_uid_map=archive_mod_uid_map,
             cat_map=cat_map,
@@ -1473,7 +1480,13 @@ class LocalModScanner:
                 )
                 is_offsite = identity.source == ModSourceType.OFFSITE
                 if is_offsite:
-                    upstream_v = mod_meta.get("version") or raw_v or "1.0"
+                    label = ctx.local_versions.get((mod_uid_str, file_path.name))
+                    upstream_v = (
+                        (label if not file_issues else None)
+                        or mod_meta.get("version")
+                        or raw_v
+                        or "1.0"
+                    )
                     is_outdated = False
                     update_file_id = ""
                     local_version = upstream_v
@@ -1632,9 +1645,6 @@ class LocalModScanner:
                 }
 
                 if group_id not in mods_by_id:
-                    group_status = (
-                        "1 local file" if is_offsite else f"{len(all_files)} online files"
-                    )
                     mods_by_id[group_id] = {
                         "mod_uid": mod_uid_str,
                         "source": identity.source.value,
@@ -1644,7 +1654,6 @@ class LocalModScanner:
                         "categories": cat_name,
                         "category_id": cat_id,
                         "description": mod_meta.get("description") or "",
-                        "status": group_status,
                         "publish_date": "",
                         "update_date": update_str,
                         "download_date": "",

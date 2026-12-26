@@ -10,7 +10,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("GLib", "2.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk  # type: ignore # noqa: E402
+from gi.repository import Adw, Gdk, GLib  # type: ignore # noqa: E402
 
 from dunamodmanager.gui.controllers.mod_actions import ModActionsController  # noqa: E402
 from dunamodmanager.gui.views.mod_column_view import ModColumnView  # noqa: E402
@@ -365,3 +365,60 @@ def test_ingestion_reads_window_current_game_not_active_game(tmp_path: Path):
 
 
 pytestmark = pytest.mark.usefixtures("test_plugin")
+
+
+@pytest.mark.parametrize(
+    "folder, outcome",
+    [(True, "added"), (False, "duplicate"), (False, "cancel"), (False, "stale"), (False, "failed")],
+)
+def test_add_local_version_confirmation(tmp_path, monkeypatch, folder, outcome):
+    from dunamodmanager.gui.controllers.mod_actions import ingestion
+
+    win = _create_mock_window()
+    win.get_mod_item_by_id.return_value = MagicMock(
+        is_offsite=True, mod_uid="local", title="Sample"
+    )
+    controller = ModActionsController(window=win)
+    source = tmp_path / ("sample_v2.0" if folder else "sample_v2.0.zip")
+    picker = MagicMock()
+    finish = picker.select_folder_finish if folder else picker.open_finish
+    finish.return_value.get_path.return_value = str(source)
+    choose = picker.select_folder if folder else picker.open
+    choose.side_effect = lambda parent, cancellable, callback: callback(picker, MagicMock())
+    prompts = []
+    monkeypatch.setattr(ingestion.Gtk.FileDialog, "new", lambda: picker)
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda dialog, parent: prompts.append(dialog))
+    tasks = []
+    monkeypatch.setattr(ingestion, "run_in_background", lambda *args, **kwargs: tasks.append(args))
+    controller.on_add_local_version(None, GLib.Variant("(sb)", ("group", folder)))
+    (prompt,) = prompts
+    entry = prompt.get_extra_child()
+    assert entry.get_text() == "2.0"
+    entry.set_text("custom")
+    prompt.emit("response", "cancel" if outcome == "cancel" else "add")
+    if outcome == "cancel":
+        assert not tasks
+        win.manager.add_offsite_version.assert_not_called()
+        return
+    ((task, success, failure),) = tasks
+    win.manager.add_offsite_version.return_value = ("saved.zip", outcome != "duplicate")
+    result = task()
+    win.manager.add_offsite_version.assert_called_once_with("test_game", "local", source, "custom")
+    if outcome == "stale":
+        win.current_game = "other_game"
+    if outcome == "failed":
+        failure(PermissionError("denied"))
+    else:
+        success(result)
+    win.end_busy.assert_called_once()
+    if outcome == "added":
+        win.reload_mod_item.assert_called_once_with("local")
+    else:
+        win.reload_mod_item.assert_not_called()
+    if outcome == "stale":
+        win.show_toast.assert_not_called()
+    else:
+        win.show_toast.assert_called_once()
+        assert ("denied" if outcome == "failed" else "saved.zip") in win.show_toast.call_args.args[
+            0
+        ]

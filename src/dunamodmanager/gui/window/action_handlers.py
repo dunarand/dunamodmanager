@@ -22,6 +22,9 @@ class MainWindowActionsMixin:
     def _on_mod_version_switched(self, ev: ModVersionSwitched) -> None:
         self.mod_actions._on_mod_version_switched(ev)
 
+    def on_add_local_version(self, action: Any, param: Any) -> None:
+        self.mod_actions.on_add_local_version(action, param)
+
     def on_add_mod_archive(self, action: Any = None, param: Any = None) -> None:
         self.mod_actions.on_add_mod_archive(action, param)
 

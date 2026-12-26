@@ -715,6 +715,7 @@
         "enable_all": "Enable Selected",
         "disable": "Disable",
         "disable_all": "Disable Selected",
+        "add_version": "Add Version",
         "change_version": "Change Version",
         "show_in_downloads": "Show in Downloads",
         "browse_staged": "Browse Staged",
@@ -3051,6 +3052,10 @@
         "ingestion": {
           "file_filter_archives": "Mod Packages",
           "file_filter_all": "All Files",
+          "version_prompt": "Add {file} to {title}? Your current version will stay selected.",
+          "version_added": "Added {file} as a new version",
+          "version_exists": "This version is already in your library as {file}",
+          "version_failed": "Could not add version: {error}",
           "dialog_add_archive_title": "Select Mod Archive",
           "dialog_add_folder_title": "Select Uncompressed Mod Folder",
           "ingesting_single": "Ingesting mod '{name}'…",

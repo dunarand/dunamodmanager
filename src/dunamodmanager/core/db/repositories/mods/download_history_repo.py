@@ -180,15 +180,21 @@ class DownloadHistoryRepo:
             )
 
     def reset_download_history(self, game_id: str | None = None) -> None:
-        """Reset download history records."""
+        """Clear history while retaining checksums for local library files."""
+        # Offsite imports are excluded from both history and its statistics.
+        query = """
+            DELETE FROM downloaded_archives AS a WHERE NOT EXISTS (
+                SELECT 1 FROM local_files l
+                JOIN mod_identities i ON i.mod_uid = l.mod_uid
+                WHERE l.game_id = a.game_id AND l.file_name = a.file_name
+                  AND l.mod_uid = a.mod_uid AND i.source = 'offsite'
+            )
+        """
         with self.conn_mgr.get_connection() as conn:
             if game_id:
-                conn.execute(
-                    "DELETE FROM downloaded_archives WHERE game_id = ?",
-                    (game_id,),
-                )
+                conn.execute(query + " AND a.game_id = ?", (game_id,))
             else:
-                conn.execute("DELETE FROM downloaded_archives")
+                conn.execute(query)
         self.conn_mgr.vacuum()
 
     def clear_all_download_history(self) -> None:

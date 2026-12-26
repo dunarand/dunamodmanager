@@ -136,6 +136,10 @@ def register_window_actions(window: Any) -> None:
         action.connect("activate", getattr(window, f"on_{action_name}"))
         window.add_action(action)
 
+    action = Gio.SimpleAction.new("add_local_version", GLib.VariantType.new("(sb)"))
+    action.connect("activate", window.on_add_local_version)
+    window.add_action(action)
+
     action = Gio.SimpleAction.new("set_active_version", GLib.VariantType.new("(ss)"))
     action.connect("activate", window.on_set_active_version)
     window.add_action(action)

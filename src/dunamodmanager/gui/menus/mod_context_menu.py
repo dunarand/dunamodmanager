@@ -10,6 +10,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models import ModStatus
+from dunamodmanager.gui.menus.versions import version_menu
 from dunamodmanager.gui.menus.wrapping import (
     COMPACT_MENU_CLASS,
     append_wrapping_menu_item,
@@ -62,27 +63,25 @@ def _build_state_section(
         menu_item.set_action_and_target_value(f"win.{action}_mod", mod_uid_variant)
         state_section.append_item(menu_item)
 
-    if is_single:
+    if is_single and not is_viewing_inactive:
         files = getattr(item, "files", None) or []
-        if len(files) > 1 and not is_viewing_inactive:
-            version_menu = Gio.Menu.new()
-            for f in files:
-                f_name = f.get("file_name")
-                f_version = f.get("local_version", "Unknown")
-                f_status = f.get("status", "Unknown")
-                ver_label = f"{f_version} ({f_status})"
-                if f_name == getattr(item, "active_file_name", None):
-                    ver_label = "✓ " + ver_label
-
-                variant = GLib.Variant.new_tuple(
-                    GLib.Variant.new_string(group_id),
-                    GLib.Variant.new_string(str(f_name)),
+        if files and getattr(item, "is_offsite", False) is True:
+            sources = Gio.Menu.new()
+            for folder, label in (
+                (False, translate("ui.navigation.header.add_mod_archive")),
+                (True, translate("ui.navigation.header.add_mod_folder")),
+            ):
+                source = Gio.MenuItem.new(label, None)
+                source.set_action_and_target_value(
+                    "win.add_local_version", GLib.Variant("(sb)", (group_id, folder))
                 )
-                append_wrapping_menu_item(
-                    version_menu, ver_label, "win.set_active_version", variant
-                )
-            version_title = translate("ui.menus.mod.change_version")
-            state_section.append_submenu(version_title, version_menu)
+                sources.append_item(source)
+            state_section.append_submenu(translate("ui.menus.mod.add_version"), sources)
+        if len(files) > 1:
+            state_section.append_submenu(
+                translate("ui.menus.mod.change_version"),
+                version_menu(files, group_id, getattr(item, "active_file_name", "")),
+            )
     return state_section
 
 

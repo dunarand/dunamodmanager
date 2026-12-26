@@ -381,3 +381,24 @@ def test_right_click_on_visible_table_keeps_full_menu_accessible(batch):
             assert retained_menu.get_parent() is None
             assert retained_menu.get_surface() is None
         root.destroy()
+
+
+def test_local_version_actions_target_one_local_mod_in_active_profile():
+    local = make_mod("sample", source="offsite", file={"local_version": "same"})
+    local.files.append({"file_name": "other.zip", "local_version": "same", "status": "Downloaded"})
+    remote = make_mod("remote")
+
+    def targets(items, action, inactive=False):
+        return [
+            target.unpack() for _, name, target in build_menu(items, inactive) if name == action
+        ]
+
+    add = "win.add_local_version"
+    assert targets([local], add) == [(local.group_id, False), (local.group_id, True)]
+    assert targets([local], "win.set_active_version") == [
+        (local.group_id, "sample.zip"),
+        (local.group_id, "other.zip"),
+    ]
+    assert not targets([local], add, inactive=True)
+    assert not targets([remote], add)
+    assert not targets([local, remote], add)

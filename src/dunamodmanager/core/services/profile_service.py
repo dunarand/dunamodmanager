@@ -1250,6 +1250,22 @@ class ProfileService:
 
         return by_component, unresolved_count
 
+    @staticmethod
+    def _profile_version(active: str, statuses: dict[str, str]) -> str:
+        """Use the same archive for profile previews and loadout changes."""
+        enabled = (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
+        if statuses.get(active) in enabled:
+            return active
+        staged = active
+        for name, status in statuses.items():
+            if not name or name == active:
+                continue
+            if status in enabled:
+                return name
+            if staged == active and status in (ModStatus.DISABLED, ModStatus.STAGED):
+                staged = name
+        return staged
+
     def project_profile_mods(
         self,
         game_name: str,
@@ -1282,6 +1298,18 @@ class ProfileService:
             mod_copy["files"] = files
 
             active_fn = str(mod_copy.get("active_file_name") or "")
+            if mod_copy.get("source") == ModSourceType.OFFSITE and len(files) > 1:
+                selected = self._profile_version(
+                    active_fn, {f["file_name"]: f["status"] for f in files}
+                )
+                if selected != active_fn:
+                    active_fn = selected
+                    chosen = next(f for f in files if f["file_name"] == selected)
+                    mod_copy["active_file_name"] = selected
+                    mod_copy["local_version"] = chosen.get("local_version", "")
+                    mod_copy["version"] = chosen.get("version", "")
+                    for f in files:
+                        f["active_file_name"] = selected
             if draft_states and (mod_uid, active_fn) in draft_states:
                 mod_copy["active_status"] = draft_states[(mod_uid, active_fn)]
             elif draft_states and active_fn in draft_states:
@@ -1744,36 +1772,16 @@ class ProfileService:
             mod_uid = str(group.get("mod_uid", ""))
             title = str(group.get("title", ""))
             active_file = str(group.get("active_file_name") or "")
-            target_file = active_file
-
-            state_entry = state_by_component.get((mod_uid, active_file))
-            target_status = (
-                state_entry.get("status", ModStatus.DOWNLOADED)
-                if state_entry
-                else ModStatus.DOWNLOADED
-            )
-            if target_status not in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL):
-                best_entry: dict[str, Any] | None = None
-                best_file = ""
-                for f_item in group.get("files", []):
-                    cand_fn = str(f_item.get("file_name") or "")
-                    if not cand_fn or cand_fn == active_file:
-                        continue
-                    cand_state = state_by_component.get((mod_uid, cand_fn))
-                    if not cand_state:
-                        continue
-                    cand_status = cand_state.get("status", ModStatus.DOWNLOADED)
-                    if cand_status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL):
-                        best_entry = cand_state
-                        best_file = cand_fn
-                        break
-                    if best_entry is None and cand_status in (ModStatus.DISABLED, ModStatus.STAGED):
-                        best_entry = cand_state
-                        best_file = cand_fn
-                if best_entry is not None and best_file:
-                    state_entry = best_entry
-                    target_file = best_file
-                    target_status = state_entry.get("status", ModStatus.DOWNLOADED)
+            names = [active_file]
+            names.extend(str(f.get("file_name") or "") for f in group.get("files", []))
+            statuses = {
+                name: state_by_component.get((mod_uid, name), {}).get(
+                    "status", ModStatus.DOWNLOADED
+                )
+                for name in names
+            }
+            target_file = self._profile_version(active_file, statuses)
+            target_status = statuses[target_file]
 
             current_status = str(group.get("active_status") or ModStatus.DOWNLOADED)
             current_active = current_status in (ModStatus.ENABLED, ModStatus.ACTIVE_TOOL)
