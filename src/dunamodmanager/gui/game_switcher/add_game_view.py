@@ -177,15 +177,19 @@ class AddGameView(Gtk.Box):
             visible=False,
         )
         content.append(self.empty_search)
-        clamp = Adw.Clamp(child=content)
-        width = CARD_WIDTHS["medium"] * 3 + CARD_SPACING * 2 + GRID_SIDE_MARGIN * 2
-        clamp.set_maximum_size(width)
-        clamp.set_tightening_threshold(width)
+        self._content_clamp = Adw.Clamp(child=content, unit=Adw.LengthUnit.PX)
+        self._update_content_width()
         return Gtk.ScrolledWindow(
-            child=clamp,
+            child=self._content_clamp,
             hscrollbar_policy=Gtk.PolicyType.NEVER,
             vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
         )
+
+    def _update_content_width(self) -> None:
+        width = CARD_WIDTHS["medium"] * self._columns + CARD_SPACING * (self._columns - 1)
+        width += GRID_SIDE_MARGIN * 2
+        self._content_clamp.set_maximum_size(width)
+        self._content_clamp.set_tightening_threshold(width)
 
     def close(self) -> None:
         """Return to managed games without closing the application window."""
@@ -203,6 +207,7 @@ class AddGameView(Gtk.Box):
         columns = self._breakpoints.get(current, 1) if current is not None else 1
         if columns != self._columns:
             self._columns = columns
+            self._update_content_width()
             if self._all_candidates:
                 self._render_candidates()
 
@@ -273,7 +278,16 @@ class AddGameView(Gtk.Box):
                 card = DiscoveredGameCard(candidate, lambda c=candidate: self._on_manage_clicked(c))
                 self._candidate_cards[key] = card
                 self._load_artwork(card)
-            self.results_grid.attach(card, index % self._columns, index // self._columns, 1, 1)
+            # Two grid tracks per card allow half-card offsets on incomplete rows.
+            row, column = divmod(index, self._columns)
+            remaining = len(matching) - row * self._columns
+            offset = max(0, self._columns - remaining)
+            self.results_grid.attach(card, offset + 2 * column, row, 2, 1)
+        # A lone partial row needs both outer tracks to reserve the full grid width.
+        if 0 < len(matching) < self._columns:
+            margin = self._columns - len(matching)
+            self.results_grid.attach(Gtk.Box(), 0, 0, margin, 1)
+            self.results_grid.attach(Gtk.Box(), 2 * self._columns - margin, 0, margin, 1)
         self.stack.set_visible_child_name("discovered" if self._all_candidates else "no_results")
         if focus is not None and focus.is_ancestor(self.results_grid) and focus.get_mapped():
             focus.grab_focus()

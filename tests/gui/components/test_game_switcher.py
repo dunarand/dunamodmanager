@@ -1037,6 +1037,49 @@ def test_management_badge_discards_stale_and_destroyed_results(monkeypatch):
         assert not section.activity_badge.get_visible()
 
 
+@pytest.mark.parametrize(("width", "columns"), [(500, 1), (650, 2), (850, 3), (1200, 3)])
+def test_add_game_filter_preserves_card_size(monkeypatch, width, columns):
+    from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
+    from dunamodmanager.gui.game_switcher.layout import CARD_WIDTHS
+
+    candidates = [{"name": f"Test Game {index}"} for index in range(5)]
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
+        lambda task, success, error=None: success(candidates),
+    )
+    page = AddGameView(MagicMock(), MagicMock(), MagicMock(), MagicMock())
+    try:
+        page.breakpoint_bin.allocate(width, 600, -1, None)
+        page.stack.allocate(width, 600, -1, None)
+        grid = page.results_grid
+
+        def assert_centered(first, last):
+            ok, left = first.compute_bounds(grid)
+            assert ok
+            ok, right = last.compute_bounds(grid)
+            assert ok
+            assert abs(left.get_x() + right.get_x() + right.get_width() - grid.get_width()) <= 2
+
+        cards = list(grid)
+        card = cards[0]
+        last_row_size = len(cards) % columns or columns
+        assert_centered(cards[-last_row_size], cards[-1])
+        size = card.get_width(), card.get_height()
+        assert 0 < size[0] <= CARD_WIDTHS["medium"]
+        assert size[1] > 0
+
+        page.search_entry.set_text("Game 0")
+        page.search_entry.emit("search-changed")
+        page.stack.allocate(width, 600, -1, None)
+        assert grid.get_first_child() is card
+        assert_centered(card, card)
+        # GTK distributes indivisible pixels across tracks when centering.
+        assert abs(card.get_width() - size[0]) <= 2
+        assert abs(card.get_height() - size[1]) <= 1
+    finally:
+        page.dispose()
+
+
 def test_add_game_search_reuses_rows_and_thumbnail_requests(monkeypatch):
     from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 
