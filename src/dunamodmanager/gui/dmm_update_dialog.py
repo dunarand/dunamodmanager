@@ -24,9 +24,11 @@ from dunamodmanager.core.services.dmm_update_service import (
     DmmUpdateResult,
     DmmUpdateService,
 )
+from dunamodmanager.gui.components.compact_wrap_box import CompactWrapBox
 from dunamodmanager.gui.components.rich_text_viewer import RichTextContainer
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
+from dunamodmanager.gui.utils.window_sizing import set_clamped_default_size
 
 if TYPE_CHECKING:
     from dunamodmanager.core.manager import ModManager
@@ -65,7 +67,7 @@ class DmmUpdateDialog(Adw.Window):
                 version=self.release.version,
             )
         )
-        self.set_default_size(680, 560)
+        set_clamped_default_size(self, 680, 560, parent=parent)
         bind_escape_to_close(self)
         self.connect("close-request", self._on_close_request)
         self.connect("destroy", self._on_destroy)
@@ -127,29 +129,24 @@ class DmmUpdateDialog(Adw.Window):
         self.rich_text_container.set_hexpand(True)
         self.rich_text_container.set_vexpand(True)
 
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_hexpand(True)
-        scrolled.set_vexpand(True)
-
         self.rich_text_container.content_box.set_margin_start(16)
         self.rich_text_container.content_box.set_margin_end(16)
         self.rich_text_container.content_box.set_margin_top(16)
         self.rich_text_container.content_box.set_margin_bottom(16)
 
-        scrolled.set_child(self.rich_text_container.content_box)
-        self.rich_text_container.set_child(scrolled)
         self.rich_text_container.set_rich_text(self.release.changelog_markdown, markdown=True)
         main_box.append(self.rich_text_container)
 
-        # Bottom Action Bar
-        bottom_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        # Reserve space for actions independently of the changelog and wrapped status.
+        footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        # GTK 4.14 needs the wrapping row measured at the actual content width.
+        main_box.append(footer)
+        bottom_box = CompactWrapBox(spacing=12)
         bottom_box.set_margin_start(16)
         bottom_box.set_margin_end(16)
-        bottom_box.set_margin_top(8)
         bottom_box.set_margin_bottom(16)
 
-        # Status and Progress Area (Left)
+        # Long manual instructions and backup paths must not push actions off-screen.
         status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, hexpand=True)
         status_box.set_valign(Gtk.Align.CENTER)
         self.spinner = Gtk.Spinner(visible=False)
@@ -165,9 +162,17 @@ class DmmUpdateDialog(Adw.Window):
         )
         self.status_label.add_css_class("dim-label")
         status_box.append(self.status_label)
-        bottom_box.append(status_box)
+        self.status_scroll = Gtk.ScrolledWindow(
+            visible=False,
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            propagate_natural_height=True,
+            max_content_height=96,
+        )
+        self.status_scroll.set_margin_start(16)
+        self.status_scroll.set_margin_end(16)
+        self.status_scroll.set_child(status_box)
+        footer.append(self.status_scroll)
 
-        # Buttons (Right) - Explicit widget instance attributes
         self.btn_later = Gtk.Button(label=translate("ui.dmm_update.btn_later", default="Later"))
         self.btn_later.set_valign(Gtk.Align.CENTER)
         self.btn_later.connect("clicked", lambda _b: self.close())
@@ -198,7 +203,7 @@ class DmmUpdateDialog(Adw.Window):
         self.btn_restart.set_visible(False)
         bottom_box.append(self.btn_restart)
 
-        main_box.append(bottom_box)
+        footer.append(bottom_box)
         if (
             self._manual_appimage_update
             and self.release.image
@@ -260,6 +265,7 @@ class DmmUpdateDialog(Adw.Window):
     def _set_status_text(self, text: str) -> None:
         """Update the wrapped status label and expose full text via tooltip."""
         self.status_label.set_text(text)
+        self.status_scroll.set_visible(bool(text))
         self.status_label.set_tooltip_text(text if text else None)
 
     def _on_btn_update_clicked(self, _btn: Gtk.Button) -> None:

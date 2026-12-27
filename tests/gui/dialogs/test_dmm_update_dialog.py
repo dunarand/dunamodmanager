@@ -8,7 +8,7 @@ from gi.repository import GLib, Gtk, Pango  # type: ignore
 from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo, DmmUpdateResult
 from dunamodmanager.gui import dmm_update_dialog
 from dunamodmanager.gui.dmm_update_dialog import DmmUpdateDialog
-from tests.async_helpers import find_widgets
+from tests.async_helpers import find_widgets, wait_until
 
 
 @pytest.mark.parametrize("indicator", ["APPIMAGE", "APPDIR", "DMM_APPIMAGE"])
@@ -407,7 +407,10 @@ def test_dmm_update_dialog_reuses_manager_service_and_guards_duplicate_clicks(
         dialog.destroy()
 
 
-def test_replace_appimage_requires_path_confirmation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("size", [(680, 560), (400, 360)])
+def test_replace_appimage_reachable_with_long_notes_requires_confirmation(
+    monkeypatch, tmp_path, size
+):
     from dunamodmanager.core.services.appimage_update import ImageAsset
     from dunamodmanager.core.services.dmm_update_service import DmmUpdateService
 
@@ -431,10 +434,27 @@ def test_replace_appimage_requires_path_confirmation(monkeypatch, tmp_path):
     service = DmmUpdateService()
     monkeypatch.setattr(service, "apply_update", apply)
     release = DmmReleaseInfo(
-        "2.0.0", "v2.0.0", "", "", is_newer=True, image=ImageAsset("unused", 1, "a" * 64)
+        "2.0.0",
+        "v2.0.0",
+        "",
+        "## Changes\n" + "- **Improved** application startup and update handling.\n" * 100,
+        is_newer=True,
+        image=ImageAsset("unused", 1, "a" * 64),
     )
     dialog = DmmUpdateDialog(None, release, manager=MagicMock(dmm_update_service=service))
     try:
+        dialog.set_default_size(*size)
+        Gtk.Widget.set_visible(dialog, True)
+        scroll = dialog.rich_text_container.get_child().get_vadjustment()
+        wait_until(lambda: scroll.get_upper() > scroll.get_page_size() > 0)
+        scroll.set_value(scroll.get_upper() - scroll.get_page_size())
+        assert scroll.get_value() > 0
+        for action in (dialog.btn_later, *find_widgets(dialog, Gtk.LinkButton), dialog.btn_update):
+            ok, bounds = action.compute_bounds(dialog)
+            assert ok and action.get_mapped()
+            assert 0 <= bounds.get_x() < bounds.get_x() + bounds.get_width() <= dialog.get_width()
+            assert 0 <= bounds.get_y() < bounds.get_y() + bounds.get_height() <= dialog.get_height()
+
         dialog.btn_update.emit("clicked")
         assert str(image) in confirmations[-1].get_body()
         confirmations[-1].emit("response", "cancel")
