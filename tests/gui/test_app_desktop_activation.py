@@ -247,7 +247,13 @@ def test_restart_proceeds_on_nonfatal_exit_code_but_blocks_on_fatal_flag(monkeyp
     assert exec_calls == []
 
 
-def test_shared_launch_invokes_startup_swap_recovery(monkeypatch):
+@pytest.mark.parametrize("portable", [False, True])
+def test_only_source_launch_invokes_startup_swap_recovery(monkeypatch, portable):
+    if portable:
+        monkeypatch.setenv("DMM_APPIMAGE", "1")
+    else:
+        for key in ("APPIMAGE", "DMM_APPIMAGE", "APPDIR"):
+            monkeypatch.delenv(key, raising=False)
     from dunamodmanager.gui import app as app_module
 
     application = Mock()
@@ -271,4 +277,23 @@ def test_shared_launch_invokes_startup_swap_recovery(monkeypatch):
         "dunamodmanager.core.utils.process_identity.register_application_scope", Mock()
     )
     assert app_module.main() == 0
-    recovery.assert_called_once_with()
+    assert recovery.call_count == (0 if portable else 1)
+
+
+def test_appimage_restart_requires_successful_shutdown(tmp_path, monkeypatch):
+    from dunamodmanager.gui import app as app_module
+
+    ticket = tmp_path / "restart"
+    monkeypatch.setenv("DMM_RESTART_FILE", str(ticket))
+    monkeypatch.setattr(app_module.Adw.Application, "run", lambda _self, _argv: 0)
+    monkeypatch.setattr(app_module.os, "execv", lambda *_: pytest.fail("launched old interpreter"))
+    app = DunaModManagerApp()
+    app.request_restart("b" * 64)
+    app._restart_blocked = True
+    app.run([])
+    assert not ticket.exists()
+    app._restart_blocked = False
+    app.exit_code = 1
+    assert app.run([]) == 0
+    assert app.exit_code == 0
+    assert ticket.read_text() == "b" * 64 + "\n"

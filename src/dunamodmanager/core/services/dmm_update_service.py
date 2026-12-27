@@ -12,7 +12,6 @@ import hashlib
 import http.client
 import json
 import logging
-import math
 import os
 import re
 import shutil
@@ -28,7 +27,7 @@ import urllib.request
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
@@ -43,6 +42,7 @@ from dunamodmanager.core.constants.archive import MAX_ARCHIVE_FILES, MAX_UNCOMPR
 from dunamodmanager.core.constants.network import GITHUB_API_BASE_URL
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.release_stage import PRERELEASE_VERSION_PATTERN, RELEASE_VERSION_PATTERN
+from dunamodmanager.core.services import appimage_update as images
 from dunamodmanager.core.utils.atomic_io import (
     atomic_write_json,
     atomic_write_text,
@@ -76,6 +76,7 @@ _UNCOMMITTED_SWAP_PHASES = frozenset(
 _RELEASE_BRANCHES = frozenset({"main", "master"})
 _MAX_RETAINED_BACKUPS = 2
 _MAX_CACHE_FUTURE_SKEW_SECONDS = 5
+_CACHE_TTL_SECONDS = 86400
 _EXCHANGE_UNSUPPORTED_ERRNOS = frozenset(
     code
     for code in (
@@ -146,6 +147,7 @@ class DmmReleaseInfo:
     sha256: str | None = None
     is_newer: bool = False
     is_simulated: bool = False
+    image: images.ImageAsset | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +159,7 @@ class DmmUpdateResult:
     needs_restart: bool = False
     previous_version: str = ""
     new_version: str = ""
+    restart_digest: str | None = None
 
 
 _DOWNLOAD_LIMIT = 128 * 1024 * 1024
@@ -392,8 +395,7 @@ class DmmUpdateService:
             logger.debug("Skipping live application update check in dev container")
             return None
 
-        cached = self._read_cache()
-        if not force and cached and not self._is_cache_stale(cached):
+        if not force and (cached := self._read_cache()) is not None:
             logger.debug("Using cached DMM update check results.")
             return cached
 
@@ -442,7 +444,8 @@ class DmmUpdateService:
             if isinstance(a, dict) and isinstance(a.get("name"), str)
         }
         tarball_name = f"dunamodmanager-v{version_str}.tar.gz"
-        tarball_url = assets.get(tarball_name)
+        appimage = self.is_appimage()
+        tarball_url = None if appimage else assets.get(tarball_name)
         sha256 = None
         if tarball_url:
             try:
@@ -462,13 +465,37 @@ class DmmUpdateService:
             tarball_url=tarball_url,
             tarball_name=tarball_name if tarball_url else None,
             sha256=sha256,
+            image=self._image_asset(release_assets, tag_name) if appimage else None,
             is_newer=is_newer,
             is_simulated=False,
         )
 
-        if tarball_name not in assets or sha256 is not None:
+        if release.image or (not appimage and (tarball_name not in assets or sha256 is not None)):
             self._write_cache(release)
         return release
+
+    def _image_asset(self, assets: list, tag: str) -> images.ImageAsset | None:
+        name = f"dunamodmanager-{tag}-x86_64.AppImage"
+        sidecar = f"{name}.sha256"
+        matches = [a for a in assets if isinstance(a, dict) and a.get("name") in (name, sidecar)]
+        if len(matches) != 2:
+            return None
+        urls = {item["name"]: item.get("browser_download_url") for item in matches}
+        try:
+            url = urls.get(name)
+            if not isinstance(url, str):
+                return None
+            self._validate_asset_url(tag, name, url)
+            self._validate_asset_url(tag, sidecar, urls.get(sidecar))
+            size = next(item.get("size") for item in matches if item["name"] == name)
+            if type(size) is not int or not 0 < size <= images.IMAGE_LIMIT:
+                return None
+            digest = self._release_digest(urls, tag, name)
+            if digest:
+                return images.ImageAsset(url, size, digest)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            logger.warning("Invalid AppImage release metadata: %s", exc)
+        return None
 
     def _select_release_metadata(self) -> object:
         releases_url = f"{GITHUB_API_BASE_URL}/repos/{self.repo}/releases"
@@ -564,23 +591,81 @@ class DmmUpdateService:
             raise last_error
         return None
 
+    def _apply_image(
+        self,
+        release: DmmReleaseInfo,
+        approved: str | None,
+        progress: Callable[[str, float], None] | None,
+    ) -> DmmUpdateResult:
+        previous = self.current_version
+
+        def failure(message: str) -> DmmUpdateResult:
+            return DmmUpdateResult(False, message, previous_version=previous)
+
+        if (
+            not approved
+            or not release.image
+            or release.is_simulated
+            or self.is_simulation_active()
+            or not self._compare_versions(release.version, previous)
+            or images.eligible_image() != Path(approved)
+        ):
+            return failure(
+                translate(
+                    "app_update.appimage_manual", url=f"https://github.com/{self.repo}/releases"
+                )
+            )
+        try:
+            # Cached data can inform a prompt, never authorize executable bytes.
+            fresh = self.check_for_updates(force=True)
+            if (
+                not fresh
+                or fresh.is_simulated
+                or fresh.tag_name != release.tag_name
+                or fresh.version != release.version
+                or fresh.image != release.image
+            ):
+                return failure(translate("app_update.image_changed"))
+            with _open_release_asset(release.image.url) as response:
+                length = response.headers.get("Content-Length")
+                if length is not None and length != str(release.image.size):
+                    return failure(translate("app_update.digest_mismatch"))
+                outcome = images.replace_image(
+                    Path(approved), release.image, response, release.version, progress
+                )
+        except ValueError as exc:
+            return failure(str(exc))
+        except subprocess.SubprocessError:
+            logger.exception("AppImage version probe failed")
+            return failure(translate("app_update.image_probe_failed"))
+        except (OSError, http.client.HTTPException) as exc:
+            logger.warning("AppImage update failed: %s", exc)
+            return failure(translate("app_update.image_failed", error=str(exc)))
+        return DmmUpdateResult(
+            True,
+            translate(
+                "app_update.updated_backup" if outcome.durable else "app_update.image_sync_failed",
+                version=release.version,
+                backup=str(outcome.backup),
+            ),
+            needs_restart=outcome.durable,
+            previous_version=previous,
+            new_version=release.version,
+            restart_digest=release.image.sha256 if outcome.durable else None,
+        )
+
     def apply_update(
         self,
         release: DmmReleaseInfo,
         on_progress: Callable[[str, float], None] | None = None,
         *,
         allow_downgrade: bool = False,
+        approved_image: str | None = None,
     ) -> DmmUpdateResult:
         """Applies an approved release update to the running installation."""
         previous_version = self.current_version
-        if self.is_appimage():
-            return DmmUpdateResult(
-                success=False,
-                message=translate(
-                    "app_update.appimage_manual", url=f"https://github.com/{self.repo}/releases"
-                ),
-                previous_version=previous_version,
-            )
+        if self.is_appimage() or approved_image is not None:
+            return self._apply_image(release, approved_image, on_progress)
         if release.is_simulated:
             logger.info("Executing simulated DMM update...")
             if on_progress:
@@ -1801,10 +1886,14 @@ class DmmUpdateService:
 
     def _read_cache(self) -> DmmReleaseInfo | None:
         """Reads cached release information if present and valid."""
-        if not self._cache_file.exists():
-            return None
         try:
-            data = json.loads(self._cache_file.read_text(encoding="utf-8"))
+            # Validate freshness and metadata from a single bounded snapshot. The CLI
+            # and desktop may replace the same cache during an update check.
+            with self._cache_file.open("rb") as stream:
+                raw_cache = stream.read(_RELEASE_METADATA_LIMIT + 1)
+            if len(raw_cache) > _RELEASE_METADATA_LIMIT:
+                return None
+            data = json.loads(raw_cache)
             if not isinstance(data, dict) or not all(
                 isinstance(data.get(field), str)
                 for field in ("version", "tag_name", "release_date", "changelog_markdown")
@@ -1821,12 +1910,33 @@ class DmmUpdateService:
                 return None
             Version(data["version"])
             cached_at = data.get("cached_at")
+            now = time.time()
             if (
                 isinstance(cached_at, bool)
                 or not isinstance(cached_at, (int, float))
-                or not math.isfinite(cached_at)
-                or cached_at > time.time() + _MAX_CACHE_FUTURE_SKEW_SECONDS
+                or not now - _CACHE_TTL_SECONDS <= cached_at <= now + _MAX_CACHE_FUTURE_SKEW_SECONDS
             ):
+                return None
+            image = None
+            if self.is_appimage():
+                raw = data.get("image")
+                if not isinstance(raw, dict):
+                    return None
+                size, digest = raw.get("size"), raw.get("sha256")
+                if (
+                    type(size) is not int
+                    or not 0 < size <= images.IMAGE_LIMIT
+                    or not isinstance(digest, str)
+                    or not _DIGEST.fullmatch(digest)
+                ):
+                    return None
+                self._validate_asset_url(
+                    data["tag_name"],
+                    f"dunamodmanager-{data['tag_name']}-x86_64.AppImage",
+                    raw.get("url"),
+                )
+                image = images.ImageAsset(raw["url"], size, digest)
+            elif data.get("image") is not None:
                 return None
             name = data.get("tarball_name")
             url = data.get("tarball_url")
@@ -1842,13 +1952,14 @@ class DmmUpdateService:
                 tag_name=data["tag_name"],
                 release_date=data["release_date"],
                 changelog_markdown=data["changelog_markdown"],
+                image=image,
                 tarball_url=data.get("tarball_url"),
                 tarball_name=data.get("tarball_name"),
                 sha256=data.get("sha256"),
                 is_newer=self._compare_versions(data["version"], self.current_version),
                 is_simulated=False,
             )
-        except (ValueError, KeyError, OSError, InvalidVersion) as e:
+        except (ValueError, KeyError, OSError, RecursionError) as e:
             logger.debug("Failed loading update cache: %s", e)
             return None
 
@@ -1862,6 +1973,7 @@ class DmmUpdateService:
                 "tag_name": release.tag_name,
                 "release_date": release.release_date,
                 "changelog_markdown": release.changelog_markdown,
+                "image": asdict(release.image) if release.image else None,
                 "tarball_url": release.tarball_url,
                 "tarball_name": release.tarball_name,
                 "sha256": release.sha256,
@@ -1872,25 +1984,6 @@ class DmmUpdateService:
             atomic_write_json(self._cache_file, payload, indent=2)
         except OSError as e:
             logger.debug("Failed to write DMM update cache: %s", e)
-
-    def _is_cache_stale(self, _cached: DmmReleaseInfo, max_age_seconds: int = 86400) -> bool:
-        """Evaluate cache freshness using the stored ``cached_at`` timestamp."""
-        try:
-            data = json.loads(self._cache_file.read_text(encoding="utf-8"))
-            cached_at = data.get("cached_at") if isinstance(data, dict) else None
-            if (
-                isinstance(cached_at, bool)
-                or not isinstance(cached_at, (int, float))
-                or not math.isfinite(cached_at)
-            ):
-                return True
-            current_time = time.time()
-            if cached_at > current_time + _MAX_CACHE_FUTURE_SKEW_SECONDS:
-                return True
-            return (current_time - cached_at) > max_age_seconds
-        except (OSError, ValueError) as e:
-            logger.debug("Failed reading cache timestamp: %s", e)
-            return True
 
 
 def recover_interrupted_swap_on_startup() -> bool:

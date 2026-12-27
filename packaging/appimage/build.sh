@@ -136,6 +136,7 @@ rm "$loaders/loaders.cache"
 install -m755 "$recipe_dir/AppRun" "$app/AppRun"
 ln -s ../../AppRun "$app/usr/bin/dunamodmanager"
 install -m644 "$recipe_dir/$app_id.desktop" "$app/$app_id.desktop"
+install -Dm644 "share/$app_id.metainfo.xml" "$share/metainfo/$app_id.metainfo.xml"
 cp "$share/icons/hicolor/scalable/apps/$app_id.svg" "$app/"
 mkdir -p "$share/doc/dunamodmanager"
 cp LICENSE THIRD_PARTY_LICENSES.md "$share/doc/dunamodmanager/"
@@ -173,6 +174,13 @@ APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$tools/appimagetool" \
     --runtime-file "$tools/runtime" "$app" "$publication/$image"
 (
     cd "$publication"
+    # A release above this limit cannot be installed by the full-file updater.
+    "$app/usr/bin/python3.14" -I -c '
+import os, sys
+from dunamodmanager.core.services.appimage_update import IMAGE_LIMIT
+if not 0 < os.path.getsize(sys.argv[1]) <= IMAGE_LIMIT:
+    sys.exit("AppImage outside supported updater size range")
+' "$image"
     sha256sum "$image" > "$image.sha256"
 )
 (

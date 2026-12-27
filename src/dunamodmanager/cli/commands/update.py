@@ -12,7 +12,10 @@ def handle(args: Namespace) -> CommandResult:
 
     service = DmmUpdateService()
     print(translate("cli.update.checking"), file=sys.stderr)
-    release = service.check_for_updates(force=args.force, simulate=args.simulate)
+    # A path-specific replacement is an explicit update request. A recent check
+    # by the GUI may predate publication of the release the user wants to install.
+    force = args.force or (not args.check and args.replace_appimage is not None)
+    release = service.check_for_updates(force=force, simulate=args.simulate)
     if release is None:
         return failure("update.check_failed", translate("cli.update.check_failed"))
     data: dict[str, object] = {
@@ -41,7 +44,9 @@ def handle(args: Namespace) -> CommandResult:
         # Service messages are diagnostics; never contaminate structured stdout.
         print(f"[{int(percent * 100):3d}%] {message}", file=sys.stderr)
 
-    result = service.apply_update(release, on_progress=progress)
+    result = service.apply_update(
+        release, on_progress=progress, approved_image=args.replace_appimage
+    )
     data["applied"] = result.success
     data["needs_restart"] = result.needs_restart
     data["previous_version"] = result.previous_version
@@ -53,6 +58,8 @@ def handle(args: Namespace) -> CommandResult:
             data, translate("cli.update.failed"), ExitCode.FAILURE, "update.apply_failed"
         )
     text = notes + translate("cli.update.applied", version=release.version)
+    if args.replace_appimage:
+        text = notes + result.message
     if result.needs_restart:
         text += "\n" + translate("cli.update.restart")
     return CommandResult(data, text)

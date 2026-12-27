@@ -405,3 +405,44 @@ def test_dmm_update_dialog_reuses_manager_service_and_guards_duplicate_clicks(
         assert len(dispatched) == 1
     finally:
         dialog.destroy()
+
+
+def test_replace_appimage_requires_path_confirmation(monkeypatch, tmp_path):
+    from dunamodmanager.core.services.appimage_update import ImageAsset
+    from dunamodmanager.core.services.dmm_update_service import DmmUpdateService
+
+    image = tmp_path / "Personal & portable"
+    monkeypatch.setenv("DMM_APPIMAGE", "1")
+    monkeypatch.setattr(dmm_update_dialog, "eligible_image", lambda: image)
+    monkeypatch.setattr(
+        dmm_update_dialog,
+        "run_in_background",
+        lambda worker, *, on_success, on_error: on_success(worker()),
+    )
+    confirmations = []
+    monkeypatch.setattr(
+        dmm_update_dialog.Adw.AlertDialog,
+        "present",
+        lambda alert, _parent: confirmations.append(alert),
+    )
+    apply = MagicMock(
+        return_value=DmmUpdateResult(True, "", needs_restart=True, restart_digest="a" * 64)
+    )
+    service = DmmUpdateService()
+    monkeypatch.setattr(service, "apply_update", apply)
+    release = DmmReleaseInfo(
+        "2.0.0", "v2.0.0", "", "", is_newer=True, image=ImageAsset("unused", 1, "a" * 64)
+    )
+    dialog = DmmUpdateDialog(None, release, manager=MagicMock(dmm_update_service=service))
+    try:
+        dialog.btn_update.emit("clicked")
+        assert str(image) in confirmations[-1].get_body()
+        confirmations[-1].emit("response", "cancel")
+        apply.assert_not_called()
+        dialog.btn_update.emit("clicked")
+        confirmations[-1].emit("response", "replace")
+        assert apply.call_args.kwargs["approved_image"] == str(image)
+        assert dialog.btn_restart.get_visible()
+        assert not dialog.btn_update.get_visible()
+    finally:
+        dialog.destroy()

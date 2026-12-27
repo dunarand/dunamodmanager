@@ -733,6 +733,7 @@ def test_empty_or_relative_xdg_cache_home_falls_back_to_home_cache(tmp_path, mon
         {"repo": "other/project"},
         {"cached_at": time.time() + 365 * 86400},
         {"cached_at": 1.0},
+        {"cached_at": 10**500},
     ],
 )
 def test_cache_rejects_poisoned_or_expired_entries(update_service, tamper):
@@ -829,3 +830,52 @@ def test_git_update_rejects_invalid_tag_and_mismatched_project_version(tmp_path,
     refresh.assert_not_called()
     assert git(clone, "branch", "--show-current") == "main"
     assert (clone / "pyproject.toml").read_text(encoding="utf-8").find('version="0.1.0"') != -1
+
+
+def test_cli_explicit_image_replacement_refreshes_cached_current_version(
+    update_service, monkeypatch, capsys
+):
+    monkeypatch.setenv("DMM_APPIMAGE", "1")
+    name = "dunamodmanager-v1.0.0-x86_64.AppImage"
+    prefix = f"https://github.com/{update_service.repo}/releases/download/v1.0.0/"
+    current = {
+        "tag_name": "v1.0.0",
+        "assets": [
+            {"name": n, "browser_download_url": prefix + n, "size": 10}
+            for n in (name, name + ".sha256")
+        ],
+    }
+    with (
+        patch.object(updater, "DmmUpdateService", return_value=update_service),
+        patch.object(
+            update_service,
+            "_select_release_metadata",
+            side_effect=[current, {"tag_name": "v1.1.0"}],
+        ) as fetch,
+        patch.object(
+            updater,
+            "_open_release_asset",
+            return_value=io.BytesIO(f"{'a' * 64}  {name}\n".encode()),
+        ),
+    ):
+        assert update_service.check_for_updates().image
+        assert update_service.check_for_updates().version == "1.0.0"
+        assert fetch.call_count == 1
+        # New version has no matching image. Report the release and manual path,
+        # instead of falsely reporting that the installed image is up to date.
+        assert run(["update", "--replace-appimage", "/missing/portable", "--json"]) == 1
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert data["version"] == "1.1.0"
+        assert data["is_newer"] and not data["applied"]
+
+
+def test_forced_discovery_bypasses_broken_cache(update_service):
+    with (
+        patch.object(
+            update_service, "_read_cache", side_effect=AssertionError("unexpected cache read")
+        ),
+        patch.object(
+            update_service, "_select_release_metadata", return_value={"tag_name": "v1.1.0"}
+        ),
+    ):
+        assert update_service.check_for_updates(force=True).version == "1.1.0"
