@@ -284,10 +284,24 @@ installer. For rendering or icon issues after launch, see
 
 ## Uninstallation
 
-To cleanly remove DMM, run the uninstaller. If it cannot read installation metadata, restore a
-previous protocol handler, or update MIME associations, it stops before removing application files.
-Resolve the reported problem and rerun the same command; previous handler backups are retained when
-restoration fails.
+### AppImage
+
+Close DMM. For an externally managed copy, remove the app through your AppImage manager. For a
+personal copy, delete the AppImage and undo any
+[manual desktop integration](AppImage-Desktop-Integration.md#removing-the-manual-launcher).
+Show hidden files in the image folder to find backups such as `.dmm-….previous`. Remove only backups
+you recognize from the update confirmation.
+
+Deleting an AppImage leaves settings, downloads, staged files and deployed mods in place. Disable
+mods in DMM first if you also want to remove them from your games. All installations under the same
+user profile can share these data. Avoid purging them when switching installation methods.
+
+### Release installer or Git checkout
+
+Run the uninstaller for the installation you want to remove. If it cannot read installation
+metadata, restore a previous protocol handler, or update MIME associations, it stops before removing
+application files. Resolve the reported problem and rerun the same command; previous handler backups
+are retained when restoration fails.
 
 ```bash
 # If installed via the one-liner:

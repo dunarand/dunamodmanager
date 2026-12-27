@@ -21,7 +21,7 @@ dmm [OPTIONS] [nxm://... | ror2mm://...]
 dmm --focus MOD_NAME_OR_ID
 
 # Application update management
-dmm [--json] [-v] update [--check] [--changelog] [--force] [--simulate]
+dmm [--json] [-v] update [--check] [--changelog] [--force] [--simulate] [--replace-appimage PATH]
 
 # Developer harnesses and simulations
 dmm dev nxm|ror2mm|conflicts|mock-proton|troubleshoot
@@ -191,6 +191,15 @@ dmm update --check --force
 
 # Test updater logic using simulated release
 dmm update --simulate
+```
+
+To replace a personal AppImage, approve the exact absolute path for this update. If an AppImage
+manager handles the file, use that manager instead. See
+[Application Updates](Application-Updates.md) for backup and recovery instructions.
+
+```bash
+image="$HOME/Applications/DMM.AppImage"
+"$image" update --replace-appimage "$image"
 ```
 
 ### `dmm config validate`

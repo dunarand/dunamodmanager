@@ -271,10 +271,9 @@ Open **Help** from the Settings menu inside DMM for the bundled offline guides, 
 
 ![Uninstallation](docs/assets/brand/sections/uninstallation.png)
 
-- **AppImage**: Remove the app through your AppImage manager, or delete the `.AppImage` file (and
-  any `.desktop` file you created manually). Your settings, staging folders, and downloads in
-  `~/.config/dunamodmanager/` and `~/.local/share/dunamodmanager/` are untouched unless you remove
-  them.
+- **AppImage** — Close DMM. Remove it through your AppImage manager, or delete your personal
+  AppImage and any launcher you created manually. Check for hidden backups from earlier updates.
+  Your settings, staging folders, and downloads remain in place.
 - **Release installer or Git checkout**: Run `./uninstall.sh` (or
   `bash ~/.local/share/dunamodmanager/app/uninstall.sh`).
 
