@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  I18N_BASE_REF: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.sha }}
+  I18N_BASE_REF: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.sha }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
