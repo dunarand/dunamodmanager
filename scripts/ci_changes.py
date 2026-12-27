@@ -92,6 +92,7 @@ class ChangePlan:
     wiki_service: bool
     reason: str
     changed_count: int = 0
+    i18n_base_ref: str = ""
 
     @property
     def run_i18n(self) -> bool:
@@ -127,6 +128,7 @@ class ChangePlan:
             "run_wiki": str(self.run_wiki).lower(),
             "reason": self.reason,
             "changed_count": str(self.changed_count),
+            "i18n_base_ref": self.i18n_base_ref,
         }
 
 
@@ -276,16 +278,53 @@ def git_changed_paths(
     return paths, None
 
 
+def _is_commit(rev: str, *, cwd: Path | None = None) -> bool:
+    """Return True if ``rev`` resolves to a reachable commit object in the checkout."""
+    if not rev or rev == ZERO_SHA or rev.startswith("-"):
+        return False
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+            cwd=cwd,
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0
+
+
+def resolve_i18n_base_ref(
+    event: str,
+    *,
+    base: str = "",
+    before: str = "",
+    head: str = "HEAD",
+    ref: str = "",
+    cwd: Path | None = None,
+) -> str:
+    """Return a reachable commit SHA for projected translation contract checks."""
+    if event == "pull_request" and _is_commit(base, cwd=cwd):
+        return base
+    if event == "push" and not ref.startswith("refs/tags/") and _is_commit(before, cwd=cwd):
+        return before
+    return head
+
+
 def compute_plan(
     event: str,
     *,
     base: str = "",
     before: str = "",
     head: str = "HEAD",
+    ref: str = "",
     explicit_paths: list[str] | None = None,
     cwd: Path | None = None,
 ) -> ChangePlan:
     """Compute a fail-closed ChangePlan for a GitHub Actions event."""
+    i18n_base_ref = resolve_i18n_base_ref(
+        event, base=base, before=before, head=head, ref=ref, cwd=cwd
+    )
     if event in {"workflow_call", "workflow_dispatch"}:
         return ChangePlan(
             full=True,
@@ -296,10 +335,22 @@ def compute_plan(
             wiki_service=False,
             reason=f"event {event!r} always requires full CI",
             changed_count=0,
+            i18n_base_ref=i18n_base_ref,
         )
 
     if explicit_paths is not None:
-        return classify_paths(explicit_paths)
+        plan = classify_paths(explicit_paths)
+        return ChangePlan(
+            full=plan.full,
+            plugins=plan.plugins,
+            i18n=plan.i18n,
+            packaging=plan.packaging,
+            wiki=plan.wiki,
+            wiki_service=plan.wiki_service,
+            reason=plan.reason,
+            changed_count=plan.changed_count,
+            i18n_base_ref=i18n_base_ref,
+        )
 
     paths, fallback_reason = git_changed_paths(event, base=base, before=before, head=head, cwd=cwd)
     if fallback_reason is not None or paths is None:
@@ -312,8 +363,20 @@ def compute_plan(
             wiki_service=False,
             reason=fallback_reason or "git diff unavailable; failing closed to full CI",
             changed_count=0,
+            i18n_base_ref=i18n_base_ref,
         )
-    return classify_paths(paths)
+    plan = classify_paths(paths)
+    return ChangePlan(
+        full=plan.full,
+        plugins=plan.plugins,
+        i18n=plan.i18n,
+        packaging=plan.packaging,
+        wiki=plan.wiki,
+        wiki_service=plan.wiki_service,
+        reason=plan.reason,
+        changed_count=plan.changed_count,
+        i18n_base_ref=i18n_base_ref,
+    )
 
 
 def write_github_outputs(path: Path, outputs: dict[str, str]) -> None:
@@ -330,6 +393,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", default="", help="Base SHA for pull_request diffs.")
     parser.add_argument("--before", default="", help="Previous SHA for push diffs.")
     parser.add_argument("--head", default="HEAD", help="Head SHA to compare against.")
+    parser.add_argument("--ref", default="", help="GitHub ref name (e.g. refs/heads/main).")
     parser.add_argument(
         "--paths-file",
         type=Path,
@@ -358,6 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         base=args.base,
         before=args.before,
         head=args.head,
+        ref=args.ref,
         explicit_paths=explicit_paths,
     )
     outputs = plan.to_outputs()

@@ -402,4 +402,42 @@ def test_cli_writes_github_output_and_json(tmp_path: Path):
     )
     assert output_lines["full"] == "false"
     assert output_lines["run_scoped"] == "true"
+    assert output_lines["i18n_base_ref"] == "HEAD"
     assert "\n" not in output_lines["reason"]
+
+
+def test_i18n_base_ref_resolves_only_reachable_non_tag_commits(git_repo):
+    root, git, base = git_repo
+    (root / "README.md").write_text("# Updated\n", encoding="utf-8")
+    git("commit", "-am", "update readme")
+    head = git("rev-parse", "HEAD")
+    git("tag", "-a", "v1.0.0", "-m", "v1.0.0")
+    tag_object = git("rev-parse", "refs/tags/v1.0.0")
+
+    assert compute_plan("pull_request", base=base, head=head, cwd=root).i18n_base_ref == base
+    assert (
+        compute_plan("pull_request", base="deadbeef" * 5, head=head, cwd=root).i18n_base_ref == head
+    )
+    assert (
+        compute_plan("push", before=base, head=head, ref="refs/heads/main", cwd=root).i18n_base_ref
+        == base
+    )
+    assert (
+        compute_plan(
+            "push", before=ZERO_SHA, head=head, ref="refs/heads/main", cwd=root
+        ).i18n_base_ref
+        == head
+    )
+    assert (
+        compute_plan(
+            "push", before="deadbeef" * 5, head=head, ref="refs/heads/main", cwd=root
+        ).i18n_base_ref
+        == head
+    )
+    assert (
+        compute_plan(
+            "push", before=tag_object, head=head, ref="refs/tags/v1.0.0", cwd=root
+        ).i18n_base_ref
+        == head
+    )
+    assert compute_plan("workflow_call", head=head, cwd=root).i18n_base_ref == head

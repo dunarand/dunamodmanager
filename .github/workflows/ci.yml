@@ -11,9 +11,6 @@ on:
 permissions:
   contents: read
 
-env:
-  I18N_BASE_REF: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.sha }}
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -34,6 +31,7 @@ jobs:
       run_packaging: ${{ steps.classify.outputs.run_packaging }}
       run_scoped: ${{ steps.classify.outputs.run_scoped }}
       run_wiki: ${{ steps.classify.outputs.run_wiki }}
+      i18n_base_ref: ${{ steps.classify.outputs.i18n_base_ref }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
       - name: Checkout exact event revision with comparison history
@@ -69,6 +67,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           EVENT_SHA: ${{ github.sha }}
+          EVENT_REF: ${{ github.ref }}
         run: |
           head_sha="${PR_HEAD:-$EVENT_SHA}"
           python scripts/ci_changes.py \
@@ -76,12 +75,15 @@ jobs:
             --base "$PR_BASE" \
             --before "$PUSH_BEFORE" \
             --head "$head_sha" \
+            --ref "$EVENT_REF" \
             --github-output "$GITHUB_OUTPUT"
 
   i18n:
     name: Translation Audit
     needs: changes
     if: needs.changes.outputs.run_i18n == 'true'
+    env:
+      I18N_BASE_REF: ${{ needs.changes.outputs.i18n_base_ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -171,6 +173,8 @@ jobs:
     name: Plugin & Scoped QA
     needs: changes
     if: needs.changes.outputs.run_scoped == 'true'
+    env:
+      I18N_BASE_REF: ${{ needs.changes.outputs.i18n_base_ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -224,6 +228,8 @@ jobs:
     name: Static & Packaging QA
     needs: changes
     if: needs.changes.outputs.full == 'true'
+    env:
+      I18N_BASE_REF: ${{ needs.changes.outputs.i18n_base_ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
