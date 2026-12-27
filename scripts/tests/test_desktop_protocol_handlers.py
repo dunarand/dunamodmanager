@@ -85,8 +85,8 @@ def install(env):
 def uninstall_protocols(env):
     run_section(
         "uninstall.sh",
-        "# Keep compatibility with existing .prev_nxm_handler",
-        'rm -f "${DESKTOP_DIR}',
+        "# A personal AppImage can share the desktop ID",
+        'icon="com.github.dunarand.dunamodmanager.svg"',
         env,
     )
 
@@ -189,7 +189,7 @@ def test_desktop_write_failure_restores_previous_files_and_handlers(
 ):
     env = desktop_environment
     desktop = Path(env["DESKTOP_DIR"]) / APP
-    desktop.write_text("original desktop file")
+    desktop.write_text("Exec=python -m dunamodmanager.cli %u\n")
     data = Path(env["DATA_DIR"])
     data.mkdir()
     (data / ".install_location").write_text("previous installation")
@@ -225,7 +225,7 @@ def test_desktop_write_failure_restores_previous_files_and_handlers(
         timeout=15,
     )
     assert result.returncode != 0
-    assert desktop.read_text() == "original desktop file"
+    assert desktop.read_text() == "Exec=python -m dunamodmanager.cli %u\n"
     assert (data / ".install_location").read_text() == "previous installation"
     for scheme in ("nxm", "ror2mm"):
         assert (state / scheme).read_text() == f"previous-{scheme}.desktop"
@@ -490,3 +490,57 @@ def test_install_dbus_reload_falls_back_and_tolerates_missing_session_bus(
         "dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "
         "org.freedesktop.DBus.ReloadConfig",
     ]
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("refresh", [False, True])
+def test_install_and_refresh_protect_portable_launcher(
+    desktop_environment, tmp_path, monkeypatch, linked, refresh
+):
+    env = {**desktop_environment, "HOME": str(tmp_path)}
+    desktop = Path(env["DESKTOP_DIR"]) / APP
+    entry = '[Desktop Entry]\nExec="/tmp/Personal Copy.AppImage" %u\n'
+    if linked:
+        managed = tmp_path / "portable.desktop"
+        managed.write_text(entry)
+        desktop.symlink_to(managed)
+    else:
+        desktop.write_text(entry)
+    handler = Path(env["PROTOCOL_STATE"]) / "nxm"
+    handler.write_text("other.desktop")
+    if refresh:
+        from dunamodmanager.core.utils.desktop_integration import refresh_desktop_integration
+
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        with refresh_desktop_integration(ROOT, Path(env["XDG_DATA_HOME"])):
+            pass
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            install(env)
+    assert desktop.is_symlink() == linked
+    assert desktop.read_text() == entry
+    assert handler.read_text() == "other.desktop"
+    assert not (Path(env["DATA_DIR"]) / ".prev_nxm_handler").exists()
+
+
+def test_appimage_launcher_advertises_both_schemes_without_taking_defaults(tmp_path):
+    import configparser
+    import shutil
+
+    tool = shutil.which("update-desktop-database")
+    if not tool:
+        pytest.skip("desktop-file-utils is required for desktop MIME discovery")
+    applications = tmp_path / "applications"
+    applications.mkdir()
+    entry = applications / APP
+    shutil.copyfile(ROOT / "packaging/appimage" / APP, entry)
+    subprocess.run([tool, str(applications)], check=True)
+    cache = configparser.ConfigParser(interpolation=None)
+    cache.read(applications / "mimeinfo.cache")
+    for scheme in ("nxm", "ror2mm"):
+        assert APP in cache["MIME Cache"][f"x-scheme-handler/{scheme}"].split(";")
+    assert not (applications / "mimeapps.list").exists()
+    entry.unlink()
+    subprocess.run([tool, str(applications)], check=True)
+    assert APP not in (applications / "mimeinfo.cache").read_text()

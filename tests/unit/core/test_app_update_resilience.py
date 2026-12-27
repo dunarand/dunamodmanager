@@ -477,6 +477,26 @@ def test_desktop_integration_env_modes_symlinks_control_chars_and_snapshot_clean
         pass
 
     assert desktop_link.is_symlink()
+    assert not env_log.exists()
+    assert service_target.read_text() == "[D-BUS Service]\n"
+    desktop_link.unlink()
+    icons = target_data / "icons/hicolor/scalable/apps"
+    icons.mkdir(parents=True, exist_ok=True)
+    personal = icons / "dmm.svg"
+    personal.write_text("personal")
+    alias = icons / "dunamodmanager.svg"
+    owner = icons / ".com.github.dunarand.dunamodmanager.svg.dunamodmanager.svg"
+    with pytest.raises(OSError, match="interrupted"):
+        with refresh_desktop_integration(source, target_data):
+            assert alias.is_symlink()
+            raise OSError("interrupted")
+    assert not alias.is_symlink() and not owner.is_symlink()
+    for _ in range(2):
+        with refresh_desktop_integration(source, target_data):
+            pass
+        assert personal.read_text() == "personal"
+        assert alias.read_text() == "<svg/>\n"
+        assert os.path.samestat(alias.lstat(), owner.lstat())
     assert stat.S_IMODE(service_target.stat().st_mode) == 0o644
     logged = [json.loads(line) for line in env_log.read_text(encoding="utf-8").splitlines()]
     assert logged

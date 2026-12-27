@@ -2610,3 +2610,47 @@ def test_uninstall_requires_exact_launcher_ownership_signature(isolated_environm
     result = uninstall_without_host_process_scan(isolated_environment, "--keep-data")
     assert result.returncode == 0, result.stderr
     assert launcher.read_text() == original
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_uninstall_keeps_personal_appimage_desktop_and_handlers(isolated_environment, linked):
+    env = isolated_environment
+    desktop = Path(env["DESKTOP_DIR"]) / "com.github.dunarand.dunamodmanager.desktop"
+    desktop.parent.mkdir()
+    image = Path(env["HOME"]) / "Portable copy.AppImage"
+    image.write_bytes(b"portable")
+    icon = Path(env["ICONS_DIR"]) / "com.github.dunarand.dunamodmanager.svg"
+    icon.parent.mkdir(parents=True)
+    icon.write_text("personal")
+    service = (
+        Path(env["XDG_DATA_HOME"]) / "dbus-1/services/com.github.dunarand.dunamodmanager.service"
+    )
+    service.parent.mkdir(parents=True)
+    service.write_text(f'Exec="{image}" --gapplication-service\n')
+    entry = f'[Desktop Entry]\nExec="{image}" %u\n'
+    if linked:
+        managed = image.with_suffix(".desktop")
+        managed.write_text(entry)
+        desktop.symlink_to(managed)
+    else:
+        desktop.write_text(entry)
+    mimeapps = Path(env["XDG_CONFIG_HOME"]) / "mimeapps.list"
+    associations = "[Default Applications]\n" + "".join(
+        f"x-scheme-handler/{scheme}={desktop.name};\n" for scheme in ("nxm", "ror2mm")
+    )
+    mimeapps.write_text(associations)
+    app = Path(env["DEFAULT_INSTALL_DIR"])
+    app.mkdir(parents=True)
+    (app / ".dmm_install_marker").write_text("dunamodmanager-install-v1")
+    previous = app.parent / ".prev_nxm_handler"
+    previous.write_text("previous.desktop")
+    result = uninstall_without_host_process_scan(env, "--keep-data")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not app.exists()
+    assert desktop.read_text() == entry
+    assert desktop.is_symlink() == linked
+    assert image.read_bytes() == b"portable"
+    assert icon.read_text() == "personal"
+    assert service.read_text() == f'Exec="{image}" --gapplication-service\n'
+    assert mimeapps.read_text() == associations
+    assert previous.read_text() == "previous.desktop"

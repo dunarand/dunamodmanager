@@ -761,6 +761,13 @@ finish_installation() {
 }
 
 install_desktop_integration() {
+    # Personal AppImages and external managers may use the same desktop ID.
+    local desktop_entry="${DESKTOP_DIR}/com.github.dunarand.dunamodmanager.desktop"
+    if [ -L "$desktop_entry" ] || { [ -e "$desktop_entry" ] &&
+        { [ ! -f "$desktop_entry" ] || ! grep -Eq '^Exec=.* -m dunamodmanager\.cli([[:space:]]|$)' "$desktop_entry"; }; }; then
+        error "An independent desktop entry already exists at $desktop_entry. Remove it through its manager or move it aside before installing."
+        exit 1
+    fi
     INTEGRATION_TOUCHED=true
     info "Configuring desktop integration and Nexus/Thunderstore protocol handlers..."
 
