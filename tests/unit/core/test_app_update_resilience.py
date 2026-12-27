@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from dunamodmanager.core.constants.app import APP_NAME
-from dunamodmanager.core.services import dmm_update_service
+from dunamodmanager.core.services import dmm_update_service, release_backups
 from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo, DmmUpdateService
 
 
@@ -581,13 +581,17 @@ def test_staged_updates_prune_old_backups_and_uninstall_cleans_owned_clones(
     monkeypatch.setattr(svc, "_prepare_tarball_candidate", make_candidate)
     monkeypatch.setattr(svc, "_refresh_virtualenv", lambda: None)
 
+    installer = app_root.parent / "app.backup.installer"
+    _write_managed_tree(installer, "0.0.1")
     for version in ("0.2.0", "0.3.0", "0.4.0"):
         svc.current_version = "0.1.0"
         res = svc.apply_update(DmmReleaseInfo(version, f"v{version}", "", "", is_newer=True))
         assert res.success is True, res.message
 
     backups = list(app_root.parent.glob("app.backup.*"))
-    assert len(backups) == dmm_update_service._MAX_RETAINED_BACKUPS
+    (remaining,) = backups
+    assert 'version = "0.3.0"' in (remaining / "app/pyproject.toml").read_text()
+    assert not installer.exists()
 
     owned_clone = app_root.parent / "app.clone.orphaned1"
     _write_managed_tree(owned_clone, "0.5.0")
@@ -606,3 +610,32 @@ def test_staged_updates_prune_old_backups_and_uninstall_cleans_owned_clones(
     assert not list(app_root.parent.glob("app.backup.*"))
     assert not owned_clone.exists()
     assert (unknown_clone / "notes.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_release_rotation_preserves_incomplete_and_unowned_trees(tmp_path: Path) -> None:
+    keep = tmp_path / "app.backup.keep"
+    _write_managed_tree(keep, "0.3.0")
+    old = tmp_path / "app.backup.old"
+    _write_managed_tree(old, "0.2.0")
+    external = tmp_path / "external"
+    _write_managed_tree(external, "0.1.0")
+    link = tmp_path / "app.backup.link"
+    link.symlink_to(external)
+    pending = tmp_path / "app.backup.pending"
+    _write_managed_tree(pending / "app", "0.1.0")
+    (pending / ".dmm_update_recovery.json").write_text("{}")
+    git = tmp_path / "app.backup.git"
+    _write_managed_tree(git, "0.1.0")
+    (git / ".git").mkdir()
+    unknown = tmp_path / "app.backup.other"
+    unknown.mkdir()
+    (unknown / "notes").write_text("personal")
+    parent = tmp_path.stat()
+    with pytest.raises(OSError):
+        release_backups.prune_releases(keep, (parent.st_dev, parent.st_ino + 1))
+    assert old.exists()
+    release_backups.prune_releases(keep, (parent.st_dev, parent.st_ino))
+    assert not old.exists()
+    assert keep.is_dir() and link.is_symlink() and external.is_dir()
+    assert (pending / "app").is_dir() and (git / ".git").is_dir()
+    assert (unknown / "notes").read_text() == "personal"

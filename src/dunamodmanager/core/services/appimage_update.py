@@ -122,20 +122,54 @@ def _download(
 _PREVIOUS = "user.dunamodmanager.previous"
 
 
-def _record_backup(fd: int, token: str, info: os.stat_result) -> None:
-    # Keep ownership with the installed image, independent of its filename or XDG profile.
+def _receipt(info: os.stat_result) -> str:
+    return f".dmm-{info.st_ino}-{info.st_size}-{info.st_mtime_ns}.receipt"
+
+
+def _record_backup(
+    directory: int, fd: int, token: str, info: os.stat_result
+) -> tuple[str, os.stat_result] | None:
+    record = f"{token}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}".encode()
     try:
-        os.setxattr(
-            fd, _PREVIOUS, f"{token}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}".encode()
-        )
+        os.setxattr(fd, _PREVIOUS, record)
+        return None
     except OSError:
-        logger.info("Backup will require manual removal on this filesystem", exc_info=True)
+        # The receipt belongs to the incoming inode, so a failed swap cannot
+        # overwrite the running image's record. Never replace a preexisting file.
+        name = _receipt(os.fstat(fd))
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        with os.fdopen(os.open(name, flags, 0o600, dir_fd=directory), "wb") as stream:
+            created = os.fstat(stream.fileno())
+            try:
+                stream.write(record)
+                stream.flush()
+                os.fsync(stream.fileno())
+            except OSError:
+                if _same(directory, name, created):
+                    os.unlink(name, dir_fd=directory)
+                raise
+        return name, created
 
 
 def _prune_previous(directory: int, live: int) -> None:
     """Only retire the last backup on a subsequent successful upgrade."""
     try:
-        record = os.getxattr(live, _PREVIOUS)
+        receipt = None
+        try:
+            record = os.getxattr(live, _PREVIOUS)
+        except OSError:
+            name = _receipt(os.fstat(live))
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as stream:
+                receipt = os.fstat(stream.fileno())
+                if (
+                    not stat.S_ISREG(receipt.st_mode)
+                    or receipt.st_uid != os.geteuid()
+                    or receipt.st_nlink != 1
+                    or receipt.st_mode & 0o022
+                ):
+                    return
+                record = stream.read(128)
         match = re.fullmatch(rb"([0-9a-f]{32}):([0-9]{1,20}):([0-9]{1,20}):([0-9]{1,20})", record)
         if not match:
             return
@@ -148,6 +182,10 @@ def _prune_previous(directory: int, live: int) -> None:
             and (info.st_dev, info.st_ino, info.st_mtime_ns) == tuple(map(int, match.groups()[1:]))
         ):
             os.unlink(name, dir_fd=directory)
+            if receipt is not None:
+                receipt_name = _receipt(os.fstat(live))
+                if _same(directory, receipt_name, receipt):
+                    os.unlink(receipt_name, dir_fd=directory)
     except OSError:
         logger.debug("No removable previous AppImage backup", exc_info=True)
 
@@ -200,13 +238,13 @@ def _install(
     stage = f".dmm-{token}.part"
     backup = path.with_name(f".dmm-{token}.previous")
     committed = False
+    receipt = None
     parent = Path(f"/proc/self/fd/{directory}")
     fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     candidate = os.fstat(fd)
     try:
         with os.fdopen(fd, "w+b") as output:
             _download(output, response, asset, progress)
-            _record_backup(fd, token, original)
             candidate = os.fstat(fd)
         if progress:
             progress(translate("app_update.image_verifying"), 0.9)
@@ -229,6 +267,7 @@ def _install(
                 or os.fstat(verified.fileno()).st_ctime_ns != current.st_ctime_ns
             ):
                 raise ValueError(translate("app_update.image_changed"))
+            receipt = _record_backup(directory, verified.fileno(), token, original)
             # Reserve the eventual backup name without modifying the running inode.
             # A hard link to the original would strand it with two links if killed.
             rename_without_replacing(parent / stage, parent / backup.name)
@@ -266,6 +305,8 @@ def _install(
     finally:
         if not committed:
             try:
+                if receipt is not None and _same(directory, *receipt):
+                    os.unlink(receipt[0], dir_fd=directory)
                 if _same(directory, stage, candidate):
                     os.unlink(stage, dir_fd=directory)
             except OSError:

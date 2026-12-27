@@ -319,6 +319,9 @@ The uninstaller:
   including configuration, state, the mod database, staging folders, and downloads.
 * With `--purge`, removes owned data, including downloaded mod archives. Disable deployed mods
   before purging.
+* If original game files, saved user edits or lifecycle journals remain, reports their locations and
+  exits with status 2. It keeps the database and configuration for recovery. Review the reported
+  files before removing them or retrying the purge.
 
 If the uninstaller reports pending game removal recovery, start Duna Mod Manager to recover the game
 removal before purging its data.

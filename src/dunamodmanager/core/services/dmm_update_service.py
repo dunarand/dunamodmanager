@@ -43,6 +43,12 @@ from dunamodmanager.core.constants.network import GITHUB_API_BASE_URL
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.release_stage import PRERELEASE_VERSION_PATTERN, RELEASE_VERSION_PATTERN
 from dunamodmanager.core.services import appimage_update as images
+from dunamodmanager.core.services.release_backups import (
+    INSTALL_MARKER_NAME,
+    INSTALL_MARKER_VALUE,
+    SWAP_RECOVERY_NAME,
+    prune_releases,
+)
 from dunamodmanager.core.utils.atomic_io import (
     atomic_write_json,
     atomic_write_text,
@@ -58,10 +64,7 @@ from dunamodmanager.core.utils.xdg import xdg_cache_home, xdg_data_home
 logger = logging.getLogger(__name__)
 
 DEFAULT_REPO = "dunarand/dunamodmanager"
-INSTALL_MARKER_NAME = ".dmm_install_marker"
-INSTALL_MARKER_VALUE = "dunamodmanager-install-v1"
 INSTALL_LOCK_NAME = ".dunamodmanager-install.lock"
-SWAP_RECOVERY_NAME = ".dmm_update_recovery.json"
 SWAP_PHASE_PRE_SWAP = "pre_swap"
 SWAP_PHASE_EXCHANGED_PENDING_BACKUP = "exchanged_pending_backup"
 SWAP_PHASE_SWAPPED_PENDING_VERIFY = "swapped_pending_verify"
@@ -74,7 +77,6 @@ _UNCOMMITTED_SWAP_PHASES = frozenset(
     }
 )
 _RELEASE_BRANCHES = frozenset({"main", "master"})
-_MAX_RETAINED_BACKUPS = 2
 _MAX_CACHE_FUTURE_SKEW_SECONDS = 5
 _CACHE_TTL_SECONDS = 86400
 _EXCHANGE_UNSUPPORTED_ERRNOS = frozenset(
@@ -1054,58 +1056,6 @@ class DmmUpdateService:
             return False
         return actual.dev == raw_id.get("device") and actual.ino == raw_id.get("inode")
 
-    def _is_owned_backup_container(self, backup_container: Path) -> bool:
-        """Return True if ``backup_container`` holds a marked, completed backup."""
-        if backup_container.is_symlink() or not backup_container.is_dir():
-            return False
-        if os.path.lexists(backup_container / SWAP_RECOVERY_NAME):
-            return False
-        try:
-            children = list(backup_container.iterdir())
-        except OSError:
-            return False
-        if not children:
-            return False
-        # Updater wraps the old tree inside <container>/<app_root.name>.
-        inner = backup_container / self.app_root.name
-        if any(child.name != self.app_root.name for child in children):
-            return False
-        if inner.is_symlink() or not inner.is_dir():
-            return False
-        marker = inner / INSTALL_MARKER_NAME
-        try:
-            st = os.lstat(marker)
-            return stat.S_ISREG(st.st_mode) and marker.read_bytes().rstrip(
-                b"\n"
-            ) == INSTALL_MARKER_VALUE.encode("ascii")
-        except OSError:
-            return False
-
-    def _prune_old_backups(self, layout: _ManagedInstallLayout, *, keep: Path) -> None:
-        """Retain at most ``_MAX_RETAINED_BACKUPS`` verified completed backup containers."""
-        try:
-            keep_resolved = keep.resolve()
-            candidates: list[tuple[float, str, Path, _DirIdentity]] = []
-            for entry in layout.parent_dir.glob(f"{self.app_root.name}.backup.*"):
-                if entry.resolve() == keep_resolved:
-                    continue
-                if not self._is_owned_backup_container(entry):
-                    continue
-                try:
-                    st = os.lstat(entry)
-                except OSError:
-                    continue
-                candidates.append(
-                    (st.st_mtime, entry.name, entry, _DirIdentity(dev=st.st_dev, ino=st.st_ino))
-                )
-            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-            for _mtime, _name, old_backup, old_id in candidates[_MAX_RETAINED_BACKUPS - 1 :]:
-                self._cleanup_owned_directory(
-                    old_backup, layout.parent_dir, layout.parent_id, old_id
-                )
-        except OSError as err:
-            logger.warning("Could not prune older application backups: %s", err)
-
     def _is_owned_orphan_clone(self, clone_dir: Path) -> bool:
         if clone_dir.is_symlink() or not clone_dir.is_dir():
             return False
@@ -1585,7 +1535,12 @@ class DmmUpdateService:
             fsync_directory(recovery_marker.parent)
         except OSError as err:
             logger.warning("Could not clear update recovery marker %s: %s", recovery_marker, err)
-        self._prune_old_backups(layout, keep=backup_container)
+        else:
+            if layout.managed and install_type == DmmInstallType.TARBALL:
+                try:
+                    prune_releases(backup_container, (layout.parent_id.dev, layout.parent_id.ino))
+                except OSError as err:
+                    logger.warning("Could not rotate application backups: %s", err)
         message = translate(
             "app_update.updated_backup", version=release.version, backup=str(backup_tree)
         )
@@ -1857,18 +1812,30 @@ class DmmUpdateService:
             venv_python = Path(sys.executable)
 
         # Prefer uv if available, else pip
+        env = None
         if shutil.which("uv"):
             cmd = ["uv", "pip", "install", "-p", str(venv_python), "-e", str(self.app_root)]
+            if self._has_valid_install_marker() and not (self.app_root / ".git").exists():
+                cache = xdg_cache_home() / APP_NAME / "uv"
+                env = {**os.environ, "UV_CACHE_DIR": str(cache)}
         else:
             cmd = [str(venv_python), "-m", "pip", "install", "-e", str(self.app_root)]
 
         subprocess.run(
             cmd,
+            env=env,
             check=True,
             capture_output=True,
             text=True,
             timeout=120,
         )
+        if env is not None:
+            try:
+                subprocess.run(
+                    ["uv", "cache", "prune"], env=env, capture_output=True, check=True, timeout=30
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.warning("Could not prune the DMM package cache: %s", exc)
 
     @staticmethod
     def _compare_versions(upstream: str, local: str) -> bool:

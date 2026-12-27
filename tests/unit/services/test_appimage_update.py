@@ -183,8 +183,13 @@ def test_post_commit_sync_failure_reports_installed_bytes(portable, monkeypatch)
     assert portable.read_bytes() == IMAGE
 
 
+@pytest.mark.parametrize("no_xattr", [True, False])
 @pytest.mark.parametrize("changed", [True, False])
-def test_next_update_only_prunes_recorded_unchanged_backup(portable, monkeypatch, changed):
+def test_next_update_only_prunes_recorded_unchanged_backup(
+    portable, monkeypatch, changed, no_xattr
+):
+    if no_xattr:
+        monkeypatch.setattr(os, "setxattr", Mock(side_effect=OSError(errno.ENOTSUP, "unsupported")))
     first = images.replace_image(portable, ASSET, io.BytesIO(IMAGE), "2.0.0", None)
     if changed:
         first.backup.unlink()
@@ -198,10 +203,23 @@ def test_next_update_only_prunes_recorded_unchanged_backup(portable, monkeypatch
     assert second.backup.read_bytes() == IMAGE
     if changed:
         assert first.backup.read_bytes() == b"external"
-    elif "user.dunamodmanager.previous" in os.listxattr(second.backup):
-        assert not first.backup.exists()
     else:
-        assert first.backup.read_bytes() == b"original"
+        assert not first.backup.exists()
+        if no_xattr:
+            assert len(list(portable.parent.glob("*.receipt"))) == 1
+
+
+def test_failed_exchange_without_xattrs_preserves_prior_backup(portable, monkeypatch):
+    monkeypatch.setattr(os, "setxattr", Mock(side_effect=OSError(errno.ENOTSUP, "unsupported")))
+    first = images.replace_image(portable, ASSET, io.BytesIO(IMAGE), "2.0.0", None)
+    monkeypatch.setenv("DMM_IMAGE_ID", images._identity(portable.stat()))
+    before = set(portable.parent.iterdir())
+    monkeypatch.setattr(images, "exchange_paths", Mock(side_effect=PermissionError("denied")))
+    with pytest.raises(PermissionError):
+        images.replace_image(portable, ASSET, io.BytesIO(IMAGE), "2.0.0", None)
+    assert set(portable.parent.iterdir()) == before
+    assert first.backup.read_bytes() == b"original"
+    assert portable.read_bytes() == IMAGE
 
 
 def test_stage_swap_never_runs_or_removes_another_file(portable):

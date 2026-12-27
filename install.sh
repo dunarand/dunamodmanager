@@ -70,6 +70,7 @@ validate_xdg_path() {
 
 XDG_DATA_HOME=$(validate_xdg_path "${XDG_DATA_HOME:-}" "${HOME}/.local/share")
 XDG_CONFIG_HOME=$(validate_xdg_path "${XDG_CONFIG_HOME:-}" "${HOME}/.config")
+XDG_CACHE_HOME=$(validate_xdg_path "${XDG_CACHE_HOME:-}" "${HOME}/.cache")
 
 # Resolve the home prefix without following links inside the installation path.
 DEFAULT_INSTALL_DIR="${XDG_DATA_HOME%/}/dunamodmanager/app"
@@ -619,8 +620,15 @@ setup_python_environment() {
     # Explicit installation also works with Fedora uv's manual-download policy.
     # Keep Python out of ~/.local/bin so it does not change shell interpreters.
     uv python install --no-bin 3.14
+    if [ "$SRC_DIR" = "${DEFAULT_INSTALL_DIR:-}" ] && [ ! -e "$SRC_DIR/.git" ]; then
+        # Editable builds include the wiki. Prune only our own cache.
+        export UV_CACHE_DIR="$XDG_CACHE_HOME/dunamodmanager/uv"
+    fi
     UV_PROJECT_ENVIRONMENT="$VENV_DIR" uv sync \
         --frozen --no-dev --python 3.14 --project "$SRC_DIR"
+    if [ "$SRC_DIR" = "${DEFAULT_INSTALL_DIR:-}" ] && [ ! -e "$SRC_DIR/.git" ]; then
+        uv cache prune || warn "Could not prune the DMM package cache."
+    fi
 
     if ! "${VENV_PYTHON}" -c "import sys, gi; assert sys.version_info[:2] == (3, 14); assert gi.version_info >= (3, 58, 2)" &>/dev/null; then
         error "The private environment requires Python 3.14 and PyGObject >= 3.58.2."
@@ -748,7 +756,10 @@ finish_installation() {
         # Retain user files in the previous tree, including ignored files,
         # stashes, and extra refs in a Git installation.
         info "Previous installation retained for recovery: $INSTALL_BACKUP"
-        info "Remove that backup manually after verifying the updated application."
+        if [ ! -e "$SRC_DIR/.git" ]; then
+            "$VENV_PYTHON" -I "$SRC_DIR/src/dunamodmanager/core/services/release_backups.py" \
+                "$INSTALL_BACKUP" || warn "Could not rotate older application backups."
+        fi
     fi
     local temporary
     for temporary in "${INSTALL_TEMP_FILES[@]}"; do

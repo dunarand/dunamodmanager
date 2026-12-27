@@ -422,6 +422,19 @@ fi
 if [ "$DELETE_BACKUPS" = true ]; then
     run_data_cleanup backups "$DATA_DIR"
 fi
+if [ "$DELETE_DATABASE" = true ]; then
+    for name in originals version_user_files lifecycle_journals; do
+        recovery="$DATA_DIR/$name"
+        if [ -L "$recovery" ] || [ -e "$recovery" ]; then
+            # Only remove empty directories. These trees may be the sole copy
+            # of original game files or user edits needed for recovery.
+            if ! rmdir -- "$recovery" 2>/dev/null; then
+                warn "Preserving recovery files for manual review: $recovery"
+                CLEANUP_INCOMPLETE=true
+            fi
+        fi
+    done
+fi
 if [ "$CLEANUP_INCOMPLETE" = true ]; then
     warn "Some unrecognized or shared data was preserved. Keeping configuration and database for recovery."
 else

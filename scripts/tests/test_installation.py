@@ -1340,6 +1340,22 @@ def test_extracted_release_installs_and_updates_without_git(archive_environment,
     assert (backup / "user-file").read_text() == "keep with previous tree"
     assert (backup / "src/original.txt").read_text() == "original"
 
+    wrapped = target.parent / "app.backup.wrapped" / "app"
+    wrapped.mkdir(parents=True)
+    shutil.copy2(target / ".dmm_install_marker", wrapped)
+    newer = extract_release(tmp_path, "newer")
+    helper = Path("src/dunamodmanager/core/services/release_backups.py")
+    (newer / helper).parent.mkdir(parents=True)
+    shutil.copy2(ROOT / helper, newer / helper)
+    failed = install_from_file(newer / "install.sh", {**env, "UV_PIP_STATUS": "23"})
+    assert failed.returncode != 0
+    assert backup.exists() and wrapped.exists()
+    result = install_from_file(newer / "install.sh", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (remaining,) = target.parent.glob("app.backup.*")
+    assert (remaining / "src/update.txt").read_text() == "update"
+    assert (target / "src/newer.txt").read_text() == "newer"
+
 
 @pytest.mark.parametrize("already_installed", [False, True])
 @pytest.mark.parametrize("failure", ["python_download", "dependency_sync"])
@@ -1963,6 +1979,22 @@ def test_uninstall_cleans_database_locks_and_owned_backups_only_when_requested(
         assert len(list(data.glob("*.cleanup.lock"))) == 2
         assert len(list(data.glob("app.backup.*"))) == 2
         assert (data / "app.backup.updater/app/old-install").read_text() == "previous version"
+
+
+def test_purge_reports_recovery_files_and_preserves_database(isolated_environment):
+    data = Path(isolated_environment["XDG_DATA_HOME"]) / "dunamodmanager"
+    roots = [data / name for name in ("originals", "version_user_files", "lifecycle_journals")]
+    for root in roots:
+        root.mkdir(parents=True)
+        (root / "payload").write_text("recover me")
+    with sqlite3.connect(data / "dmm.sqlite"):
+        pass
+    result = uninstall_without_host_process_scan(isolated_environment, "--purge")
+    assert result.returncode == 2
+    assert (data / "dmm.sqlite").exists()
+    for root in roots:
+        assert str(root) in result.stdout
+        assert (root / "payload").read_text() == "recover me"
 
 
 @pytest.mark.parametrize("kind", ["unmarked", "wrong", "linked-marker", "unknown-contents"])
