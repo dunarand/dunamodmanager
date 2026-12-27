@@ -7,4 +7,5 @@ Type=Application
 Terminal=false
 Categories=Game;
 StartupWMClass=com.github.dunarand.dunamodmanager
+MimeType=x-scheme-handler/nxm;x-scheme-handler/ror2mm;
 Keywords=mod;manager;nexus;nexusmods;thunderstore;ror2mm;duna;

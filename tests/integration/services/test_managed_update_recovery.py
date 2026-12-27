@@ -270,7 +270,8 @@ def managed_template(tmp_path_factory: pytest.TempPathFactory) -> _ManagedTempla
     desktop_template = share / f"{desktop_id}.desktop.in"
     service_template = dbus / f"{desktop_id}.service.in"
     desktop_template.write_text(
-        "[Desktop Entry]\nExec=/usr/bin/env @VENV_PYTHON@ --old %u\nPath=@PROJECT_DIR@\n"
+        "[Desktop Entry]\nExec=/usr/bin/env @VENV_PYTHON@ -m dunamodmanager.cli --old %u\n"
+        "Path=@PROJECT_DIR@\n"
     )
     service_template.write_text("[D-BUS Service]\nExec=@VENV_PYTHON@ --old\n")
     (icons / f"{desktop_id}.svg").write_text("<svg/>")
@@ -1091,7 +1092,7 @@ def test_managed_release_refreshes_integrations_and_preserves_unowned_launcher(
     dbus = fixture.data_home / "dbus-1/services" / f"{desktop_id}.service"
     for target in (desktop, dbus):
         target.parent.mkdir(parents=True)
-        target.write_text("previous entry\n")
+        target.write_text("Exec=python -m dunamodmanager.cli %u\n")
     fixture.launcher.write_bytes(b"\x00personal launcher\xff\n")
     obsolete = fixture.app_root / "src/dunamodmanager/obsolete.py"
     assert obsolete.is_file()
@@ -1105,7 +1106,10 @@ def test_managed_release_refreshes_integrations_and_preserves_unowned_launcher(
     python = str(fixture.app_root / ".venv/bin/python")
     quoted = '"' + python.replace('"', '\\"').replace("$", "\\$") + '"'
     desktop_arg = quoted.replace("%", "%%").replace("\\", "\\\\")
-    assert f"Exec=/usr/bin/env {desktop_arg} --updated %u\n" in desktop.read_text()
+    assert (
+        f"Exec=/usr/bin/env {desktop_arg} -m dunamodmanager.cli --updated %u\n"
+        in desktop.read_text()
+    )
     assert f"Path={fixture.app_root}\n" in desktop.read_text()
     assert f"Exec={quoted} --updated\n" in dbus.read_text()
     icon_root = fixture.data_home / "icons/hicolor/scalable/apps"
@@ -1159,7 +1163,7 @@ def test_registration_failure_restores_rendered_files_and_application(
     applications = fixture.data_home / "applications"
     applications.mkdir()
     desktop = applications / f"{desktop_id}.desktop"
-    desktop.write_text("previous entry")
+    desktop.write_text("Exec=python -m dunamodmanager.cli %u\n")
     mime = fixture.config_home / "mimeapps.list"
     referent = fixture.config_home / "user-defaults"
     referent.write_text("original settings")
@@ -1170,7 +1174,7 @@ def test_registration_failure_restores_rendered_files_and_application(
     result = service.apply_update(release)
 
     assert not result.success and not result.needs_restart
-    assert desktop.read_text() == "previous entry"
+    assert desktop.read_text() == "Exec=python -m dunamodmanager.cli %u\n"
     assert mime.is_symlink() and referent.read_text() == "original settings"
     assert fixture.launcher.read_bytes() == launcher
     assert not (fixture.data_home / "dbus-1/services" / f"{desktop_id}.service").exists()
@@ -1191,7 +1195,7 @@ def test_desktop_render_disk_full_rolls_back_tarball_and_desktop(
     desktop_id = "com.github.dunarand.dunamodmanager"
     desktop = fixture.data_home / "applications" / f"{desktop_id}.desktop"
     desktop.parent.mkdir()
-    desktop.write_text("original desktop")
+    desktop.write_text("Exec=python -m dunamodmanager.cli %u\n")
     write = desktop_integration.atomic_write_text
 
     def fail_service_write(path, content, **options):
@@ -1205,7 +1209,7 @@ def test_desktop_render_disk_full_rolls_back_tarball_and_desktop(
     result = service.apply_update(release)
 
     assert not result.success and not result.needs_restart
-    assert desktop.read_text() == "original desktop"
+    assert desktop.read_text() == "Exec=python -m dunamodmanager.cli %u\n"
     assert (fixture.app_root / "src/dunamodmanager/obsolete.py").is_file()
     assert fixture.launch().stdout.strip() == "RELEASE=1.0.0 HELPER=1"
     assert not list(fixture.app_root.parent.glob("app.backup.*"))

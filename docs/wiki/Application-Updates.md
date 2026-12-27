@@ -3,8 +3,10 @@
 Open the main window's **Settings** menu and choose **Check for Updates…** to check for a new
 version of Duna Mod Manager.
 
-- **AppImage**: DMM notifies you when a newer release is available and points you to the release
-  page to download the updated AppImage (or update through your AppImage manager).
+- **Personal AppImage** — Choose **Replace AppImage**, confirm the file path, then restart when
+  prompted. If the button is missing, choose **Open Release Page** and update manually.
+- **Externally managed AppImage** — Use your AppImage manager to update the file. You can set
+  `DMM_EXTERNAL_UPDATES=1` when launching DMM to disable replacement in both the GUI and CLI.
 - **Release installer / Git checkout**: Review the release notes and choose **Update Now** to update
   in place, then restart when prompted.
 
@@ -25,3 +27,20 @@ an exact release or update through the installer. [Installation Guide](Installat
 
 To check updates for your mods, use the **Check for Updates** control in the mod library.
 [Nexus Mods Integration](Nexus-Mods-Integration.md)
+
+## Updating a personal AppImage
+
+DMM downloads the full x86_64 image and checks it against the SHA-256 file on the same GitHub
+release. This catches download corruption and relies on GitHub for both files. Allow space for the
+download and a temporary extraction. DMM checks the new version before replacing the file. It keeps
+the original filename so shortcuts still work, even if the name contains an old version.
+
+Use one updater at a time. Replacement requires an executable that you own in a writable folder that
+other users cannot modify. Extracted copies launched directly through AppRun need a manual update.
+For older builds without **Replace AppImage**, install a supporting build manually first.
+
+If restart fails, close DMM and open the same file again. The success message gives the location of
+a hidden backup. To restore it, close DMM, move the new image aside, then move the backup to the
+original filename. Restoring an executable does not undo database or settings migrations. Keep the
+backup until the new version works. DMM removes the previous backup on the next successful update
+when it can verify ownership. Other backups can be removed manually.

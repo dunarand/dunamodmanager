@@ -441,58 +441,68 @@ if [ "$DELETE_LOGS" = true ]; then rm -rf -- "$LOGS_DIR"; fi
 # ------------------------------------------------------------------------------
 info "Removing desktop integration and launcher scripts..."
 
-# Keep compatibility with existing .prev_nxm_handler backups, and restore
-# Thunderstore independently. Preserve defaults changed by the user after install.
-for scheme in nxm ror2mm; do
-    backup_handler_file="${DATA_DIR}/.prev_${scheme}_handler"
-    if [ -f "$backup_handler_file" ]; then
-        if ! prev_handler=$(head -n 1 "$backup_handler_file"); then
-            error "Cannot read ${backup_handler_file}. Fix file permissions and retry; application files were kept."
-            exit 1
-        fi
-        if [ -n "$prev_handler" ] && ! command -v xdg-mime &>/dev/null; then
-            error "Cannot restore ${scheme} without xdg-mime. Install xdg-utils and retry; application files and ${backup_handler_file} were kept."
-            exit 1
-        fi
-        if [ -n "$prev_handler" ] && command -v xdg-mime &>/dev/null; then
-            if ! current_handler=$(xdg-mime query default "x-scheme-handler/${scheme}"); then
-                error "Cannot query the ${scheme} protocol handler. Application files and ${backup_handler_file} were kept; retry after fixing desktop integration."
+# A personal AppImage can share the desktop ID. Only the source launcher
+# invokes the Python module. A symlink may belong to an external manager.
+desktop_entry="${DESKTOP_DIR}/com.github.dunarand.dunamodmanager.desktop"
+if [ -L "$desktop_entry" ] || { [ -e "$desktop_entry" ] &&
+    { [ ! -f "$desktop_entry" ] || ! grep -Eq '^Exec=.* -m dunamodmanager\.cli([[:space:]]|$)' "$desktop_entry"; }; }; then
+    independent_desktop=true
+    info "Preserving independently managed desktop entry and protocol associations: $desktop_entry"
+else
+    independent_desktop=false
+    # Keep compatibility with existing .prev_nxm_handler backups, and restore
+    # Thunderstore independently. Preserve defaults changed by the user after install.
+    for scheme in nxm ror2mm; do
+        backup_handler_file="${DATA_DIR}/.prev_${scheme}_handler"
+        if [ -f "$backup_handler_file" ]; then
+            if ! prev_handler=$(head -n 1 "$backup_handler_file"); then
+                error "Cannot read ${backup_handler_file}. Fix file permissions and retry; application files were kept."
                 exit 1
             fi
-            if [ "$current_handler" = "com.github.dunarand.dunamodmanager.desktop" ]; then
-                info "Restoring previous ${scheme} protocol handler: ${prev_handler}..."
-                if ! xdg-mime default "${prev_handler}" "x-scheme-handler/${scheme}"; then
-                    error "Could not restore ${scheme} protocol handler. Application files and ${backup_handler_file} were kept; retry after fixing desktop integration."
+            if [ -n "$prev_handler" ] && ! command -v xdg-mime &>/dev/null; then
+                error "Cannot restore ${scheme} without xdg-mime. Install xdg-utils and retry; application files and ${backup_handler_file} were kept."
+                exit 1
+            fi
+            if [ -n "$prev_handler" ] && command -v xdg-mime &>/dev/null; then
+                if ! current_handler=$(xdg-mime query default "x-scheme-handler/${scheme}"); then
+                    error "Cannot query the ${scheme} protocol handler. Application files and ${backup_handler_file} were kept; retry after fixing desktop integration."
                     exit 1
                 fi
+                if [ "$current_handler" = "com.github.dunarand.dunamodmanager.desktop" ]; then
+                    info "Restoring previous ${scheme} protocol handler: ${prev_handler}..."
+                    if ! xdg-mime default "${prev_handler}" "x-scheme-handler/${scheme}"; then
+                        error "Could not restore ${scheme} protocol handler. Application files and ${backup_handler_file} were kept; retry after fixing desktop integration."
+                        exit 1
+                    fi
+                fi
+            fi
+            rm -f "$backup_handler_file"
+        fi
+    done
+
+    # Remove exact desktop IDs and drop scheme keys whose handler list is empty.
+    mimeapps_cleanup=(
+        -e '/^[^#=]+=/!b'
+        -e ':strip'
+        -e 's/(=|;)com\.github\.dunarand\.dunamodmanager\.desktop(;|$)/\1/'
+        -e 't strip'
+        -e '/^x-scheme-handler\/(nxm|ror2mm)=;*$/d'
+    )
+    for mimeapps_file in "${XDG_CONFIG_HOME}/mimeapps.list" "${XDG_DATA_HOME}/applications/mimeapps.list"; do
+        if [ -f "$mimeapps_file" ]; then
+            sed_options=(-E -i)
+            if sed --version 2>&1 | grep -F "GNU sed" >/dev/null; then
+                sed_options=(--follow-symlinks "${sed_options[@]}")
+            fi
+            if ! sed "${sed_options[@]}" "${mimeapps_cleanup[@]}" "$mimeapps_file"; then
+                error "Could not update ${mimeapps_file}. Application files were kept; fix file permissions or free disk space and retry."
+                exit 1
             fi
         fi
-        rm -f "$backup_handler_file"
-    fi
-done
+    done
 
-# Remove exact desktop IDs and drop scheme keys whose handler list is empty.
-mimeapps_cleanup=(
-    -e '/^[^#=]+=/!b'
-    -e ':strip'
-    -e 's/(=|;)com\.github\.dunarand\.dunamodmanager\.desktop(;|$)/\1/'
-    -e 't strip'
-    -e '/^x-scheme-handler\/(nxm|ror2mm)=;*$/d'
-)
-for mimeapps_file in "${XDG_CONFIG_HOME}/mimeapps.list" "${XDG_DATA_HOME}/applications/mimeapps.list"; do
-    if [ -f "$mimeapps_file" ]; then
-        sed_options=(-E -i)
-        if sed --version 2>&1 | grep -F "GNU sed" >/dev/null; then
-            sed_options=(--follow-symlinks "${sed_options[@]}")
-        fi
-        if ! sed "${sed_options[@]}" "${mimeapps_cleanup[@]}" "$mimeapps_file"; then
-            error "Could not update ${mimeapps_file}. Application files were kept; fix file permissions or free disk space and retry."
-            exit 1
-        fi
-    fi
-done
-
-rm -f "${DESKTOP_DIR}/com.github.dunarand.dunamodmanager.desktop"
+    rm -f -- "$desktop_entry"
+fi
 icon="com.github.dunarand.dunamodmanager.svg"
 for name in dunamodmanager.svg dmm.svg; do
     alias="$ICONS_DIR/$name"
@@ -506,8 +516,14 @@ for name in dunamodmanager.svg dmm.svg; do
         rm -f -- "$owner"
     fi
 done
-rm -f -- "$ICONS_DIR/$icon"
-rm -f "${XDG_DATA_HOME}/dbus-1/services/com.github.dunarand.dunamodmanager.service"
+if [ "$independent_desktop" = false ]; then
+    rm -f -- "$ICONS_DIR/$icon"
+fi
+service_entry="${XDG_DATA_HOME}/dbus-1/services/com.github.dunarand.dunamodmanager.service"
+if [ ! -L "$service_entry" ] && [ -f "$service_entry" ] &&
+    grep -Eq '^Exec=.* -m dunamodmanager\.cli([[:space:]]|$)' "$service_entry"; then
+    rm -f -- "$service_entry"
+fi
 
 # Remove only our signed launcher and the alias that actually points to it.
 target_bin="${BIN_DIR}/dmm"

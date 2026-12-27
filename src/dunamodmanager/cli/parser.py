@@ -107,6 +107,7 @@ def build_parser() -> Parser:
     # Update subcommand
     update = subs.add_parser("update", help=translate("cli.help.update"), allow_abbrev=False)
     common(update)
+    update.add_argument("--replace-appimage", help=translate("cli.help.update_image"))
     for option in ("check", "changelog", "force", "simulate"):
         update.add_argument(
             "--" + option, action="store_true", help=translate("cli.help.update_" + option)

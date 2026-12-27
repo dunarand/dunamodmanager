@@ -115,6 +115,7 @@ class DunaModManagerApp(Adw.Application):
         self._runtime_started = False
         self._runtime_stopped = False
         self._restart_requested = False
+        self._restart_digest: str | None = None
         self._restart_blocked = False
         self._abort_source = 0
         self._cleanup_stop = threading.Event()
@@ -162,9 +163,19 @@ class DunaModManagerApp(Adw.Application):
                         self.exit_code,
                     )
                 try:
+                    if self._restart_digest:
+                        # GTK has exited. AppRun owns the unmodified host environment.
+                        with Path(os.environ["DMM_RESTART_FILE"]).open(
+                            "x", encoding="ascii"
+                        ) as ticket:
+                            ticket.write(self._restart_digest + "\n")
+                        # main() also consults exit_code. A nonfatal warning must
+                        # not suppress AppRun's successful handoff.
+                        self.exit_code = 0
+                        return 0
                     _refresh_restart_cwd(sys.executable)
                     os.execv(sys.executable, _build_restart_argv(sys.orig_argv, sys.executable))
-                except OSError:
+                except OSError, KeyError:
                     logger.exception("Failed to restart application automatically")
                     self.exit_code = 1
             else:
@@ -176,10 +187,11 @@ class DunaModManagerApp(Adw.Application):
                 )
         return status or self.exit_code
 
-    def request_restart(self) -> None:
+    def request_restart(self, image_digest: str | None = None) -> None:
         """Leave the GTK loop so the runtime can be drained before process replacement."""
         if self.win is not None:
             self.win._capture_window_state()
+        self._restart_digest = image_digest
         self._restart_requested = True
         self.quit()
 
@@ -581,7 +593,10 @@ def main(
 
     from dunamodmanager.core.config import config
     from dunamodmanager.core.logger import setup_logging
-    from dunamodmanager.core.services.dmm_update_service import recover_interrupted_swap_on_startup
+    from dunamodmanager.core.services.dmm_update_service import (
+        DmmUpdateService,
+        recover_interrupted_swap_on_startup,
+    )
     from dunamodmanager.core.services.game_removal import recover_game_removal_on_startup
     from dunamodmanager.core.utils.process_identity import (
         register_application_scope,
@@ -592,7 +607,8 @@ def main(
     register_application_scope()
 
     setup_logging(verbose, file_logging=False)
-    recover_interrupted_swap_on_startup()
+    if not DmmUpdateService.is_appimage():
+        recover_interrupted_swap_on_startup()
     recover_game_removal_on_startup()
     app = DunaModManagerApp(gapplication_service=gapplication_service, verbose=verbose)
     try:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -206,6 +207,31 @@ def cleanup_stale_desktop_snapshots(data_home: Path) -> int:
 
 
 @contextmanager
+def _ensure_icon_alias(icon: Path, name: str) -> Iterator[None]:
+    """Mirror install.sh's ownership witness without replacing personal aliases."""
+    alias = icon.with_name(name)
+    witness = icon.with_name(f".{icon.name}.{name}")
+    if os.path.lexists(alias) or os.path.lexists(witness):
+        yield
+        return
+    witness.symlink_to(icon.name)
+    identity = witness.lstat()
+    completed = False
+    try:
+        os.link(witness, alias, follow_symlinks=False)
+        yield
+        completed = True
+    finally:
+        if not completed:
+            for path in (alias, witness):
+                try:
+                    if os.path.samestat(identity, path.lstat()):
+                        path.unlink()
+                except FileNotFoundError:
+                    continue
+
+
+@contextmanager
 def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]:
     """Render the active release and retain rollback copies through the caller's commit."""
     _validate_no_control_chars(str(source), "Installation source path")
@@ -224,11 +250,23 @@ def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]
     service_template = share / f"{service}.in"
     icon = Path("icons/hicolor/scalable/apps") / f"{_APP_ID}.svg"
     icon_source = share / icon
-    files = {applications / desktop_name: desktop}
-    if os.path.lexists(service_template):
+    # A personal AppImage or its manager can own this ID. Preserve its desktop
+    # entry and associations while still updating our managed CLI launcher.
+    entry = applications / desktop_name
+    managed_desktop = not os.path.lexists(entry) or (
+        not entry.is_symlink()
+        and entry.is_file()
+        and re.search(rb"^Exec=.* -m dunamodmanager\.cli(?:\s|$)", entry.read_bytes(), re.MULTILINE)
+        is not None
+    )
+    files = {entry: desktop} if managed_desktop else {}
+    if not managed_desktop:
+        logger.info("Preserving independently managed desktop entry %s", entry)
+
+    if managed_desktop and os.path.lexists(service_template):
         dbus = _read_share_file(source_root, service_template)
         files[data_home / service] = dbus.replace("@VENV_PYTHON@", _quoted_argument(interpreter))
-    has_icon = os.path.lexists(icon_source)
+    has_icon = managed_desktop and os.path.lexists(icon_source)
     if has_icon:
         files[data_home / icon] = _read_share_file(source_root, icon_source)
     launcher = Path.home() / ".local/bin/dmm"
@@ -242,12 +280,9 @@ def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]
                 continue
             snapshots.enter_context(_snapshot(target))
             atomic_write_text(target, content, mode=0o644)
-        if has_icon:
+        if has_icon and not (data_home / icon).is_symlink():
             for name in ("dunamodmanager.svg", "dmm.svg"):
-                alias = (data_home / icon).with_name(name)
-                temporary = snapshots.enter_context(_snapshot(alias)) / "link"
-                temporary.symlink_to(icon.name)
-                os.replace(temporary, alias)
+                snapshots.enter_context(_ensure_icon_alias(data_home / icon, name))
 
         if not launcher.is_symlink() and launcher.is_file():
             with launcher.open("rb") as stream:
@@ -261,7 +296,7 @@ def refresh_desktop_integration(source: Path, data_home: Path) -> Iterator[None]
                     mode=(launcher.stat().st_mode & 0o777) | 0o100,
                 )
 
-        if shutil.which("xdg-mime"):
+        if managed_desktop and shutil.which("xdg-mime"):
             mime_env = {
                 **os.environ,
                 "XDG_DATA_HOME": str(data_home),

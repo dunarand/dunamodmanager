@@ -4,6 +4,10 @@ If you prefer not to use an AppImage manager (such as Shelly or Gear Lever), you
 desktop launcher and `nxm://` / `ror2mm://` URL handlers manually so 1-click downloads from Nexus
 Mods and Thunderstore work with the AppImage.
 
+Use one desktop integration at a time. If you are switching from the release installer or a Git
+checkout, first [uninstall that integration](Installation-Guide.md#uninstallation) with
+`--keep-data`. If you are switching from an AppImage manager, use its removal action first.
+
 ---
 
 ## Step 1: Place the AppImage in a permanent folder
@@ -13,7 +17,7 @@ executable:
 
 ```bash
 mkdir -p ~/Applications
-mv dunamodmanager-vX.Y.Z-x86_64.AppImage ~/Applications/dunamodmanager.AppImage
+mv -i -- dunamodmanager-vX.Y.Z-x86_64.AppImage ~/Applications/dunamodmanager.AppImage
 chmod +x ~/Applications/dunamodmanager.AppImage
 ```
 
@@ -25,16 +29,20 @@ chmod +x ~/Applications/dunamodmanager.AppImage
 
 ## Step 2: Create the `.desktop` entry
 
-Create `~/.local/share/applications/com.github.dunarand.dunamodmanager.desktop` (desktop entries
-require an absolute path in `Exec=`, not `~` or `$HOME`):
+Create the launcher in your user applications folder. If the file already exists, stop and check
+which installation owns it. These commands use your configured XDG data location and expand the home
+directory to an absolute path.
 
 ```bash
-mkdir -p ~/.local/share/applications
-cat > ~/.local/share/applications/com.github.dunarand.dunamodmanager.desktop <<EOF
+apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$apps"
+(
+set -C
+cat > "$apps/com.github.dunarand.dunamodmanager.desktop" <<EOF
 [Desktop Entry]
 Name=Duna Mod Manager
 Comment=Native Linux mod manager built to keep complex modlists working
-Exec=$HOME/Applications/dunamodmanager.AppImage %u
+Exec="$HOME/Applications/dunamodmanager.AppImage" %u
 Type=Application
 Terminal=false
 Categories=Game;
@@ -42,17 +50,20 @@ StartupWMClass=com.github.dunarand.dunamodmanager
 MimeType=x-scheme-handler/nxm;x-scheme-handler/ror2mm;
 Keywords=mod;manager;nexus;nexusmods;thunderstore;ror2mm;duna;
 EOF
+)
 ```
 
 ---
 
 ## Step 3: Register the URL handlers
 
-Refresh the desktop database and set Duna Mod Manager as the default handler for `nxm://` and
-`ror2mm://` links:
+Before changing the defaults, record the output of the first two commands so you can restore your
+previous handlers later. Then refresh the desktop database and set DMM as the default handler.
 
 ```bash
-update-desktop-database ~/.local/share/applications
+xdg-mime query default x-scheme-handler/nxm
+xdg-mime query default x-scheme-handler/ror2mm
+update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 xdg-mime default com.github.dunarand.dunamodmanager.desktop x-scheme-handler/nxm
 xdg-mime default com.github.dunarand.dunamodmanager.desktop x-scheme-handler/ror2mm
 ```
@@ -69,3 +80,14 @@ xdg-mime query default x-scheme-handler/ror2mm
 ```
 
 Both commands should output `com.github.dunarand.dunamodmanager.desktop`.
+
+## Removing the manual launcher
+
+Close DMM and repeat the queries in Step 4. For each scheme still assigned to this launcher, restore
+the previous desktop ID using `xdg-mime default` as in Step 3. Leave any later choices alone. If
+there was no previous handler, remove just the DMM desktop ID from the corresponding scheme entries
+in your user `mimeapps.list`.
+
+Delete only the desktop file you created in Step 2 after checking that its `Exec=` line still points
+to your AppImage. Run the `update-desktop-database` command again, then repeat Step 4 to confirm the
+change. Do this before switching to a different DMM installation method.
