@@ -117,3 +117,29 @@ def test_direct_apprun_does_not_relaunch_inherited_image(bundle):
     result = launch(bundle, "direct")
     assert result.returncode == 0, result.stderr
     assert not result.stdout
+
+
+@pytest.mark.parametrize("suffix", [" with spaces", ":copy"])
+def test_webkit_shim_loads_from_renamed_mount(bundle, suffix):
+    compiler = shutil.which("cc")
+    if not compiler:
+        pytest.skip("A C compiler is required to exercise LD_PRELOAD")
+    original = Path(bundle["APPDIR"])
+    mounted = original.rename(original.with_name(original.name + suffix))
+    bundle["APPDIR"] = str(mounted)
+    scratch = Path(bundle["TMPDIR"])
+    bundle["TMPDIR"] = str(scratch.rename(scratch.with_name("temp dir")))
+    bundle.pop("DMM_DISABLE_WEBKIT_SHIM")
+    shim = mounted / "usr/lib/libdmm_webkit_reloc.so"
+    subprocess.run(
+        [compiler, "-shared", "-fPIC", "-x", "c", "-", "-o", str(shim)],
+        input="int test_webkit_shim(void) { return 1; }\n",
+        text=True,
+        check=True,
+    )
+    (mounted / "usr/bin/python3.14").write_text(
+        '#!/bin/sh\ngrep -Fq libdmm_webkit_reloc.so "/proc/$$/maps"\n'
+    )
+    result = launch(bundle, "mounted")
+    assert result.returncode == 0, result.stderr
+    assert "cannot be preloaded" not in result.stderr

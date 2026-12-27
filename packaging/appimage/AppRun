@@ -16,9 +16,14 @@ if [ "${APPDIR:-}" = "$bundle" ] && [ -n "${APPIMAGE:-}" ] && [ -z "${TARGET_APP
         export DMM_IMAGE_ID
     fi
 fi
-scratch=$(mktemp -d)
+# The loader splits LD_PRELOAD on spaces and colons even inside quoted values.
+# Keep the private directory usable for a short, separator-free shim alias.
+case "${TMPDIR:-/tmp}" in
+    *[[:space:]:]*|*'$'*) scratch=$(mktemp -d /tmp/dmm.XXXXXXXX) ;;
+    *) scratch=$(mktemp -d) ;;
+esac
 cache="$scratch/loaders"
-trap 'rm -f -- "$cache" "$scratch/restart"; rmdir -- "$scratch"' EXIT
+trap 'rm -f -- "$cache" "$scratch/restart" "$scratch/shim.so"; rmdir -- "$scratch"' EXIT
 set +e
 (
     set -e
@@ -47,7 +52,14 @@ set +e
     export DMM_WEBKIT_EXEC_DIR="$bundle/usr/lib/webkitgtk-6.0"
     export WEBKIT_INJECTED_BUNDLE_PATH="$bundle/usr/lib/webkitgtk-6.0/injected-bundle"
     if [ "${DMM_DISABLE_WEBKIT_SHIM:-0}" != "1" ]; then
-        export LD_PRELOAD="$bundle/usr/lib/libdmm_webkit_reloc.so${LD_PRELOAD:+:$LD_PRELOAD}"
+        shim="$bundle/usr/lib/libdmm_webkit_reloc.so"
+        case "$shim" in
+            *[[:space:]:]*|*'$'*)
+                ln -s -- "$shim" "$scratch/shim.so"
+                shim="$scratch/shim.so"
+                ;;
+        esac
+        export LD_PRELOAD="$shim${LD_PRELOAD:+:$LD_PRELOAD}"
     fi
     # The cache contains absolute loader paths. Keep the generated file private
     # and clean it up after the application exits.
