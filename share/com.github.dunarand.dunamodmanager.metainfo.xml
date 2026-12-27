@@ -48,6 +48,11 @@
     <name>dunarand</name>
   </developer>
   <releases>
+    <release type="development" version="0.3.0" date="2026-12-27">
+      <description>
+        <p>Verified in-place AppImage self-updates with atomic replacement, backup rotation, and non-xattr receipt fallback; multiple versions of local mods; template-backed new game setup with local Steam artwork previews; CLI commands to validate and create app and game configurations; translated Help pages with English fallback, owner-scoped plugin localization, and refreshed localized views; managed release backup rotation and private package cache pruning; safer uninstall purge recovery handling; and UI fixes for update dialogs and discovered game cards.</p>
+      </description>
+    </release>
     <release type="development" version="0.2.2" date="2026-12-26">
       <description>
         <p>Security hardening for credential scoping, URL validation, OAuth/keyring error logs, and rich text parsing; staging, manifest, recovery, and batch performance improvements; hardened profile switching, manifest sync, plugins.txt, runtime switching, library scanning, update metadata, crash recovery, troubleshooting checkpoints, and external tool isolation; and touch usability, scrollbar, and dialog sizing fixes across the GUI.</p>

@@ -9,6 +9,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- **Verified AppImage self-updates**: Personal x86_64 AppImages can now download, verify against the
+  published SHA-256 digest, and atomically replace themselves in place, with automatic backup
+  retention, recovery guidance, and hidden `.dmm-*.receipt` fallback on filesystems without extended
+  attributes.
+- **Multiple versions of local mods**: Added support for keeping and managing multiple versions of
+  locally imported mods in the library.
+- **Template-backed new game setup**: Integrated guided, template-backed game creation into the Game
+  Config view with local Steam artwork and icon previews before saving.
+- **CLI configuration tools**: Added CLI commands to validate and create app and game
+  configurations.
+- **Translated Help & plugin localization**: Added translated Help pages with English fallback,
+  owner-scoped plugin message resolution with live localized view refreshes, bundled plugin catalogs
+  that preserve tool names, and locale-specific terminology and glossaries.
+
+### Changed
+
+- **Release backup rotation & private package cache**: The installer and built-in updater now keep
+  the release just replaced and prune older verified release backups (excluding Git checkouts,
+  symlinks, mountpoints, and incomplete recovery folders). Managed tarball installs use a dedicated
+  `uv` package cache under `~/.cache/dunamodmanager/uv` and prune unused builds after refreshing
+  dependencies.
+
+### Fixed
+
+- **AppImage & desktop integration**: Loaded the WebKit shim cleanly from renamed FUSE mounts and
+  preserved independent AppImage launchers across source installs and updates.
+- **Update dialog & game discovery layout**: Kept update action buttons reachable with long release
+  notes, and centered discovered game cards with stable sizing.
+- **Game config & Steam artwork**: Preserved local Steam library artwork instead of defaulting to
+  Steam CDN URLs, hardened create-mode lifecycle, domain substitution, and cover persistence, and
+  switched YAML viewer tabs and actions to bundled symbolic icons.
+- **Archive transform warnings**: Avoided false broad-fallback warnings on specific-trigger archive
+  transforms.
+- **Uninstaller purge safety**: During `uninstall.sh --purge`, non-empty `originals`,
+  `version_user_files`, and `lifecycle_journals` recovery directories are now preserved and reported
+  (keeping configuration and database intact) and exit with status `2`.
+
 ## [0.2.2] - 2026-12-26
 
 ### Security
