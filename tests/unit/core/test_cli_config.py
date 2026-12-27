@@ -20,6 +20,7 @@ def invoke(capsys, *args, status=0):
     [
         ("settings.json", '{"staging_root":"relative"}', "staging_root"),
         ("bad.json", '{"log_soft_wrap":1}', "log_soft_wrap"),
+        ("legacy.json", '{"debug_memory":true}', "debug_memory"),
         ("bad.json", '{"unknown_option":true}', "unknown_option"),
         ("bad.json", "{", "line 1"),
         ("bad.json", '{"startup_page":"typo"}', "startup_page"),
@@ -95,7 +96,14 @@ def test_create_settings_uses_packaged_defaults_only(config_root, tmp_path, caps
     assert json.loads(path.read_text()) == {"locale": "custom"}
     out = tmp_path / "full.json"
     invoke(capsys, "create", "app", "--full", "--out", out)
-    assert json.loads(out.read_text()) == json.loads(DEFAULT_BUNDLED_SETTINGS_PATH.read_text())
+    full = json.loads(out.read_text())
+    assert full == json.loads(DEFAULT_BUNDLED_SETTINGS_PATH.read_text())
+    assert {
+        "debug_memory",
+        "oauth_client_id",
+        "api_request_cooldown_seconds",
+        "aggressive_cache_eviction",
+    }.isdisjoint(full)
     invoke(capsys, "validate", out)
 
 

@@ -296,8 +296,7 @@ def setup_logging(verbose: bool, file_logging: bool = True) -> None:
         if not any(isinstance(f, DiagnosticLogFilter) for f in handler.filters):
             handler.addFilter(DiagnosticLogFilter())
 
-    # Configure formatters and memory filter based on config
-    set_debug_memory_enabled(config.debug_memory or os.environ.get("DMM_DEBUG_MEMORY") == "1")
+    set_debug_memory_enabled(os.environ.get("DMM_DEBUG_MEMORY") == "1")
 
     # Route all unhandled exceptions to our logger
     sys.excepthook = handle_exception

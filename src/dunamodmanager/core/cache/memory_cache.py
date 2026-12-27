@@ -117,26 +117,10 @@ class MemoryCache:
         """Store value with optional custom TTL in seconds and enforce memory limits."""
         with self._lock:
             now = time.monotonic()
-            # If aggressive cache eviction is enabled in user settings, halve TTL and item limits
-            is_aggressive = getattr(config, "aggressive_cache_eviction", False)
             effective_ttl = ttl_sec if ttl_sec is not None else self.default_ttl_sec
-            if is_aggressive and effective_ttl is not None:
-                effective_ttl = min(effective_ttl, 60.0)
-
-            effective_max_items = (
-                min(self.max_items, max(100, self.max_items // 4))
-                if is_aggressive
-                else self.max_items
-            )
             limit_bytes = self.max_memory_bytes
-            effective_max_bytes = (
-                min(limit_bytes, max(16 * 1024 * 1024, limit_bytes // 4))
-                if is_aggressive
-                else limit_bytes
-            )
-
             size_bytes = _estimate_size(value)
-            if effective_max_items <= 0 or size_bytes > effective_max_bytes:
+            if self.max_items <= 0 or size_bytes > limit_bytes:
                 if key in self._store:
                     old_entry = self._store.pop(key)
                     self._current_bytes = max(0, self._current_bytes - old_entry.size_bytes)
@@ -158,8 +142,8 @@ class MemoryCache:
             self._store.move_to_end(key)
 
             # Enforce count and byte limits via LRU eviction
-            while len(self._store) > effective_max_items or (
-                self._current_bytes > effective_max_bytes and self._store
+            while len(self._store) > self.max_items or (
+                self._current_bytes > limit_bytes and self._store
             ):
                 _, evicted = self._store.popitem(last=False)
                 self._current_bytes = max(0, self._current_bytes - evicted.size_bytes)

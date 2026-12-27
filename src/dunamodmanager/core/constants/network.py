@@ -25,6 +25,12 @@ V1_BASE_URL: str = "https://api.nexusmods.com/v1"
 V2_GRAPHQL_URL: str = "https://api.nexusmods.com/v2/graphql"
 V3_BASE_URL: str = "https://api.nexusmods.com/v3"
 
+# Shared cooldown for repeated Nexus requirement lookups.
+NEXUS_REQUIREMENTS_COOLDOWN_SECONDS: int = 30
+
+# Empty until DMM has a registered OAuth client.
+NEXUS_OAUTH_CLIENT_ID: str = ""
+
 # Nexus Mods OAuth endpoints
 OAUTH_AUTHORIZE_URL: str = "https://users.nexusmods.com/oauth/authorize"
 OAUTH_TOKEN_URL: str = "https://users.nexusmods.com/oauth/token"
@@ -39,6 +45,8 @@ __all__ = [
     "KEYRING_OAUTH_REFRESH_TOKEN",
     "KEYRING_SERVICE",
     "KEYRING_USERNAME",
+    "NEXUS_OAUTH_CLIENT_ID",
+    "NEXUS_REQUIREMENTS_COOLDOWN_SECONDS",
     "OAUTH_AUTHORIZE_URL",
     "OAUTH_TOKEN_URL",
     "PREMIUM_DOWNLOAD_CHUNK_SIZE",

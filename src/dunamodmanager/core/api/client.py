@@ -162,9 +162,9 @@ class NexusAPIClient:
         """Execute OAuth PKCE login flow and store resulting tokens in keyring."""
         from dunamodmanager.core.api.auth import set_oauth_tokens
         from dunamodmanager.core.api.oauth import NexusOAuthService
-        from dunamodmanager.core.config import config
+        from dunamodmanager.core.constants.network import NEXUS_OAUTH_CLIENT_ID
 
-        cid = client_id or getattr(config, "oauth_client_id", "")
+        cid = client_id or NEXUS_OAUTH_CLIENT_ID
         service = NexusOAuthService(client_id=cid)
         tokens = service.login(open_browser_fn=open_browser_fn, timeout=timeout)
         set_oauth_tokens(

@@ -171,7 +171,6 @@ def test_behavior_logging_and_columns_surface_save_failures(
     fake_cfg = SimpleNamespace(
         focus_downloads_on_start=False,
         log_retention=5,
-        debug_memory=False,
         nexus_download_fetch_queue_enabled=False,
         ui_state={"columns_order": ["Status", "Title", "Version"], "visible_columns": {}},
         save_settings=lambda: False,
@@ -183,7 +182,6 @@ def test_behavior_logging_and_columns_surface_save_failures(
     monkeypatch.setattr(behavior_page, "config", fake_cfg)
     monkeypatch.setattr(behavior_page, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(logging_page, "config", fake_cfg)
-    monkeypatch.setattr(logging_page.logger, "set_debug_memory_enabled", lambda _v: None)
     monkeypatch.setattr(logging_page.logger, "prune_old_logs", lambda _v: None)
     monkeypatch.setattr(mod_list_columns, "config", fake_cfg)
 
@@ -199,11 +197,10 @@ def test_behavior_logging_and_columns_surface_save_failures(
     assert reverted == [True]
     assert toasts[-1].get_title() == translate("ui.downloads.fetch_queue.action_failed")
 
-    # Logging page handlers surface save failure toast
+    # Logging retention handler surfaces save failure toast
     before = len(toasts)
-    logging_page.on_debug_memory_changed(win, SimpleNamespace(get_active=lambda: True), None)
     logging_page.on_log_retention_changed(win, SimpleNamespace(get_selected=lambda: 2), None)
-    assert len(toasts) == before + 2
+    assert len(toasts) == before + 1
 
     # Column reorder surfaces UI state save failure toast
     before = len(toasts)

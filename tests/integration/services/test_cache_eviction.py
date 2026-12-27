@@ -97,7 +97,6 @@ def test_memory_cache_resolves_config_limit_dynamically_and_evicts_lazily(monkey
     from dunamodmanager.core.config import config
 
     cache = MemoryCache(max_items=100, default_ttl_sec=3600.0)
-    monkeypatch.setattr(config, "aggressive_cache_eviction", False)
     monkeypatch.setattr(config, "cache_memory_limit_mb", 2)
     assert cache.max_memory_bytes == 2 * 1024 * 1024
 
@@ -133,8 +132,7 @@ def test_memory_cache_resolves_config_limit_dynamically_and_evicts_lazily(monkey
     monkeypatch.setattr(config, "cache_memory_limit_mb", float("inf"))
     assert cache.max_memory_bytes == 128 * 1024 * 1024
 
-    # Aggressive mode never inflates a small/pinned byte or item cap
-    monkeypatch.setattr(config, "aggressive_cache_eviction", True)
+    # A small pinned cap still evicts the oldest entry
     small_pinned = MemoryCache(max_items=2, max_memory_bytes=400)
     small_pinned.set("a", "x" * 100)
     small_pinned.set("b", "x" * 100)
@@ -146,7 +144,6 @@ def test_disk_cache_resolves_config_limit_dynamically(tmp_path: Path, monkeypatc
     from dunamodmanager.core.config import config
 
     cache = DiskCache(base_dir=tmp_path / "dynamic_disk_cache")
-    monkeypatch.setattr(config, "aggressive_cache_eviction", False)
     monkeypatch.setattr(config, "cache_disk_limit_mb", 250)
     assert cache.max_size_bytes == 250 * 1024 * 1024
 
@@ -154,14 +151,10 @@ def test_disk_cache_resolves_config_limit_dynamically(tmp_path: Path, monkeypatc
     monkeypatch.setattr(config, "cache_disk_limit_mb", 120)
     assert cache.max_size_bytes == 120 * 1024 * 1024
 
-    # Aggressive mode halves the dynamically resolved limit (min 50 MiB, never above configured)
-    monkeypatch.setattr(config, "aggressive_cache_eviction", True)
-    assert cache.max_size_bytes == 60 * 1024 * 1024
     monkeypatch.setattr(config, "cache_disk_limit_mb", 10)
     assert cache.max_size_bytes == 10 * 1024 * 1024
 
     # Non-positive configured values clamp to 1 MiB and non-finite floats fall back to 500 MiB
-    monkeypatch.setattr(config, "aggressive_cache_eviction", False)
     monkeypatch.setattr(config, "cache_disk_limit_mb", 0)
     assert cache.max_size_bytes == 1 * 1024 * 1024
     monkeypatch.setattr(config, "cache_disk_limit_mb", float("nan"))
@@ -169,11 +162,9 @@ def test_disk_cache_resolves_config_limit_dynamically(tmp_path: Path, monkeypatc
     monkeypatch.setattr(config, "cache_disk_limit_mb", float("inf"))
     assert cache.max_size_bytes == 500 * 1024 * 1024
 
-    # Explicit override stays pinned and is never inflated by aggressive mode
+    # Explicit override stays pinned
     pinned = DiskCache(base_dir=tmp_path / "pinned_disk_cache", max_size_bytes=8192)
     monkeypatch.setattr(config, "cache_disk_limit_mb", 999)
-    assert pinned.max_size_bytes == 8192
-    monkeypatch.setattr(config, "aggressive_cache_eviction", True)
     assert pinned.max_size_bytes == 8192
 
 

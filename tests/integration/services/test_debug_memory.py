@@ -1,11 +1,5 @@
-import json
 import logging
-from pathlib import Path
-from unittest.mock import patch
 
-import pytest
-
-from dunamodmanager.core.config import AppConfig
 from dunamodmanager.core.logger import (
     MemoryLogFilter,
     MemoryLogFormatter,
@@ -142,46 +136,6 @@ def test_child_logger_propagation_with_debug_memory() -> None:
         root_logger.removeHandler(cap_handler)
         root_logger.setLevel(orig_level)
         set_debug_memory_enabled(False)
-
-
-def test_config_debug_memory_persistence(tmp_path: Path) -> None:
-    settings_file = tmp_path / "settings.json"
-    settings_file.write_text(json.dumps({"debug_memory": True}), encoding="utf-8")
-
-    with (
-        patch("dunamodmanager.core.config.XDG_DATA_HOME", tmp_path),
-        patch("dunamodmanager.core.config.XDG_CONFIG_HOME", tmp_path),
-    ):
-        cfg = AppConfig()
-        cfg.settings_path = settings_file
-        cfg.load_settings()
-        assert cfg.debug_memory is True
-
-        cfg.debug_memory = False
-        cfg.save_settings()
-
-        loaded_data = json.loads(settings_file.read_text(encoding="utf-8"))
-        assert loaded_data.get("debug_memory", False) is False
-
-
-@pytest.mark.gui
-def test_preferences_debug_memory_switch() -> None:
-    from dunamodmanager.core.config import config
-    from dunamodmanager.gui.preferences import PreferencesWindow
-    from tests.preferences_helpers import select_preferences_tab
-
-    config.debug_memory = False
-    win = PreferencesWindow()
-    try:
-        select_preferences_tab(win, "logging")
-        assert win.debug_memory_row.get_active() is False
-
-        with patch("dunamodmanager.core.logger.set_debug_memory_enabled") as mock_set:
-            win.debug_memory_row.set_active(True)
-            assert config.debug_memory is True
-            mock_set.assert_called_with(True)
-    finally:
-        win.destroy()
 
 
 def _fixture_uid(label):

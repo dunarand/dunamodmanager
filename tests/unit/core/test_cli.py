@@ -141,17 +141,14 @@ def test_dev_subcommands(mode, expected_override, expected_protocol, monkeypatch
     assert observed[0] == (expected_protocol, expected_override)
 
 
-def test_dev_launch_instrumentation_does_not_change_saved_preference(monkeypatch):
+def test_dev_launch_enables_instrumentation(monkeypatch):
     from dunamodmanager.cli import run
-    from dunamodmanager.core.config import config
     from dunamodmanager.core.dev import dev_harness
 
-    monkeypatch.setattr(config, "debug_memory", False)
     monkeypatch.setattr(dev_harness, "_overrides", {})
     monkeypatch.setenv("DMM_DEBUG_MEMORY", "0")
     with patch("dunamodmanager.cli.desktop.launch", return_value=0):
         assert run(["dev", "launch", "--memory", "--slow-io-ms", "40"]) == 0
-    assert not config.debug_memory
     assert dev_harness.slow_io_threshold_ms == 40
     import os
 

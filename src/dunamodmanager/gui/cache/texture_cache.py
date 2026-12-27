@@ -13,7 +13,7 @@ gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("GLib", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib
 
-from dunamodmanager.core.config import config, trim_memory
+from dunamodmanager.core.config import trim_memory
 from dunamodmanager.core.events import GameCoverArtUpdated, event_bus
 from dunamodmanager.core.image_cache import fetch_cover_image_async
 from dunamodmanager.core.image_normalizer import (
@@ -92,12 +92,7 @@ class TextureCache:
             del self._cache[key]
         self._cache[key] = texture
         self._cache.move_to_end(key)
-        effective_max = (
-            max(15, self.max_items // 5)
-            if getattr(config, "aggressive_cache_eviction", False)
-            else self.max_items
-        )
-        while len(self._cache) > effective_max:
+        while len(self._cache) > self.max_items:
             self._cache.popitem(last=False)
 
     def evict_aggressive(self) -> int:

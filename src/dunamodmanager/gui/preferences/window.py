@@ -379,9 +379,6 @@ class PreferencesWindow(Adw.Window):
 
     # ── Logging Page Methods ──────────────────────────────────────────────────
 
-    def on_debug_memory_changed(self, switch: Adw.SwitchRow, param: object) -> None:
-        logging_page.on_debug_memory_changed(self, switch, param)
-
     def on_clear_logs(self, btn: Gtk.Button) -> None:
         logging_page.on_clear_logs(self, btn)
 

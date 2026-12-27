@@ -131,7 +131,7 @@ def test_texture_cache_game_cover_art_updated_clears(monkeypatch):
 
 
 @pytest.mark.parametrize("eviction", ["lru", "clear", "aggressive"])
-def test_picture_retains_pixels_after_cache_eviction(eviction, monkeypatch):
+def test_picture_retains_pixels_after_cache_eviction(eviction):
     import gc
 
     from gi.repository import GdkPixbuf
@@ -139,7 +139,6 @@ def test_picture_retains_pixels_after_cache_eviction(eviction, monkeypatch):
     from dunamodmanager.gui.cache.texture_cache import TextureCache
     from dunamodmanager.gui.utils.image_helpers import pixbuf_to_texture
 
-    monkeypatch.setattr(config, "aggressive_cache_eviction", False)
     cache = TextureCache(max_items=150 if eviction == "aggressive" else 1)
     picture = Gtk.Picture()
     try:

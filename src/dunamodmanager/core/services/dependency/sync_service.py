@@ -10,7 +10,7 @@ import requests
 
 from dunamodmanager.core.api.endpoints.requirements import REQUIREMENTS_BATCH_SIZE
 from dunamodmanager.core.api.transport import RateLimitError
-from dunamodmanager.core.config import config
+from dunamodmanager.core.constants.network import NEXUS_REQUIREMENTS_COOLDOWN_SECONDS
 from dunamodmanager.core.models import ModSourceType
 from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
@@ -139,7 +139,7 @@ class RequirementsSyncService:
                 "from_cache": True,
             }
         cooldown_key = f"req_fetch:{game_domain}:{m_id_str}"
-        cooldown_sec = getattr(config, "api_request_cooldown_seconds", 30)
+        cooldown_sec = NEXUS_REQUIREMENTS_COOLDOWN_SECONDS
 
         if not bypass_cooldown and hasattr(self.api, "is_action_allowed"):
             if not self.api.is_action_allowed(cooldown_key, cooldown_seconds=cooldown_sec):
@@ -397,7 +397,7 @@ class RequirementsSyncService:
             candidates: dict[str, str] = {}
             batch_fetch = getattr(self.api, "get_mod_requirements_batch", None)
             if callable(batch_fetch):
-                cooldown = getattr(config, "api_request_cooldown_seconds", 30)
+                cooldown = NEXUS_REQUIREMENTS_COOLDOWN_SECONDS
                 identities = ProviderIdentityService(self.db)
                 for mod in group:
                     mod_uid = str(mod["mod_uid"])

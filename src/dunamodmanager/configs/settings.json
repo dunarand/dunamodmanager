@@ -21,7 +21,6 @@
     "open_github_updates_in_browser": true,
     "open_thunderstore_updates_in_browser": false,
     "activity_feed_history_limit": 500,
-    "debug_memory": false,
     "dependency_check_on_deploy": "warn",
     "optional_dependency_keywords": [
         "optional",
@@ -45,10 +44,7 @@
     "nexus_download_fetch_start_paused": false,
     "custom_steam_libraries": [],
     "ignored_steam_libraries": [],
-    "aggressive_cache_eviction": false,
     "cache_memory_limit_mb": 128,
     "cache_disk_limit_mb": 500,
-    "api_request_cooldown_seconds": 30,
-    "oauth_client_id": "",
     "auto_tag_adult_content": true
 }

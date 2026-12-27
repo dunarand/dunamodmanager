@@ -50,9 +50,6 @@ class DiskCache:
                 else:
                     limit_mb = max(1, int(raw_limit))
                 configured = limit_mb * 1024 * 1024
-            is_aggressive = getattr(config, "aggressive_cache_eviction", False)
-            if is_aggressive:
-                return min(configured, max(50 * 1024 * 1024, configured // 2))
             return configured
 
     @max_size_bytes.setter

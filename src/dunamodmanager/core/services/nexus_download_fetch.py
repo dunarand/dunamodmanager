@@ -20,6 +20,7 @@ import requests
 from dunamodmanager.core.api.endpoints.download_info import DOWNLOAD_INFO_BATCH_SIZE
 from dunamodmanager.core.api.transport import RateLimitError
 from dunamodmanager.core.api.validation import validate_mod_metadata
+from dunamodmanager.core.constants.network import NEXUS_REQUIREMENTS_COOLDOWN_SECONDS
 from dunamodmanager.core.db.repositories.mods.metadata_repo import register_mod_purge_listener
 from dunamodmanager.core.events import (
     DependenciesUpdated,
@@ -371,7 +372,7 @@ class NexusDownloadFetchQueue:
             and hasattr(client, "is_action_allowed")
             and client.is_action_allowed(
                 f"req_fetch:{game}:{uid}",
-                cooldown_seconds=getattr(cfg, "api_request_cooldown_seconds", 30),
+                cooldown_seconds=NEXUS_REQUIREMENTS_COOLDOWN_SECONDS,
             )
             is False
         ):

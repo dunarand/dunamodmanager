@@ -355,12 +355,6 @@
           "keep_10": "10 session logs",
           "keep_all": "Keep all logs",
           "keep_1": "1 session log"
-        },
-        "advanced": {
-          "title": "Advanced",
-          "description": "Diagnostic and performance monitoring options.",
-          "debug_memory_title": "Debug Memory Allocation",
-          "debug_memory_subtitle": "Record process RSS and Python heap memory metrics in logs."
         }
       },
       "reset": {

@@ -9,6 +9,7 @@ from typing import Any
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from dunamodmanager.core.config import config
+from dunamodmanager.core.constants.network import NEXUS_OAUTH_CLIENT_ID
 from dunamodmanager.core.i18n import translate, translate_markup
 from dunamodmanager.core.steam import find_steam_libraries
 from dunamodmanager.gui import symbolic_icons as icons
@@ -308,8 +309,7 @@ def on_get_api_key(win: Any, _btn: Gtk.Button) -> None:
 
 def on_oauth_login(win: Any, btn: Gtk.Button) -> None:
     """Initiate browser OAuth PKCE login flow or display placeholder notice."""
-    oauth_client_id = getattr(config, "oauth_client_id", "").strip()
-    if not oauth_client_id:
+    if not NEXUS_OAUTH_CLIENT_ID:
         win.add_toast(
             Adw.Toast.new(translate("ui.preferences.general.nexus_api.oauth_placeholder"))
         )

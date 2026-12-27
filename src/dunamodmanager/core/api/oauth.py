@@ -28,6 +28,7 @@ from dunamodmanager.core.constants import USER_AGENT
 from dunamodmanager.core.constants.network import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_READ_TIMEOUT_SEC,
+    NEXUS_OAUTH_CLIENT_ID,
 )
 from dunamodmanager.core.i18n import translate
 
@@ -332,7 +333,7 @@ class NexusOAuthService:
         if not self.is_configured:
             raise OAuthNotConfiguredError(
                 "Nexus Mods OAuth client ID is not configured. "
-                "Please configure an official client_id or use an API key."
+                "Please use an API key until application registration is complete."
             )
 
         verifier = generate_code_verifier()
@@ -474,10 +475,9 @@ class NexusOAuthService:
 
 def refresh_oauth_tokens(tokens: dict[str, Any]) -> dict[str, Any] | None:
     """Share a refresh result across requests using the same stored credentials."""
-    from dunamodmanager.core.config import config
 
     refresh_token = tokens.get("refresh_token")
-    client_id = tokens.get("client_id") or config.oauth_client_id
+    client_id = tokens.get("client_id") or NEXUS_OAUTH_CLIENT_ID
     if not refresh_token or not client_id:
         return tokens
 

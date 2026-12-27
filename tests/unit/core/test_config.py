@@ -280,7 +280,7 @@ def test_settings_save_waits_for_state_queue_teardown(tmp_path: Path) -> None:
     [
         ("cache_disk_limit_mb", None),
         ("staging_root", ["not a path"]),
-        ("debug_memory", "false"),
+        ("auto_check_app_updates", "false"),
         ("locale", {}),
         ("custom_steam_libraries", [42]),
         ("log_retention", "invalid"),
@@ -311,15 +311,24 @@ def test_invalid_setting_types_keep_defaults_and_preserve_source(
     assert json.loads(settings_path.read_text())["smart_update_value"] == 10
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_debug_memory_preference_uses_bundled_setting_key(tmp_path: Path, enabled: bool) -> None:
-    cfg = AppConfig(config_dir=tmp_path / "config")
-    cfg.debug_memory = enabled
-    cfg.save_settings()
-    saved = json.loads(cfg.settings_path.read_text())
-    assert saved.get("debug_memory", False) is enabled
-    assert "debug-memory" not in saved
-    assert AppConfig(config_dir=cfg.config_dir).debug_memory is enabled
+def test_retired_settings_are_discarded_only_on_save(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    retained = {"future_option": {"value": 1}, "cache_disk_limit_mb": 42}
+    original = json.dumps(
+        {
+            **retained,
+            "debug_memory": True,
+            "aggressive_cache_eviction": True,
+            "api_request_cooldown_seconds": 0,
+            "oauth_client_id": "legacy",
+        }
+    )
+    path.write_text(original)
+    cfg = AppConfig(config_dir=tmp_path, state_manager=StateManager(tmp_path / "runtime"))
+    assert cfg.cache_disk_limit_mb == 42
+    assert path.read_text() == original
+    assert cfg.save_settings()
+    assert json.loads(path.read_text()) == retained
 
 
 def test_app_config_smart_update_defaults(tmp_path: Path) -> None:

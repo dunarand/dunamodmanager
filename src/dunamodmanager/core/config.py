@@ -281,6 +281,11 @@ DEFAULT_BUNDLED_SETTINGS_PATH = (
     Path(__file__).resolve().parent.parent / "configs" / SETTINGS_FILENAME
 )
 
+# Ignore obsolete overrides on load and discard them on the next successful save.
+_RETIRED_SETTINGS = frozenset(
+    {"debug_memory", "aggressive_cache_eviction", "api_request_cooldown_seconds", "oauth_client_id"}
+)
+
 
 def parse_settings(
     data: dict[str, Any], defaults: dict[str, Any], data_dir: Path
@@ -377,8 +382,6 @@ class AppConfig:
         self.open_github_updates_in_browser: bool = False
         self.open_thunderstore_updates_in_browser: bool = False
         self.activity_feed_history_limit: int = 500
-        # Diagnostic & debugging preferences
-        self.debug_memory: bool = False
 
         # Dependency check preferences ("warn", "strict", "off")
         self.dependency_check_on_deploy: str = "warn"
@@ -414,13 +417,8 @@ class AppConfig:
         self.ignored_steam_libraries: list[str] = []
 
         # Cache & Performance preferences
-        self.aggressive_cache_eviction: bool = False
         self.cache_memory_limit_mb: int = 128
         self.cache_disk_limit_mb: int = 500
-
-        # Nexus API anti-abuse preferences
-        self.api_request_cooldown_seconds: int = 30
-        self.oauth_client_id: str = ""
 
         # Adult content preferences
         self.auto_tag_adult_content: bool = True
@@ -833,7 +831,11 @@ class AppConfig:
         settings = parse_settings(data, self._default_settings, self.data_dir)
         set_locale(settings["locale"])
         self.__dict__.update(settings)
-        self._extra_settings = {key: value for key, value in data.items() if key not in settings}
+        self._extra_settings = {
+            key: value
+            for key, value in data.items()
+            if key not in settings and key not in _RETIRED_SETTINGS
+        }
 
     def _to_current_settings_dict(self) -> dict[str, Any]:
         """Convert current settings to a complete dictionary (excluding dynamic runtime state)."""
@@ -870,7 +872,6 @@ class AppConfig:
                 "open_github_updates_in_browser": self.open_github_updates_in_browser,
                 "open_thunderstore_updates_in_browser": (self.open_thunderstore_updates_in_browser),
                 "activity_feed_history_limit": self.activity_feed_history_limit,
-                "debug_memory": self.debug_memory,
                 "dependency_check_on_deploy": self.dependency_check_on_deploy,
                 "optional_dependency_keywords": self.optional_dependency_keywords,
                 "preserve_status_on_version_change": self.preserve_status_on_version_change,
@@ -883,11 +884,8 @@ class AppConfig:
                 "nexus_download_fetch_start_paused": self.nexus_download_fetch_start_paused,
                 "custom_steam_libraries": self.custom_steam_libraries,
                 "ignored_steam_libraries": self.ignored_steam_libraries,
-                "aggressive_cache_eviction": self.aggressive_cache_eviction,
                 "cache_memory_limit_mb": self.cache_memory_limit_mb,
                 "cache_disk_limit_mb": self.cache_disk_limit_mb,
-                "api_request_cooldown_seconds": self.api_request_cooldown_seconds,
-                "oauth_client_id": self.oauth_client_id,
                 "auto_tag_adult_content": self.auto_tag_adult_content,
             }
         )

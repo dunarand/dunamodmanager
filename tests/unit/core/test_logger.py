@@ -45,11 +45,22 @@ def isolated_logging(monkeypatch):
 
 
 @pytest.mark.usefixtures("isolated_logging")
+@pytest.mark.parametrize("value", [None, "0", "1", "invalid"])
+def test_memory_logging_requires_explicit_environment_opt_in(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("DMM_DEBUG_MEMORY", raising=False)
+    else:
+        monkeypatch.setenv("DMM_DEBUG_MEMORY", value)
+    setup_logging(verbose=False, file_logging=False)
+    assert (log_module.memory_filter in log_module.gui_handler.filters) is (value == "1")
+
+
+@pytest.mark.usefixtures("isolated_logging")
 def test_logging_redacts_messages_and_tracebacks_in_all_handlers(tmp_path, capsys) -> None:
     gui_handler = log_module.gui_handler
     messages = []
     gui_handler.register_callback(messages.append)
-    mock_config = MagicMock(logs_dir=tmp_path, debug_memory=False, log_retention=5)
+    mock_config = MagicMock(logs_dir=tmp_path, log_retention=5)
     try:
         with patch("dunamodmanager.core.logger.config", mock_config):
             setup_logging(verbose=True)
@@ -79,7 +90,6 @@ def test_setup_logging_session_filename(tmp_path: Path) -> None:
     """setup_logging creates a private PID-disambiguated session log file."""
     mock_config = MagicMock()
     mock_config.logs_dir = tmp_path / "logs"
-    mock_config.debug_memory = False
     mock_config.ui_state = {}
 
     with patch("dunamodmanager.core.logger.config", mock_config):
@@ -96,7 +106,7 @@ def test_setup_logging_session_filename(tmp_path: Path) -> None:
 @pytest.mark.usefixtures("isolated_logging")
 def test_setup_logging_closes_previous_file_handlers_on_reinit(tmp_path: Path) -> None:
     """Re-initializing setup_logging closes prior file handlers to avoid leaking FDs."""
-    mock_config = MagicMock(logs_dir=tmp_path / "logs", debug_memory=False, log_retention=5)
+    mock_config = MagicMock(logs_dir=tmp_path / "logs", log_retention=5)
     root = logging.getLogger()
 
     with patch("dunamodmanager.core.logger.config", mock_config):
@@ -181,7 +191,7 @@ def test_setup_logging_tolerates_broken_symlink_in_logs_dir(tmp_path: Path) -> N
         os.utime(p, (100 + i * 10, 100 + i * 10))
     (logs_dir / "dmm_2026-12-23_00-00-00_999.log").symlink_to(tmp_path / "missing.log")
 
-    mock_config = MagicMock(logs_dir=logs_dir, debug_memory=False, log_retention=2)
+    mock_config = MagicMock(logs_dir=logs_dir, log_retention=2)
     with patch("dunamodmanager.core.logger.config", mock_config):
         setup_logging(verbose=False, file_logging=True)
         log_file = get_current_log_file()
@@ -192,7 +202,7 @@ def test_setup_logging_tolerates_broken_symlink_in_logs_dir(tmp_path: Path) -> N
 @pytest.mark.usefixtures("isolated_logging")
 def test_logging_redacts_credential_fields_and_bare_tokens(tmp_path: Path) -> None:
     """DiagnosticLogFilter redacts compound credential names and standalone tokens."""
-    mock_config = MagicMock(logs_dir=tmp_path, debug_memory=False, log_retention=5)
+    mock_config = MagicMock(logs_dir=tmp_path, log_retention=5)
     jwt_token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEyMyJ9.sig_MARKER_JWT"
     with patch("dunamodmanager.core.logger.config", mock_config):
         setup_logging(verbose=True, file_logging=True)
@@ -225,7 +235,6 @@ def test_setup_logging_file_logging_disabled(tmp_path: Path) -> None:
     """setup_logging does not create a log file when file_logging is False."""
     mock_config = MagicMock()
     mock_config.logs_dir = tmp_path / "logs"
-    mock_config.debug_memory = False
     mock_config.ui_state = {}
 
     with patch("dunamodmanager.core.logger.config", mock_config):

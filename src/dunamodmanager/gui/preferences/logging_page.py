@@ -59,26 +59,6 @@ def build_logging_page(win: Any) -> None:
     clear_log_row.add_suffix(clear_btn)
     log_group.add(clear_log_row)
 
-    advanced_group = Adw.PreferencesGroup(
-        title=translate("ui.preferences.logging.advanced.title"),
-        description=translate("ui.preferences.logging.advanced.description"),
-    )
-    logging_page.add(advanced_group)
-
-    win.debug_memory_row = Adw.SwitchRow(
-        title=translate("ui.preferences.logging.advanced.debug_memory_title"),
-        subtitle=translate("ui.preferences.logging.advanced.debug_memory_subtitle"),
-    )
-    win.debug_memory_row.set_active(config.debug_memory)
-    win.debug_memory_row.connect("notify::active", win.on_debug_memory_changed)
-    advanced_group.add(win.debug_memory_row)
-
-
-def on_debug_memory_changed(win: Any, switch: Adw.SwitchRow, param: object) -> None:
-    config.debug_memory = switch.get_active()
-    save_settings_with_feedback(win)
-    logger.set_debug_memory_enabled(config.debug_memory)
-
 
 def on_clear_logs(win: Any, btn: Gtk.Button) -> None:
     deleted_count = logger.clear_all_logs()
