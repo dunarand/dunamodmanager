@@ -9,6 +9,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
+### Added
+
+- **Live download progress streaming**: Stream real-time download progress over a local Unix socket
+  and inspect or follow active downloads from the CLI with `dmm download status` and
+  `dmm download watch` (supporting `--game`, `--until-idle`, and `--reconnect`).
+- **Game artwork paths in CLI inspection**: Include resolved local `cover_image_path` and
+  `icon_path` fields when inspecting games via the CLI.
+
+### Changed
+
+- **Cleaner user settings**: Retired internal diagnostic and policy keys (the memory logging switch,
+  cache eviction override, Nexus cooldown, and OAuth client ID) from user settings. Legacy keys are
+  dropped on save while preserving unrelated overrides and environment-based diagnostics.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
