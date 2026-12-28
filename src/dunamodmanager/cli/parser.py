@@ -211,6 +211,31 @@ def build_parser() -> Parser:
                 "--overwrite", action="store_true", help=translate("cli.help.log_overwrite")
             )
 
+    # Download progress inspection and live streaming
+    download_parser = subs.add_parser(
+        "download", help=translate("cli.help.download"), allow_abbrev=False
+    )
+    common(download_parser)
+    download_leaves = download_parser.add_subparsers(dest="action", required=True)
+
+    download_status = download_leaves.add_parser(
+        "status", help=translate("cli.help.download_status"), allow_abbrev=False
+    )
+    common(download_status)
+    download_status.add_argument("--game", help=translate("cli.help.domain"))
+
+    download_watch = download_leaves.add_parser(
+        "watch", help=translate("cli.help.download_watch"), allow_abbrev=False
+    )
+    common(download_watch)
+    download_watch.add_argument("--game", help=translate("cli.help.domain"))
+    download_watch.add_argument(
+        "--until-idle", action="store_true", help=translate("cli.help.download_until_idle")
+    )
+    download_watch.add_argument(
+        "--reconnect", action="store_true", help=translate("cli.help.download_reconnect")
+    )
+
     return parser
 
 
@@ -257,6 +282,7 @@ def parse(parser: Parser, argv: Sequence[str]) -> argparse.Namespace:
         "mod",
         "log",
         "config",
+        "download",
     ):
         raise UsageError(translate("cli.error.json_desktop"))
     return args

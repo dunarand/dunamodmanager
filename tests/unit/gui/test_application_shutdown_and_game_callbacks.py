@@ -26,8 +26,9 @@ GAME_B = "test_game_b"
 
 
 @pytest.fixture
-def running_app(monkeypatch):
+def running_app(monkeypatch, tmp_path):
     calls = []
+    monkeypatch.setenv("DMM_DOWNLOAD_SOCKET", str(tmp_path / "downloads.sock"))
 
     def record(label, result=None):
         def action(*args):
@@ -65,6 +66,9 @@ def running_app(monkeypatch):
         "dunamodmanager.core.downloader.downloader",
         SimpleNamespace(
             stop=record("downloader stop"),
+            add_observer=lambda _cb: lambda: None,
+            register_progress_observer=lambda _cb: (lambda: None, [], 0),
+            get_active_snapshots=lambda: [],
             _lock=threading.Lock(),
             _worker_thread=SimpleNamespace(is_alive=lambda: False),
             _workers={},

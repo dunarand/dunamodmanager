@@ -4016,7 +4016,20 @@
       "log_level": "Minimum entry severity (case insensitive).",
       "log_tail": "Keep the last N entries after filtering (1–100000).",
       "log_out": "Export JSON to this file.",
-      "log_overwrite": "Explicitly allow replacing an existing export file."
+      "log_overwrite": "Explicitly allow replacing an existing export file.",
+      "download": "Inspect or stream active download progress",
+      "download_status": "Show current active downloads once",
+      "download_watch": "Stream live download progress updates",
+      "download_until_idle": "Exit once no active downloads remain",
+      "download_reconnect": "Wait for Duna Mod Manager and reconnect if it restarts"
+    },
+    "download": {
+      "not_running": "Duna Mod Manager is not running.",
+      "idle": "No active downloads.",
+      "summary_line": "{active} active ({downloading} downloading, {queued} queued, {paused} paused) — {speed}/s",
+      "summary_line_progress": "{active} active ({downloading} downloading, {queued} queued, {paused} paused) — {percent}% at {speed}/s",
+      "disconnected": "Disconnected from Duna Mod Manager; waiting to reconnect…",
+      "shutdown": "Duna Mod Manager shut down."
     },
     "error": {
       "nonnegative": "Expected a nonnegative integer",

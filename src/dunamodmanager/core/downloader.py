@@ -50,6 +50,11 @@ from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.models.enums import DownloadStatus
 from dunamodmanager.core.models.mod_identity import normalize_game_domain, normalize_mod_uid
+from dunamodmanager.core.services.download_progress_service import (
+    DownloadJobSnapshot,
+    ObserverCallback,
+    snapshot_from_job,
+)
 from dunamodmanager.core.services.logging.sanitizing import sanitize_text
 from dunamodmanager.core.utils.atomic_io import atomic_write_json
 
@@ -161,6 +166,8 @@ class DownloadManager:
         self._admitting_jobs: dict[int, str] = {}
         self._targets: dict[Path, int] = {}
         self._blocked_games: set[str] = set()
+        self._observers: list[ObserverCallback] = []
+        self._observer_revision: int = 0
 
         # Background worker thread to process queue
         self._worker_thread = threading.Thread(target=self._process_queue, daemon=True)
@@ -181,6 +188,65 @@ class DownloadManager:
         with self._lock:
             return list(self.jobs)
 
+    def _capture_event_locked(self, job: DownloadJob) -> tuple[int, DownloadJobSnapshot]:
+        self._observer_revision += 1
+        return self._observer_revision, snapshot_from_job(job)
+
+    def add_observer(self, observer: ObserverCallback) -> Callable[[], None]:
+        """Register a listener notified on job lifecycle and progress updates."""
+        unsub, _, _ = self.register_progress_observer(observer)
+        return unsub
+
+    def register_progress_observer(
+        self, observer: ObserverCallback
+    ) -> tuple[Callable[[], None], list[DownloadJobSnapshot], int]:
+        """Atomically register an observer and return current active snapshots and revision."""
+        with self._lock:
+            self._observers.append(observer)
+            self._observer_revision += 1
+            seed_revision = self._observer_revision
+            active = [
+                snapshot_from_job(job)
+                for job in self.jobs
+                if job.status
+                in (DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)
+            ]
+
+        def unsubscribe() -> None:
+            self.remove_observer(observer)
+
+        return unsubscribe, active, seed_revision
+
+    def remove_observer(self, observer: ObserverCallback) -> None:
+        """Unregister a previously registered download observer."""
+        with self._lock:
+            if observer in self._observers:
+                self._observers.remove(observer)
+
+    def get_active_snapshots(self) -> list[DownloadJobSnapshot]:
+        """Capture immutable snapshots of all currently active jobs."""
+        with self._lock:
+            return [
+                snapshot_from_job(job)
+                for job in self.jobs
+                if job.status
+                in (DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)
+            ]
+
+    def _notify_observers(
+        self, event_kind: str, events: list[tuple[int, DownloadJobSnapshot]]
+    ) -> None:
+        if not events:
+            return
+        with self._lock:
+            observers = list(self._observers)
+        for observer in observers:
+            for revision, snapshot in events:
+                try:
+                    observer(event_kind, snapshot, revision)
+                except Exception:
+                    logger.debug("Download observer failed for %s", event_kind, exc_info=True)
+
     def is_game_blocked(self, game_domain: str) -> bool:
         """Return whether downloads are currently blocked for the given game."""
         normalized = normalize_game_domain(game_domain)
@@ -191,6 +257,7 @@ class DownloadManager:
         """Remove non-active download jobs for a game and return the count removed."""
         normalized = normalize_game_domain(game_domain)
         removed = 0
+        removed_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
         with self._lock:
             remaining: list[DownloadJob] = []
             for job in self.jobs:
@@ -205,12 +272,14 @@ class DownloadManager:
                     )
                 )
                 if job.game_domain == normalized and not is_active:
+                    removed_snapshots.append(self._capture_event_locked(job))
                     self._clear_callbacks(job)
                     removed += 1
                 else:
                     remaining.append(job)
             self.jobs = remaining
         if removed:
+            self._notify_observers("job_removed", removed_snapshots)
             event_bus.publish(DownloadQueueChanged())
         return removed
 
@@ -248,6 +317,7 @@ class DownloadManager:
     def remove_job(self, mod_uid: str, file_id: str, game_domain: str | None = None) -> None:
         """Remove a job from the active jobs list."""
         callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
+        removed_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
         with self._lock:
             remaining = []
             for job in self.jobs:
@@ -268,10 +338,12 @@ class DownloadManager:
                             job.status = DownloadStatus.CANCELLED
                         if job.on_progress is not None:
                             callbacks.append((job, job.on_progress))
+                    removed_snapshots.append(self._capture_event_locked(job))
                     self._clear_callbacks(job)
                 else:
                     remaining.append(job)
             self.jobs = remaining
+        self._notify_observers("job_removed", removed_snapshots)
         for job, on_progress in callbacks:
             try:
                 on_progress(job)
@@ -463,6 +535,7 @@ class DownloadManager:
     def pause_job(self, mod_uid: str, file_id: str, game_domain: str | None = None) -> None:
         """Pause an active or queued download job."""
         callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
+        updated_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
         with self._lock:
             for job in self.jobs:
                 if (
@@ -479,15 +552,18 @@ class DownloadManager:
                     job.speed_bytes_per_sec = 0.0
                     if job.start_time > 0 and not job.pause_time:
                         job.pause_time = time.time()
+                    updated_snapshots.append(self._capture_event_locked(job))
                     if job.on_progress:
                         callbacks.append((job, job.on_progress))
                     break
+        self._notify_observers("job_updated", updated_snapshots)
         for job, on_progress in callbacks:
             on_progress(job)
 
     def resume_job(self, mod_uid: str, file_id: str, game_domain: str | None = None) -> None:
         """Resume a paused or errored download job."""
         callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
+        updated_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
         resumed_from_error: DownloadJob | None = None
         with self._lock:
             for job in self.jobs:
@@ -511,17 +587,20 @@ class DownloadManager:
                     if job.pause_time > 0:
                         job.total_paused_time += max(0.0, time.time() - job.pause_time)
                         job.pause_time = 0.0
+                    updated_snapshots.append(self._capture_event_locked(job))
                     if job.on_progress:
                         callbacks.append((job, job.on_progress))
                     break
         if resumed_from_error is not None:
             self._clear_terminal_archive_status(resumed_from_error)
+        self._notify_observers("job_updated", updated_snapshots)
         for job, on_progress in callbacks:
             on_progress(job)
 
     def pause_all(self) -> None:
         """Pause all active and queued downloads."""
         callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
+        updated_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
         with self._lock:
             now = time.time()
             for job in self.jobs:
@@ -534,14 +613,17 @@ class DownloadManager:
                     job.speed_bytes_per_sec = 0.0
                     if job.start_time > 0 and not job.pause_time:
                         job.pause_time = now
+                    updated_snapshots.append(self._capture_event_locked(job))
                     if job.on_progress:
                         callbacks.append((job, job.on_progress))
+        self._notify_observers("job_updated", updated_snapshots)
         for job, on_progress in callbacks:
             on_progress(job)
 
     def resume_all(self) -> None:
         """Resume all paused downloads."""
         callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
+        updated_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
         with self._lock:
             now = time.time()
             for job in self.jobs:
@@ -558,13 +640,16 @@ class DownloadManager:
                     if job.pause_time > 0:
                         job.total_paused_time += max(0.0, now - job.pause_time)
                         job.pause_time = 0.0
+                    updated_snapshots.append(self._capture_event_locked(job))
                     if job.on_progress:
                         callbacks.append((job, job.on_progress))
+        self._notify_observers("job_updated", updated_snapshots)
         for job, on_progress in callbacks:
             on_progress(job)
 
     def refresh_active_downloads(self) -> None:
         """Pause and resume active downloads preserving queue priority."""
+        updated_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
         with self._lock:
             for job in self.jobs:
                 if job.status == DownloadStatus.DOWNLOADING:
@@ -574,10 +659,13 @@ class DownloadManager:
                     job.cancel_event.set()
                     job.status = DownloadStatus.QUEUED
                     job.speed_bytes_per_sec = 0.0
+                    updated_snapshots.append(self._capture_event_locked(job))
+        self._notify_observers("job_updated", updated_snapshots)
 
     def cancel_job(self, mod_uid: str, file_id: str, game_domain: str | None = None) -> None:
         """Mark a download job as cancelled."""
         cancelled_job: DownloadJob | None = None
+        cancelled_event: tuple[int, DownloadJobSnapshot] | None = None
         on_progress: Callable[[DownloadJob], None] | None = None
         with self._lock:
             for job in self.jobs:
@@ -601,10 +689,13 @@ class DownloadManager:
                         job.error_msg = "Cancelled by user"
                         job.speed_bytes_per_sec = 0.0
                         cancelled_job = job
+                        cancelled_event = self._capture_event_locked(job)
                         on_progress = job.on_progress
                     break
         if cancelled_job is not None:
             self._persist_job_status(cancelled_job, DownloadStatus.CANCELLED)
+            if cancelled_event is not None:
+                self._notify_observers("job_updated", [cancelled_event])
             if on_progress:
                 on_progress(cancelled_job)
 
@@ -679,6 +770,7 @@ class DownloadManager:
         on_progress: Callable[[DownloadJob], None] | None = None
         previous_status: DownloadStatus | str | None = None
         committed = False
+        retried_event: tuple[int, DownloadJobSnapshot] | None = None
         with self._lock:
             if job.game_domain in self._blocked_games:
                 raise GameDownloadInProgressError(job.game_domain)
@@ -694,6 +786,7 @@ class DownloadManager:
                     self._admitting_jobs[id(job)] = job.game_domain
                 else:
                     self._commit_retry_locked(job)
+                    retried_event = self._capture_event_locked(job)
                     committed = True
         if on_accepted is not None:
             try:
@@ -707,6 +800,7 @@ class DownloadManager:
                         and job.on_accepted is on_accepted
                     ):
                         self._commit_retry_locked(job)
+                        retried_event = self._capture_event_locked(job)
                         committed = True
             finally:
                 with self._lock:
@@ -720,6 +814,8 @@ class DownloadManager:
                     )
         if committed:
             self._clear_terminal_archive_status(job)
+            if retried_event is not None:
+                self._notify_observers("job_updated", [retried_event])
         event_bus.publish(DownloadQueueChanged())
 
     def get_total_speed(self) -> float:
@@ -763,6 +859,7 @@ class DownloadManager:
             database=database,
             download_dir=download_dir,
         )
+        queued_event: tuple[int, DownloadJobSnapshot] | None = None
         with self._lock:
             if job.game_domain in self._blocked_games:
                 raise GameDownloadInProgressError(job.game_domain)
@@ -770,6 +867,7 @@ class DownloadManager:
                 self._admitting_jobs[id(job)] = job.game_domain
             else:
                 self.jobs.append(job)
+                queued_event = self._capture_event_locked(job)
         if on_accepted is not None:
             try:
                 on_accepted(job)
@@ -777,15 +875,19 @@ class DownloadManager:
                     if job.game_domain in self._blocked_games:
                         raise GameDownloadInProgressError(job.game_domain)
                     self.jobs.append(job)
+                    queued_event = self._capture_event_locked(job)
             finally:
                 with self._lock:
                     self._admitting_jobs.pop(id(job), None)
         self._clear_terminal_archive_status(job)
+        if queued_event is not None:
+            self._notify_observers("job_updated", [queued_event])
         event_bus.publish(DownloadQueueChanged())
         return job
 
     def _process_queue(self) -> None:
         while not self._stop_event.wait(timeout=1.0):
+            started_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
             with self._lock:
                 if self._stop_event.is_set():
                     return
@@ -802,6 +904,7 @@ class DownloadManager:
                         and job.game_domain not in self._blocked_games
                     ):
                         job.status = DownloadStatus.DOWNLOADING
+                        started_snapshots.append(self._capture_event_locked(job))
                         active_count += 1
                         worker = threading.Thread(
                             target=self._download_worker,
@@ -810,6 +913,7 @@ class DownloadManager:
                         )
                         self._workers[id(job)] = (worker, threading.Event())
                         worker.start()
+            self._notify_observers("job_updated", started_snapshots)
 
     def stop(self, timeout: float = 1.0) -> None:
         """Stop background worker thread and wait for it to join."""
@@ -837,6 +941,7 @@ class DownloadManager:
     def reset(self) -> None:
         """Cancel and clear all download jobs and reset state."""
         callbacks: list[tuple[DownloadJob, Callable[[DownloadJob], None]]] = []
+        removed_snapshots: list[tuple[int, DownloadJobSnapshot]] = []
         with self._lock:
             for job in self.jobs:
                 job.cancel_event.set()
@@ -853,8 +958,10 @@ class DownloadManager:
                     self._discard_cancelled_partial(job)
                 if job.status != DownloadStatus.COMPLETED and job.on_progress is not None:
                     callbacks.append((job, job.on_progress))
+                removed_snapshots.append(self._capture_event_locked(job))
                 self._clear_callbacks(job)
             self.jobs.clear()
+        self._notify_observers("job_removed", removed_snapshots)
         for job, on_progress in callbacks:
             try:
                 on_progress(job)
@@ -943,20 +1050,35 @@ class DownloadManager:
                 raise ValueError("Download paths must not be symbolic links")
             with self._lock:
                 if any(path in self._targets for path in candidate_paths):
+                    requeued_event: tuple[int, DownloadJobSnapshot] | None = None
                     if job.status == DownloadStatus.DOWNLOADING:
                         job.status = DownloadStatus.QUEUED
-                    return
-                self._targets.update(dict.fromkeys(candidate_paths, id(job)))
-                owned_paths = set(candidate_paths)
+                        requeued_event = self._capture_event_locked(job)
+                    if requeued_event is not None:
+                        deferred_requeue = requeued_event
+                    else:
+                        deferred_requeue = None
+                else:
+                    self._targets.update(dict.fromkeys(candidate_paths, id(job)))
+                    owned_paths = set(candidate_paths)
+                    deferred_requeue = None
+            if not owned_paths:
+                if deferred_requeue is not None:
+                    self._notify_observers("job_updated", [deferred_requeue])
+                return
 
             if use_private:
                 part_path = private_part_path
                 metadata_path = private_metadata_path
                 partial_locked = stack.enter_context(lock_partial(part_path))
                 if not partial_locked:
+                    requeue_ev: tuple[int, DownloadJobSnapshot] | None = None
                     with self._lock:
                         if job.status == DownloadStatus.DOWNLOADING:
                             job.status = DownloadStatus.QUEUED
+                            requeue_ev = self._capture_event_locked(job)
+                    if requeue_ev is not None:
+                        self._notify_observers("job_updated", [requeue_ev])
                     return
                 self._reconcile_published_partial(part_path, metadata_path, download_dir)
             else:
@@ -964,9 +1086,13 @@ class DownloadManager:
                 probe_locked = probe_stack.enter_context(lock_partial(default_part_path))
                 if not probe_locked:
                     probe_stack.close()
+                    requeue_ev = None
                     with self._lock:
                         if job.status == DownloadStatus.DOWNLOADING:
                             job.status = DownloadStatus.QUEUED
+                            requeue_ev = self._capture_event_locked(job)
+                    if requeue_ev is not None:
+                        self._notify_observers("job_updated", [requeue_ev])
                     return
                 self._reconcile_published_partial(
                     default_part_path, default_metadata_path, download_dir
@@ -976,20 +1102,32 @@ class DownloadManager:
                     private_paths = {private_part_path, private_metadata_path}
                     if any(path.is_symlink() for path in private_paths):
                         raise ValueError("Download paths must not be symbolic links")
+                    requeue_ev = None
+                    private_claimed = False
                     with self._lock:
                         if any(path in self._targets for path in private_paths):
                             if job.status == DownloadStatus.DOWNLOADING:
                                 job.status = DownloadStatus.QUEUED
-                            return
-                        self._targets.update(dict.fromkeys(private_paths, id(job)))
-                        owned_paths.update(private_paths)
+                                requeue_ev = self._capture_event_locked(job)
+                        else:
+                            self._targets.update(dict.fromkeys(private_paths, id(job)))
+                            owned_paths.update(private_paths)
+                            private_claimed = True
+                    if not private_claimed:
+                        if requeue_ev is not None:
+                            self._notify_observers("job_updated", [requeue_ev])
+                        return
                     part_path = private_part_path
                     metadata_path = private_metadata_path
                     partial_locked = stack.enter_context(lock_partial(part_path))
                     if not partial_locked:
+                        requeue_ev = None
                         with self._lock:
                             if job.status == DownloadStatus.DOWNLOADING:
                                 job.status = DownloadStatus.QUEUED
+                                requeue_ev = self._capture_event_locked(job)
+                        if requeue_ev is not None:
+                            self._notify_observers("job_updated", [requeue_ev])
                         return
                     self._reconcile_published_partial(part_path, metadata_path, download_dir)
                 else:
@@ -1192,8 +1330,21 @@ class DownloadManager:
                                             last_reported_time = now
                                             bytes_since_last_report = 0
 
+                                            progress_event: (
+                                                tuple[int, DownloadJobSnapshot] | None
+                                            ) = None
+                                            with self._lock:
+                                                if (
+                                                    job in self.jobs
+                                                    and job.status == DownloadStatus.DOWNLOADING
+                                                ):
+                                                    progress_event = self._capture_event_locked(job)
                                             if job.on_progress:
                                                 job.on_progress(job)
+                                            if progress_event is not None:
+                                                self._notify_observers(
+                                                    "job_updated", [progress_event]
+                                                )
                             finally:
                                 if not write_or_fsync_failed and not job.cancelled:
                                     try:
@@ -1255,11 +1406,17 @@ class DownloadManager:
                             ):
                                 job.pause_time = time.time()
                             on_progress = job.on_progress
+                            interrupted_event = (
+                                self._capture_event_locked(job) if job in self.jobs else None
+                            )
                             interrupted = True
                         else:
                             on_progress = None
+                            interrupted_event = None
                             interrupted = False
                     if interrupted:
+                        if interrupted_event is not None:
+                            self._notify_observers("job_updated", [interrupted_event])
                         if on_progress:
                             on_progress(job)
                         return
@@ -1343,9 +1500,11 @@ class DownloadManager:
                 job.status = DownloadStatus.ERROR
                 job.error_msg = sanitize_text(str(e))
                 job.speed_bytes_per_sec = 0.0
+                error_event = self._capture_event_locked(job)
                 on_progress = job.on_progress
                 on_error = job.on_error
             self._persist_job_status(job, DownloadStatus.ERROR)
+            self._notify_observers("job_updated", [error_event])
             if on_progress:
                 on_progress(job)
             if on_error:
@@ -1385,6 +1544,9 @@ class DownloadManager:
                     except OSError as error:
                         logger.warning("Failed removing completed download data: %s", error)
                 job.speed_bytes_per_sec = 0.0
+                with self._lock:
+                    completed_event = self._capture_event_locked(job)
+                self._notify_observers("job_updated", [completed_event])
                 for callback in (job.on_progress, job.on_complete):
                     if callback:
                         try:
@@ -1395,6 +1557,7 @@ class DownloadManager:
                             )
         finally:
             try:
+                fallback_event: tuple[int, DownloadJobSnapshot] | None = None
                 with self._lock:
                     cancelled = job.cancelled and job.status != DownloadStatus.COMPLETED
                     if cancelled:
@@ -1408,8 +1571,12 @@ class DownloadManager:
                     ):
                         job.status = DownloadStatus.QUEUED
                         job.paused = False
+                        if job in self.jobs:
+                            fallback_event = self._capture_event_locked(job)
                     elif job.status == DownloadStatus.DOWNLOADING:
                         job.status = DownloadStatus.ERROR
+                        if job in self.jobs:
+                            fallback_event = self._capture_event_locked(job)
                     if (
                         job.status
                         in (
@@ -1427,9 +1594,17 @@ class DownloadManager:
                         self._clear_callbacks(job)
                     if not cancelled:
                         self._release_worker(job, owned_paths)
+                if fallback_event is not None:
+                    self._notify_observers("job_updated", [fallback_event])
                 if cancelled:
                     try:
                         self._persist_job_status(job, DownloadStatus.CANCELLED, filename)
+                        with self._lock:
+                            cancelled_ev = (
+                                self._capture_event_locked(job) if job in self.jobs else None
+                            )
+                        if cancelled_ev is not None:
+                            self._notify_observers("job_updated", [cancelled_ev])
                         on_progress = job.on_progress
                         if on_progress:
                             on_progress(job)

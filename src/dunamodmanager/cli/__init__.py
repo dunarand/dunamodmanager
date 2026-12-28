@@ -31,7 +31,11 @@ def _run(argv: Sequence[str]) -> int:
     parser = build_parser()
     structured = "--json" in argv
     command = next(
-        (token for token in argv if token in ("update", "dev", "game", "mod", "log", "config")),
+        (
+            token
+            for token in argv
+            if token in ("update", "dev", "game", "mod", "log", "config", "download")
+        ),
         "",
     )
     previous_signal = None
@@ -53,12 +57,12 @@ def _run(argv: Sequence[str]) -> int:
             return ExitCode.OK
 
         structured = bool(args.json)
-        if args.command in ("game", "mod", "log", "config"):
+        if args.command in ("game", "mod", "log", "config", "download"):
             command = f"{args.command} {args.action}"
 
         previous_signal = (
             signal.signal(signal.SIGTERM, _terminate)
-            if (args.command in ("update", "game", "mod", "log", "config"))
+            if (args.command in ("update", "game", "mod", "log", "config", "download"))
             else None
         )
 
@@ -87,12 +91,29 @@ def _run(argv: Sequence[str]) -> int:
 
             return render(f"log {args.action}", handle(args), structured=args.json)
 
+        if args.command == "download":
+            from dunamodmanager.cli.commands.download import handle_status, handle_watch
+
+            if args.action == "watch":
+                return handle_watch(args)
+            return render("download status", handle_status(args), structured=args.json)
+
         from dunamodmanager.cli.commands.dev import configure
         from dunamodmanager.cli.desktop import launch
 
         configure(args)
         return launch(args)
 
+    except UsageError as exc:
+        return render(
+            command,
+            CommandResult(
+                text=translate("cli.error.usage", reason=str(exc)),
+                status=ExitCode.USAGE,
+                error_code="invalid_arguments",
+            ),
+            structured=structured,
+        )
     except ObservationError as exc:
         refused = exc.code in {
             "unsupported_schema",

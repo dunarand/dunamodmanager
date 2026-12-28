@@ -24,6 +24,12 @@ from dunamodmanager.gui.dpi_compat import DpiCompatibility
 
 if TYPE_CHECKING:
     from dunamodmanager.core.db import DatabaseManager
+    from dunamodmanager.core.services.download_progress_server import (
+        DownloadProgressSocketServer,
+    )
+    from dunamodmanager.core.services.download_progress_service import (
+        DownloadProgressService,
+    )
     from dunamodmanager.gui.appearance import AppearanceController
     from dunamodmanager.gui.main_window import MainWindow
 from dunamodmanager.gui.styles import apply_app_css
@@ -122,6 +128,8 @@ class DunaModManagerApp(Adw.Application):
         self._cleanup_done = threading.Event()
         self._cleanup_thread: threading.Thread | None = None
         self._cleanup_db: DatabaseManager | None = None
+        self._download_progress_service: DownloadProgressService | None = None
+        self._download_progress_server: DownloadProgressSocketServer | None = None
         self._ipc_sources: set[int] = set()
         self._gc_source: int = 0
         self._unsubscribe_roots_changed: Callable[[], None] | None = None
@@ -368,6 +376,31 @@ class DunaModManagerApp(Adw.Application):
             self._schedule_abort()
             return
 
+        # Start local download progress streaming socket for external apps and CLI
+        try:
+            from dunamodmanager.core.downloader import downloader
+            from dunamodmanager.core.services.download_progress_server import (
+                DownloadProgressSocketServer,
+            )
+            from dunamodmanager.core.services.download_progress_service import (
+                DownloadProgressService,
+            )
+
+            self._download_progress_service = DownloadProgressService(downloader)
+            self._download_progress_server = DownloadProgressSocketServer(
+                self._download_progress_service
+            )
+            if not self._download_progress_server.start():
+                self._download_progress_service.close()
+                self._download_progress_service = None
+                self._download_progress_server = None
+        except OSError as e:
+            logger.warning("Download progress streaming socket unavailable: %s", e)
+            if self._download_progress_service is not None:
+                self._download_progress_service.close()
+                self._download_progress_service = None
+            self._download_progress_server = None
+
     def do_activate(self) -> None:
         """Called when the application is activated."""
         if self._runtime_stopped:
@@ -523,6 +556,15 @@ class DunaModManagerApp(Adw.Application):
                 return not (downloader._worker_thread.is_alive() or downloader._workers)
 
         downloads_drained = _shutdown_step("Downloader", _stop_downloader)
+        progress_server = self._download_progress_server
+        self._download_progress_server = None
+        progress_service = self._download_progress_service
+        self._download_progress_service = None
+        if progress_service is not None:
+            _shutdown_step("Download progress service", progress_service.close)
+        progress_stream_drained = progress_server is None or _shutdown_step(
+            "Download progress socket server", progress_server.stop
+        )
         covers_drained = _shutdown_step("Cover executor", shutdown_cover_executor)
         if cleanup_drained and self._cleanup_db is not None:
             _shutdown_step("Startup cleanup database", self._cleanup_db.close)
@@ -533,6 +575,7 @@ class DunaModManagerApp(Adw.Application):
             and scheduler_drained
             and tasks_drained
             and downloads_drained
+            and progress_stream_drained
             and covers_drained
         )
         if not drained:
