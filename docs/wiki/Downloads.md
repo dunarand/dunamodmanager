@@ -27,3 +27,22 @@ your update preferences. [Mod Library](Managing-Mods.md)
 If a Nexus link hands off to the wrong application or never arrives, check the desktop URL
 association. If the archive is already on disk, use **Add Mod** in the library to select it.
 [Nexus Mods Integration](Nexus-Mods-Integration.md)
+
+## Stream progress to external apps and widgets
+
+While Duna Mod Manager is running, external scripts and desktop widgets (such as Waybar or Polybar)
+can observe active downloads on demand without polling internal files:
+
+```bash
+# Show current active downloads once
+dmm download status --json
+
+# Stream live updates across all games and reconnect if DMM restarts
+dmm download watch --json --reconnect
+```
+
+To pair live progress with human-readable game names, icons, and cover art, query
+`dmm game list --available --json` alongside the stream. See the
+[CLI Reference](CLI-Reference.md#dmm-download-status-and-dmm-download-watch) for the full stream
+schema and [download_progress_widget.py](../examples/download_progress_widget.py) for a ready-to-run
+widget adapter script.

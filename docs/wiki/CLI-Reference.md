@@ -1,9 +1,9 @@
 # Command-Line Interface (`dmm`) Reference
 
 `dunamodmanager` provides a native Linux command-line interface (`dmm`) used for desktop launch and
-focus, protocol URL forwarding (`nxm://`, `ror2mm://`), read-only game and mod inspection, finite
-log viewing and export, configuration checks and starter files, application updates, and developer
-harness testing.
+focus, protocol URL forwarding (`nxm://`, `ror2mm://`), read-only game and mod inspection, active
+download progress inspection and live streaming, finite log viewing and export, configuration checks
+and starter files, application updates, and developer harness testing.
 
 > [!NOTE]
 > Mod lifecycle mutations (importing archives, staging, enabling, disabling, unstaging, version
@@ -45,6 +45,10 @@ dmm mod info IDENTIFIER [--game DOMAIN] [--json]
 dmm log app [--level LEVEL] [--tail N] [--json]
 dmm log game [--game DOMAIN] [--category engine|mod|all] [--level LEVEL] [--tail N] [--json]
 dmm log export [--game DOMAIN] --out PATH [--overwrite] [--level LEVEL] [--tail N] [--json]
+
+# Read-only active download progress inspection and streaming
+dmm download status [--game DOMAIN] [--json]
+dmm download watch [--game DOMAIN] [--until-idle] [--reconnect] [--json]
 ```
 
 ---
@@ -87,8 +91,9 @@ dmm -v
 
 ### `--json`
 
-Format command output as a versioned JSON envelope on stdout. Common option applicable to finite
-headless commands (`update`, `config`, `game`, `mod`, `log`).
+Format command output as versioned JSON on stdout. Applicable to headless commands (`update`,
+`config`, `game`, `mod`, `log`, `download`). Finite commands emit one JSON envelope;
+`dmm download watch --json` emits newline-delimited JSON (NDJSON) frames as progress updates arrive.
 
 ### `--focus <MOD_ID | MOD_NAME>`
 
@@ -260,6 +265,18 @@ dmm game list --available
 dmm game info skyrimspecialedition
 ```
 
+Both `dmm game list` and `dmm game info` include human-readable game metadata alongside local
+artwork paths so external scripts and widgets do not have to map domains or resolve cache paths
+manually:
+
+- `display_name`: Human-readable game name from the plugin configuration.
+- `cover_image_path`: Path to an existing cached game cover thumbnail/original, custom cover file,
+  or local Steam library artwork (`null` if none is present locally).
+- `icon_path`: Path to an existing configured custom game icon or local square Steam app icon
+  (`null` if none is present locally).
+
+Both commands stay strictly read-only and never download remote artwork or modify the cache.
+
 ### `dmm mod list` and `dmm mod info`
 
 Read-only inspection of registered mods and archives:
@@ -305,6 +322,59 @@ dmm log export --out /tmp/dmm_logs.json
 dmm log export --game skyrimspecialedition --out /tmp/dmm_logs.json --overwrite
 ```
 
+### `dmm download status` and `dmm download watch`
+
+Observe active download progress from a running Duna Mod Manager instance without launching the
+desktop GUI. Both commands are game-agnostic by default (reporting all active downloads across all
+games) and accept `--game DOMAIN` to filter to a single game.
+
+```bash
+# One-shot snapshot of all active downloads
+dmm download status
+dmm download status --json
+
+# Stream live progress updates as NDJSON for external scripts or widgets
+dmm download watch --json
+
+# Keep watching across DMM restarts (recommended for Waybar / status-bar widgets)
+dmm download watch --json --reconnect
+
+# Filter to one game and exit automatically once its active downloads finish
+dmm download watch --game skyrimspecialedition --until-idle
+```
+
+When no Duna Mod Manager instance is running, `dmm download status --json` returns a valid JSON
+envelope with `"running": false`, an empty `jobs` list, and a zeroed `summary`.
+
+#### Live Stream Envelope (`dmm download watch --json`)
+
+Each line is a self-contained JSON object (`schema_version: 1`):
+
+- `event`: `"snapshot"` (sent immediately on connect), `"job_updated"` (progress ticks and status
+  transitions, including one-time `"Completed"`, `"Cancelled"`, and `"Error"` notifications),
+  `"job_removed"`, `"shutdown"`, or `"disconnected"`.
+- `running`: `true` while connected to a live instance, `false` on `"shutdown"` or `"disconnected"`.
+- `summary`: Aggregate queue metrics included on every frame (`active_count`, `downloading_count`,
+  `queued_count`, `paused_count`, `total_speed_bytes_per_sec`, `total_downloaded_bytes`,
+  `total_bytes`, `has_unknown_total`, `progress`, `eta_seconds`). When any active download has an
+  unknown total size, `has_unknown_total` is `true` and `progress`/`eta_seconds` are `null`.
+- `jobs` (on `"snapshot"` / `"shutdown"` / `"disconnected"`) or `job` (on `"job_updated"`): Safe,
+  sanitized transfer fields (`request_id`, `game_domain`, `mod_uid`, `file_id`, `source`, `title`,
+  `filename`, `status`, `downloaded_bytes`, `total_bytes`, `progress`, `speed_bytes_per_sec`,
+  `elapsed_seconds`, `eta_seconds`, `error`). Private download URLs and temporary partial paths are
+  never exposed.
+
+External applications can also connect directly to the per-user Unix domain socket at
+`$XDG_RUNTIME_DIR/dunamodmanager/downloads.sock` (mode `0600`) to read the same NDJSON stream:
+
+```bash
+socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/dunamodmanager/downloads.sock" | jq --unbuffered .
+```
+
+For a complete example that combines `dmm game list --available --json` (game display names, icons,
+and covers) with `dmm download watch --json --reconnect` to produce widget-ready packets, see
+[download_progress_widget.py](../examples/download_progress_widget.py).
+
 ---
 
 ## Environment Variables
@@ -316,3 +386,5 @@ dmm log export --game skyrimspecialedition --out /tmp/dmm_logs.json --overwrite
 | `XDG_CONFIG_HOME` | Base path for configuration directory (defaults to `~/.config/dunamodmanager/`). |
 | `XDG_STATE_HOME` | Base path for application state (defaults to `~/.local/state/dunamodmanager/`). |
 | `XDG_CACHE_HOME` | Base path for transient cache files (defaults to `~/.cache/dunamodmanager/`). |
+| `XDG_RUNTIME_DIR` | Base path for the per-user download progress socket (`$XDG_RUNTIME_DIR/dunamodmanager/downloads.sock`). |
+| `DMM_DOWNLOAD_SOCKET` | Optional absolute path override for the download progress Unix domain socket. |
