@@ -44,5 +44,6 @@ dmm download watch --json --reconnect
 To pair live progress with human-readable game names, icons, and cover art, query
 `dmm game list --available --json` alongside the stream. See the
 [CLI Reference](CLI-Reference.md#dmm-download-status-and-dmm-download-watch) for the full stream
-schema and [download_progress_widget.py](../examples/download_progress_widget.py) for a ready-to-run
-widget adapter script.
+schema and
+[`download_progress_widget.py`](https://github.com/dunarand/dunamodmanager/blob/main/docs/examples/download_progress_widget.py)
+for a ready-to-run widget adapter script.

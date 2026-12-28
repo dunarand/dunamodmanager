@@ -373,7 +373,7 @@ socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/dunamodmanager/downloads.sock" | jq --unb
 
 For a complete example that combines `dmm game list --available --json` (game display names, icons,
 and covers) with `dmm download watch --json --reconnect` to produce widget-ready packets, see
-[download_progress_widget.py](../examples/download_progress_widget.py).
+[`download_progress_widget.py`](https://github.com/dunarand/dunamodmanager/blob/main/docs/examples/download_progress_widget.py).
 
 ---
 
