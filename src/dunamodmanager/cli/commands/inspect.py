@@ -8,6 +8,10 @@ from dunamodmanager.cli.context import ObservationContext
 from dunamodmanager.cli.output import CommandResult
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.observation import ObservationError
+from dunamodmanager.core.plugins.artwork_paths import (
+    resolve_game_cover_path,
+    resolve_game_icon_path,
+)
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.paths import get_resolved_game_logs
 from dunamodmanager.core.services.mod_observation import matches_state, observe_mods
@@ -18,6 +22,8 @@ def game_data(
 ) -> dict[str, object]:
     active = ctx.active_plugin()
     configured = ctx.configured(plugin)
+    cover_path = resolve_game_cover_path(plugin, ctx.config.image_cache_dir)
+    icon_path = resolve_game_icon_path(plugin)
     data: dict[str, object] = {
         "game_domain": plugin.domain_name,
         "game_id": plugin.game_id,
@@ -26,6 +32,8 @@ def game_data(
         "available": bool(plugin.deployment_root and plugin.deployment_root.is_dir()),
         "active": active is not None and active.domain_name == plugin.domain_name,
         "deployment_root": str(plugin.deployment_root) if plugin.deployment_root else None,
+        "cover_image_path": str(cover_path) if cover_path else None,
+        "icon_path": str(icon_path) if icon_path else None,
     }
     if detailed:
         download, staging = ctx.game_directories(plugin)

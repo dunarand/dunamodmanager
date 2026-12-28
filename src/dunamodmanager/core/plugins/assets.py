@@ -23,6 +23,10 @@ from dunamodmanager.core.config import config
 from dunamodmanager.core.constants import USER_AGENT
 from dunamodmanager.core.image_cache import MAX_COVER_BYTES, MAX_COVER_REDIRECTS, is_valid_image
 from dunamodmanager.core.image_normalizer import normalize_and_save_image
+from dunamodmanager.core.plugins.artwork_paths import (
+    game_artwork_cache_dir,
+    game_cover_source_key,
+)
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.steam import find_steam_app_artwork
 from dunamodmanager.core.utils.atomic_io import atomic_write_json, atomic_write_text
@@ -159,20 +163,11 @@ def normalize_and_save_cover_image(
 
 
 def _source_key(plugin: BaseGamePlugin) -> str:
-    if plugin.custom_cover_path:
-        return f"custom:{Path(plugin.custom_cover_path).absolute()}"
-    return f"default:{plugin.steam_app_id}:{plugin.cover_url}"
+    return game_cover_source_key(plugin)
 
 
 def _cache_dir(plugin: BaseGamePlugin) -> Path:
-    domain = plugin.domain_name
-    if not domain or Path(domain).name != domain or domain in (".", ".."):
-        raise ValueError("Invalid game artwork cache identity")
-    base = config.image_cache_dir / "games" / "originals"
-    root = base / domain
-    if not root.resolve().is_relative_to(base.resolve()):
-        raise ValueError("Game artwork cache escapes its root")
-    return root
+    return game_artwork_cache_dir(plugin, config.image_cache_dir)
 
 
 def _cached_pair(

@@ -682,3 +682,52 @@ def test_registered_mods_honors_active_profile_override(observation_home):
     assert status == 0
     mod_entry = next(m for m in result["data"]["mods"] if m["mod_uid"] == UID_A)
     assert mod_entry["archives"][0]["status"] == "Enabled"
+
+
+def test_game_inspection_exposes_artwork_paths_without_mutating_cache(observation_home):
+    game = configured_game(observation_home)
+    icon_file = game / "game_icon.png"
+    icon_file.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        b"\x00\x00\x00\rIHDR"
+        b"\x00\x00\x00 \x00\x00\x00 \x08\x02\x00\x00\x00"
+        b"\x00\x00\x00\x00"
+    )
+    plugins_file = observation_home / "config/dunamodmanager/plugins/test_game.yaml"
+    plugin_data = json.loads(plugins_file.read_text())
+    plugin_data["custom_icon_path"] = icon_file.name
+    plugins_file.write_text(json.dumps(plugin_data))
+
+    gen = "a" * 32
+    cover_root = observation_home / "cache/dunamodmanager/images/games/originals/test_game"
+    (cover_root / gen).mkdir(parents=True)
+    original = cover_root / gen / "original"
+    thumbnail = cover_root / gen / "thumbnail.png"
+    png = icon_file.read_bytes()
+    original.write_bytes(png)
+    thumbnail.write_bytes(png)
+    (cover_root / "current.json").write_text(
+        json.dumps(
+            {
+                "generation": gen,
+                "source": "default:None:None",
+                "mtime_ns": None,
+                "original_size": len(png),
+                "thumbnail_size": len(png),
+            }
+        )
+    )
+
+    before = snapshot(observation_home)
+    (s_list, r_list), (s_info, r_info) = invoke_batch(
+        observation_home,
+        [("game", "list"), ("game", "info", "test_game")],
+    )
+    assert s_list == 0 and s_info == 0
+    listed = r_list["data"]["games"][0]
+    assert listed["display_name"] == "Test Game"
+    assert listed["cover_image_path"] == str(thumbnail)
+    assert listed["icon_path"] == str(icon_file)
+    assert r_info["data"]["cover_image_path"] == str(thumbnail)
+    assert r_info["data"]["icon_path"] == str(icon_file)
+    assert snapshot(observation_home) == before
