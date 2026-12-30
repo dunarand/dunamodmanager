@@ -1,0 +1,194 @@
+# Headless compatibility edge-case catalog for Hades II (Hell2Modding / ReturnOfModding).
+schema_version: 1
+domain: "hades2"
+
+proxy_probe_checks:
+  - rule_id: "hell2modding"
+    files:
+      - "Ship/d3d12.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "h2_canonical_hell2modding_and_plugin"
+    description: "Canonical Ship/ Hell2Modding loader and ReturnOfModding plugin deploy with copy fallback and ignore Thunderstore metadata"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Ship/d3d12.dll"
+      - "Ship/ReturnOfModding/plugins/Author-MyMod/main.lua"
+      - "Ship/ReturnOfModding/plugins_data/Author-MyMod/data.json"
+      - "Ship/ReturnOfModding/config/Author-MyMod.cfg"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "Ship/d3d12.dll"
+      - "Ship/ReturnOfModding/plugins/Author-MyMod/main.lua"
+      - "Ship/ReturnOfModding/plugins_data/Author-MyMod/data.json"
+      - "Ship/ReturnOfModding/config/Author-MyMod.cfg"
+    expected_fallback_strategies:
+      "Ship/d3d12.dll": "copy"
+      "Ship/ReturnOfModding/plugins/Author-MyMod/main.lua": "copy"
+      "Ship/ReturnOfModding/plugins_data/Author-MyMod/data.json": "copy"
+      "Ship/ReturnOfModding/config/Author-MyMod.cfg": "copy"
+
+  - id: "h2_loader_rule_wrapped"
+    description: "Wrapped Hell2Modding archive routes d3d12.dll and ReturnOfModding/ into Ship/"
+    kind: "deploy"
+    expected_rule_id: "hades2_loader"
+    files:
+      - "Hell2Modding-1.0.0/d3d12.dll"
+      - "Hell2Modding-1.0.0/ReturnOfModding/plugins/Core/init.lua"
+      - "Hell2Modding-1.0.0/README.md"
+    expected_deployed:
+      - "Ship/d3d12.dll"
+      - "Ship/ReturnOfModding/plugins/Core/init.lua"
+
+  - id: "h2_return_of_modding_directory_rule"
+    description: "Root ReturnOfModding/ directory routes cleanly under Ship/ReturnOfModding/"
+    kind: "deploy"
+    expected_rule_id: "hades2_return_of_modding_directory"
+    files:
+      - "ReturnOfModding/plugins/Helper/main.lua"
+      - "ReturnOfModding/config/Helper.cfg"
+    expected_deployed:
+      - "Ship/ReturnOfModding/plugins/Helper/main.lua"
+      - "Ship/ReturnOfModding/config/Helper.cfg"
+
+  - id: "h2_thunderstore_package_rule"
+    description: "Thunderstore package with manifest.json routes plugins, plugins_data, config, and loose files using archive_name namespace-name"
+    kind: "deploy"
+    archive_name: "Author-BoonMod-1.2.0.zip"
+    expected_rule_id: "hades2_thunderstore_package"
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "plugins/main.lua"
+      - "plugins_data/boons.json"
+      - "config/BoonMod.cfg"
+      - "extra.lua"
+    expected_deployed:
+      - "Ship/ReturnOfModding/plugins/Author-BoonMod/manifest.json"
+      - "Ship/ReturnOfModding/plugins/Author-BoonMod/README.md"
+      - "Ship/ReturnOfModding/plugins/Author-BoonMod/main.lua"
+      - "Ship/ReturnOfModding/plugins_data/Author-BoonMod/boons.json"
+      - "Ship/ReturnOfModding/config/Author-BoonMod/BoonMod.cfg"
+      - "Ship/ReturnOfModding/plugins/Author-BoonMod/extra.lua"
+
+  - id: "h2_named_plugins_rule"
+    description: "Archive containing Namespace-Name/manifest.json routes named folder into Ship/ReturnOfModding/plugins/"
+    kind: "deploy"
+    expected_rule_id: "hades2_named_plugins"
+    files:
+      - "Author-CoolMod/manifest.json"
+      - "Author-CoolMod/main.lua"
+      - "Author-CoolMod/README.md"
+    expected_deployed:
+      - "Ship/ReturnOfModding/plugins/Author-CoolMod/manifest.json"
+      - "Ship/ReturnOfModding/plugins/Author-CoolMod/main.lua"
+      - "Ship/ReturnOfModding/plugins/Author-CoolMod/README.md"
+
+  # --- Negative / Guard Clauses ---
+  - id: "h2_guard_legacy_hades1_content_layout_rejected"
+    description: "Legacy Hades 1 Content/ mod layout with manifest.json must NOT be transformed into Ship/ReturnOfModding/"
+    kind: "guard_no_deploy"
+    archive_name: "Author-OldHades1Mod-1.0.0.zip"
+    expected_rule_id: null
+    files:
+      - "Content/Mods/OldMod/modfile.txt"
+      - "Content/Game/Weapons/PlayerWeapons.sjson"
+      - "manifest.json"
+    expected_deployed: []
+    expected_issues:
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "h2_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/main.lua": "return {}"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "h2_guard_metadata_and_junk_only"
+    description: "Metadata, docs, nested zip, and unrecognized folders without manifest.json deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "icon.png"
+      - "README.md"
+      - "LICENSE"
+      - "nested.zip"
+      - "UnknownFolder/payload.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "h2_crime_macosx_and_rom_folder"
+    description: "__MACOSX metadata and .DS_Store next to ReturnOfModding/ are ignored while plugin deploys cleanly"
+    kind: "deploy"
+    expected_rule_id: "hades2_return_of_modding_directory"
+    files:
+      - "__MACOSX/ReturnOfModding/plugins/._main.lua"
+      - ".DS_Store"
+      - "README.md"
+      - "ReturnOfModding/plugins/CleanMod/main.lua"
+    expected_deployed:
+      - "Ship/ReturnOfModding/plugins/CleanMod/main.lua"
+
+  - id: "h2_crime_windows_backslash_ship"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly under Ship/ReturnOfModding/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Ship\\ReturnOfModding\\plugins\\WinMod\\main.lua"
+      - "Ship\\ReturnOfModding\\config\\WinMod.cfg"
+    expected_deployed:
+      - "Ship/ReturnOfModding/plugins/WinMod/main.lua"
+      - "Ship/ReturnOfModding/config/WinMod.cfg"
+
+  - id: "h2_crime_mixed_case_ship_rom"
+    description: "Mixed-case SHIP/ReturnOfModding/PLUGINS/ deploys cleanly with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SHIP/ReturnOfModding/PLUGINS/CaseMod/main.LUA"
+    expected_deployed:
+      - "SHIP/ReturnOfModding/PLUGINS/CaseMod/main.LUA"
+    expected_fallback_strategies:
+      "SHIP/ReturnOfModding/PLUGINS/CaseMod/main.LUA": "copy"
+
+  - id: "h2_crime_unicode_plugin_filename"
+    description: "Unicode Cyrillic plugin directory and filename deploy cleanly under Ship/ReturnOfModding/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Ship/ReturnOfModding/plugins/Автор-Мод/основной.lua"
+    expected_deployed:
+      - "Ship/ReturnOfModding/plugins/Автор-Мод/основной.lua"
+
+  - id: "h2_manual_variant_balanced_vs_chaos"
+    description: "Non-FOMOD mutually exclusive Hades II plugin variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Balanced/Ship/ReturnOfModding/plugins/Balance/main.lua"
+      - "Option B - Chaos/Ship/ReturnOfModding/plugins/Chaos/main.lua"
+    expected_detected_variants:
+      - "Option A - Balanced"
+      - "Option B - Chaos"
+    variant_steps:
+      - root_subfolder: "Option A - Balanced"
+        expected_deployed:
+          - "Ship/ReturnOfModding/plugins/Balance/main.lua"
+      - root_subfolder: "Option B - Chaos"
+        expected_deployed:
+          - "Ship/ReturnOfModding/plugins/Chaos/main.lua"

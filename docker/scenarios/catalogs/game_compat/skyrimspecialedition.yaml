@@ -1,0 +1,201 @@
+# Headless compatibility edge-case catalog for Skyrim Special Edition (Bethesda Creation Engine).
+schema_version: 1
+domain: "skyrimspecialedition"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "sseedit"
+      exe_path: "SSEEdit/SSEEdit.exe"
+    - id: "bodyslide"
+      exe_path: "CalienteTools/BodySlide/BodySlide.exe"
+  expected_ignored_exes:
+    - "skse64_loader.exe"
+    - "SkyrimSE.exe"
+
+proxy_probe_checks:
+  - rule_id: "engine_fixes"
+    files:
+      - "d3dx9_42.dll"
+  - rule_id: "enb"
+    files:
+      - "d3d11.dll"
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sse_canonical_data_and_skse_plugin"
+    description: "Canonical Data/ mod deploys SKSE plugins with copy fallback and Data assets with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data/SampleMod.esp"
+      - "Data/SampleMod.bsa"
+      - "Data/SKSE/Plugins/SamplePlugin.dll"
+      - "Data/SKSE/Plugins/SamplePlugin.toml"
+      - "README.md"
+    expected_deployed:
+      - "Data/SampleMod.esp"
+      - "Data/SampleMod.bsa"
+      - "Data/SKSE/Plugins/SamplePlugin.dll"
+      - "Data/SKSE/Plugins/SamplePlugin.toml"
+    expected_fallback_strategies:
+      "Data/SKSE/Plugins/SamplePlugin.dll": "copy"
+      "Data/SKSE/Plugins/SamplePlugin.toml": "copy"
+      "Data/SampleMod.esp": "symlink"
+      "Data/SampleMod.bsa": "symlink"
+
+  - id: "sse_flat_mod_elevated_into_data"
+    description: "Wrapped flat Creation Engine mod (.esp + meshes/ + SKSE/) elevates cleanly into Data/"
+    kind: "deploy"
+    expected_rule_id: "skyrimse_data_elevation"
+    files:
+      - "MyQuestMod_v1.2/MyQuest.esp"
+      - "MyQuestMod_v1.2/meshes/actors/npc.nif"
+      - "MyQuestMod_v1.2/SKSE/Plugins/MyQuest.dll"
+      - "MyQuestMod_v1.2/README.txt"
+    expected_deployed:
+      - "Data/MyQuest.esp"
+      - "Data/meshes/actors/npc.nif"
+      - "Data/SKSE/Plugins/MyQuest.dll"
+
+  - id: "sse_plugins_txt_never_prefixes_esp_on_disk"
+    description: "plugins_txt strategy must NEVER rename .esm/.esp/.esl filenames on disk even with order_index"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 20
+    files:
+      - "Data/MyMaster.esm"
+      - "Data/MyPatch.esp"
+      - "Data/MyLight.esl"
+    expected_deployed:
+      - "Data/MyMaster.esm"
+      - "Data/MyPatch.esp"
+      - "Data/MyLight.esl"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sse_guard_skse_root_loader_not_elevated_into_data"
+    description: "SKSE64 root loader archive must NOT be elevated into Data/ by skyrimse_data_elevation"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "skse64_loader.exe"
+      - "skse64_1_6_1170.dll"
+      - "Data/Scripts/Actor.pex"
+    expected_deployed:
+      - "skse64_loader.exe"
+      - "skse64_1_6_1170.dll"
+      - "Data/Scripts/Actor.pex"
+
+  - id: "sse_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/Sample.esp": "esp"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sse_guard_meta_ini_src_and_junk_not_deployed"
+    description: "MO2 meta.ini, src/ sources, docs, and unknown folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "meta.ini"
+      - "src/main.cpp"
+      - "README.md"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sse_crime_game_folder_wrapped_data"
+    description: "Author zipped outer 'Skyrim Special Edition/Data/...' folder — unwraps cleanly without double-nesting Data/"
+    kind: "deploy"
+    files:
+      - "Skyrim Special Edition/Data/Wrapped.esp"
+      - "Skyrim Special Edition/Data/SKSE/Plugins/Wrapped.dll"
+      - "README.txt"
+    expected_deployed:
+      - "Data/Wrapped.esp"
+      - "Data/SKSE/Plugins/Wrapped.dll"
+
+  - id: "sse_crime_mixed_case_data_and_skse"
+    description: "Uppercase DATA/SKSE/PLUGINS/ still gets copy fallback and deploys cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "DATA/SKSE/PLUGINS/UpperFix.DLL"
+      - "DATA/UpperMod.ESP"
+    expected_deployed:
+      - "DATA/SKSE/PLUGINS/UpperFix.DLL"
+      - "DATA/UpperMod.ESP"
+    expected_fallback_strategies:
+      "DATA/SKSE/PLUGINS/UpperFix.DLL": "copy"
+      "DATA/UpperMod.ESP": "symlink"
+
+  - id: "sse_crime_multi_option_non_fomod_guard"
+    description: "Multiple competing option folders without FOMOD must NOT blindly deploy"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "Option A - 2K/Data/textures.bsa"
+      - "Option B - 4K/Data/textures.bsa"
+    expected_deployed: []
+    expected_issues:
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "sse_crime_wrapped_fomod_and_corrupt_xml_guard"
+    description: "Wrapped FOMOD with empty/corrupt ModuleConfig.xml unwraps cleanly, flags is_fomod, and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: "unwrap_single_folder"
+    files:
+      "MyPack/fomod/ModuleConfig.xml": ""
+      "MyPack/00 Core/Sample.esp": "esp"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sse_crime_trailing_space_folder_recovered"
+    description: "Accidental trailing space in folder name ('Data /spaced.esp') is cleanly recovered into Data/spaced.esp"
+    kind: "deploy"
+    expected_rule_id: "skyrimse_data_elevation"
+    files:
+      - "Data /spaced.esp"
+    expected_deployed:
+      - "Data/spaced.esp"
+
+  - id: "sse_crime_cyrillic_filename_and_case_split_data"
+    description: "Cyrillic filenames and case-split Data/ + data/ deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data/мод_основной.esp"
+      - "data/textures/armor.dds"
+    expected_deployed:
+      - "Data/мод_основной.esp"
+      - "data/textures/armor.dds"
+
+  - id: "sse_manual_variant_2k_vs_4k_switch"
+    description: "Non-FOMOD 2K vs 4K option folders are detected, selectable, and switchable cleanly"
+    kind: "manual_variant"
+    files:
+      - "Option A - 2K/Data/textures_2k.bsa"
+      - "Option B - 4K/Data/textures_4k.bsa"
+    expected_detected_variants:
+      - "Option A - 2K"
+      - "Option B - 4K"
+    variant_steps:
+      - root_subfolder: "Option A - 2K"
+        expected_deployed:
+          - "Data/textures_2k.bsa"
+      - root_subfolder: "Option B - 4K"
+        expected_deployed:
+          - "Data/textures_4k.bsa"

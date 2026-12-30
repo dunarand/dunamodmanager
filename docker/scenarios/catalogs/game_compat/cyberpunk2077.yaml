@@ -1,0 +1,342 @@
+# Headless compatibility edge-case catalog for Cyberpunk 2077.
+schema_version: 1
+domain: "cyberpunk2077"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "wolvenkit"
+      exe_path: "WolvenKit.exe"
+    - id: "redmod"
+      exe_path: "tools/redmod/bin/redMod.exe"
+  expected_ignored_exes:
+    - "scc.exe"
+    - "Cyberpunk2077.exe"
+
+proxy_probe_checks:
+  - rule_id: "cet"
+    files:
+      - "bin/x64/version.dll"
+  - rule_id: "red4ext"
+    files:
+      - "bin/x64/winmm.dll"
+  - rule_id: "reshade"
+    files:
+      - "bin/x64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "cp_canonical_multi_subsystem"
+    description: "Canonical multi-subsystem mod deploys with hardlink/fallback strategies and no transform"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "archive/pc/mod/sample.archive"
+      - "archive/pc/mod/sample.xl"
+      - "r6/scripts/sample_mod/core.reds"
+      - "bin/x64/plugins/cyber_engine_tweaks/mods/SampleCET/init.lua"
+      - "red4ext/plugins/SampleExt/sample.dll"
+      - "README.md"
+    expected_deployed:
+      - "archive/pc/mod/sample.archive"
+      - "archive/pc/mod/sample.xl"
+      - "r6/scripts/sample_mod/core.reds"
+      - "bin/x64/plugins/cyber_engine_tweaks/mods/SampleCET/init.lua"
+      - "red4ext/plugins/SampleExt/sample.dll"
+    expected_fallback_strategies:
+      "archive/pc/mod/sample.archive": "symlink"
+      "r6/scripts/sample_mod/core.reds": "symlink"
+      "bin/x64/plugins/cyber_engine_tweaks/mods/SampleCET/init.lua": "copy"
+      "red4ext/plugins/SampleExt/sample.dll": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "cp_wrapped_root_archive_and_xl"
+    description: "Single-folder wrapped bare .archive and .xl transform into archive/pc/mod/ and skip docs"
+    kind: "deploy"
+    expected_rule_id: "cp2077_root_archive_routing"
+    files:
+      - "MyMod_v1.0/custom_car.archive"
+      - "MyMod_v1.0/custom_car.archive.xl"
+      - "MyMod_v1.0/README.txt"
+    expected_deployed:
+      - "archive/pc/mod/custom_car.archive"
+      - "archive/pc/mod/custom_car.archive.xl"
+
+  - id: "cp_partial_pc_mod_hierarchy"
+    description: "Partial pc/mod/ hierarchy routes into archive/pc/mod/"
+    kind: "deploy"
+    expected_rule_id: "cp2077_partial_archive_routing"
+    files:
+      - "pc/mod/textures.archive"
+    expected_deployed:
+      - "archive/pc/mod/textures.archive"
+
+  - id: "cp_partial_cet_folder"
+    description: "Partial plugins/cyber_engine_tweaks/ folder routes into bin/x64/plugins/cyber_engine_tweaks/"
+    kind: "deploy"
+    expected_rule_id: "cp2077_cet_folder_routing"
+    files:
+      - "plugins/cyber_engine_tweaks/mods/MyHUD/init.lua"
+      - "plugins/cyber_engine_tweaks/mods/MyHUD/config.json"
+    expected_deployed:
+      - "bin/x64/plugins/cyber_engine_tweaks/mods/MyHUD/init.lua"
+      - "bin/x64/plugins/cyber_engine_tweaks/mods/MyHUD/config.json"
+    expected_fallback_strategies:
+      "bin/x64/plugins/cyber_engine_tweaks/mods/MyHUD/init.lua": "copy"
+
+  - id: "cp_bare_cet_init_lua"
+    description: "Bare init.lua CET mod routes into bin/x64/plugins/cyber_engine_tweaks/mods/{mod_title}/ and excludes docs"
+    kind: "deploy"
+    mod_title: "BareHUD"
+    expected_rule_id: "cp2077_cet_bare_routing"
+    files:
+      - "init.lua"
+      - "settings.json"
+      - "README.md"
+      - "preview.png"
+    expected_deployed:
+      - "bin/x64/plugins/cyber_engine_tweaks/mods/BareHUD/init.lua"
+      - "bin/x64/plugins/cyber_engine_tweaks/mods/BareHUD/settings.json"
+
+  - id: "cp_redscript_partial_and_bare"
+    description: "Partial scripts/ folder routes into r6/scripts/"
+    kind: "deploy"
+    expected_rule_id: "cp2077_redscript_routing"
+    files:
+      - "scripts/QuickFix/main.reds"
+    expected_deployed:
+      - "r6/scripts/QuickFix/main.reds"
+
+  - id: "cp_tweakxl_bare_yaml"
+    description: "Bare TweakXL .yaml routes into r6/tweaks/{mod_title}/"
+    kind: "deploy"
+    mod_title: "VehicleTweaks"
+    expected_rule_id: "cp2077_tweakxl_routing"
+    files:
+      - "handling.yaml"
+    expected_deployed:
+      - "r6/tweaks/VehicleTweaks/handling.yaml"
+
+  - id: "cp_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes .archive/.xl on disk while leaving staging untouched"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 15
+    files:
+      - "archive/pc/mod/ordered_mesh.archive"
+      - "r6/scripts/non_prefixed.reds"
+    expected_deployed:
+      - "archive/pc/mod/0015_ordered_mesh.archive"
+      - "r6/scripts/non_prefixed.reds"
+
+  # --- Negative / Guard Clauses: Expected NOT to deploy or NOT to transform ---
+  - id: "cp_guard_archive_pc_mod_subdirectory"
+    description: "Nested folder inside archive/pc/mod/ must NOT deploy and must be flagged as unrecognized"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "archive/pc/mod/ColorVariant/car_red.archive"
+    expected_deployed: []
+    expected_issues:
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "cp_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing without installer selection"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/archive/pc/mod/option.archive": "arc"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "cp_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested variant zips, and unknown root folders must deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "variant_angel.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "cp_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt must NOT block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Cyberpunk 2077/archive/pc/mod/._car.archive"
+      - ".DS_Store"
+      - "README.txt"
+      - "Cyberpunk 2077/archive/pc/mod/car.archive"
+    expected_deployed:
+      - "archive/pc/mod/car.archive"
+
+  - id: "cp_crime_windows_backslash_zip_entries"
+    description: "Windows backslash ZIP member paths must normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "archive\\pc\\mod\\win_packed.archive"
+      - "r6\\scripts\\win_mod\\main.reds"
+    expected_deployed:
+      - "archive/pc/mod/win_packed.archive"
+      - "r6/scripts/win_mod/main.reds"
+
+  - id: "cp_crime_hostile_mod_title_and_unicode_filenames"
+    description: "Hostile punctuation/path chars and version dot in mod_title are sanitized safely when routing bare init.lua"
+    kind: "deploy"
+    mod_title: "../Author's <HUD> & [v2.0]: (Fixed)"
+    xfail_reason: "Known bug: recipe_plan._resolve_mapped_file_dest treats dots in {mod_title} directory names as file extensions"
+    expected_rule_id: "cp2077_cet_bare_routing"
+    files:
+      - "init.lua"
+      - "café_config.json"
+    expected_deployed:
+      - "bin/x64/plugins/cyber_engine_tweaks/mods/Author's HUD & [v2.0] (Fixed)/init.lua"
+      - "bin/x64/plugins/cyber_engine_tweaks/mods/Author's HUD & [v2.0] (Fixed)/café_config.json"
+
+  - id: "cp_crime_cjk_and_zero_byte_files"
+    description: "CJK Unicode filenames and 0-byte placeholder files deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      "archive/pc/mod/日本語_mod.archive": "arc"
+      "r6/scripts/empty_marker.reds": ""
+    expected_deployed:
+      - "archive/pc/mod/日本語_mod.archive"
+      - "r6/scripts/empty_marker.reds"
+
+  - id: "cp_crime_leading_dot_slash_in_tar"
+    description: "TAR.GZ archive with leading ./ paths normalizes and deploys cleanly"
+    kind: "deploy"
+    archive_format: "tar.gz"
+    expected_rule_id: null
+    files:
+      - "./archive/pc/mod/dot_slash.archive"
+    expected_deployed:
+      - "archive/pc/mod/dot_slash.archive"
+
+  - id: "cp_crime_wrapped_and_uppercase_fomod_guard"
+    description: "Wrapped uppercase FOMOD (MyMod/FOMOD/moduleconfig.xml) unwraps to FOMOD root, flags is_fomod, and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: "unwrap_single_folder"
+    files:
+      "MyMod_v1/FOMOD/moduleconfig.xml": "<config/>"
+      "MyMod_v1/00 Main/archive/pc/mod/opt.archive": "arc"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "cp_crime_double_nested_canonical_root_guard"
+    description: "Accidentally double-nested archive/archive/pc/mod/ must NOT deploy and must be flagged"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "archive/archive/pc/mod/oops.archive"
+    expected_deployed: []
+    expected_issues:
+      has_deployable_files: false
+
+  - id: "cp_crime_double_wrapped_folder_guard"
+    description: "Double-wrapped outer folders (Release/MyMod/archive/pc/mod/...) must not silently corrupt layout"
+    kind: "guard_no_deploy"
+    files:
+      - "Release/MyMod/archive/pc/mod/deep.archive"
+    expected_deployed: []
+
+  - id: "cp_crime_case_split_directories"
+    description: "Windows-packed case-split archive/ and ARCHIVE/ both deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "archive/pc/mod/lower.archive"
+      - "ARCHIVE/PC/MOD/UPPER.ARCHIVE"
+    expected_deployed:
+      - "archive/pc/mod/lower.archive"
+      - "ARCHIVE/PC/MOD/UPPER.ARCHIVE"
+
+  - id: "cp_crime_mixed_canonical_plus_stray_root_archive"
+    description: "Canonical archive/pc/mod/ alongside stray root .archive deploys canonical file and flags stray root"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "archive/pc/mod/main.archive"
+      - "stray_root.archive"
+    expected_deployed:
+      - "archive/pc/mod/main.archive"
+    expected_issues:
+      has_unrecognized_items: true
+      has_deployable_files: true
+
+  - id: "cp_crime_mixed_valid_mod_with_nested_optional_zip"
+    description: "Valid mod bundled with an optional nested .zip deploys the valid file, skips the zip, and flags nested_archives"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "archive/pc/mod/main_body.archive"
+      - "optional_patch.zip"
+    expected_deployed:
+      - "archive/pc/mod/main_body.archive"
+    expected_issues:
+      has_nested_archives: true
+      has_deployable_files: true
+
+  - id: "cp_crime_multi_variant_non_fomod_guard"
+    description: "Multiple competing variant folders without FOMOD must NOT blindly deploy both variants"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "01 Dark Theme/archive/pc/mod/theme.archive"
+      - "02 Light Theme/archive/pc/mod/theme.archive"
+    expected_deployed: []
+    expected_issues:
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Non-FOMOD Manual Variant / Option Selection ---
+  - id: "cp_manual_variant_mutually_exclusive_switch"
+    description: "Non-FOMOD mutually exclusive variants are detected, selectable, and switchable without leftovers"
+    kind: "manual_variant"
+    files:
+      - "01 Dark Theme/archive/pc/mod/dark_hud.archive"
+      - "02 Light Theme/archive/pc/mod/light_hud.archive"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Dark Theme"
+      - "02 Light Theme"
+    variant_steps:
+      - root_subfolder: "01 Dark Theme"
+        expected_deployed:
+          - "archive/pc/mod/dark_hud.archive"
+      - root_subfolder: "02 Light Theme"
+        expected_deployed:
+          - "archive/pc/mod/light_hud.archive"
+
+  - id: "cp_manual_variant_main_plus_optional_addon"
+    description: "Non-FOMOD Main + Optional folders can be combined via folder_mappings into game root"
+    kind: "manual_variant"
+    files:
+      - "00 Main/archive/pc/mod/base.archive"
+      - "01 Optional Script/r6/scripts/addon.reds"
+    expected_detected_variants:
+      - "00 Main"
+      - "01 Optional Script"
+    variant_steps:
+      - folder_mappings:
+          "00 Main/archive": "archive"
+          "01 Optional Script/r6": "r6"
+        expected_deployed:
+          - "archive/pc/mod/base.archive"
+          - "r6/scripts/addon.reds"

@@ -1,0 +1,220 @@
+# Headless compatibility edge-case catalog for Starfield (Bethesda Creation Engine 2).
+schema_version: 1
+domain: "starfield"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "sf1edit"
+      exe_path: "SF1Edit/SF1Edit64.exe"
+    - id: "loot"
+      exe_path: "LOOT/LOOT.exe"
+    - id: "wrye_bash"
+      exe_path: "Wrye Bash/Wrye Bash.exe"
+  expected_ignored_exes:
+    - "sfse_loader.exe"
+    - "Starfield.exe"
+    - "CreationKit.exe"
+
+proxy_probe_checks:
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+  - rule_id: "asi_loader"
+    files:
+      - "winhttp.dll"
+  - rule_id: "bink2w64_asi"
+    files:
+      - "bink2w64.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sf_canonical_data_and_sfse_plugin"
+    description: "Canonical Data/ mod deploys SFSE plugins with copy fallback and Data assets with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data/SampleMod.esm"
+      - "Data/SampleMod - Main.ba2"
+      - "Data/SFSE/Plugins/SamplePlugin.dll"
+      - "Data/SFSE/Plugins/SamplePlugin.toml"
+      - "README.md"
+    expected_deployed:
+      - "Data/SampleMod.esm"
+      - "Data/SampleMod - Main.ba2"
+      - "Data/SFSE/Plugins/SamplePlugin.dll"
+      - "Data/SFSE/Plugins/SamplePlugin.toml"
+    expected_fallback_strategies:
+      "Data/SFSE/Plugins/SamplePlugin.dll": "copy"
+      "Data/SFSE/Plugins/SamplePlugin.toml": "copy"
+      "Data/SampleMod.esm": "symlink"
+      "Data/SampleMod - Main.ba2": "symlink"
+
+  - id: "sf_flat_mod_elevated_into_data"
+    description: "Wrapped flat Creation Engine 2 mod (.esm + interface/ + geometries/ + SFSE/) elevates cleanly into Data/"
+    kind: "deploy"
+    expected_rule_id: "starfield_data_elevation"
+    files:
+      - "StarUI_v1.0/StarUI.esm"
+      - "StarUI_v1.0/interface/hudmenu.swf"
+      - "StarUI_v1.0/geometries/mesh.mesh"
+      - "StarUI_v1.0/SFSE/Plugins/StarUI.dll"
+      - "StarUI_v1.0/README.txt"
+    expected_deployed:
+      - "Data/StarUI.esm"
+      - "Data/interface/hudmenu.swf"
+      - "Data/geometries/mesh.mesh"
+      - "Data/SFSE/Plugins/StarUI.dll"
+
+  - id: "sf_plugins_txt_never_prefixes_plugins_on_disk"
+    description: "plugins_txt strategy must NEVER rename .esm/.esp/.esl filenames on disk even with order_index"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 20
+    files:
+      - "Data/MyMaster.esm"
+      - "Data/MyPatch.esp"
+      - "Data/MyLight.esl"
+    expected_deployed:
+      - "Data/MyMaster.esm"
+      - "Data/MyPatch.esp"
+      - "Data/MyLight.esl"
+
+  - id: "sf_root_bink2w64_and_asi_plugins_deploy"
+    description: "Ultimate ASI Loader (bink2w64.dll) and root Plugins/ deploy cleanly without elevation into Data/"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "bink2w64.dll"
+      - "bink2w64Hooked.dll"
+      - "Plugins/MyAsi.asi"
+      - "Plugins/MyAsi.ini"
+    expected_deployed:
+      - "bink2w64.dll"
+      - "bink2w64Hooked.dll"
+      - "Plugins/MyAsi.asi"
+      - "Plugins/MyAsi.ini"
+    expected_fallback_strategies:
+      "Plugins/MyAsi.asi": "copy"
+      "bink2w64.dll": "symlink"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sf_guard_sfse_root_loader_not_elevated_into_data"
+    description: "SFSE root loader archive must NOT be elevated into Data/ by starfield_data_elevation"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "sfse_loader.exe"
+      - "sfse_1_14_70.dll"
+      - "Data/SFSE/Plugins/Plugin.dll"
+    expected_deployed:
+      - "sfse_loader.exe"
+      - "sfse_1_14_70.dll"
+      - "Data/SFSE/Plugins/Plugin.dll"
+
+  - id: "sf_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/Sample.esm": "esm"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sf_guard_meta_ini_src_and_junk_not_deployed"
+    description: "MO2 meta.ini, src/ sources, docs, nested zips, and unknown folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "meta.ini"
+      - "src/main.cpp"
+      - "README.md"
+      - "nested.zip"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sf_crime_macosx_and_readme_wrapper"
+    description: "__MACOSX metadata and sibling README.txt next to a single wrapper folder still unwrap and deploy Data/"
+    kind: "deploy"
+    files:
+      - "__MACOSX/ShipMod/._ShipMod.esm"
+      - ".DS_Store"
+      - "README.txt"
+      - "ShipMod/Data/ShipMod.esm"
+      - "ShipMod/Data/SFSE/Plugins/ShipMod.dll"
+    expected_deployed:
+      - "Data/ShipMod.esm"
+      - "Data/SFSE/Plugins/ShipMod.dll"
+
+  - id: "sf_crime_game_folder_wrapped_data"
+    description: "Author zipped outer 'Starfield/Data/...' folder — unwraps cleanly without double-nesting Data/"
+    kind: "deploy"
+    files:
+      - "Starfield/Data/Wrapped.esm"
+      - "Starfield/Data/SFSE/Plugins/Wrapped.dll"
+      - "README.txt"
+    expected_deployed:
+      - "Data/Wrapped.esm"
+      - "Data/SFSE/Plugins/Wrapped.dll"
+
+  - id: "sf_crime_windows_backslash_data"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly into Data/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data\\SFSE\\Plugins\\WinPlugin.dll"
+      - "Data\\WinMod.esm"
+      - "Data\\geometries\\ship.mesh"
+    expected_deployed:
+      - "Data/SFSE/Plugins/WinPlugin.dll"
+      - "Data/WinMod.esm"
+      - "Data/geometries/ship.mesh"
+
+  - id: "sf_crime_mixed_case_data_and_sfse"
+    description: "Uppercase DATA/SFSE/PLUGINS/ still gets copy fallback and deploys cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "DATA/SFSE/PLUGINS/UpperFix.DLL"
+      - "DATA/UpperMod.ESM"
+    expected_deployed:
+      - "DATA/SFSE/PLUGINS/UpperFix.DLL"
+      - "DATA/UpperMod.ESM"
+    expected_fallback_strategies:
+      "DATA/SFSE/PLUGINS/UpperFix.DLL": "copy"
+      "DATA/UpperMod.ESM": "symlink"
+
+  - id: "sf_crime_unicode_filename_and_case_split_data"
+    description: "Unicode Cyrillic filenames and case-split Data/ + data/ deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data/звезда_мод.esm"
+      - "data/textures/hull.dds"
+    expected_deployed:
+      - "Data/звезда_мод.esm"
+      - "data/textures/hull.dds"
+
+  - id: "sf_manual_variant_ui_presets_switch"
+    description: "Non-FOMOD UI preset option folders are detected, selectable, and switchable cleanly"
+    kind: "manual_variant"
+    files:
+      - "Option A - Compact/Data/interface/hud_compact.swf"
+      - "Option B - VanillaPlus/Data/interface/hud_plus.swf"
+    expected_detected_variants:
+      - "Option A - Compact"
+      - "Option B - VanillaPlus"
+    variant_steps:
+      - root_subfolder: "Option A - Compact"
+        expected_deployed:
+          - "Data/interface/hud_compact.swf"
+      - root_subfolder: "Option B - VanillaPlus"
+        expected_deployed:
+          - "Data/interface/hud_plus.swf"

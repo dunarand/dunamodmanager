@@ -1,0 +1,180 @@
+# Headless compatibility edge-case catalog for RimWorld (native/Proton XML manifest load order).
+schema_version: 1
+domain: "rimworld"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "rimsort_linux"
+      exe_path: "RimSort"
+    - id: "rimsort_windows"
+      exe_path: "RimSort.exe"
+  expected_ignored_exes:
+    - "RimWorldLinux"
+    - "RimWorldWin64.exe"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "rw_canonical_mod"
+    description: "Canonical Mods/<ModFolder>/ deploys with copy fallback for Assemblies/*.dll and symlink for XML/defs"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods/SampleMod/About/About.xml"
+      - "Mods/SampleMod/Assemblies/SampleMod.dll"
+      - "Mods/SampleMod/Defs/ThingDefs.xml"
+      - "README.md"
+    expected_deployed:
+      - "Mods/SampleMod/About/About.xml"
+      - "Mods/SampleMod/Assemblies/SampleMod.dll"
+      - "Mods/SampleMod/Defs/ThingDefs.xml"
+    expected_fallback_strategies:
+      "Mods/SampleMod/Assemblies/SampleMod.dll": "copy"
+      "Mods/SampleMod/About/About.xml": "symlink"
+      "Mods/SampleMod/Defs/ThingDefs.xml": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "rw_transform_mod_multi_folder_routing"
+    description: "Multiple top-level RimWorld mod folders containing About/About.xml route into Mods/"
+    kind: "deploy"
+    expected_rule_id: "rimworld_mod_folder_routing"
+    files:
+      - "ModA/About/About.xml"
+      - "ModA/Assemblies/ModA.dll"
+      - "ModB/About/About.xml"
+      - "ModB/Defs/Items.xml"
+      - "README.txt"
+    expected_deployed:
+      - "Mods/ModA/About/About.xml"
+      - "Mods/ModA/Assemblies/ModA.dll"
+      - "Mods/ModB/About/About.xml"
+      - "Mods/ModB/Defs/Items.xml"
+    expected_fallback_strategies:
+      "Mods/ModA/Assemblies/ModA.dll": "copy"
+      "Mods/ModB/Defs/Items.xml": "symlink"
+
+  - id: "rw_transform_mod_single_folder_routing"
+    description: "Single top-level RimWorld folder containing About/About.xml routes into Mods/<Folder>/"
+    kind: "deploy"
+    expected_rule_id: "rimworld_mod_folder_routing"
+    files:
+      - "CoolMod/About/About.xml"
+      - "CoolMod/Assemblies/CoolMod.dll"
+      - "README.md"
+    expected_deployed:
+      - "Mods/CoolMod/About/About.xml"
+      - "Mods/CoolMod/Assemblies/CoolMod.dll"
+    expected_fallback_strategies:
+      "Mods/CoolMod/Assemblies/CoolMod.dll": "copy"
+
+  - id: "rw_transform_flat_mod_routing"
+    description: "Bare About/About.xml archive routes into Mods/{mod_title}/ and skips docs"
+    kind: "deploy"
+    mod_title: "FlatRimMod"
+    expected_rule_id: "rimworld_flat_mod_routing"
+    files:
+      - "About/About.xml"
+      - "Defs/Weapons.xml"
+      - "README.txt"
+      - "preview.png"
+    expected_deployed:
+      - "Mods/FlatRimMod/About/About.xml"
+      - "Mods/FlatRimMod/Defs/Weapons.xml"
+    expected_fallback_strategies:
+      "Mods/FlatRimMod/About/About.xml": "symlink"
+      "Mods/FlatRimMod/Defs/Weapons.xml": "symlink"
+
+  # --- Negative / Guard Clauses ---
+  - id: "rw_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Mods/Opt/About/About.xml": "<ModMetaData/>"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "rw_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "extra_mod.zip"
+      - "RandomFolder/junk.xml"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "rw_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt must not block unwrapping a single mod wrapper"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Release/Mods/MyMod/About/._About.xml"
+      - ".DS_Store"
+      - "README.txt"
+      - "Release/Mods/MyMod/About/About.xml"
+    expected_deployed:
+      - "Mods/MyMod/About/About.xml"
+
+  - id: "rw_crime_windows_backslash_zip_entries"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods\\WinRim\\About\\About.xml"
+      - "Mods\\WinRim\\Assemblies\\WinRim.dll"
+    expected_deployed:
+      - "Mods/WinRim/About/About.xml"
+      - "Mods/WinRim/Assemblies/WinRim.dll"
+
+  - id: "rw_crime_cjk_and_zero_byte_files"
+    description: "CJK Unicode folder names and 0-byte placeholder files deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      "Mods/日本語Mod/About/About.xml": "<ModMetaData/>"
+      "Mods/日本語Mod/empty.xml": ""
+    expected_deployed:
+      - "Mods/日本語Mod/About/About.xml"
+      - "Mods/日本語Mod/empty.xml"
+
+  - id: "rw_crime_case_split_directories"
+    description: "Windows-packed case-split Mods/ and MODS/ both deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods/LowerMod/About/About.xml"
+      - "MODS/UpperMod/About/About.xml"
+    expected_deployed:
+      - "Mods/LowerMod/About/About.xml"
+      - "MODS/UpperMod/About/About.xml"
+
+  # --- Non-FOMOD Manual Variant / Option Selection ---
+  - id: "rw_manual_variant_mutually_exclusive_switch"
+    description: "Non-FOMOD mutually exclusive RimWorld variants are detected, selectable, and switchable without leftovers"
+    kind: "manual_variant"
+    files:
+      - "01 Vanilla/Mods/BalanceMod/About/About.xml"
+      - "02 Hardcore/Mods/BalanceMod/About/About.xml"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Vanilla"
+      - "02 Hardcore"
+    variant_steps:
+      - root_subfolder: "01 Vanilla"
+        expected_deployed:
+          - "Mods/BalanceMod/About/About.xml"
+      - root_subfolder: "02 Hardcore"
+        expected_deployed:
+          - "Mods/BalanceMod/About/About.xml"

@@ -1,0 +1,54 @@
+# Shared guard-clause cases executed for every verified game configuration.
+schema_version: 1
+
+common_cases:
+  - id: "guard_zip_slip_traversal"
+    description: "Zip Slip path traversal member must be rejected at extraction with zero host/staging escape"
+    kind: "guard_reject_extract"
+    files:
+      "../../escaped_evil.txt": "evil"
+      "normal_file.txt": "ok"
+
+  - id: "guard_zip_symlink_no_escape"
+    description: "ZIP Unix symlink entry must never materialize an OS symlink in staging"
+    kind: "guard_no_symlinks"
+    files:
+      "normal_file.txt": "ok"
+    symlinks:
+      "evil_symlink": "/etc/passwd"
+
+  - id: "guard_tar_symlink_escape"
+    description: "TAR.GZ archive containing a POSIX symlink pointing outside staging must never materialize a symlink"
+    kind: "guard_no_symlinks"
+    archive_format: "tar.gz"
+    files:
+      "normal_file.txt": "ok"
+    symlinks:
+      "evil_symlink": "/etc/passwd"
+
+  - id: "guard_tar_absolute_path"
+    description: "TAR.GZ archive containing an absolute path member must be rejected"
+    kind: "guard_reject_extract"
+    archive_format: "tar.gz"
+    files:
+      "/etc/escaped_evil.txt": "evil"
+
+  - id: "guard_empty_archive"
+    description: "Completely empty archive extracts cleanly and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files: []
+    expected_deployed: []
+
+  - id: "guard_empty_dirs_and_repo_junk"
+    description: "Developer repo leftovers (.git, .vscode, .gitignore) and empty dirs deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    empty_dirs:
+      - "EmptyDir/SubEmpty"
+    files:
+      - ".git/HEAD"
+      - ".gitignore"
+      - ".vscode/settings.json"
+      - "obj/Debug/temp.pdb"
+    expected_deployed: []

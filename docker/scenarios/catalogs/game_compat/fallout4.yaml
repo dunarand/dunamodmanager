@@ -1,0 +1,251 @@
+# Headless compatibility edge-case catalog for Fallout 4 (Bethesda Creation Engine).
+schema_version: 1
+domain: "fallout4"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "fo4edit"
+      exe_path: "FO4Edit/FO4Edit64.exe"
+    - id: "bodyslide"
+      exe_path: "Tools/BodySlide/BodySlide x64.exe"
+    - id: "wrye_bash"
+      exe_path: "Mopy/Wrye Bash.exe"
+  expected_ignored_exes:
+    - "f4se_loader.exe"
+    - "Fallout4.exe"
+    - "Fallout4Launcher.exe"
+
+proxy_probe_checks:
+  - rule_id: "plugin_preloader_winhttp"
+    files:
+      - "winhttp.dll"
+  - rule_id: "plugin_preloader_iphlpapi"
+    files:
+      - "IpHlpAPI.dll"
+  - rule_id: "plugin_preloader_d3dx9"
+    files:
+      - "d3dx9_42.dll"
+  - rule_id: "enb"
+    files:
+      - "d3d11.dll"
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "fo4_canonical_data_and_f4se_plugin"
+    description: "Canonical Data/ mod deploys F4SE plugins with copy fallback and Data assets with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data/SampleMod.esp"
+      - "Data/SampleMod - Main.ba2"
+      - "Data/F4SE/Plugins/SamplePlugin.dll"
+      - "Data/F4SE/Plugins/SamplePlugin.ini"
+      - "README.md"
+    expected_deployed:
+      - "Data/SampleMod.esp"
+      - "Data/SampleMod - Main.ba2"
+      - "Data/F4SE/Plugins/SamplePlugin.dll"
+      - "Data/F4SE/Plugins/SamplePlugin.ini"
+    expected_fallback_strategies:
+      "Data/F4SE/Plugins/SamplePlugin.dll": "copy"
+      "Data/F4SE/Plugins/SamplePlugin.ini": "copy"
+      "Data/SampleMod.esp": "symlink"
+      "Data/SampleMod - Main.ba2": "symlink"
+
+  - id: "fo4_flat_mod_elevated_into_data"
+    description: "Wrapped flat Creation Engine mod (.esp + .ba2 + meshes/ + F4SE/) elevates cleanly into Data/"
+    kind: "deploy"
+    expected_rule_id: "fallout4_data_elevation"
+    files:
+      - "MySettlementMod_v1.0/MyMod.esp"
+      - "MySettlementMod_v1.0/MyMod - Main.ba2"
+      - "MySettlementMod_v1.0/meshes/actors/prop.nif"
+      - "MySettlementMod_v1.0/F4SE/Plugins/MyMod.dll"
+      - "MySettlementMod_v1.0/README.txt"
+    expected_deployed:
+      - "Data/MyMod.esp"
+      - "Data/MyMod - Main.ba2"
+      - "Data/meshes/actors/prop.nif"
+      - "Data/F4SE/Plugins/MyMod.dll"
+
+  - id: "fo4_plugins_txt_never_prefixes_esp_on_disk"
+    description: "plugins_txt strategy must NEVER rename .esm/.esp/.esl filenames on disk even with order_index"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 20
+    files:
+      - "Data/MyMaster.esm"
+      - "Data/MyPatch.esp"
+      - "Data/MyLight.esl"
+    expected_deployed:
+      - "Data/MyMaster.esm"
+      - "Data/MyPatch.esp"
+      - "Data/MyLight.esl"
+
+  - id: "fo4_root_preloader_and_tbb_deploy"
+    description: "Root xSE PluginPreloader and TBB libraries deploy to game root without being elevated into Data/"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "IpHlpAPI.dll"
+      - "xSE PluginPreloader.xml"
+      - "tbb.dll"
+      - "tbbmalloc.dll"
+      - "Data/F4SE/Plugins/Buffout4.dll"
+    expected_deployed:
+      - "IpHlpAPI.dll"
+      - "xSE PluginPreloader.xml"
+      - "tbb.dll"
+      - "tbbmalloc.dll"
+      - "Data/F4SE/Plugins/Buffout4.dll"
+    expected_fallback_strategies:
+      "xSE PluginPreloader.xml": "copy"
+      "IpHlpAPI.dll": "symlink"
+      "tbb.dll": "symlink"
+      "Data/F4SE/Plugins/Buffout4.dll": "copy"
+
+  # --- Negative / Guard Clauses ---
+  - id: "fo4_guard_f4se_root_loader_not_elevated_into_data"
+    description: "F4SE root loader archive must NOT be elevated into Data/ by fallout4_data_elevation"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "f4se_loader.exe"
+      - "f4se_1_10_163.dll"
+      - "Data/Scripts/Actor.pex"
+    expected_deployed:
+      - "f4se_loader.exe"
+      - "f4se_1_10_163.dll"
+      - "Data/Scripts/Actor.pex"
+
+  - id: "fo4_guard_enb_root_not_elevated_into_data"
+    description: "ENB root files (d3d11.dll, enblocal.ini, enbseries/) must stay at game root"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "d3d11.dll"
+      - "d3dcompiler_46e.dll"
+      - "enblocal.ini"
+      - "enbseries.ini"
+      - "enbseries/enbeffect.fx"
+    expected_deployed:
+      - "d3d11.dll"
+      - "d3dcompiler_46e.dll"
+      - "enblocal.ini"
+      - "enbseries.ini"
+      - "enbseries/enbeffect.fx"
+    expected_fallback_strategies:
+      "enblocal.ini": "copy"
+      "enbseries.ini": "copy"
+      "d3d11.dll": "symlink"
+
+  - id: "fo4_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/Sample.esp": "esp"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "fo4_guard_meta_ini_src_and_junk_not_deployed"
+    description: "MO2 meta.ini, src/ sources, docs, nested archives, and unknown folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "meta.ini"
+      - "src/main.cpp"
+      - "README.md"
+      - "nested.7z"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "fo4_crime_macosx_and_readme_wrapper"
+    description: "__MACOSX metadata and sibling README.txt next to a single wrapper folder still unwrap and deploy Data/"
+    kind: "deploy"
+    files:
+      - "__MACOSX/MyMod/._MyMod.esp"
+      - ".DS_Store"
+      - "README.txt"
+      - "MyMod/Data/MyMod.esp"
+      - "MyMod/Data/F4SE/Plugins/MyMod.dll"
+    expected_deployed:
+      - "Data/MyMod.esp"
+      - "Data/F4SE/Plugins/MyMod.dll"
+
+  - id: "fo4_crime_game_folder_wrapped_data"
+    description: "Author zipped outer 'Fallout 4/Data/...' folder — unwraps cleanly without double-nesting Data/"
+    kind: "deploy"
+    files:
+      - "Fallout 4/Data/Wrapped.esp"
+      - "Fallout 4/Data/F4SE/Plugins/Wrapped.dll"
+      - "README.txt"
+    expected_deployed:
+      - "Data/Wrapped.esp"
+      - "Data/F4SE/Plugins/Wrapped.dll"
+
+  - id: "fo4_crime_windows_backslash_data"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly into Data/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data\\F4SE\\Plugins\\WinPlugin.dll"
+      - "Data\\WinMod.esp"
+      - "Data\\WinMod - Main.ba2"
+    expected_deployed:
+      - "Data/F4SE/Plugins/WinPlugin.dll"
+      - "Data/WinMod.esp"
+      - "Data/WinMod - Main.ba2"
+
+  - id: "fo4_crime_mixed_case_data_and_f4se"
+    description: "Uppercase DATA/F4SE/PLUGINS/ still gets copy fallback and deploys cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "DATA/F4SE/PLUGINS/UpperFix.DLL"
+      - "DATA/UpperMod.ESP"
+    expected_deployed:
+      - "DATA/F4SE/PLUGINS/UpperFix.DLL"
+      - "DATA/UpperMod.ESP"
+    expected_fallback_strategies:
+      "DATA/F4SE/PLUGINS/UpperFix.DLL": "copy"
+      "DATA/UpperMod.ESP": "symlink"
+
+  - id: "fo4_crime_unicode_filename_and_case_split_data"
+    description: "Unicode Cyrillic filenames and case-split Data/ + data/ deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data/мод_содружество.esp"
+      - "data/textures/armor.dds"
+    expected_deployed:
+      - "Data/мод_содружество.esp"
+      - "data/textures/armor.dds"
+
+  - id: "fo4_manual_variant_2k_vs_4k_switch"
+    description: "Non-FOMOD 2K vs 4K option folders are detected, selectable, and switchable cleanly"
+    kind: "manual_variant"
+    files:
+      - "Option A - 2K/Data/textures_2k.ba2"
+      - "Option B - 4K/Data/textures_4k.ba2"
+    expected_detected_variants:
+      - "Option A - 2K"
+      - "Option B - 4K"
+    variant_steps:
+      - root_subfolder: "Option A - 2K"
+        expected_deployed:
+          - "Data/textures_2k.ba2"
+      - root_subfolder: "Option B - 4K"
+        expected_deployed:
+          - "Data/textures_4k.ba2"

@@ -1,0 +1,212 @@
+# Headless compatibility edge-case catalog for Stardew Valley (native/Proton SMAPI mods).
+schema_version: 1
+domain: "stardewvalley"
+
+tool_checks:
+  expected_detected_tools: []
+  expected_ignored_exes:
+    - "SMAPI.Installer.exe"
+    - "SMAPI.Installer"
+    - "StardewValley"
+    - "StardewModdingAPI"
+    - "Stardew Valley.exe"
+    - "StardewModdingAPI.exe"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sdv_canonical_smapi_mod"
+    description: "Canonical Mods/<ModFolder>/ deploys with copy fallback for DLL and config.json, symlink for manifest and assets"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods/SampleMod/manifest.json"
+      - "Mods/SampleMod/SampleMod.dll"
+      - "Mods/SampleMod/config.json"
+      - "Mods/SampleMod/assets/sprite.png"
+      - "README.md"
+    expected_deployed:
+      - "Mods/SampleMod/manifest.json"
+      - "Mods/SampleMod/SampleMod.dll"
+      - "Mods/SampleMod/config.json"
+      - "Mods/SampleMod/assets/sprite.png"
+    expected_fallback_strategies:
+      "Mods/SampleMod/SampleMod.dll": "copy"
+      "Mods/SampleMod/config.json": "copy"
+      "Mods/SampleMod/manifest.json": "symlink"
+      "Mods/SampleMod/assets/sprite.png": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "sdv_canonical_content_xnb"
+    description: "Legacy Content/ XNB override deploys cleanly with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Content/Characters/Farmer/hairstyles.xnb"
+    expected_deployed:
+      - "Content/Characters/Farmer/hairstyles.xnb"
+    expected_fallback_strategies:
+      "Content/Characters/Farmer/hairstyles.xnb": "symlink"
+
+  - id: "sdv_transform_smapi_multi_folder_routing"
+    description: "Multiple top-level SMAPI mod folders containing manifest.json route into Mods/ and skip docs"
+    kind: "deploy"
+    expected_rule_id: "stardew_smapi_folder_routing"
+    files:
+      - "ModPackA/manifest.json"
+      - "ModPackA/ModPackA.dll"
+      - "ModPackB/manifest.json"
+      - "ModPackB/content.json"
+      - "README.txt"
+    expected_deployed:
+      - "Mods/ModPackA/manifest.json"
+      - "Mods/ModPackA/ModPackA.dll"
+      - "Mods/ModPackB/manifest.json"
+      - "Mods/ModPackB/content.json"
+    expected_fallback_strategies:
+      "Mods/ModPackA/ModPackA.dll": "copy"
+      "Mods/ModPackB/content.json": "symlink"
+
+  - id: "sdv_transform_smapi_single_folder_routing"
+    description: "Single top-level SMAPI folder containing manifest.json routes into Mods/<Folder>/"
+    kind: "deploy"
+    expected_rule_id: "stardew_smapi_folder_routing"
+    files:
+      - "MySMAPIMod/manifest.json"
+      - "MySMAPIMod/MySMAPIMod.dll"
+      - "MySMAPIMod/config.json"
+      - "README.md"
+    expected_deployed:
+      - "Mods/MySMAPIMod/manifest.json"
+      - "Mods/MySMAPIMod/MySMAPIMod.dll"
+      - "Mods/MySMAPIMod/config.json"
+    expected_fallback_strategies:
+      "Mods/MySMAPIMod/MySMAPIMod.dll": "copy"
+      "Mods/MySMAPIMod/config.json": "copy"
+
+  - id: "sdv_transform_smapi_flat_routing"
+    description: "Bare manifest.json SMAPI archive routes into Mods/{mod_title}/ and skips docs"
+    kind: "deploy"
+    mod_title: "FlatSMAPI"
+    expected_rule_id: "stardew_smapi_flat_routing"
+    files:
+      - "manifest.json"
+      - "config.json"
+      - "assets/data.json"
+      - "README.md"
+      - "preview.png"
+    expected_deployed:
+      - "Mods/FlatSMAPI/manifest.json"
+      - "Mods/FlatSMAPI/config.json"
+      - "Mods/FlatSMAPI/assets/data.json"
+    expected_fallback_strategies:
+      "Mods/FlatSMAPI/config.json": "copy"
+      "Mods/FlatSMAPI/manifest.json": "symlink"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sdv_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Mods/Opt/manifest.json": "{}"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sdv_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "variant_pack.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "sdv_guard_smapi_installer_not_deployed"
+    description: "SMAPI installer bundle without manifest.json deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "SMAPI 4.0/SMAPI.Installer.exe"
+      - "SMAPI 4.0/install on Linux.sh"
+    expected_deployed: []
+    expected_issues:
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sdv_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt must not block unwrapping a single mod wrapper"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Release/Mods/MyMod/._manifest.json"
+      - ".DS_Store"
+      - "README.txt"
+      - "Release/Mods/MyMod/manifest.json"
+      - "Release/Mods/MyMod/MyMod.dll"
+    expected_deployed:
+      - "Mods/MyMod/manifest.json"
+      - "Mods/MyMod/MyMod.dll"
+
+  - id: "sdv_crime_windows_backslash_zip_entries"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods\\WinMod\\manifest.json"
+      - "Mods\\WinMod\\WinMod.dll"
+    expected_deployed:
+      - "Mods/WinMod/manifest.json"
+      - "Mods/WinMod/WinMod.dll"
+
+  - id: "sdv_crime_cjk_and_zero_byte_files"
+    description: "CJK Unicode folder names and 0-byte placeholder files deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      "Mods/日本語Mod/manifest.json": "{}"
+      "Mods/日本語Mod/empty_marker.dat": ""
+    expected_deployed:
+      - "Mods/日本語Mod/manifest.json"
+      - "Mods/日本語Mod/empty_marker.dat"
+
+  - id: "sdv_crime_case_split_directories"
+    description: "Windows-packed case-split Mods/ and MODS/ both deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods/LowerMod/manifest.json"
+      - "MODS/UpperMod/manifest.json"
+    expected_deployed:
+      - "Mods/LowerMod/manifest.json"
+      - "MODS/UpperMod/manifest.json"
+
+  # --- Non-FOMOD Manual Variant / Option Selection ---
+  - id: "sdv_manual_variant_mutually_exclusive_switch"
+    description: "Non-FOMOD mutually exclusive SMAPI variants are detected, selectable, and switchable without leftovers"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/Mods/ThemeMod/manifest.json"
+      - "02 Seasonal/Mods/ThemeMod/manifest.json"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Seasonal"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "Mods/ThemeMod/manifest.json"
+      - root_subfolder: "02 Seasonal"
+        expected_deployed:
+          - "Mods/ThemeMod/manifest.json"

@@ -1,0 +1,105 @@
+# Headless compatibility edge-case catalog for Baldur's Gate 3 (Larian multi-target + LSX).
+schema_version: 1
+domain: "baldursgate3"
+
+proxy_probe_checks:
+  - rule_id: "bg3se"
+    files:
+      - "bin/DWrite.dll"
+  - rule_id: "reshade"
+    files:
+      - "bin/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "bg3_root_pak_deploys_to_appdata_mods_target_root"
+    description: "Root .pak deploys into appdata_mods target_root while info.json is ignored"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SampleCompanion.pak"
+      - "info.json"
+      - "README.md"
+    expected_deployed:
+      - "appdata_mods:SampleCompanion.pak"
+
+  - id: "bg3_wrapped_pak_flattened_to_appdata_mods"
+    description: "Subfolder-wrapped Mods/*.pak flattens to root and deploys to appdata_mods target_root"
+    kind: "deploy"
+    expected_rule_id: "bg3_wrapped_pak_routing"
+    files:
+      - "MyMod_v2/Mods/EnhancedUI.pak"
+      - "MyMod_v2/info.json"
+    expected_deployed:
+      - "appdata_mods:EnhancedUI.pak"
+
+  - id: "bg3_bare_script_extender_routed_to_bin"
+    description: "Bare DWrite.dll and ScriptExtenderSettings.json route into game_root bin/ with copy fallback for settings"
+    kind: "deploy"
+    expected_rule_id: "bg3_se_bin_routing"
+    files:
+      - "DWrite.dll"
+      - "ScriptExtenderSettings.json"
+    expected_deployed:
+      - "bin/DWrite.dll"
+      - "bin/ScriptExtenderSettings.json"
+    expected_fallback_strategies:
+      "bin/ScriptExtenderSettings.json": "copy"
+      "bin/DWrite.dll": "symlink"
+
+  - id: "bg3_loose_public_folder_routed_to_data"
+    description: "Loose Public/ and Generated/ folders route into game_root Data/"
+    kind: "deploy"
+    expected_rule_id: "bg3_data_subfolder_routing"
+    files:
+      - "Public/SampleMod/Stats/Generated/Data/Armor.txt"
+      - "Generated/Public/SampleMod/Assets/mesh.gr2"
+    expected_deployed:
+      - "Data/Public/SampleMod/Stats/Generated/Data/Armor.txt"
+      - "Data/Generated/Public/SampleMod/Assets/mesh.gr2"
+
+  # --- Negative / Guard Clauses ---
+  - id: "bg3_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "bg3_guard_info_json_docs_and_junk_not_deployed"
+    description: "info.json, docs, nested zip, and unrecognized folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "info.json"
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "bg3_manual_variant_pak_options_to_target_root"
+    description: "Non-FOMOD mutually exclusive .pak variants should not auto-flatten both options into appdata_mods"
+    kind: "manual_variant"
+    xfail_reason: "Known game.yaml bug: bg3_wrapped_pak_routing (**/*.pak -> .) flattens competing multi-variant .pak folders"
+    files:
+      - "01 Vanilla Stats/VanillaMod.pak"
+      - "02 Rebalanced/RebalancedMod.pak"
+    expected_detected_variants:
+      - "01 Vanilla Stats"
+      - "02 Rebalanced"
+    variant_steps:
+      - root_subfolder: "01 Vanilla Stats"
+        expected_deployed:
+          - "appdata_mods:VanillaMod.pak"
+      - root_subfolder: "02 Rebalanced"
+        expected_deployed:
+          - "appdata_mods:RebalancedMod.pak"

@@ -1,0 +1,272 @@
+# Headless compatibility edge-case catalog for Hollow Knight: Silksong.
+schema_version: 1
+domain: "hollowknightsilksong"
+
+proxy_probe_checks:
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "ss_canonical_bepinex_pack"
+    description: "Canonical BepInEx framework + plugin deploys with copy fallback for config/doorstop_config and symlink for plugins"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - ".doorstop_version"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/Sample/Sample.dll"
+      - "BepInEx/config/Sample.cfg"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - ".doorstop_version"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/Sample/Sample.dll"
+      - "BepInEx/config/Sample.cfg"
+    expected_fallback_strategies:
+      "BepInEx/config/Sample.cfg": "copy"
+      "doorstop_config.ini": "copy"
+      "BepInEx/plugins/Sample/Sample.dll": "symlink"
+      ".doorstop_version": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "ss_thunderstore_wrapped_multi_subfolder"
+    description: "Wrapped multi-subfolder BepInEx mod routes plugins, patchers, and config in one unified rule and skips Thunderstore metadata"
+    kind: "deploy"
+    expected_rule_id: "silksong_bepinex_subfolder_routing"
+    files:
+      - "Author-ComboMod-1.0.0/plugins/Combo.dll"
+      - "Author-ComboMod-1.0.0/patchers/ComboPatcher.dll"
+      - "Author-ComboMod-1.0.0/config/Combo.cfg"
+      - "Author-ComboMod-1.0.0/manifest.json"
+      - "Author-ComboMod-1.0.0/icon.png"
+      - "Author-ComboMod-1.0.0/README.md"
+    expected_deployed:
+      - "BepInEx/plugins/Combo.dll"
+      - "BepInEx/patchers/ComboPatcher.dll"
+      - "BepInEx/config/Combo.cfg"
+
+  - id: "ss_mixed_loose_dll_with_patchers"
+    description: "Mixed root loose DLL alongside patchers/ routes both cleanly without dropping either"
+    kind: "deploy"
+    expected_rule_id: "silksong_bepinex_subfolder_routing"
+    files:
+      - "Helper.dll"
+      - "Helper.pdb"
+      - "patchers/Preloader.dll"
+    expected_deployed:
+      - "BepInEx/plugins/Helper.dll"
+      - "BepInEx/plugins/Helper.pdb"
+      - "BepInEx/patchers/Preloader.dll"
+
+  - id: "ss_bare_dll_with_companions"
+    description: "Bare loose DLL with companion assets routes into BepInEx/plugins/ and excludes Thunderstore metadata"
+    kind: "deploy"
+    expected_rule_id: "silksong_bare_dll_routing"
+    files:
+      - "SilkMap.dll"
+      - "SilkMap.pdb"
+      - "assets/icons.bundle"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "LICENSE"
+    expected_deployed:
+      - "BepInEx/plugins/SilkMap.dll"
+      - "BepInEx/plugins/SilkMap.pdb"
+      - "BepInEx/plugins/assets/icons.bundle"
+
+  - id: "ss_coexisting_melonloader_not_hijacked"
+    description: "MelonLoader package must NOT be hijacked by BepInEx transforms and deploys with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "version.dll"
+      - "dobby.dll"
+      - "MelonLoader/MelonLoader.dll"
+      - "Mods/SampleMelon.dll"
+      - "UserData/SampleMelon.cfg"
+    expected_deployed:
+      - "version.dll"
+      - "dobby.dll"
+      - "MelonLoader/MelonLoader.dll"
+      - "Mods/SampleMelon.dll"
+      - "UserData/SampleMelon.cfg"
+    expected_fallback_strategies:
+      "version.dll": "copy"
+      "dobby.dll": "copy"
+      "MelonLoader/MelonLoader.dll": "copy"
+      "Mods/SampleMelon.dll": "copy"
+      "UserData/SampleMelon.cfg": "copy"
+
+  - id: "ss_native_linux_doorstop"
+    description: "Native Linux Doorstop files deploy directly to game root"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "run_bepinex.sh"
+      - "libdoorstop.so"
+      - "BepInEx/plugins/NativeMod.dll"
+    expected_deployed:
+      - "run_bepinex.sh"
+      - "libdoorstop.so"
+      - "BepInEx/plugins/NativeMod.dll"
+
+  # --- Negative / Guard Clauses: Expected NOT to deploy or NOT to transform ---
+  - id: "ss_guard_protected_root_proxy_dll_not_remapped"
+    description: "Root proxy DLL (winhttp.dll) must NEVER be remapped into BepInEx/plugins/ by bare DLL rule"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+    expected_deployed:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+
+  - id: "ss_guard_exe_installer_not_remapped"
+    description: "Archive containing an .exe installer alongside a .dll must NOT trigger bare DLL transform and must not deploy"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "Installer.exe"
+      - "helper.dll"
+    expected_deployed: []
+
+  - id: "ss_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ss_guard_thunderstore_metadata_and_junk_only"
+    description: "Thunderstore metadata, docs, nested zip, and unrecognized folder must deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "LICENSE.txt"
+      - "nested_pack.zip"
+      - "UnknownFolder/payload.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "ss_crime_macosx_and_thunderstore_root_metadata_wrapper"
+    description: "__MACOSX + root manifest.json/icon.png next to a single wrapper folder must still unwrap and route BepInEx subfolders"
+    kind: "deploy"
+    expected_rule_id: "silksong_bepinex_subfolder_routing"
+    files:
+      - "__MACOSX/Author-Mod/plugins/._Mod.dll"
+      - ".DS_Store"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "Author-Mod/plugins/Mod.dll"
+      - "Author-Mod/config/Mod.cfg"
+    expected_deployed:
+      - "BepInEx/plugins/Mod.dll"
+      - "BepInEx/config/Mod.cfg"
+
+  - id: "ss_crime_game_folder_wrapped_bepinex"
+    description: "Author zipped the outer game folder around BepInEx/ — single-folder unwrapping recovers clean deployment"
+    kind: "deploy"
+    files:
+      - "Hollow Knight Silksong/BepInEx/plugins/BetterMap.dll"
+      - "Hollow Knight Silksong/README.txt"
+    expected_deployed:
+      - "BepInEx/plugins/BetterMap.dll"
+
+  - id: "ss_crime_windows_backslash_bepinex"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly into BepInEx/plugins/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BepInEx\\plugins\\WinMod\\WinMod.dll"
+      - "BepInEx\\config\\WinMod.cfg"
+    expected_deployed:
+      - "BepInEx/plugins/WinMod/WinMod.dll"
+      - "BepInEx/config/WinMod.cfg"
+
+  - id: "ss_crime_mixed_casing_bepinex"
+    description: "Mixed-case bepinex/PLUGINS/ matches case-insensitive deployment rules"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "bepinex/PLUGINS/CaseChaos.DLL"
+    expected_deployed:
+      - "bepinex/PLUGINS/CaseChaos.DLL"
+
+  - id: "ss_crime_case_split_bepinex_and_zero_byte_cfg"
+    description: "Case-split BepInEx/ and bepinex/ with 0-byte config file both deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      "BepInEx/plugins/Main.dll": "dll"
+      "bepinex/config/empty.cfg": ""
+    expected_deployed:
+      - "BepInEx/plugins/Main.dll"
+      - "bepinex/config/empty.cfg"
+
+  - id: "ss_crime_mixed_canonical_bepinex_plus_stray_root_dll"
+    description: "Canonical BepInEx/plugins/ alongside stray root .dll deploys canonical file and skips bare DLL hijack"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BepInEx/plugins/Main.dll"
+      - "StrayHelper.dll"
+    expected_deployed:
+      - "BepInEx/plugins/Main.dll"
+    expected_issues:
+      has_unrecognized_items: true
+      has_deployable_files: true
+
+  - id: "ss_crime_leading_dot_slash_in_tar"
+    description: "TAR.GZ archive with leading ./ paths deploys cleanly into BepInEx/plugins/"
+    kind: "deploy"
+    archive_format: "tar.gz"
+    expected_rule_id: null
+    files:
+      - "./BepInEx/plugins/DotSlash.dll"
+    expected_deployed:
+      - "BepInEx/plugins/DotSlash.dll"
+
+  - id: "ss_manual_variant_mutually_exclusive_bepinex"
+    description: "Non-FOMOD mutually exclusive BepInEx balance variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Normal/BepInEx/plugins/BalanceNormal.dll"
+      - "02 HardMode/BepInEx/plugins/BalanceHard.dll"
+    expected_detected_variants:
+      - "01 Normal"
+      - "02 HardMode"
+    variant_steps:
+      - root_subfolder: "01 Normal"
+        expected_deployed:
+          - "BepInEx/plugins/BalanceNormal.dll"
+      - root_subfolder: "02 HardMode"
+        expected_deployed:
+          - "BepInEx/plugins/BalanceHard.dll"

@@ -1,0 +1,204 @@
+# Headless compatibility edge-case catalog for Elden Ring (ModEngine2 + Elden Mod Loader + Seamless Co-op).
+schema_version: 1
+domain: "eldenring"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "smithbox"
+      exe_path: "Smithbox.exe"
+    - id: "uxm_selective_unpacker"
+      exe_path: "UXM Selective Unpacker.exe"
+    - id: "witchybnd"
+      exe_path: "WitchyBND.exe"
+    - id: "elden_ring_save_copier"
+      exe_path: "EldenRingSaveCopy.exe"
+  expected_ignored_exes:
+    - "modengine2_launcher.exe"
+    - "ersc_launcher.exe"
+    - "eldenring.exe"
+    - "start_protected_game.exe"
+
+proxy_probe_checks:
+  - rule_id: "elden_mod_loader"
+    files:
+      - "Game/dinput8.dll"
+  - rule_id: "reshade"
+    files:
+      - "Game/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "er_canonical_multi_subsystem"
+    description: "Canonical ModEngine2 + Elden Mod Loader + Seamless Co-op layout deploys with copy/symlink fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mod/regulation.bin"
+      - "mod/parts/wp_a_0100.partsbnd.dcx"
+      - "modengine2_launcher.exe"
+      - "config_eldenring.toml"
+      - "Game/dinput8.dll"
+      - "Game/mods/MyPlugin.dll"
+      - "Game/SeamlessCoop/ersc.dll"
+      - "README.md"
+    expected_deployed:
+      - "mod/regulation.bin"
+      - "mod/parts/wp_a_0100.partsbnd.dcx"
+      - "modengine2_launcher.exe"
+      - "config_eldenring.toml"
+      - "Game/dinput8.dll"
+      - "Game/mods/MyPlugin.dll"
+      - "Game/SeamlessCoop/ersc.dll"
+    expected_fallback_strategies:
+      "mod/regulation.bin": "symlink"
+      "mod/parts/wp_a_0100.partsbnd.dcx": "symlink"
+      "modengine2_launcher.exe": "symlink"
+      "config_eldenring.toml": "copy"
+      "Game/dinput8.dll": "symlink"
+      "Game/mods/MyPlugin.dll": "copy"
+      "Game/SeamlessCoop/ersc.dll": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "er_transform_mod_loader_game_routing"
+    description: "Root-packed Elden Mod Loader files route into Game/ and Game/mods/"
+    kind: "deploy"
+    expected_rule_id: "eldenring_mod_loader_game_routing"
+    files:
+      - "dinput8.dll"
+      - "mod_loader_config.ini"
+      - "mods/MyDllMod.dll"
+    expected_deployed:
+      - "Game/dinput8.dll"
+      - "Game/mod_loader_config.ini"
+      - "Game/mods/MyDllMod.dll"
+    expected_fallback_strategies:
+      "Game/dinput8.dll": "symlink"
+      "Game/mod_loader_config.ini": "copy"
+      "Game/mods/MyDllMod.dll": "copy"
+
+  - id: "er_transform_seamless_coop_game_routing"
+    description: "Root-packed Seamless Co-op files route into Game/ and Game/SeamlessCoop/"
+    kind: "deploy"
+    expected_rule_id: "eldenring_mod_loader_game_routing"
+    files:
+      - "ersc_launcher.exe"
+      - "SeamlessCoop/ersc_settings.ini"
+      - "SeamlessCoop/ersc.dll"
+    expected_deployed:
+      - "Game/ersc_launcher.exe"
+      - "Game/SeamlessCoop/ersc_settings.ini"
+      - "Game/SeamlessCoop/ersc.dll"
+    expected_fallback_strategies:
+      "Game/ersc_launcher.exe": "symlink"
+      "Game/SeamlessCoop/ersc.dll": "copy"
+
+  - id: "er_transform_loose_assets_elevation"
+    description: "Single-folder wrapped loose regulation.bin and parts/ elevate into mod/ and skip docs"
+    kind: "deploy"
+    expected_rule_id: "eldenring_mod_folder_elevation"
+    files:
+      - "Overhaul_v1/regulation.bin"
+      - "Overhaul_v1/parts/bd_m_1000.partsbnd.dcx"
+      - "Overhaul_v1/README.txt"
+    expected_deployed:
+      - "mod/regulation.bin"
+      - "mod/parts/bd_m_1000.partsbnd.dcx"
+    expected_fallback_strategies:
+      "mod/regulation.bin": "symlink"
+      "mod/parts/bd_m_1000.partsbnd.dcx": "symlink"
+
+  # --- Negative / Guard Clauses ---
+  - id: "er_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/mod/regulation.bin": "bin"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "er_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "changelog.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.dcx"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "er_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt must not block unwrapping a single mod wrapper"
+    kind: "deploy"
+    files:
+      - "__MACOSX/EldenMod/mod/._regulation.bin"
+      - ".DS_Store"
+      - "README.txt"
+      - "EldenMod/mod/regulation.bin"
+    expected_deployed:
+      - "mod/regulation.bin"
+
+  - id: "er_crime_windows_backslash_zip_entries"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mod\\parts\\am_m_0100.partsbnd.dcx"
+      - "Game\\mods\\plugin.dll"
+    expected_deployed:
+      - "mod/parts/am_m_0100.partsbnd.dcx"
+      - "Game/mods/plugin.dll"
+
+  - id: "er_crime_cjk_and_zero_byte_files"
+    description: "CJK Unicode filenames and 0-byte placeholder files deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      "mod/parts/日本語_armor.partsbnd.dcx": "dcx"
+      "mod/empty.marker": ""
+    expected_deployed:
+      - "mod/parts/日本語_armor.partsbnd.dcx"
+      - "mod/empty.marker"
+
+  - id: "er_crime_case_split_directories"
+    description: "Windows-packed case-split mod/ and MOD/ both deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mod/parts/lower.dcx"
+      - "MOD/PARTS/UPPER.DCX"
+    expected_deployed:
+      - "mod/parts/lower.dcx"
+      - "MOD/PARTS/UPPER.DCX"
+
+  # --- Non-FOMOD Manual Variant / Option Selection ---
+  - id: "er_manual_variant_mutually_exclusive_switch"
+    description: "Non-FOMOD mutually exclusive regulation variants are detected, selectable, and switchable without leftovers"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/mod/regulation.bin"
+      - "02 Hardcore/mod/regulation.bin"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Hardcore"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "mod/regulation.bin"
+      - root_subfolder: "02 Hardcore"
+        expected_deployed:
+          - "mod/regulation.bin"

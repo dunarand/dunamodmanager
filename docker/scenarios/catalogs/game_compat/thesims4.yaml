@@ -1,0 +1,189 @@
+# Headless compatibility edge-case catalog for The Sims 4 (multi-target Documents Mods/Tray + Game/Bin ReShade).
+schema_version: 1
+domain: "thesims4"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "sims4studio"
+      exe_path: "S4Studio.exe"
+    - id: "sims4_tray_importer"
+      exe_path: "S4TI.exe"
+  expected_ignored_exes:
+    - "TS4_x64.exe"
+    - "TS4_DX9_x64.exe"
+    - "S4TI_unified_inst.exe"
+
+proxy_probe_checks:
+  - rule_id: "reshade"
+    files:
+      - "Game/Bin/dxgi.dll"
+  - rule_id: "reshade_d3d9"
+    files:
+      - "Game/Bin/d3d9.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "ts4_canonical_package_and_script"
+    description: "Custom content .package and .ts4script deploy into documents_mods target_root with symlink/copy fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "sample_cc.package"
+      - "SampleMod/sample_script.ts4script"
+      - "README.md"
+    expected_deployed:
+      - "documents_mods:sample_cc.package"
+      - "documents_mods:SampleMod/sample_script.ts4script"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "ts4_canonical_tray_files"
+    description: "Root Tray files (.trayitem, .blueprint, .bpi, .householdbinary, .sgi, .hhi, .rmi) deploy into documents_tray target_root"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "house.trayitem"
+      - "house.blueprint"
+      - "house.bpi"
+      - "sim.householdbinary"
+      - "sim.sgi"
+      - "sim.hhi"
+      - "room.rmi"
+    expected_deployed:
+      - "documents_tray:house.trayitem"
+      - "documents_tray:house.blueprint"
+      - "documents_tray:house.bpi"
+      - "documents_tray:sim.householdbinary"
+      - "documents_tray:sim.sgi"
+      - "documents_tray:sim.hhi"
+      - "documents_tray:room.rmi"
+
+  - id: "ts4_canonical_reshade_dx11_and_dx9"
+    description: "ReShade DX11/DX9 DLLs, INI, and shaders deploy into game_root Game/Bin/ with copy/symlink fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Game/Bin/dxgi.dll"
+      - "Game/Bin/d3d9.dll"
+      - "Game/Bin/ReShade.ini"
+      - "Game/Bin/reshade-shaders/Shaders/test.fx"
+    expected_deployed:
+      - "Game/Bin/dxgi.dll"
+      - "Game/Bin/d3d9.dll"
+      - "Game/Bin/ReShade.ini"
+      - "Game/Bin/reshade-shaders/Shaders/test.fx"
+    expected_fallback_strategies:
+      "Game/Bin/dxgi.dll": "copy"
+      "Game/Bin/d3d9.dll": "copy"
+      "Game/Bin/ReShade.ini": "copy"
+      "Game/Bin/reshade-shaders/Shaders/test.fx": "symlink"
+
+  - id: "ts4_transform_tray_flattening"
+    description: "Nested Tray files flatten to root and deploy flat into documents_tray target_root"
+    kind: "deploy"
+    expected_rule_id: "sims4_tray_flattening"
+    files:
+      - "MyHouse/Tray/lot.trayitem"
+      - "MyHouse/Tray/lot.blueprint"
+      - "MyHouse/Tray/lot.bpi"
+    expected_deployed:
+      - "documents_tray:lot.trayitem"
+      - "documents_tray:lot.blueprint"
+      - "documents_tray:lot.bpi"
+
+  - id: "ts4_transform_ts4script_depth_routing"
+    description: "Deeply nested .ts4script lifts into Mods/{mod_title}/ to satisfy 1-subfolder depth limit"
+    kind: "deploy"
+    mod_title: "DeepScript"
+    expected_rule_id: "sims4_ts4script_depth_routing"
+    files:
+      - "Outer/Mid/Inner/deep.ts4script"
+    expected_deployed:
+      - "documents_mods:DeepScript/deep.ts4script"
+
+  # --- Negative / Guard Clauses ---
+  - id: "ts4_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    xfail_reason: "Known game.yaml/engine bug: '**/*.package' rule deploys '00 Main/option.package' from FOMOD archives without installer selection"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/option.package": "pkg"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ts4_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "extra_cc.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "ts4_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt must not block unwrapping a single mod wrapper"
+    kind: "deploy"
+    xfail_reason: "Known game.yaml/engine bug: '**/*.package' deploys '__MACOSX/MyCC/._hair.package' resource-fork junk and skips unwrapping 'MyCC/hair.package'"
+    files:
+      - "__MACOSX/MyCC/._hair.package"
+      - ".DS_Store"
+      - "README.txt"
+      - "MyCC/hair.package"
+    expected_deployed:
+      - "documents_mods:hair.package"
+
+  - id: "ts4_crime_windows_backslash_zip_entries"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "MyMod\\outfit.package"
+      - "Game\\Bin\\dxgi.dll"
+    expected_deployed:
+      - "documents_mods:MyMod/outfit.package"
+      - "Game/Bin/dxgi.dll"
+
+  - id: "ts4_crime_cjk_and_zero_byte_files"
+    description: "CJK Unicode filenames and 0-byte placeholder files deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      "日本語_hair.package": "pkg"
+      "empty.package": ""
+    expected_deployed:
+      - "documents_mods:日本語_hair.package"
+      - "documents_mods:empty.package"
+
+  # --- Non-FOMOD Manual Variant / Option Selection ---
+  - id: "ts4_manual_variant_mutually_exclusive_switch"
+    description: "Non-FOMOD mutually exclusive .package variants are detected, selectable, and switchable without leftovers"
+    kind: "manual_variant"
+    xfail_reason: "Known game.yaml/engine bug: '**/*.package' blindly deploys competing multi-variant folders without requiring manual variant selection"
+    files:
+      - "01 Maxis Match/style.package"
+      - "02 Alpha/style.package"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Maxis Match"
+      - "02 Alpha"
+    variant_steps:
+      - root_subfolder: "01 Maxis Match"
+        expected_deployed:
+          - "documents_mods:style.package"
+      - root_subfolder: "02 Alpha"
+        expected_deployed:
+          - "documents_mods:style.package"

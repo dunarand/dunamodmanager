@@ -1,0 +1,154 @@
+# Headless compatibility edge-case catalog for Slay the Spire 2.
+schema_version: 1
+domain: "slaythespire2"
+
+common_xfails:
+  guard_empty_dirs_and_repo_junk: "Known game.yaml bug: slaythespire2_manifest_routing matches .vscode/settings.json and routes repo junk into mods/<uuid>/"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sts2_canonical_mods_directory"
+    description: "Canonical mods/ package deploys with copy fallback and ignores root README.md"
+    kind: "deploy"
+    xfail_reason: "slaythespire2_mods_directory lacks missing_all: ['mods/**'], so it re-matches canonical mods/ archives and is not idempotent"
+    expected_rule_id: null
+    files:
+      - "mods/MyDeckMod/mod_manifest.json"
+      - "mods/MyDeckMod/MyDeckMod.dll"
+      - "mods/MyDeckMod/MyDeckMod.pck"
+      - "README.md"
+    expected_deployed:
+      - "mods/MyDeckMod/mod_manifest.json"
+      - "mods/MyDeckMod/MyDeckMod.dll"
+      - "mods/MyDeckMod/MyDeckMod.pck"
+    expected_fallback_strategies:
+      "mods/MyDeckMod/mod_manifest.json": "copy"
+      "mods/MyDeckMod/MyDeckMod.dll": "copy"
+      "mods/MyDeckMod/MyDeckMod.pck": "copy"
+
+  - id: "sts2_mods_directory_wrapped_transform"
+    description: "Wrapped mods/ directory elevates cleanly to game root mods/"
+    kind: "deploy"
+    xfail_reason: "slaythespire2_mods_directory lacks missing_all: ['mods/**'], so it is not idempotent after elevating wrapped mods/ to root"
+    expected_rule_id: "slaythespire2_mods_directory"
+    files:
+      - "MyDeckMod-1.0.0/mods/MyDeckMod/mod_manifest.json"
+      - "MyDeckMod-1.0.0/mods/MyDeckMod/MyDeckMod.dll"
+      - "MyDeckMod-1.0.0/README.md"
+    expected_deployed:
+      - "mods/MyDeckMod/mod_manifest.json"
+      - "mods/MyDeckMod/MyDeckMod.dll"
+
+  - id: "sts2_manifest_routing_transform"
+    description: "Loose manifest JSON and companion files route together into mods/{mod_uid}"
+    kind: "deploy"
+    expected_rule_id: "slaythespire2_manifest_routing"
+    files:
+      - "mod_manifest.json"
+      - "MyCardMod.dll"
+      - "MyCardMod.pck"
+      - "README.md"
+      - "LICENSE.txt"
+    expected_issues:
+      has_deployable_files: true
+
+  # --- Negative / Guard Clauses ---
+  - id: "sts2_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/mod_manifest.json": "{}"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sts2_guard_docs_nested_zip_and_unknown_folder"
+    description: "Docs, nested zip, and unrecognized folders without JSON manifests deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "CHANGELOG.txt"
+      - "nested.zip"
+      - "UnknownFolder/payload.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sts2_crime_macosx_and_readme_wrapper"
+    description: "__MACOSX metadata, .DS_Store, and README.md next to mods/ are ignored cleanly"
+    kind: "deploy"
+    xfail_reason: "slaythespire2_mods_directory lacks missing_all: ['mods/**'] and matches __MACOSX/mods/** via '*/mods/**', routing ._mod_manifest.json into mods/"
+    expected_rule_id: null
+    files:
+      - "__MACOSX/mods/MyMod/._mod_manifest.json"
+      - ".DS_Store"
+      - "README.md"
+      - "mods/MyMod/mod_manifest.json"
+      - "mods/MyMod/MyMod.dll"
+    expected_deployed:
+      - "mods/MyMod/mod_manifest.json"
+      - "mods/MyMod/MyMod.dll"
+
+  - id: "sts2_crime_windows_backslash_mods"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly into mods/"
+    kind: "deploy"
+    xfail_reason: "slaythespire2_mods_directory lacks missing_all: ['mods/**'], so it re-matches canonical mods/ archives and is not idempotent"
+    expected_rule_id: null
+    files:
+      - "mods\\WinMod\\mod_manifest.json"
+      - "mods\\WinMod\\WinMod.dll"
+    expected_deployed:
+      - "mods/WinMod/mod_manifest.json"
+      - "mods/WinMod/WinMod.dll"
+
+  - id: "sts2_crime_mixed_case_mods"
+    description: "Uppercase MODS/ directory matches case-insensitive deployment rule with copy fallback"
+    kind: "deploy"
+    xfail_reason: "slaythespire2_mods_directory lacks missing_all: ['mods/**'], so it re-matches MODS/ case-insensitively, rewrites root to mods/, and is not idempotent"
+    expected_rule_id: null
+    files:
+      - "MODS/CaseMod/mod_manifest.json"
+      - "MODS/CaseMod/CaseMod.DLL"
+    expected_deployed:
+      - "MODS/CaseMod/mod_manifest.json"
+      - "MODS/CaseMod/CaseMod.DLL"
+    expected_fallback_strategies:
+      "MODS/CaseMod/mod_manifest.json": "copy"
+      "MODS/CaseMod/CaseMod.DLL": "copy"
+
+  - id: "sts2_crime_unicode_mod_filename"
+    description: "Unicode Cyrillic mod directory and filenames deploy cleanly into mods/"
+    kind: "deploy"
+    xfail_reason: "slaythespire2_mods_directory lacks missing_all: ['mods/**'], so it re-matches canonical mods/ archives and is not idempotent"
+    expected_rule_id: null
+    files:
+      - "mods/Карты/манифест.json"
+      - "mods/Карты/карты.pck"
+    expected_deployed:
+      - "mods/Карты/манифест.json"
+      - "mods/Карты/карты.pck"
+
+  - id: "sts2_manual_variant_standard_vs_hardmode"
+    description: "Non-FOMOD mutually exclusive mod variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    xfail_reason: "slaythespire2_mods_directory matches '*/mods/**/*.json' across multiple option folders and auto-transforms/merges them instead of leaving them for manual variant selection"
+    files:
+      - "Option A - Standard/mods/Balance/standard.json"
+      - "Option B - HardMode/mods/Balance/hard.json"
+    expected_detected_variants:
+      - "Option A - Standard"
+      - "Option B - HardMode"
+    variant_steps:
+      - root_subfolder: "Option A - Standard"
+        expected_deployed:
+          - "mods/Balance/standard.json"
+      - root_subfolder: "Option B - HardMode"
+        expected_deployed:
+          - "mods/Balance/hard.json"

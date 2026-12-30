@@ -1,0 +1,115 @@
+# Headless compatibility edge-case catalog for Black Myth: Wukong (Unreal Engine 5 + IoStore + UE4SS).
+schema_version: 1
+domain: "blackmythwukong"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "b1/Binaries/Win64/dwmapi.dll"
+  - rule_id: "csharploader"
+    files:
+      - "b1/Binaries/Win64/version.dll"
+  - rule_id: "reshade"
+    files:
+      - "b1/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "wukong_iostore_pak_utoc_ucas_prefix_rename"
+    description: "IoStore .pak + .utoc + .ucas companion bundle receives coordinated prefix_rename on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "b1/Content/Paks/~mods/MyMod_P.pak"
+      - "b1/Content/Paks/~mods/MyMod_P.utoc"
+      - "b1/Content/Paks/~mods/MyMod_P.ucas"
+    expected_deployed:
+      - "b1/Content/Paks/~mods/0010_MyMod_P.pak"
+      - "b1/Content/Paks/~mods/0010_MyMod_P.utoc"
+      - "b1/Content/Paks/~mods/0010_MyMod_P.ucas"
+
+  - id: "wukong_wrapped_logicmods_not_shadowed_by_pak_fallback"
+    description: "Wrapped LogicMods/ folder routes to b1/Content/Paks/LogicMods/ rather than ~mods/"
+    kind: "deploy"
+    expected_rule_id: "wukong_ue_pak_routing"
+    files:
+      - "LogicPack_v1/LogicMods/CustomBoss.pak"
+      - "LogicPack_v1/README.md"
+    expected_deployed:
+      - "b1/Content/Paks/LogicMods/CustomBoss.pak"
+
+  - id: "wukong_bare_iostore_routed_to_tilde_mods"
+    description: "Bare root .pak/.utoc/.ucas route into b1/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "wukong_ue_pak_routing"
+    files:
+      - "ArmorSwap_P.pak"
+      - "ArmorSwap_P.utoc"
+      - "ArmorSwap_P.ucas"
+    expected_deployed:
+      - "b1/Content/Paks/~mods/ArmorSwap_P.pak"
+      - "b1/Content/Paks/~mods/ArmorSwap_P.utoc"
+      - "b1/Content/Paks/~mods/ArmorSwap_P.ucas"
+
+  - id: "wukong_ue4ss_loader_routed_to_win64"
+    description: "Root UE4SS package routes dwmapi.dll and ue4ss/ into b1/Binaries/Win64/ with copy fallback for ue4ss"
+    kind: "deploy"
+    expected_rule_id: "wukong_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+      - "ue4ss/Mods/mods.txt"
+    expected_deployed:
+      - "b1/Binaries/Win64/dwmapi.dll"
+      - "b1/Binaries/Win64/UE4SS.dll"
+      - "b1/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "b1/Binaries/Win64/ue4ss/Mods/mods.txt"
+    expected_fallback_strategies:
+      "b1/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+      "b1/Binaries/Win64/dwmapi.dll": "symlink"
+
+  # --- Negative / Guard Clauses ---
+  - id: "wukong_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/MyMod_P.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "wukong_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unknown root folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "variant.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "wukong_manual_variant_armor_colors"
+    description: "Non-FOMOD armor color variants are detected, selectable, and switchable cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Red Armor/b1/Content/Paks/~mods/RedArmor_P.pak"
+      - "02 Gold Armor/b1/Content/Paks/~mods/GoldArmor_P.pak"
+    expected_detected_variants:
+      - "01 Red Armor"
+      - "02 Gold Armor"
+    variant_steps:
+      - root_subfolder: "01 Red Armor"
+        expected_deployed:
+          - "b1/Content/Paks/~mods/RedArmor_P.pak"
+      - root_subfolder: "02 Gold Armor"
+        expected_deployed:
+          - "b1/Content/Paks/~mods/GoldArmor_P.pak"
