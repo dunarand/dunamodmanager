@@ -729,3 +729,53 @@ def test_explicit_named_mod_route_precedes_canonical_wrapper_heuristic(tmp_path:
     assert recipe is not None
     plan = build_transformation_plan(files, recipe, staging_dir=staging)
     assert set(plan.resulting_files) == {"mods/" + name for name in files}
+
+
+def test_versioned_mod_title_route_plans_and_applies_without_collision(tmp_path: Path) -> None:
+    """Routing bare files into a versioned {mod_title} directory with dots succeeds end-to-end."""
+    from unittest.mock import MagicMock
+
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+    from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
+
+    staging_dir = tmp_path / "staging"
+    staging_dir.mkdir()
+    (staging_dir / "init.lua").write_text("return {}", encoding="utf-8")
+    (staging_dir / "config.json").write_text("{}", encoding="utf-8")
+
+    rule = ArchiveTransformRule(
+        id="script_mod_routing",
+        name="Script Mod Routing",
+        when=ArchiveTransformCondition(has_any=["init.lua"], missing_all=["mods/**"]),
+        route=[ArchiveTransformMapping(match="*", to="mods/{mod_title}")],
+    )
+    plugin = _create_mock_plugin(
+        deployment_rules=[
+            DeploymentRule(pattern="mods/**", strategy="symlink"),
+            DeploymentRule(pattern="**", strategy="ignore"),
+        ],
+        archive_transforms=[rule],
+    )
+
+    mod_title = "Author's HUD & [v2.0] (Fixed)"
+    recipe = ArchiveTransformEngine().evaluate_transforms(
+        staging_dir=staging_dir,
+        plugin=plugin,
+        mod_uid="8d5699c8-8534-5c29-9f9f-17eb2662aae8",
+        mod_title=mod_title,
+    )
+    assert recipe is not None
+    expected_dir = f"mods/{mod_title}"
+    assert recipe.folder_mappings == {
+        "config.json": expected_dir,
+        "init.lua": expected_dir,
+    }
+
+    plan = build_transformation_plan(["init.lua", "config.json"], recipe, staging_dir=staging_dir)
+    expected_files = sorted([f"{expected_dir}/config.json", f"{expected_dir}/init.lua"])
+    assert plan.resulting_files == expected_files
+
+    service = StagingRecipeService(MagicMock())
+    actual_paths = service.apply_recipe_to_staging(staging_dir, recipe)
+    actual_rels = sorted(p.relative_to(staging_dir).as_posix() for p in actual_paths)
+    assert actual_rels == expected_files

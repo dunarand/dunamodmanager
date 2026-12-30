@@ -267,3 +267,171 @@ def test_dot_root_target_normalizes_files_and_dirs_in_plan_and_execution(tmp_pat
     assert actual_rels == plan.resulting_files
     assert (staging_dir / "MyMod.pak").read_bytes() == b"pak"
     assert (staging_dir / "sub" / "extra.bin").read_bytes() == b"bin"
+
+
+@pytest.mark.parametrize(
+    "target_dir",
+    [
+        "mods/Author's HUD & [v2.0] (Fixed)",
+        "mods/MyMod v1.2",
+        "mods/Author.UI",
+    ],
+)
+def test_dotted_directory_target_routes_multiple_files_without_collision(
+    tmp_path: Path, target_dir: str
+) -> None:
+    """Multiple files routed to a dotted/versioned directory target must stay inside it."""
+    staging_dir = tmp_path / "staging_multi_dotted"
+    staging_dir.mkdir(parents=True)
+    (staging_dir / "init.lua").write_text("return true", encoding="utf-8")
+    (staging_dir / "config.json").write_text("{}", encoding="utf-8")
+
+    files = ["init.lua", "config.json"]
+    mappings = {
+        "init.lua": target_dir,
+        "config.json": target_dir,
+    }
+
+    validate_folder_mappings(mappings, staged_files=files, strict=True)
+
+    recipe = StagingRecipe(
+        game_id="test_game",
+        mod_uid=TEST_MOD_UID,
+        folder_mappings=mappings,
+    )
+    plan = build_transformation_plan(files, recipe)
+    expected = sorted([f"{target_dir}/init.lua", f"{target_dir}/config.json"])
+    assert plan.resulting_files == expected
+    assert plan.source_to_dest == {
+        "init.lua": f"{target_dir}/init.lua",
+        "config.json": f"{target_dir}/config.json",
+    }
+
+    service = StagingRecipeService(MagicMock())
+    actual_paths = service.apply_recipe_to_staging(staging_dir, recipe)
+    actual_rels = sorted(p.relative_to(staging_dir).as_posix() for p in actual_paths)
+    assert actual_rels == expected
+    assert (staging_dir / target_dir / "init.lua").read_text(encoding="utf-8") == "return true"
+    assert (staging_dir / target_dir / "config.json").read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.parametrize(
+    "target_dir",
+    [
+        "mods/Author's HUD & [v2.0] (Fixed)",
+        "mods/MyMod v1.2",
+        "mods/MyMod.v2",
+    ],
+)
+def test_dotted_directory_target_routes_single_file_into_directory(
+    tmp_path: Path, target_dir: str
+) -> None:
+    """A single file routed to a dotted/versioned directory must not be silently renamed."""
+    staging_dir = tmp_path / "staging_single_dotted"
+    staging_dir.mkdir(parents=True)
+    (staging_dir / "init.lua").write_text("print('ok')", encoding="utf-8")
+
+    files = ["init.lua"]
+    mappings = {"init.lua": target_dir}
+
+    validate_folder_mappings(mappings, staged_files=files, strict=True)
+
+    recipe = StagingRecipe(
+        game_id="test_game",
+        mod_uid=TEST_MOD_UID,
+        folder_mappings=mappings,
+    )
+    plan = build_transformation_plan(files, recipe)
+    expected_dest = f"{target_dir}/init.lua"
+    assert plan.resulting_files == [expected_dest]
+    assert plan.source_to_dest == {"init.lua": expected_dest}
+
+    service = StagingRecipeService(MagicMock())
+    actual_paths = service.apply_recipe_to_staging(staging_dir, recipe)
+    actual_rels = sorted(p.relative_to(staging_dir).as_posix() for p in actual_paths)
+    assert actual_rels == [expected_dest]
+    assert (staging_dir / expected_dest).read_text(encoding="utf-8") == "print('ok')"
+
+
+def test_file_rename_target_and_trailing_slash_directory_parity(tmp_path: Path) -> None:
+    """Same-extension file renames remain supported while trailing slashes force directories."""
+    staging_dir = tmp_path / "staging_rename"
+    (staging_dir / "Loose").mkdir(parents=True)
+    (staging_dir / "Loose" / "old.lua").write_text("renamed", encoding="utf-8")
+    (staging_dir / "dir_target.lua").write_text("in_dir", encoding="utf-8")
+
+    files = ["Loose/old.lua", "dir_target.lua"]
+    mappings = {
+        "Loose/old.lua": "scripts/new.lua",
+        "dir_target.lua": "mods/MyMod.lua/",
+    }
+
+    validate_folder_mappings(mappings, staged_files=files, strict=True)
+
+    recipe = StagingRecipe(
+        game_id="test_game",
+        mod_uid=TEST_MOD_UID,
+        folder_mappings=mappings,
+    )
+    plan = build_transformation_plan(files, recipe)
+    assert plan.resulting_files == ["mods/MyMod.lua/dir_target.lua", "scripts/new.lua"]
+    assert plan.source_to_dest == {
+        "Loose/old.lua": "scripts/new.lua",
+        "dir_target.lua": "mods/MyMod.lua/dir_target.lua",
+    }
+
+    service = StagingRecipeService(MagicMock())
+    actual_paths = service.apply_recipe_to_staging(staging_dir, recipe)
+    actual_rels = sorted(p.relative_to(staging_dir).as_posix() for p in actual_paths)
+    assert actual_rels == plan.resulting_files
+    assert (staging_dir / "scripts" / "new.lua").read_text(encoding="utf-8") == "renamed"
+    assert (staging_dir / "mods" / "MyMod.lua" / "dir_target.lua").read_text(
+        encoding="utf-8"
+    ) == "in_dir"
+
+    # Two distinct files renamed to the exact same file target must still collide
+    colliding_renames = {
+        "a.lua": "scripts/out.lua",
+        "b.lua": "scripts/out.lua",
+    }
+    with pytest.raises(FolderMappingCollisionError, match="Destination collision detected"):
+        validate_folder_mappings(colliding_renames, staged_files=["a.lua", "b.lua"])
+    with pytest.raises(FolderMappingCollisionError, match="Destination collision detected"):
+        build_transformation_plan(
+            ["a.lua", "b.lua"],
+            StagingRecipe(
+                game_id="test_game",
+                mod_uid=TEST_MOD_UID,
+                folder_mappings=colliding_renames,
+            ),
+        )
+
+
+def test_directory_target_matching_one_file_extension_stays_directory_for_all_siblings(
+    tmp_path: Path,
+) -> None:
+    """When sibling files target the same folder whose name ends like one file's suffix."""
+    staging_dir = tmp_path / "staging_shared_ext_dir"
+    staging_dir.mkdir(parents=True)
+    (staging_dir / "init.lua").write_text("lua", encoding="utf-8")
+    (staging_dir / "config.json").write_text("{}", encoding="utf-8")
+
+    files = ["init.lua", "config.json"]
+    mappings = {
+        "init.lua": "mods/MyMod.lua",
+        "config.json": "mods/MyMod.lua",
+    }
+    recipe = StagingRecipe(
+        game_id="test_game",
+        mod_uid=TEST_MOD_UID,
+        folder_mappings=mappings,
+    )
+
+    plan = build_transformation_plan(files, recipe)
+    expected = ["mods/MyMod.lua/config.json", "mods/MyMod.lua/init.lua"]
+    assert plan.resulting_files == expected
+
+    service = StagingRecipeService(MagicMock())
+    actual_paths = service.apply_recipe_to_staging(staging_dir, recipe)
+    actual_rels = sorted(p.relative_to(staging_dir).as_posix() for p in actual_paths)
+    assert actual_rels == expected

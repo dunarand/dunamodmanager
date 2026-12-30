@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -185,13 +186,21 @@ def validate_folder_mappings(
     if staged_files is not None:
         dest_owners: dict[str, str] = {}
         dir_prefixes = _compile_dir_prefixes(normalized_mappings)
+        existing_dirs = _collect_parent_dirs(staged_files)
+        dir_targets = _collect_explicit_dir_targets(
+            folder_mappings, normalized_mappings, existing_dirs=existing_dirs
+        )
         for f in staged_files:
             f_norm = normalize_rel_path(f)
             if not f_norm or is_manager_metadata_path(f_norm):
                 continue
 
             dest_path = _resolve_mapped_file_dest(
-                f_norm, normalized_mappings, dir_prefixes=dir_prefixes
+                f_norm,
+                normalized_mappings,
+                dir_prefixes=dir_prefixes,
+                existing_dirs=existing_dirs,
+                dir_targets=dir_targets,
             )
             if dest_path in dest_owners:
                 other_f = dest_owners[dest_path]
@@ -201,6 +210,95 @@ def validate_folder_mappings(
                         f"both '{other_f}' and '{f_norm}'"
                     )
             dest_owners[dest_path] = f_norm
+
+
+_FILE_EXTENSION_RE = re.compile(r"^\.[A-Za-z0-9_+-]{1,16}$")
+
+
+def _is_plausible_file_extension(suffix: str) -> bool:
+    """Return True if suffix looks like a file extension rather than a version or title token."""
+    return bool(
+        suffix and _FILE_EXTENSION_RE.fullmatch(suffix) and any(ch.isalpha() for ch in suffix)
+    )
+
+
+def _is_file_rename_target(
+    file_norm: str,
+    tgt: str,
+    *,
+    existing_dirs: set[str] | None = None,
+    dir_targets: set[str] | None = None,
+) -> bool:
+    """Return True only when tgt is an unambiguous file-rename target for file_norm."""
+    tgt_lower = tgt.lower()
+    if existing_dirs is not None and tgt_lower in existing_dirs:
+        return False
+    if dir_targets is not None and tgt_lower in dir_targets:
+        return False
+    src_suffix = PurePosixPath(file_norm).suffix.lower()
+    tgt_suffix = PurePosixPath(tgt).suffix.lower()
+    return (
+        bool(src_suffix) and tgt_suffix == src_suffix and _is_plausible_file_extension(tgt_suffix)
+    )
+
+
+def _collect_parent_dirs(files: Iterable[str]) -> set[str]:
+    """Collect normalized lower-cased ancestor directory paths implied by a file list."""
+    dirs: set[str] = set()
+    for f in files:
+        f_norm = normalize_rel_path(f, strict=False)
+        if not f_norm or is_manager_metadata_path(f_norm):
+            continue
+        parent = PurePosixPath(f_norm).parent
+        while str(parent) not in ("", "."):
+            dirs.add(parent.as_posix().lower())
+            parent = parent.parent
+    return dirs
+
+
+def _collect_explicit_dir_targets(
+    raw_mappings: dict[str, str],
+    normalized_mappings: dict[str, str],
+    *,
+    existing_dirs: set[str] | None = None,
+) -> set[str]:
+    """Identify normalized mapping targets that must be treated as directories.
+
+    A target is treated as a directory when:
+    - Its raw mapping value ends with a path separator ('/' or '\\').
+    - It is an ancestor directory of another mapping's target.
+    - Another mapping routes a source into it as a directory rather than a file rename.
+    """
+    dir_targets: set[str] = set()
+
+    for src_raw, tgt_raw in raw_mappings.items():
+        if tgt_raw.strip().endswith(("/", "\\")):
+            try:
+                src_clean = normalize_rel_path(src_raw, strict=True)
+                tgt_clean = normalize_rel_path(tgt_raw, strict=True)
+            except InvalidFolderMappingError:
+                continue
+            if src_clean in normalized_mappings and tgt_clean:
+                dir_targets.add(tgt_clean.lower())
+
+    all_targets_lower = [t.lower() for t in normalized_mappings.values() if t not in ("", ".")]
+    for tgt_lower in all_targets_lower:
+        prefix = f"{tgt_lower}/"
+        if any(other.startswith(prefix) for other in all_targets_lower):
+            dir_targets.add(tgt_lower)
+
+    for src_clean, tgt_clean in normalized_mappings.items():
+        if tgt_clean in ("", "."):
+            continue
+        tgt_lower = tgt_clean.lower()
+        if tgt_lower in dir_targets:
+            continue
+        if not _is_file_rename_target(
+            src_clean, tgt_clean, existing_dirs=existing_dirs, dir_targets=dir_targets
+        ):
+            dir_targets.add(tgt_lower)
+
+    return dir_targets
 
 
 def _compile_dir_prefixes(mappings: dict[str, str]) -> list[tuple[str, int, str]]:
@@ -214,6 +312,7 @@ def _resolve_mapped_file_dest(
     *,
     dir_prefixes: list[tuple[str, int, str]] | None = None,
     existing_dirs: set[str] | None = None,
+    dir_targets: set[str] | None = None,
 ) -> str:
     """Resolve destination relative POSIX path for a single file according to mappings."""
     # 1. Exact file match
@@ -221,10 +320,9 @@ def _resolve_mapped_file_dest(
         tgt = mappings[file_norm]
         if tgt in ("", "."):
             return PurePosixPath(file_norm).name
-        tgt_is_dir = existing_dirs is not None and tgt.lower() in existing_dirs
-        tgt_suffix = PurePosixPath(tgt).suffix
-        # If target has a file extension and is not an existing directory, treat as rename target
-        if tgt_suffix and not tgt_is_dir:
+        if _is_file_rename_target(
+            file_norm, tgt, existing_dirs=existing_dirs, dir_targets=dir_targets
+        ):
             return tgt
         return f"{tgt}/{PurePosixPath(file_norm).name}"
 
@@ -297,6 +395,10 @@ def build_transformation_plan(
                 exact_mappings[src_clean] = tgt_clean
 
         dir_prefixes = _compile_dir_prefixes(exact_mappings)
+        existing_dirs = _collect_parent_dirs(active_files)
+        dir_targets = _collect_explicit_dir_targets(
+            recipe.folder_mappings, exact_mappings, existing_dirs=existing_dirs
+        )
         current_to_origs: dict[str, list[str]] = {}
         for orig, current in source_to_dest.items():
             current_to_origs.setdefault(current, []).append(orig)
@@ -304,7 +406,13 @@ def build_transformation_plan(
         mapped_active: list[str] = []
         dest_tracker: dict[str, str] = {}
         for f in active_files:
-            dest = _resolve_mapped_file_dest(f, exact_mappings, dir_prefixes=dir_prefixes)
+            dest = _resolve_mapped_file_dest(
+                f,
+                exact_mappings,
+                dir_prefixes=dir_prefixes,
+                existing_dirs=existing_dirs,
+                dir_targets=dir_targets,
+            )
             if dest in dest_tracker:
                 other_f = dest_tracker[dest]
                 if other_f != f:

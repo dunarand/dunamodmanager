@@ -49,6 +49,7 @@ from dunamodmanager.core.services.recipe_plan import (
     FolderMappingCollisionError,
     InvalidFolderMappingError,
     RecipeValidationError,
+    _collect_explicit_dir_targets,
     _compile_dir_prefixes,
     _resolve_mapped_file_dest,
     build_transformation_plan,
@@ -1483,7 +1484,6 @@ class StagingRecipeService:
 
         staging_root = staging_dir.resolve()
         normalized_mappings: dict[str, str] = {}
-        trailing_slash_targets: set[str] = set()
         for src_raw, tgt_raw in folder_mappings.items():
             try:
                 src_clean = normalize_rel_path(src_raw, strict=True)
@@ -1508,8 +1508,6 @@ class StagingRecipeService:
                     f"Invalid folder mapping: destination '{tgt_raw}' is inside source '{src_raw}'"
                 )
             normalized_mappings[src_clean] = tgt_clean
-            if tgt_raw.strip().endswith("/"):
-                trailing_slash_targets.add(src_clean)
 
         if not normalized_mappings:
             return
@@ -1531,20 +1529,19 @@ class StagingRecipeService:
 
         # Phase 1: Resolve every destination once and check for collisions.
         dir_prefixes = _compile_dir_prefixes(normalized_mappings)
+        dir_targets = _collect_explicit_dir_targets(
+            folder_mappings, normalized_mappings, existing_dirs=existing_dirs
+        )
         dest_owners: dict[str, str] = {}
         planned_moves: list[tuple[Path, Path]] = []
         for src_path, src_rel in source_files:
-            if src_rel in trailing_slash_targets:
-                tgt_dir = normalized_mappings[src_rel]
-                file_name = PurePath(src_rel).name
-                dest_rel = f"{tgt_dir}/{file_name}" if tgt_dir else file_name
-            else:
-                dest_rel = _resolve_mapped_file_dest(
-                    src_rel,
-                    normalized_mappings,
-                    dir_prefixes=dir_prefixes,
-                    existing_dirs=existing_dirs,
-                )
+            dest_rel = _resolve_mapped_file_dest(
+                src_rel,
+                normalized_mappings,
+                dir_prefixes=dir_prefixes,
+                existing_dirs=existing_dirs,
+                dir_targets=dir_targets,
+            )
             dest_key = dest_rel.lower()
             if dest_key in dest_owners and dest_owners[dest_key] != src_rel:
                 raise FolderMappingCollisionError(
