@@ -151,17 +151,6 @@ archive_transforms:
         to: "BepInEx/plugins"
       - match: "*.dll.mdb"
         to: "BepInEx/plugins"
-  - id: "riskofrain2_mixed_plugin_payload"
-    name: "BepInEx Mixed Plugin Payload"
-    description: "Routes loose plugin DLLs and their companions alongside an existing BepInEx tree."
-    unwrap_single_folder: true
-    when:
-      has_any: ["*.dll"]
-      missing_all: ["plugins/**", "patchers/**", "config/**", "monomod/**", "winhttp.dll", "version.dll", "doorstop_config.ini", ".doorstop_version", "Risk of Rain 2_Data/**", "winmm.dll", "dinput8.dll", "dxgi.dll", "dwmapi.dll", "d3d9.dll", "d3d11.dll", "d3d12.dll", "opengl32.dll", "bink2w64.dll", "xinput1_3.dll", "*.exe"]
-    route:
-      - match: "*"
-        to: "BepInEx/plugins"
-        exclude: ["BepInEx", "manifest.json", "icon.png", "README*", "CHANGELOG*", "LICENSE*", "*.zip", "*.7z", "*.rar"]
   - id: "riskofrain2_bare_dll_routing"
     name: "Risk of Rain 2 Bare DLL Routing"
     description: "Routes loose mod DLLs and companion files into BepInEx/plugins."
@@ -196,4 +185,15 @@ archive_transforms:
       - match: "*"
         to: "BepInEx/plugins"
         exclude: ["manifest.json", "icon.png", "README*", "CHANGELOG*", "LICENSE*", "*.zip", "*.7z", "*.rar"]
+  - id: "riskofrain2_mixed_plugin_payload"
+    name: "BepInEx Mixed Plugin Payload"
+    description: "Routes loose plugin DLLs and their companions alongside an existing BepInEx tree."
+    unwrap_single_folder: true
+    when:
+      has_any: ["*.dll"]
+      missing_all: ["plugins/**", "patchers/**", "config/**", "monomod/**", "winhttp.dll", "version.dll", "doorstop_config.ini", ".doorstop_version", "Risk of Rain 2_Data/**", "winmm.dll", "dinput8.dll", "dxgi.dll", "dwmapi.dll", "d3d9.dll", "d3d11.dll", "d3d12.dll", "opengl32.dll", "bink2w64.dll", "xinput1_3.dll", "*.exe"]
+    route:
+      - match: "*"
+        to: "BepInEx/plugins"
+        exclude: ["BepInEx", "manifest.json", "icon.png", "README*", "CHANGELOG*", "LICENSE*", "*.zip", "*.7z", "*.rar"]
 internal_version: 1

@@ -2787,12 +2787,52 @@ def test_mixed_bepinex_payload_routes_loose_dll_and_preserves_existing_patchers(
         tmp_path, plugin, "00000000-0000-4000-8000-000000000123", "Sample"
     )
     assert recipe is not None
+    assert recipe.auto_transform_id == "riskofrain2_mixed_plugin_payload"
     plan = build_transformation_plan(files, recipe, staging_dir=tmp_path)
     assert set(plan.resulting_files) == {
         "BepInEx/plugins/Sample.dll",
         "BepInEx/plugins/samplebundle",
         "BepInEx/patchers/Patcher/Patcher.dll",
     }
+
+
+def test_riskofrain2_archive_transform_rules_are_all_reachable(tmp_path):
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+
+    plugin = plugin_registry.get_plugin("riskofrain2")
+    engine = ArchiveTransformEngine()
+    expected_rule_ids = {rule.id for rule in plugin.archive_transforms}
+    matched_rule_ids: set[str] = set()
+
+    cases = {
+        "subfolder": (
+            ["plugins/Sample.dll", "patchers/Patch.dll", "config/sample.cfg"],
+            "riskofrain2_bepinex_subfolder_routing",
+        ),
+        "bare_dll": (
+            ["Sample.dll", "samplebundle", "manifest.json", "README.md"],
+            "riskofrain2_bare_dll_routing",
+        ),
+        "mixed_bepinex": (
+            ["Sample.dll", "BepInEx/patchers/Patcher/Patcher.dll", "samplebundle"],
+            "riskofrain2_mixed_plugin_payload",
+        ),
+    }
+
+    for case_name, (files, expected_id) in cases.items():
+        case_dir = tmp_path / case_name
+        for name in files:
+            path = case_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        recipe = engine.evaluate_transforms(
+            case_dir, plugin, "00000000-0000-4000-8000-000000000123", case_name
+        )
+        assert recipe is not None
+        assert recipe.auto_transform_id == expected_id
+        matched_rule_ids.add(recipe.auto_transform_id)
+
+    assert matched_rule_ids == expected_rule_ids
 
 
 def test_hades2_dual_format_thunderstore_package_is_not_a_legacy_only_mod(tmp_path):
