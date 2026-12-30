@@ -1,0 +1,153 @@
+# Headless compatibility edge-case catalog for Pacific Drive (Unreal Engine + UE4SS + prefix_rename).
+schema_version: 1
+domain: "pacificdrive"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "PenDriverPro/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "PenDriverPro/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "PenDriverPro/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "pd_canonical_pak_and_ue4ss"
+    description: "Canonical ~mods pak/IoStore and Win64 UE4SS deploy with symlink/copy fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "PenDriverPro/Content/Paks/~mods/CarMod_P.pak"
+      - "PenDriverPro/Content/Paks/~mods/CarMod_P.utoc"
+      - "PenDriverPro/Content/Paks/~mods/CarMod_P.ucas"
+      - "PenDriverPro/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "PenDriverPro/Content/Paks/~mods/CarMod_P.pak"
+      - "PenDriverPro/Content/Paks/~mods/CarMod_P.utoc"
+      - "PenDriverPro/Content/Paks/~mods/CarMod_P.ucas"
+      - "PenDriverPro/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "PenDriverPro/Content/Paks/~mods/CarMod_P.pak": "symlink"
+      "PenDriverPro/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+
+  - id: "pd_prefix_rename_pak_and_companions"
+    description: "prefix_rename order strategy prefixes .pak and companion .utoc/.ucas/.sig together"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 20
+    files:
+      - "PenDriverPro/Content/Paks/~mods/Radio_P.pak"
+      - "PenDriverPro/Content/Paks/~mods/Radio_P.utoc"
+      - "PenDriverPro/Content/Paks/~mods/Radio_P.ucas"
+      - "PenDriverPro/Content/Paks/~mods/Radio_P.sig"
+    expected_deployed:
+      - "PenDriverPro/Content/Paks/~mods/0020_Radio_P.pak"
+      - "PenDriverPro/Content/Paks/~mods/0020_Radio_P.utoc"
+      - "PenDriverPro/Content/Paks/~mods/0020_Radio_P.ucas"
+      - "PenDriverPro/Content/Paks/~mods/0020_Radio_P.sig"
+
+  - id: "pd_transform_ue_pak_routing"
+    description: "Root bare .pak/.utoc/.ucas route into PenDriverPro/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "pacificdrive_ue_pak_routing"
+    files:
+      - "Headlights_P.pak"
+      - "Headlights_P.utoc"
+      - "Headlights_P.ucas"
+    expected_deployed:
+      - "PenDriverPro/Content/Paks/~mods/Headlights_P.pak"
+      - "PenDriverPro/Content/Paks/~mods/Headlights_P.utoc"
+      - "PenDriverPro/Content/Paks/~mods/Headlights_P.ucas"
+
+  - id: "pd_transform_ue4ss_routing"
+    description: "Root dwmapi.dll + ue4ss/ + bundled pak route into Win64 and ~mods/"
+    kind: "deploy"
+    expected_rule_id: "pacificdrive_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+      - "LogicMods/Helper.pak"
+    expected_deployed:
+      - "PenDriverPro/Binaries/Win64/dwmapi.dll"
+      - "PenDriverPro/Binaries/Win64/UE4SS.dll"
+      - "PenDriverPro/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "PenDriverPro/Content/Paks/LogicMods/Helper.pak"
+
+  - id: "pd_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into PenDriverPro/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "pacificdrive_nested_pak_routing"
+    files:
+      - "NestedMod/inner/Tires_P.pak"
+    expected_deployed:
+      - "PenDriverPro/Content/Paks/~mods/Tires_P.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "pd_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "pd_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "pd_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still route ~mods pak via nested pak rule"
+    kind: "deploy"
+    expected_rule_id: "pacificdrive_nested_pak_routing"
+    files:
+      - "__MACOSX/CarMod/._CarMod_P.pak"
+      - "README.txt"
+      - "CarMod/CarMod_P.pak"
+    expected_deployed:
+      - "PenDriverPro/Content/Paks/~mods/CarMod_P.pak"
+
+  - id: "pd_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "PenDriverPro\\Content\\Paks\\~mods\\WinCar_P.pak"
+    expected_deployed:
+      - "PenDriverPro/Content/Paks/~mods/WinCar_P.pak"
+
+  - id: "pd_manual_variant_pak_options"
+    description: "Non-FOMOD mutually exclusive pak variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Bright/PenDriverPro/Content/Paks/~mods/FogBright_P.pak"
+      - "02 Dense/PenDriverPro/Content/Paks/~mods/FogDense_P.pak"
+    expected_detected_variants:
+      - "01 Bright"
+      - "02 Dense"
+    variant_steps:
+      - root_subfolder: "01 Bright"
+        expected_deployed:
+          - "PenDriverPro/Content/Paks/~mods/FogBright_P.pak"
+      - root_subfolder: "02 Dense"
+        expected_deployed:
+          - "PenDriverPro/Content/Paks/~mods/FogDense_P.pak"

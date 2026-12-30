@@ -1,0 +1,117 @@
+# Headless compatibility edge-case catalog for Elden Ring Nightreign.
+schema_version: 1
+domain: "eldenringnightreign"
+
+proxy_probe_checks:
+  - rule_id: "dinput8_loader"
+    files:
+      - "Game/dinput8.dll"
+  - rule_id: "reshade"
+    files:
+      - "Game/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "ern_canonical_me3_and_seamless"
+    description: "Canonical mod/, natives/, and Game/mods/ deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mod/parts/wp_a_0100.partsbnd.dcx"
+      - "natives/sample.dll"
+      - "me3_mod_host.dll"
+      - "Game/mods/plugin.dll"
+      - "README.md"
+    expected_deployed:
+      - "mod/parts/wp_a_0100.partsbnd.dcx"
+      - "natives/sample.dll"
+      - "me3_mod_host.dll"
+      - "Game/mods/plugin.dll"
+    expected_fallback_strategies:
+      "mod/parts/wp_a_0100.partsbnd.dcx": "symlink"
+      "natives/sample.dll": "copy"
+      "me3_mod_host.dll": "copy"
+      "Game/mods/plugin.dll": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "ern_transform_me3_mod_folder_elevation"
+    description: "Loose parts/ and regulation.bin elevate into mod/ for ModEngine 3"
+    kind: "deploy"
+    expected_rule_id: "nightreign_me3_mod_folder_elevation"
+    files:
+      - "parts/bd_f_0100.partsbnd.dcx"
+      - "regulation.bin"
+      - "README.md"
+    expected_deployed:
+      - "mod/parts/bd_f_0100.partsbnd.dcx"
+      - "mod/regulation.bin"
+
+  # --- Negative / Guard Clauses ---
+  - id: "ern_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/mod/parts/opt.partsbnd.dcx": "dcx"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ern_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "ern_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/mod/parts/._mac.partsbnd.dcx"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/mod/parts/mac.partsbnd.dcx"
+    expected_deployed:
+      - "mod/parts/mac.partsbnd.dcx"
+
+  - id: "ern_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mod\\parts\\win.partsbnd.dcx"
+    expected_deployed:
+      - "mod/parts/win.partsbnd.dcx"
+
+  # --- Manual Variant Selection ---
+  - id: "ern_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive mod/ variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Alt A/mod/parts/a.partsbnd.dcx"
+      - "02 Alt B/mod/parts/b.partsbnd.dcx"
+    expected_detected_variants:
+      - "01 Alt A"
+      - "02 Alt B"
+    variant_steps:
+      - root_subfolder: "01 Alt A"
+        expected_deployed:
+          - "mod/parts/a.partsbnd.dcx"
+      - root_subfolder: "02 Alt B"
+        expected_deployed:
+          - "mod/parts/b.partsbnd.dcx"

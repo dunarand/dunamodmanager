@@ -1,0 +1,164 @@
+# Headless compatibility edge-case catalog for Dragon Ball: Sparking! ZERO.
+schema_version: 1
+domain: "dragonballsparkingzero"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "SparkingZERO/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "SparkingZERO/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "SparkingZERO/Binaries/Win64/dxgi.dll"
+  - rule_id: "utoc_bypass"
+    files:
+      - "SparkingZERO/Binaries/Win64/dsound.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "dbsz_canonical_pak_iostore_and_ue4ss"
+    description: "Canonical UE5 pak/IoStore and UE4SS files deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SparkingZERO/Content/Paks/~mods/sample.pak"
+      - "SparkingZERO/Content/Paks/~mods/sample.utoc"
+      - "SparkingZERO/Content/Paks/~mods/sample.ucas"
+      - "SparkingZERO/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "SparkingZERO/Binaries/Win64/dsound.dll"
+      - "README.md"
+    expected_deployed:
+      - "SparkingZERO/Content/Paks/~mods/sample.pak"
+      - "SparkingZERO/Content/Paks/~mods/sample.utoc"
+      - "SparkingZERO/Content/Paks/~mods/sample.ucas"
+      - "SparkingZERO/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "SparkingZERO/Binaries/Win64/dsound.dll"
+    expected_fallback_strategies:
+      "SparkingZERO/Content/Paks/~mods/sample.pak": "symlink"
+      "SparkingZERO/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "dbsz_transform_ue_pak_routing"
+    description: "Root bare .pak/.utoc/.ucas route into SparkingZERO/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "sparkingzero_ue_pak_routing"
+    files:
+      - "fighter.pak"
+      - "fighter.utoc"
+      - "fighter.ucas"
+      - "README.txt"
+    expected_deployed:
+      - "SparkingZERO/Content/Paks/~mods/fighter.pak"
+      - "SparkingZERO/Content/Paks/~mods/fighter.utoc"
+      - "SparkingZERO/Content/Paks/~mods/fighter.ucas"
+
+  - id: "dbsz_transform_ue4ss_and_utoc_bypass_routing"
+    description: "Root dsound.dll and .asi route into SparkingZERO/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "sparkingzero_ue4ss_routing"
+    files:
+      - "dsound.dll"
+      - "UTOCSignatureBypass.asi"
+    expected_deployed:
+      - "SparkingZERO/Binaries/Win64/dsound.dll"
+      - "SparkingZERO/Binaries/Win64/UTOCSignatureBypass.asi"
+
+  - id: "dbsz_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into SparkingZERO/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "sparkingzero_nested_pak_routing"
+    files:
+      - "SkinA/nested.pak"
+      - "SkinA/nested.utoc"
+      - "SkinA/nested.ucas"
+      - "Docs/info.txt"
+    expected_deployed:
+      - "SparkingZERO/Content/Paks/~mods/nested.pak"
+      - "SparkingZERO/Content/Paks/~mods/nested.utoc"
+      - "SparkingZERO/Content/Paks/~mods/nested.ucas"
+
+  - id: "dbsz_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and IoStore companions"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "SparkingZERO/Content/Paks/~mods/ordered.pak"
+      - "SparkingZERO/Content/Paks/~mods/ordered.utoc"
+      - "SparkingZERO/Content/Paks/~mods/ordered.ucas"
+    expected_deployed:
+      - "SparkingZERO/Content/Paks/~mods/0010_ordered.pak"
+      - "SparkingZERO/Content/Paks/~mods/0010_ordered.utoc"
+      - "SparkingZERO/Content/Paks/~mods/0010_ordered.ucas"
+
+  # --- Negative / Guard Clauses ---
+  - id: "dbsz_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/SparkingZERO/Content/Paks/~mods/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "dbsz_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "dbsz_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/SparkingZERO/Content/Paks/~mods/._mac.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/SparkingZERO/Content/Paks/~mods/mac.pak"
+    expected_deployed:
+      - "SparkingZERO/Content/Paks/~mods/mac.pak"
+
+  - id: "dbsz_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SparkingZERO\\Content\\Paks\\~mods\\win.pak"
+    expected_deployed:
+      - "SparkingZERO/Content/Paks/~mods/win.pak"
+
+  # --- Manual Variant Selection ---
+  - id: "dbsz_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive UE5 variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Aura Blue/SparkingZERO/Content/Paks/~mods/blue.pak"
+      - "02 Aura Gold/SparkingZERO/Content/Paks/~mods/gold.pak"
+    expected_detected_variants:
+      - "01 Aura Blue"
+      - "02 Aura Gold"
+    variant_steps:
+      - root_subfolder: "01 Aura Blue"
+        expected_deployed:
+          - "SparkingZERO/Content/Paks/~mods/blue.pak"
+      - root_subfolder: "02 Aura Gold"
+        expected_deployed:
+          - "SparkingZERO/Content/Paks/~mods/gold.pak"

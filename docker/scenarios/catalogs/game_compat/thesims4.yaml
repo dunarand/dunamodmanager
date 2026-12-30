@@ -168,9 +168,9 @@ cases:
 
   # --- Non-FOMOD Manual Variant / Option Selection ---
   - id: "ts4_manual_variant_mutually_exclusive_switch"
-    description: "Non-FOMOD mutually exclusive .package variants are detected by variant selector (note: raw multi-folder CC is intentionally deployable in Sims 4)"
+    description: "Non-FOMOD mutually exclusive .package variants are detected by variant selector (raw multi-folder CC is intentionally deployable in Sims 4)"
     kind: "manual_variant"
-    xfail_reason: "Intentional Sims 4 trade-off: **/*.package supports 5-level subfolder CC packs, so raw multi-folder .package archives deploy unless user picks a variant"
+    allow_raw_deploy: true
     files:
       - "01 Maxis Match/style.package"
       - "02 Alpha/style.package"

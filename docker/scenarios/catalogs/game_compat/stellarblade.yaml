@@ -1,0 +1,184 @@
+# Headless compatibility edge-case catalog for Stellar Blade.
+schema_version: 1
+domain: "stellarblade"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "SB/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "SB/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "SB/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sb_canonical_ue4_iostore_cns_and_ue4ss"
+    description: "Canonical UE4 IoStore, CustomNanosuitSystem, UE4SS scripts/ini, and movie replacer deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SB/Content/Paks/~mods/sample.pak"
+      - "SB/Content/Paks/~mods/sample.utoc"
+      - "SB/Content/Paks/~mods/sample.ucas"
+      - "SB/Content/Paks/CustomNanosuitSystem/sample_suit.json"
+      - "SB/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "SB/Binaries/Win64/UE4SS-settings.ini"
+      - "SB/Content/Movies/intro.bk2"
+      - "README.md"
+    expected_deployed:
+      - "SB/Content/Paks/~mods/sample.pak"
+      - "SB/Content/Paks/~mods/sample.utoc"
+      - "SB/Content/Paks/~mods/sample.ucas"
+      - "SB/Content/Paks/CustomNanosuitSystem/sample_suit.json"
+      - "SB/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "SB/Binaries/Win64/UE4SS-settings.ini"
+      - "SB/Content/Movies/intro.bk2"
+    expected_fallback_strategies:
+      "SB/Content/Paks/~mods/sample.pak": "symlink"
+      "SB/Content/Paks/~mods/sample.utoc": "symlink"
+      "SB/Content/Paks/~mods/sample.ucas": "symlink"
+      "SB/Content/Paks/CustomNanosuitSystem/sample_suit.json": "copy"
+      "SB/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua": "copy"
+      "SB/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "SB/Content/Movies/intro.bk2": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "sb_transform_ue_pak_and_cns_routing"
+    description: "Wrapped bare pak/IoStore and CustomNanosuitSystem files route into SB/Content/Paks/"
+    kind: "deploy"
+    expected_rule_id: "stellarblade_ue_pak_routing"
+    files:
+      - "SuitMod/suit.pak"
+      - "SuitMod/suit.utoc"
+      - "SuitMod/suit.ucas"
+      - "SuitMod/CustomNanosuitSystem/suit.json"
+      - "SuitMod/README.txt"
+    expected_deployed:
+      - "SB/Content/Paks/~mods/suit.pak"
+      - "SB/Content/Paks/~mods/suit.utoc"
+      - "SB/Content/Paks/~mods/suit.ucas"
+      - "SB/Content/Paks/CustomNanosuitSystem/suit.json"
+
+  - id: "sb_transform_ue4ss_routing"
+    description: "Root UE4SS loader binaries and config route into SB/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "stellarblade_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "UE4SS-settings.ini"
+      - "ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_deployed:
+      - "SB/Binaries/Win64/dwmapi.dll"
+      - "SB/Binaries/Win64/UE4SS.dll"
+      - "SB/Binaries/Win64/UE4SS-settings.ini"
+      - "SB/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_fallback_strategies:
+      "SB/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "SB/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua": "copy"
+
+  - id: "sb_transform_nested_pak_routing"
+    description: "Subfolder-nested bare pak/utoc/ucas files route into SB/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "stellarblade_nested_pak_routing"
+    files:
+      - "NestedFolderA/extra.pak"
+      - "NestedFolderB/extra.utoc"
+      - "NestedFolderB/extra.ucas"
+    expected_deployed:
+      - "SB/Content/Paks/~mods/extra.pak"
+      - "SB/Content/Paks/~mods/extra.utoc"
+      - "SB/Content/Paks/~mods/extra.ucas"
+
+  - id: "sb_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and IoStore companions on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 15
+    files:
+      - "SB/Content/Paks/~mods/eve_suit.pak"
+      - "SB/Content/Paks/~mods/eve_suit.utoc"
+      - "SB/Content/Paks/~mods/eve_suit.ucas"
+      - "SB/Content/Paks/~mods/eve_suit.sig"
+    expected_deployed:
+      - "SB/Content/Paks/~mods/0015_eve_suit.pak"
+      - "SB/Content/Paks/~mods/0015_eve_suit.utoc"
+      - "SB/Content/Paks/~mods/0015_eve_suit.ucas"
+      - "SB/Content/Paks/~mods/0015_eve_suit.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sb_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/SB/Content/Paks/~mods/option.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sb_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sb_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/SBMod/SB/Content/Paks/~mods/._tex.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "SBMod/SB/Content/Paks/~mods/tex.pak"
+    expected_deployed:
+      - "SB/Content/Paks/~mods/tex.pak"
+
+  - id: "sb_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SB\\Content\\Paks\\~mods\\win_mod.pak"
+      - "SB\\Binaries\\Win64\\UE4SS-settings.ini"
+    expected_deployed:
+      - "SB/Content/Paks/~mods/win_mod.pak"
+      - "SB/Binaries/Win64/UE4SS-settings.ini"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "sb_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive pak variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Black/SB/Content/Paks/~mods/black.pak"
+      - "02 White/SB/Content/Paks/~mods/white.pak"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Black"
+      - "02 White"
+    variant_steps:
+      - root_subfolder: "01 Black"
+        expected_deployed:
+          - "SB/Content/Paks/~mods/black.pak"
+      - root_subfolder: "02 White"
+        expected_deployed:
+          - "SB/Content/Paks/~mods/white.pak"

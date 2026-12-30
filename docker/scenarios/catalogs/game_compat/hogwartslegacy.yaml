@@ -1,0 +1,121 @@
+# Headless compatibility edge-case catalog for Hogwarts Legacy (Unreal Engine + IoStore + UE4SS).
+schema_version: 1
+domain: "hogwartslegacy"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "Phoenix/Binaries/Win64/dwmapi.dll"
+  - rule_id: "reshade"
+    files:
+      - "Phoenix/Binaries/Win64/dxgi.dll"
+
+cases:
+  - id: "hogwarts_iostore_prefix_rename"
+    description: "IoStore .pak + .utoc + .ucas + .sig bundle receives coordinated prefix_rename on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "Phoenix/Content/Paks/~mods/MyMod_P.pak"
+      - "Phoenix/Content/Paks/~mods/MyMod_P.utoc"
+      - "Phoenix/Content/Paks/~mods/MyMod_P.ucas"
+      - "Phoenix/Content/Paks/~mods/MyMod_P.sig"
+    expected_deployed:
+      - "Phoenix/Content/Paks/~mods/0010_MyMod_P.pak"
+      - "Phoenix/Content/Paks/~mods/0010_MyMod_P.utoc"
+      - "Phoenix/Content/Paks/~mods/0010_MyMod_P.ucas"
+      - "Phoenix/Content/Paks/~mods/0010_MyMod_P.sig"
+
+  - id: "hogwarts_ue_pak_routing_logicmods"
+    description: "Wrapped LogicMods/ routes cleanly to Phoenix/Content/Paks/LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "hogwarts_ue_pak_routing"
+    files:
+      - "LogicPack_v1/LogicMods/BroomMod.pak"
+      - "LogicPack_v1/README.md"
+    expected_deployed:
+      - "Phoenix/Content/Paks/LogicMods/BroomMod.pak"
+
+  - id: "hogwarts_ue4ss_routing_to_win64"
+    description: "Root UE4SS package routes dwmapi.dll and ue4ss/ into Phoenix/Binaries/Win64/ with copy fallback for ue4ss"
+    kind: "deploy"
+    expected_rule_id: "hogwarts_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+    expected_deployed:
+      - "Phoenix/Binaries/Win64/dwmapi.dll"
+      - "Phoenix/Binaries/Win64/UE4SS.dll"
+      - "Phoenix/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "Phoenix/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+      "Phoenix/Binaries/Win64/dwmapi.dll": "symlink"
+
+  - id: "hogwarts_nested_pak_routing"
+    description: "Subfolder-wrapped bare IoStore pak routes into Phoenix/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "hogwarts_nested_pak_routing"
+    files:
+      - "Pack/Sub/Robe_P.pak"
+      - "Pack/Sub/Robe_P.utoc"
+      - "Pack/Sub/Robe_P.ucas"
+    expected_deployed:
+      - "Phoenix/Content/Paks/~mods/Robe_P.pak"
+      - "Phoenix/Content/Paks/~mods/Robe_P.utoc"
+      - "Phoenix/Content/Paks/~mods/Robe_P.ucas"
+
+  - id: "hogwarts_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/MyMod_P.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "hogwarts_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unknown root folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "variant.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "hogwarts_crime_macos_junk_alongside_pak"
+    description: "macOS metadata folder alongside bare .pak does not block routing"
+    kind: "deploy"
+    expected_rule_id: "hogwarts_ue_pak_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "WandSkin_P.pak"
+    expected_deployed:
+      - "Phoenix/Content/Paks/~mods/WandSkin_P.pak"
+
+  - id: "hogwarts_manual_variant_houses"
+    description: "Non-FOMOD robe color variants are detected, selectable, and switchable cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Crimson/Phoenix/Content/Paks/~mods/Crimson_P.pak"
+      - "02 Emerald/Phoenix/Content/Paks/~mods/Emerald_P.pak"
+    expected_detected_variants:
+      - "01 Crimson"
+      - "02 Emerald"
+    variant_steps:
+      - root_subfolder: "01 Crimson"
+        expected_deployed:
+          - "Phoenix/Content/Paks/~mods/Crimson_P.pak"
+      - root_subfolder: "02 Emerald"
+        expected_deployed:
+          - "Phoenix/Content/Paks/~mods/Emerald_P.pak"

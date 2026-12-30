@@ -1,0 +1,110 @@
+# Headless compatibility edge-case catalog for Inscryption (BepInEx + Thunderstore).
+schema_version: 1
+domain: "inscryption"
+
+proxy_probe_checks:
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+  - rule_id: "bepinex"
+    files:
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  - id: "inscryption_canonical_bepinex_and_config"
+    description: "Canonical BepInEx/ mod deploys config with copy fallback and plugins with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BepInEx/plugins/SampleCardMod/SampleCardMod.dll"
+      - "BepInEx/config/sample.cardmod.cfg"
+      - "manifest.json"
+      - "README.md"
+    expected_deployed:
+      - "BepInEx/plugins/SampleCardMod/SampleCardMod.dll"
+      - "BepInEx/config/sample.cardmod.cfg"
+    expected_fallback_strategies:
+      "BepInEx/config/sample.cardmod.cfg": "copy"
+      "BepInEx/plugins/SampleCardMod/SampleCardMod.dll": "symlink"
+
+  - id: "inscryption_bepinex_subfolder_routing"
+    description: "Thunderstore plugins/ and config/ subfolders route into BepInEx/"
+    kind: "deploy"
+    expected_rule_id: "inscryption_bepinex_subfolder_routing"
+    files:
+      - "plugins/DeckBuilder.dll"
+      - "patchers/CardPatch.dll"
+      - "config/deck.cfg"
+      - "manifest.json"
+    expected_deployed:
+      - "BepInEx/plugins/DeckBuilder.dll"
+      - "BepInEx/patchers/CardPatch.dll"
+      - "BepInEx/config/deck.cfg"
+
+  - id: "inscryption_bare_dll_routing"
+    description: "Loose root mod DLL with companion files routes into BepInEx/plugins/"
+    kind: "deploy"
+    expected_rule_id: "inscryption_bare_dll_routing"
+    files:
+      - "CardTweaks.dll"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "BepInEx/plugins/CardTweaks.dll"
+
+  - id: "inscryption_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/Mod.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "inscryption_guard_docs_and_unknown_dir_not_deployed"
+    description: "Manifest, icon, docs, nested zip, and unknown folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "extra.zip"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "inscryption_crime_macos_junk_alongside_bare_dll"
+    description: "macOS metadata folder alongside bare DLL does not block routing"
+    kind: "deploy"
+    expected_rule_id: "inscryption_bare_dll_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "SigilPack.dll"
+    expected_deployed:
+      - "BepInEx/plugins/SigilPack.dll"
+
+  - id: "inscryption_manual_variant_options"
+    description: "Non-FOMOD option folders containing BepInEx/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Vanilla/BepInEx/plugins/Vanilla.dll"
+      - "Option B - Balanced/BepInEx/plugins/Balanced.dll"
+    expected_detected_variants:
+      - "Option A - Vanilla"
+      - "Option B - Balanced"
+    variant_steps:
+      - root_subfolder: "Option A - Vanilla"
+        expected_deployed:
+          - "BepInEx/plugins/Vanilla.dll"
+      - root_subfolder: "Option B - Balanced"
+        expected_deployed:
+          - "BepInEx/plugins/Balanced.dll"

@@ -1,0 +1,160 @@
+# Headless compatibility edge-case catalog for Skyrim (Legendary Edition).
+schema_version: 1
+domain: "skyrim"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "tes5edit"
+      exe_path: "TES5Edit.exe"
+    - id: "fnis"
+      exe_path: "GenerateFNISforUsers.exe"
+    - id: "bodyslide"
+      exe_path: "BodySlide.exe"
+    - id: "wrye_bash"
+      exe_path: "Wrye Bash.exe"
+    - id: "dyndolod"
+      exe_path: "DynDOLOD.exe"
+    - id: "bethini"
+      exe_path: "BethINI.exe"
+  expected_ignored_exes:
+    - "skse_loader.exe"
+    - "TESV.exe"
+    - "SkyrimLauncher.exe"
+    - "enbhost.exe"
+
+proxy_probe_checks:
+  - rule_id: "enb"
+    files:
+      - "d3d9.dll"
+  - rule_id: "dinput8_loader"
+    files:
+      - "dinput8.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "skyrim_canonical_data_and_skse"
+    description: "Canonical Data/ plugins, assets, SKSE plugin, and ENB config deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data/SampleMod.esp"
+      - "Data/SampleMod.bsa"
+      - "Data/SKSE/Plugins/SamplePlugin.dll"
+      - "Data/meshes/armor/sample.nif"
+      - "enblocal.ini"
+      - "README.txt"
+    expected_deployed:
+      - "Data/SampleMod.esp"
+      - "Data/SampleMod.bsa"
+      - "Data/SKSE/Plugins/SamplePlugin.dll"
+      - "Data/meshes/armor/sample.nif"
+      - "enblocal.ini"
+    expected_fallback_strategies:
+      "Data/SampleMod.esp": "symlink"
+      "Data/SampleMod.bsa": "symlink"
+      "Data/SKSE/Plugins/SamplePlugin.dll": "copy"
+      "Data/meshes/armor/sample.nif": "symlink"
+      "enblocal.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "skyrim_transform_data_elevation"
+    description: "Flat Creation Engine plugin, BSA, and asset folders elevate into Data/ while skipping docs"
+    kind: "deploy"
+    expected_rule_id: "skyrimle_data_elevation"
+    files:
+      - "MyFlatMod/CoolSword.esp"
+      - "MyFlatMod/CoolSword.bsa"
+      - "MyFlatMod/meshes/weapons/sword.nif"
+      - "MyFlatMod/textures/weapons/sword.dds"
+      - "MyFlatMod/README.md"
+    expected_deployed:
+      - "Data/CoolSword.esp"
+      - "Data/CoolSword.bsa"
+      - "Data/meshes/weapons/sword.nif"
+      - "Data/textures/weapons/sword.dds"
+
+  - id: "skyrim_deploy_order_plugins_txt_non_prefixing"
+    description: "plugins_txt deploy order preserves original Data/*.esp filename without numeric prefixing"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 15
+    files:
+      - "Data/OrderedMod.esp"
+      - "Data/OrderedMod.bsa"
+    expected_deployed:
+      - "Data/OrderedMod.esp"
+      - "Data/OrderedMod.bsa"
+
+  # --- Negative / Guard Clauses ---
+  - id: "skyrim_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Data/Option.esp": "esp"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "skyrim_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "meta.ini"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "skyrim_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/MySkyrimMod/Data/._Sword.esp"
+      - ".DS_Store"
+      - "README.txt"
+      - "MySkyrimMod/Data/Sword.esp"
+    expected_deployed:
+      - "Data/Sword.esp"
+
+  - id: "skyrim_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data\\WinMod.esp"
+      - "Data\\SKSE\\Plugins\\WinPlugin.dll"
+    expected_deployed:
+      - "Data/WinMod.esp"
+      - "Data/SKSE/Plugins/WinPlugin.dll"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "skyrim_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive Data/ variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 2K Textures/Data/textures/armor_2k.dds"
+      - "02 4K Textures/Data/textures/armor_4k.dds"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 2K Textures"
+      - "02 4K Textures"
+    variant_steps:
+      - root_subfolder: "01 2K Textures"
+        expected_deployed:
+          - "Data/textures/armor_2k.dds"
+      - root_subfolder: "02 4K Textures"
+        expected_deployed:
+          - "Data/textures/armor_4k.dds"

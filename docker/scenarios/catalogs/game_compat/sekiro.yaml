@@ -1,0 +1,130 @@
+# Headless compatibility edge-case catalog for Sekiro: Shadows Die Twice (Sekiro Mod Engine).
+schema_version: 1
+domain: "sekiro"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "uxm"
+      exe_path: "UXM.exe"
+  expected_ignored_exes:
+    - "sekiro.exe"
+    - "modengine2_launcher.exe"
+
+proxy_probe_checks:
+  - rule_id: "sekiro_mod_engine"
+    files:
+      - "dinput8.dll"
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sek_canonical_modengine_and_mods"
+    description: "Canonical Sekiro Mod Engine loader and mods/ deploy with copy fallback for INIs and symlink for assets"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "dinput8.dll"
+      - "modengine.ini"
+      - "mods/parts/am_m_1000.partsbnd.dcx"
+      - "mods/chr/c0000.anibnd.dcx"
+      - "README.md"
+    expected_deployed:
+      - "dinput8.dll"
+      - "modengine.ini"
+      - "mods/parts/am_m_1000.partsbnd.dcx"
+      - "mods/chr/c0000.anibnd.dcx"
+    expected_fallback_strategies:
+      "dinput8.dll": "symlink"
+      "modengine.ini": "copy"
+      "mods/parts/am_m_1000.partsbnd.dcx": "symlink"
+      "mods/chr/c0000.anibnd.dcx": "symlink"
+
+  - id: "sek_transform_mods_folder_elevation"
+    description: "Loose FromSoftware asset folders (parts/, param/, chr/) elevate into mods/ and exclude dev/doc junk"
+    kind: "deploy"
+    expected_rule_id: "sekiro_mods_folder_elevation"
+    files:
+      - "CoolArmor/parts/am_m_1000.partsbnd.dcx"
+      - "CoolArmor/param/gameparam/gameparam.parambnd.dcx"
+      - "CoolArmor/chr/c0000.anibnd.dcx"
+      - "CoolArmor/README.txt"
+    expected_deployed:
+      - "mods/parts/am_m_1000.partsbnd.dcx"
+      - "mods/param/gameparam/gameparam.parambnd.dcx"
+      - "mods/chr/c0000.anibnd.dcx"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sek_guard_dev_obj_debug_not_elevated"
+    description: "Developer build artifacts (obj/Debug/, .pdb) must not trigger sekiro_mods_folder_elevation and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "obj/Debug/Mod.dll"
+      - "obj/Debug/Mod.pdb"
+    expected_deployed: []
+
+  - id: "sek_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/parts/sword.partsbnd.dcx": "dcx"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sek_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sek_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still unwrap and elevate into mods/"
+    kind: "deploy"
+    expected_rule_id: "sekiro_mods_folder_elevation"
+    files:
+      - "__MACOSX/SwordMod/._wp_a_0100.partsbnd.dcx"
+      - "README.txt"
+      - "SwordMod/parts/wp_a_0100.partsbnd.dcx"
+    expected_deployed:
+      - "mods/parts/wp_a_0100.partsbnd.dcx"
+
+  - id: "sek_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly into mods/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mods\\parts\\wp_a_0200.partsbnd.dcx"
+    expected_deployed:
+      - "mods/parts/wp_a_0200.partsbnd.dcx"
+
+  - id: "sek_manual_variant_mods_options"
+    description: "Non-FOMOD mutually exclusive mods/ variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Dark/mods/parts/cloak_dark.partsbnd.dcx"
+      - "02 White/mods/parts/cloak_white.partsbnd.dcx"
+    expected_detected_variants:
+      - "01 Dark"
+      - "02 White"
+    variant_steps:
+      - root_subfolder: "01 Dark"
+        expected_deployed:
+          - "mods/parts/cloak_dark.partsbnd.dcx"
+      - root_subfolder: "02 White"
+        expected_deployed:
+          - "mods/parts/cloak_white.partsbnd.dcx"

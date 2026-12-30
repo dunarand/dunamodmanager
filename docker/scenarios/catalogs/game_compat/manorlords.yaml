@@ -1,0 +1,121 @@
+# Headless compatibility edge-case catalog for Manor Lords (UE4/UE5 + IoStore + UE4SS).
+schema_version: 1
+domain: "manorlords"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "ManorLords/Binaries/Win64/dwmapi.dll"
+  - rule_id: "reshade"
+    files:
+      - "ManorLords/Binaries/Win64/dxgi.dll"
+
+cases:
+  - id: "manorlords_iostore_prefix_rename"
+    description: "IoStore .pak + .utoc + .ucas + .sig bundle receives coordinated prefix_rename on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "ManorLords/Content/Paks/~mods/MyMod_P.pak"
+      - "ManorLords/Content/Paks/~mods/MyMod_P.utoc"
+      - "ManorLords/Content/Paks/~mods/MyMod_P.ucas"
+      - "ManorLords/Content/Paks/~mods/MyMod_P.sig"
+    expected_deployed:
+      - "ManorLords/Content/Paks/~mods/0010_MyMod_P.pak"
+      - "ManorLords/Content/Paks/~mods/0010_MyMod_P.utoc"
+      - "ManorLords/Content/Paks/~mods/0010_MyMod_P.ucas"
+      - "ManorLords/Content/Paks/~mods/0010_MyMod_P.sig"
+
+  - id: "manorlords_ue_pak_routing_logicmods"
+    description: "Wrapped LogicMods/ folder routes cleanly to ManorLords/Content/Paks/LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "manorlords_ue_pak_routing"
+    files:
+      - "LogicPack_v1/LogicMods/CustomUI.pak"
+      - "LogicPack_v1/README.md"
+    expected_deployed:
+      - "ManorLords/Content/Paks/LogicMods/CustomUI.pak"
+
+  - id: "manorlords_ue4ss_routing_to_win64"
+    description: "Root UE4SS package routes dwmapi.dll and ue4ss/ into ManorLords/Binaries/Win64/ with copy fallback for ue4ss"
+    kind: "deploy"
+    expected_rule_id: "manorlords_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+    expected_deployed:
+      - "ManorLords/Binaries/Win64/dwmapi.dll"
+      - "ManorLords/Binaries/Win64/UE4SS.dll"
+      - "ManorLords/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "ManorLords/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+      "ManorLords/Binaries/Win64/dwmapi.dll": "symlink"
+
+  - id: "manorlords_nested_pak_routing"
+    description: "Subfolder-wrapped bare IoStore pak routes into ManorLords/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "manorlords_nested_pak_routing"
+    files:
+      - "Pack/Sub/Banner_P.pak"
+      - "Pack/Sub/Banner_P.utoc"
+      - "Pack/Sub/Banner_P.ucas"
+    expected_deployed:
+      - "ManorLords/Content/Paks/~mods/Banner_P.pak"
+      - "ManorLords/Content/Paks/~mods/Banner_P.utoc"
+      - "ManorLords/Content/Paks/~mods/Banner_P.ucas"
+
+  - id: "manorlords_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/MyMod_P.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "manorlords_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unknown root folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "variant.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "manorlords_crime_macos_junk_alongside_pak"
+    description: "macOS metadata folder alongside bare .pak does not block routing"
+    kind: "deploy"
+    expected_rule_id: "manorlords_ue_pak_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "Heraldry_P.pak"
+    expected_deployed:
+      - "ManorLords/Content/Paks/~mods/Heraldry_P.pak"
+
+  - id: "manorlords_manual_variant_banners"
+    description: "Non-FOMOD banner variants are detected, selectable, and switchable cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Red/ManorLords/Content/Paks/~mods/Red_P.pak"
+      - "02 Blue/ManorLords/Content/Paks/~mods/Blue_P.pak"
+    expected_detected_variants:
+      - "01 Red"
+      - "02 Blue"
+    variant_steps:
+      - root_subfolder: "01 Red"
+        expected_deployed:
+          - "ManorLords/Content/Paks/~mods/Red_P.pak"
+      - root_subfolder: "02 Blue"
+        expected_deployed:
+          - "ManorLords/Content/Paks/~mods/Blue_P.pak"

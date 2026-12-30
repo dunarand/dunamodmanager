@@ -1,0 +1,152 @@
+# Headless compatibility edge-case catalog for Deep Rock Galactic.
+schema_version: 1
+domain: "deeprockgalactic"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "FSD/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "FSD/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "FSD/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "drg_canonical_pak_and_ue4ss"
+    description: "Canonical FSD pak and UE4SS files deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "FSD/Content/Paks/~mods/sample.pak"
+      - "FSD/Content/Paks/~mods/sample.sig"
+      - "FSD/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "FSD/Binaries/Win64/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "FSD/Content/Paks/~mods/sample.pak"
+      - "FSD/Content/Paks/~mods/sample.sig"
+      - "FSD/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "FSD/Binaries/Win64/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "FSD/Content/Paks/~mods/sample.pak": "symlink"
+      "FSD/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua": "copy"
+      "FSD/Binaries/Win64/UE4SS-settings.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "drg_transform_ue_pak_routing"
+    description: "Root bare .pak routes into FSD/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "drg_ue_pak_routing"
+    files:
+      - "rock_and_stone.pak"
+      - "README.txt"
+    expected_deployed:
+      - "FSD/Content/Paks/~mods/rock_and_stone.pak"
+
+  - id: "drg_transform_ue4ss_routing"
+    description: "Root dwmapi.dll and ue4ss/ route into FSD/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "drg_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "ue4ss/Mods/Mint/Scripts/main.lua"
+    expected_deployed:
+      - "FSD/Binaries/Win64/dwmapi.dll"
+      - "FSD/Binaries/Win64/ue4ss/Mods/Mint/Scripts/main.lua"
+
+  - id: "drg_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into FSD/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "drg_nested_pak_routing"
+    files:
+      - "PackA/nested.pak"
+      - "Docs/info.txt"
+    expected_deployed:
+      - "FSD/Content/Paks/~mods/nested.pak"
+
+  - id: "drg_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and Paks/*.pak with companion .sig"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "FSD/Content/Paks/~mods/ordered.pak"
+      - "FSD/Content/Paks/~mods/ordered.sig"
+      - "FSD/Content/Paks/root_ordered.pak"
+    expected_deployed:
+      - "FSD/Content/Paks/~mods/0010_ordered.pak"
+      - "FSD/Content/Paks/~mods/0010_ordered.sig"
+      - "FSD/Content/Paks/0010_root_ordered.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "drg_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/FSD/Content/Paks/~mods/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "drg_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "drg_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/FSD/Content/Paks/~mods/._mac.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/FSD/Content/Paks/~mods/mac.pak"
+    expected_deployed:
+      - "FSD/Content/Paks/~mods/mac.pak"
+
+  - id: "drg_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "FSD\\Content\\Paks\\~mods\\win.pak"
+    expected_deployed:
+      - "FSD/Content/Paks/~mods/win.pak"
+
+  # --- Manual Variant Selection ---
+  - id: "drg_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive UE4 variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Bright/FSD/Content/Paks/~mods/bright.pak"
+      - "02 Dark/FSD/Content/Paks/~mods/dark.pak"
+    expected_detected_variants:
+      - "01 Bright"
+      - "02 Dark"
+    variant_steps:
+      - root_subfolder: "01 Bright"
+        expected_deployed:
+          - "FSD/Content/Paks/~mods/bright.pak"
+      - root_subfolder: "02 Dark"
+        expected_deployed:
+          - "FSD/Content/Paks/~mods/dark.pak"

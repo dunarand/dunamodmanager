@@ -1,0 +1,142 @@
+# Headless compatibility edge-case catalog for The Witcher 3: Wild Hunt.
+schema_version: 1
+domain: "witcher3"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "script_merger"
+      exe_path: "WitcherScriptMerger.exe"
+    - id: "menu_filelist_updater"
+      exe_path: "tw3-menu-filelist-updater.exe"
+    - id: "wolvenkit"
+      exe_path: "WolvenKit.exe"
+  expected_ignored_exes:
+    - "witcher3.exe"
+    - "REDprelauncher.exe"
+
+proxy_probe_checks:
+  - rule_id: "reshade"
+    files:
+      - "bin/x64_dx12/dxgi.dll"
+      - "bin/x64/dxgi.dll"
+  - rule_id: "reshade_d3d12"
+    files:
+      - "bin/x64_dx12/d3d12.dll"
+  - rule_id: "reshade_d3d11"
+    files:
+      - "bin/x64/d3d11.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "w3_canonical_mods_dlc_bin_and_settings"
+    description: "Canonical mods/, dlc/, bin/ config/ReShade, and Documents settings deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mods/modSample/content/blob0.bundle"
+      - "dlc/dlcSample/content/blob0.bundle"
+      - "bin/config/r4game/user_config_matrix/pc/dx12filelist.txt"
+      - "bin/x64_dx12/ReShade.ini"
+      - "input.settings"
+      - "README.md"
+    expected_deployed:
+      - "mods/modSample/content/blob0.bundle"
+      - "dlc/dlcSample/content/blob0.bundle"
+      - "bin/config/r4game/user_config_matrix/pc/dx12filelist.txt"
+      - "bin/x64_dx12/ReShade.ini"
+      - "documents_config:input.settings"
+    expected_fallback_strategies:
+      "mods/modSample/content/blob0.bundle": "symlink"
+      "dlc/dlcSample/content/blob0.bundle": "symlink"
+      "bin/config/r4game/user_config_matrix/pc/dx12filelist.txt": "copy"
+      "bin/x64_dx12/ReShade.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "w3_transform_mod_dlc_routing"
+    description: "Top-level mod*/ and dlc*/ folders route into mods/ and dlc/ while preserving bin/ and *.settings"
+    kind: "deploy"
+    expected_rule_id: "witcher3_mod_dlc_routing"
+    files:
+      - "modCoolGear/content/blob0.bundle"
+      - "dlcCoolGear/content/blob0.bundle"
+      - "bin/config/base/custom.ini"
+      - "user.settings"
+    expected_deployed:
+      - "mods/modCoolGear/content/blob0.bundle"
+      - "dlc/dlcCoolGear/content/blob0.bundle"
+      - "bin/config/base/custom.ini"
+      - "documents_config:user.settings"
+
+  # --- Negative / Guard Clauses ---
+  - id: "w3_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/mods/modOption/content/blob0.bundle": "bundle"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "w3_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "w3_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/W3Mod/mods/modTex/content/._blob0.bundle"
+      - ".DS_Store"
+      - "README.txt"
+      - "W3Mod/mods/modTex/content/blob0.bundle"
+    expected_deployed:
+      - "mods/modTex/content/blob0.bundle"
+
+  - id: "w3_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mods\\modWin\\content\\blob0.bundle"
+      - "dlc\\dlcWin\\content\\blob0.bundle"
+    expected_deployed:
+      - "mods/modWin/content/blob0.bundle"
+      - "dlc/dlcWin/content/blob0.bundle"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "w3_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive mods/ variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Dark Armor/mods/modDark/content/blob0.bundle"
+      - "02 Light Armor/mods/modLight/content/blob0.bundle"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Dark Armor"
+      - "02 Light Armor"
+    variant_steps:
+      - root_subfolder: "01 Dark Armor"
+        expected_deployed:
+          - "mods/modDark/content/blob0.bundle"
+      - root_subfolder: "02 Light Armor"
+        expected_deployed:
+          - "mods/modLight/content/blob0.bundle"

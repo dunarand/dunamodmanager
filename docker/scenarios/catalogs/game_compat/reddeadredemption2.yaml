@@ -1,0 +1,152 @@
+# Headless compatibility edge-case catalog for Red Dead Redemption 2 (LML + ScriptHookRDR2 + ASI).
+schema_version: 1
+domain: "reddeadredemption2"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "rdr2_save_editor"
+      exe_path: "Red Dead Redemption Save Editor.exe"
+  expected_ignored_exes:
+    - "RDR2.exe"
+
+proxy_probe_checks:
+  - rule_id: "dinput8_asi_loader"
+    files:
+      - "dinput8.dll"
+  - rule_id: "version_asi_loader"
+    files:
+      - "version.dll"
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "rdr2_canonical_lml_and_asi"
+    description: "Canonical LML mod, ASI script, and RampageFiles deploy with copy/symlink fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "lml/SampleMod/install.xml"
+      - "lml/SampleMod/data.ymt"
+      - "SampleScript.asi"
+      - "SampleScript.ini"
+      - "dinput8.dll"
+      - "RampageFiles/settings.json"
+      - "README.md"
+    expected_deployed:
+      - "lml/SampleMod/install.xml"
+      - "lml/SampleMod/data.ymt"
+      - "SampleScript.asi"
+      - "SampleScript.ini"
+      - "dinput8.dll"
+      - "RampageFiles/settings.json"
+    expected_fallback_strategies:
+      "lml/SampleMod/install.xml": "copy"
+      "SampleScript.asi": "copy"
+      "SampleScript.ini": "copy"
+      "dinput8.dll": "copy"
+      "RampageFiles/settings.json": "symlink"
+
+  - id: "rdr2_transform_lml_install_xml_routing"
+    description: "Bare root LML package with install.xml routes into lml/{mod_title}/"
+    kind: "deploy"
+    expected_rule_id: "rdr2_lml_install_xml_routing"
+    mod_title: "HorseOverhaul"
+    files:
+      - "install.xml"
+      - "stream/horse.ydd"
+      - "README.txt"
+    expected_deployed:
+      - "lml/HorseOverhaul/install.xml"
+      - "lml/HorseOverhaul/stream/horse.ydd"
+
+  - id: "rdr2_transform_lml_replace_routing"
+    description: "Top-level replace/ folder routes into lml/replace/"
+    kind: "deploy"
+    expected_rule_id: "rdr2_lml_replace_routing"
+    files:
+      - "replace/common/data/weapons.meta"
+    expected_deployed:
+      - "lml/replace/common/data/weapons.meta"
+
+  - id: "rdr2_transform_stream_routing"
+    description: "Top-level stream/ folder routes into lml/stream/"
+    kind: "deploy"
+    expected_rule_id: "rdr2_stream_routing"
+    files:
+      - "stream/coat.ytd"
+      - "stream/hat.ydd"
+    expected_deployed:
+      - "lml/stream/coat.ytd"
+      - "lml/stream/hat.ydd"
+
+  # --- Negative / Guard Clauses ---
+  - id: "rdr2_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/install.xml": "<EasyInstall/>"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "rdr2_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "rdr2_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still unwrap and route LML mod"
+    kind: "deploy"
+    expected_rule_id: "rdr2_lml_install_xml_routing"
+    mod_title: "WrappedLml"
+    files:
+      - "__MACOSX/WrappedLml/._install.xml"
+      - "README.txt"
+      - "WrappedLml/install.xml"
+      - "WrappedLml/data.ymt"
+    expected_deployed:
+      - "lml/WrappedLml/install.xml"
+      - "lml/WrappedLml/data.ymt"
+
+  - id: "rdr2_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly into lml/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "lml\\WinLml\\install.xml"
+      - "lml\\WinLml\\weapon.ymt"
+    expected_deployed:
+      - "lml/WinLml/install.xml"
+      - "lml/WinLml/weapon.ymt"
+
+  - id: "rdr2_manual_variant_lml_options"
+    description: "Non-FOMOD mutually exclusive lml/ variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Subtle/lml/WeatherSubtle/install.xml"
+      - "02 Dramatic/lml/WeatherDramatic/install.xml"
+    expected_detected_variants:
+      - "01 Subtle"
+      - "02 Dramatic"
+    variant_steps:
+      - root_subfolder: "01 Subtle"
+        expected_deployed:
+          - "lml/WeatherSubtle/install.xml"
+      - root_subfolder: "02 Dramatic"
+        expected_deployed:
+          - "lml/WeatherDramatic/install.xml"

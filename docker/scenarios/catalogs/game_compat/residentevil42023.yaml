@@ -1,0 +1,134 @@
+# Headless compatibility edge-case catalog for Resident Evil 4 (2023) (RE Engine + REFramework + sequential_index).
+schema_version: 1
+domain: "residentevil42023"
+
+proxy_probe_checks:
+  - rule_id: "reframework"
+    files:
+      - "dinput8.dll"
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "re4_canonical_reframework_and_natives"
+    description: "Canonical REFramework + natives mod deploys with copy fallback for reframework and symlink for natives"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "dinput8.dll"
+      - "reframework/autorun/sample.lua"
+      - "natives/STM/character/mesh.mesh"
+      - "modinfo.ini"
+      - "README.md"
+    expected_deployed:
+      - "dinput8.dll"
+      - "reframework/autorun/sample.lua"
+      - "natives/STM/character/mesh.mesh"
+    expected_fallback_strategies:
+      "reframework/autorun/sample.lua": "copy"
+      "natives/STM/character/mesh.mesh": "symlink"
+      "dinput8.dll": "symlink"
+
+  - id: "re4_transform_reframework_subfolder_routing"
+    description: "Wrapped autorun/ + data/ + STM/ route into reframework/ and natives/STM/"
+    kind: "deploy"
+    expected_rule_id: "re4_reframework_subfolder_routing"
+    files:
+      - "RE4Mod_v1/autorun/tweak.lua"
+      - "RE4Mod_v1/data/settings.json"
+      - "RE4Mod_v1/STM/ui/icon.tex"
+      - "RE4Mod_v1/modinfo.ini"
+    expected_deployed:
+      - "reframework/autorun/tweak.lua"
+      - "reframework/data/settings.json"
+      - "natives/STM/ui/icon.tex"
+
+  - id: "re4_transform_natives_stm_routing"
+    description: "Top-level STM/ folder routes into natives/STM/"
+    kind: "deploy"
+    expected_rule_id: "re4_natives_subfolder_routing"
+    files:
+      - "STM/item/sword.mesh"
+    expected_deployed:
+      - "natives/STM/item/sword.mesh"
+
+  - id: "re4_transform_wrapped_pak_sequential_index"
+    description: "Subfolder-wrapped .pak flattens to root and receives sequential_index patch name on disk"
+    kind: "deploy"
+    expected_rule_id: "re4_wrapped_pak_routing"
+    order_index: 5
+    files:
+      - "FluffyMod/sub/re_chunk_000.pak.patch_001.pak"
+      - "FluffyMod/modinfo.ini"
+    expected_deployed:
+      - "re_chunk_000.pak.patch_005.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "re4_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/autorun/test.lua": "lua"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "re4_guard_modinfo_docs_nested_zip_and_junk"
+    description: "modinfo.ini, docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "modinfo.ini"
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "re4_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still unwrap and route natives/"
+    kind: "deploy"
+    expected_rule_id: "re4_natives_subfolder_routing"
+    files:
+      - "__MACOSX/SkinMod/._icon.tex"
+      - "README.txt"
+      - "SkinMod/STM/ui/icon.tex"
+    expected_deployed:
+      - "natives/STM/ui/icon.tex"
+
+  - id: "re4_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "natives\\STM\\ui\\hud.tex"
+      - "reframework\\autorun\\hud.lua"
+    expected_deployed:
+      - "natives/STM/ui/hud.tex"
+      - "reframework/autorun/hud.lua"
+
+  - id: "re4_manual_variant_reframework_presets"
+    description: "Non-FOMOD mutually exclusive REFramework presets are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Subtle/reframework/autorun/cam_subtle.lua"
+      - "02 Wide/reframework/autorun/cam_wide.lua"
+    expected_detected_variants:
+      - "01 Subtle"
+      - "02 Wide"
+    variant_steps:
+      - root_subfolder: "01 Subtle"
+        expected_deployed:
+          - "reframework/autorun/cam_subtle.lua"
+      - root_subfolder: "02 Wide"
+        expected_deployed:
+          - "reframework/autorun/cam_wide.lua"

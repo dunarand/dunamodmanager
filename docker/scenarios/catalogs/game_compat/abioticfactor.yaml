@@ -1,0 +1,171 @@
+# Headless compatibility edge-case catalog for Abiotic Factor.
+schema_version: 1
+domain: "abioticfactor"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "AbioticFactor/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "AbioticFactor/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "AbioticFactor/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "af_canonical_pak_iostore_and_ue4ss"
+    description: "Canonical UE5 pak/IoStore and UE4SS files deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "AbioticFactor/Content/Paks/~mods/sample.pak"
+      - "AbioticFactor/Content/Paks/~mods/sample.utoc"
+      - "AbioticFactor/Content/Paks/~mods/sample.ucas"
+      - "AbioticFactor/Content/Paks/LogicMods/logic.pak"
+      - "AbioticFactor/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "AbioticFactor/Binaries/Win64/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "AbioticFactor/Content/Paks/~mods/sample.pak"
+      - "AbioticFactor/Content/Paks/~mods/sample.utoc"
+      - "AbioticFactor/Content/Paks/~mods/sample.ucas"
+      - "AbioticFactor/Content/Paks/LogicMods/logic.pak"
+      - "AbioticFactor/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "AbioticFactor/Binaries/Win64/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "AbioticFactor/Content/Paks/~mods/sample.pak": "symlink"
+      "AbioticFactor/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua": "copy"
+      "AbioticFactor/Binaries/Win64/UE4SS-settings.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "af_transform_ue_pak_routing"
+    description: "Root bare .pak/.utoc/.ucas route into AbioticFactor/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "abioticfactor_ue_pak_routing"
+    files:
+      - "better_loot.pak"
+      - "better_loot.utoc"
+      - "better_loot.ucas"
+      - "README.txt"
+    expected_deployed:
+      - "AbioticFactor/Content/Paks/~mods/better_loot.pak"
+      - "AbioticFactor/Content/Paks/~mods/better_loot.utoc"
+      - "AbioticFactor/Content/Paks/~mods/better_loot.ucas"
+
+  - id: "af_transform_ue4ss_routing"
+    description: "Root dwmapi.dll and ue4ss/ folder route into AbioticFactor/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "abioticfactor_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "UE4SS-settings.ini"
+      - "ue4ss/Mods/Test/Scripts/main.lua"
+    expected_deployed:
+      - "AbioticFactor/Binaries/Win64/dwmapi.dll"
+      - "AbioticFactor/Binaries/Win64/UE4SS.dll"
+      - "AbioticFactor/Binaries/Win64/UE4SS-settings.ini"
+      - "AbioticFactor/Binaries/Win64/ue4ss/Mods/Test/Scripts/main.lua"
+
+  - id: "af_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into AbioticFactor/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "abioticfactor_nested_pak_routing"
+    files:
+      - "FolderA/nested_mod.pak"
+      - "FolderA/nested_mod.utoc"
+      - "FolderA/nested_mod.ucas"
+      - "FolderB/other_file.txt"
+    expected_deployed:
+      - "AbioticFactor/Content/Paks/~mods/nested_mod.pak"
+      - "AbioticFactor/Content/Paks/~mods/nested_mod.utoc"
+      - "AbioticFactor/Content/Paks/~mods/nested_mod.ucas"
+
+  - id: "af_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and IoStore companions while leaving LogicMods untouched"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 20
+    files:
+      - "AbioticFactor/Content/Paks/~mods/ordered.pak"
+      - "AbioticFactor/Content/Paks/~mods/ordered.utoc"
+      - "AbioticFactor/Content/Paks/~mods/ordered.ucas"
+      - "AbioticFactor/Content/Paks/LogicMods/unchanged.pak"
+    expected_deployed:
+      - "AbioticFactor/Content/Paks/~mods/0020_ordered.pak"
+      - "AbioticFactor/Content/Paks/~mods/0020_ordered.utoc"
+      - "AbioticFactor/Content/Paks/~mods/0020_ordered.ucas"
+      - "AbioticFactor/Content/Paks/LogicMods/unchanged.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "af_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/AbioticFactor/Content/Paks/~mods/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "af_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "af_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/AbioticFactor/Content/Paks/~mods/._mac.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/AbioticFactor/Content/Paks/~mods/mac.pak"
+    expected_deployed:
+      - "AbioticFactor/Content/Paks/~mods/mac.pak"
+
+  - id: "af_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "AbioticFactor\\Content\\Paks\\~mods\\win.pak"
+    expected_deployed:
+      - "AbioticFactor/Content/Paks/~mods/win.pak"
+
+  # --- Manual Variant Selection ---
+  - id: "af_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive UE5 variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Bright/AbioticFactor/Content/Paks/~mods/bright.pak"
+      - "02 Dark/AbioticFactor/Content/Paks/~mods/dark.pak"
+    expected_detected_variants:
+      - "01 Bright"
+      - "02 Dark"
+    variant_steps:
+      - root_subfolder: "01 Bright"
+        expected_deployed:
+          - "AbioticFactor/Content/Paks/~mods/bright.pak"
+      - root_subfolder: "02 Dark"
+        expected_deployed:
+          - "AbioticFactor/Content/Paks/~mods/dark.pak"

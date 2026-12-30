@@ -1,0 +1,95 @@
+# Headless compatibility edge-case catalog for Euro Truck Simulator 2 (SCS target_root + bin plugins).
+schema_version: 1
+domain: "eurotrucksimulator2"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "scs_extractor"
+      exe_path: "tools/scs_extractor.exe"
+
+proxy_probe_checks:
+  - rule_id: "reshade"
+    files:
+      - "bin/win_x64/dxgi.dll"
+
+cases:
+  - id: "ets2_canonical_scs_and_telemetry_plugin"
+    description: "Canonical .scs deploys to user_mods target root while bin/win_x64/plugins deploys to game_root with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SampleTruck.scs"
+      - "bin/win_x64/plugins/telemetry.dll"
+      - "bin/linux_x64/plugins/telemetry.so"
+      - "README.md"
+    expected_deployed:
+      - "proton_mods:SampleTruck.scs"
+      - "bin/win_x64/plugins/telemetry.dll"
+      - "bin/linux_x64/plugins/telemetry.so"
+    expected_fallback_strategies:
+      "bin/win_x64/plugins/telemetry.dll": "copy"
+      "bin/linux_x64/plugins/telemetry.so": "copy"
+
+  - id: "ets2_wrapped_scs_flattened_to_user_mods"
+    description: "Subfolder-wrapped .scs archive flattens to root and deploys to user_mods"
+    kind: "deploy"
+    expected_rule_id: "ets2_wrapped_scs_routing"
+    files:
+      - "ModPack/Nested/TrailerPack.scs"
+      - "ModPack/README.txt"
+    expected_deployed:
+      - "proton_mods:TrailerPack.scs"
+
+  - id: "ets2_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/Truck.scs": "scs"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ets2_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested archives, and unknown folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.7z"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "ets2_crime_macos_junk_alongside_scs"
+    description: "macOS metadata folder and sibling README do not block .scs deployment"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "CleanPaintjob.scs"
+    expected_deployed:
+      - "proton_mods:CleanPaintjob.scs"
+
+  - id: "ets2_manual_variant_livery_options"
+    description: "Non-FOMOD livery option folders containing bin/win_x64 plugins are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Variant A - Red/bin/win_x64/ReShade.ini"
+      - "Variant B - Blue/bin/win_x64/ReShade.ini"
+    expected_detected_variants:
+      - "Variant A - Red"
+      - "Variant B - Blue"
+    variant_steps:
+      - root_subfolder: "Variant A - Red"
+        expected_deployed:
+          - "bin/win_x64/ReShade.ini"
+      - root_subfolder: "Variant B - Blue"
+        expected_deployed:
+          - "bin/win_x64/ReShade.ini"

@@ -1,0 +1,178 @@
+# Headless compatibility edge-case catalog for S.T.A.L.K.E.R. 2: Heart of Chornobyl.
+schema_version: 1
+domain: "stalker2heartofchornobyl"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "Stalker2/Binaries/Win64/dwmapi.dll"
+  - rule_id: "reshade"
+    files:
+      - "Stalker2/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "stalker2_canonical_ue5_pak_and_ue4ss"
+    description: "Canonical UE5 pak/IoStore, UE4SS scripts/ini, and movie replacer deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Stalker2/Content/Paks/~mods/sample.pak"
+      - "Stalker2/Content/Paks/~mods/sample.utoc"
+      - "Stalker2/Content/Paks/~mods/sample.ucas"
+      - "Stalker2/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "Stalker2/Binaries/Win64/UE4SS-settings.ini"
+      - "Stalker2/Content/Movies/intro.bk2"
+      - "README.md"
+    expected_deployed:
+      - "Stalker2/Content/Paks/~mods/sample.pak"
+      - "Stalker2/Content/Paks/~mods/sample.utoc"
+      - "Stalker2/Content/Paks/~mods/sample.ucas"
+      - "Stalker2/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "Stalker2/Binaries/Win64/UE4SS-settings.ini"
+      - "Stalker2/Content/Movies/intro.bk2"
+    expected_fallback_strategies:
+      "Stalker2/Content/Paks/~mods/sample.pak": "symlink"
+      "Stalker2/Content/Paks/~mods/sample.utoc": "symlink"
+      "Stalker2/Content/Paks/~mods/sample.ucas": "symlink"
+      "Stalker2/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua": "copy"
+      "Stalker2/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "Stalker2/Content/Movies/intro.bk2": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "stalker2_transform_ue_pak_routing"
+    description: "Bare root pak/utoc/ucas/sig files route into Stalker2/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "stalker2_ue_pak_routing"
+    files:
+      - "zone.pak"
+      - "zone.utoc"
+      - "zone.ucas"
+      - "zone.sig"
+      - "README.txt"
+    expected_deployed:
+      - "Stalker2/Content/Paks/~mods/zone.pak"
+      - "Stalker2/Content/Paks/~mods/zone.utoc"
+      - "Stalker2/Content/Paks/~mods/zone.ucas"
+      - "Stalker2/Content/Paks/~mods/zone.sig"
+
+  - id: "stalker2_transform_ue4ss_routing"
+    description: "Root UE4SS loader binaries and config route into Stalker2/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "stalker2_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "UE4SS-settings.ini"
+      - "ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_deployed:
+      - "Stalker2/Binaries/Win64/dwmapi.dll"
+      - "Stalker2/Binaries/Win64/UE4SS.dll"
+      - "Stalker2/Binaries/Win64/UE4SS-settings.ini"
+      - "Stalker2/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_fallback_strategies:
+      "Stalker2/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "Stalker2/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua": "copy"
+
+  - id: "stalker2_transform_nested_pak_routing"
+    description: "Subfolder-nested bare pak/utoc/ucas files route into Stalker2/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "stalker2_nested_pak_routing"
+    files:
+      - "NestedFolderA/extra.pak"
+      - "NestedFolderB/extra.utoc"
+      - "NestedFolderB/extra.ucas"
+    expected_deployed:
+      - "Stalker2/Content/Paks/~mods/extra.pak"
+      - "Stalker2/Content/Paks/~mods/extra.utoc"
+      - "Stalker2/Content/Paks/~mods/extra.ucas"
+
+  - id: "stalker2_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and IoStore companions on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 15
+    files:
+      - "Stalker2/Content/Paks/~mods/mutant.pak"
+      - "Stalker2/Content/Paks/~mods/mutant.utoc"
+      - "Stalker2/Content/Paks/~mods/mutant.ucas"
+      - "Stalker2/Content/Paks/~mods/mutant.sig"
+    expected_deployed:
+      - "Stalker2/Content/Paks/~mods/0015_mutant.pak"
+      - "Stalker2/Content/Paks/~mods/0015_mutant.utoc"
+      - "Stalker2/Content/Paks/~mods/0015_mutant.ucas"
+      - "Stalker2/Content/Paks/~mods/0015_mutant.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "stalker2_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Stalker2/Content/Paks/~mods/option.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "stalker2_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "stalker2_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Stalker2Mod/Stalker2/Content/Paks/~mods/._tex.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Stalker2Mod/Stalker2/Content/Paks/~mods/tex.pak"
+    expected_deployed:
+      - "Stalker2/Content/Paks/~mods/tex.pak"
+
+  - id: "stalker2_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Stalker2\\Content\\Paks\\~mods\\win_mod.pak"
+      - "Stalker2\\Binaries\\Win64\\UE4SS-settings.ini"
+    expected_deployed:
+      - "Stalker2/Content/Paks/~mods/win_mod.pak"
+      - "Stalker2/Binaries/Win64/UE4SS-settings.ini"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "stalker2_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive pak variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Shorter Days/Stalker2/Content/Paks/~mods/day_short.pak"
+      - "02 Longer Days/Stalker2/Content/Paks/~mods/day_long.pak"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Shorter Days"
+      - "02 Longer Days"
+    variant_steps:
+      - root_subfolder: "01 Shorter Days"
+        expected_deployed:
+          - "Stalker2/Content/Paks/~mods/day_short.pak"
+      - root_subfolder: "02 Longer Days"
+        expected_deployed:
+          - "Stalker2/Content/Paks/~mods/day_long.pak"

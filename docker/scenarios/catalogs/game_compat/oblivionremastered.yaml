@@ -1,0 +1,182 @@
+# Headless compatibility edge-case catalog for Oblivion Remastered (UE5 + ObvData + UE4SS/OBSE64 + plugins_txt).
+schema_version: 1
+domain: "oblivionremastered"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "magicloader2"
+      exe_path: "MagicLoader.exe"
+  expected_ignored_exes:
+    - "obse64_loader.exe"
+    - "OblivionRemastered.exe"
+    - "OblivionRemastered-Win64-Shipping.exe"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "OblivionRemastered/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "OblivionRemastered/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "OblivionRemastered/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "or_canonical_pak_and_obvdata"
+    description: "Canonical UE5 ~mods pak, ObvData plugin/OBSE, and Win64 UE4SS deploy with proper copy/symlink fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "OblivionRemastered/Content/Paks/~mods/Sample.pak"
+      - "OblivionRemastered/Content/Paks/~mods/Sample.utoc"
+      - "OblivionRemastered/Content/Paks/~mods/Sample.ucas"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Sample.esp"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/OBSE/Plugins/Sample.dll"
+      - "OblivionRemastered/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "OblivionRemastered/Content/Paks/~mods/Sample.pak"
+      - "OblivionRemastered/Content/Paks/~mods/Sample.utoc"
+      - "OblivionRemastered/Content/Paks/~mods/Sample.ucas"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Sample.esp"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/OBSE/Plugins/Sample.dll"
+      - "OblivionRemastered/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "OblivionRemastered/Content/Paks/~mods/Sample.pak": "symlink"
+      "OblivionRemastered/Content/Dev/ObvData/Data/Sample.esp": "symlink"
+      "OblivionRemastered/Content/Dev/ObvData/Data/OBSE/Plugins/Sample.dll": "copy"
+      "OblivionRemastered/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+
+  - id: "or_transform_ue_pak_routing"
+    description: "Root bare .pak/.utoc/.ucas/.sig route into OblivionRemastered/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "oblivionremastered_ue_pak_routing"
+    files:
+      - "CoolMod_P.pak"
+      - "CoolMod_P.utoc"
+      - "CoolMod_P.ucas"
+      - "CoolMod_P.sig"
+    expected_deployed:
+      - "OblivionRemastered/Content/Paks/~mods/CoolMod_P.pak"
+      - "OblivionRemastered/Content/Paks/~mods/CoolMod_P.utoc"
+      - "OblivionRemastered/Content/Paks/~mods/CoolMod_P.ucas"
+      - "OblivionRemastered/Content/Paks/~mods/CoolMod_P.sig"
+
+  - id: "or_transform_data_elevation"
+    description: "Flat .esp + meshes/ elevate into OblivionRemastered/Content/Dev/ObvData/Data/"
+    kind: "deploy"
+    expected_rule_id: "oblivionremastered_data_elevation"
+    files:
+      - "QuestMod/Quest.esp"
+      - "QuestMod/meshes/sword.nif"
+      - "QuestMod/README.txt"
+    expected_deployed:
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Quest.esp"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/meshes/sword.nif"
+
+  - id: "or_transform_ue4ss_and_obse64_routing"
+    description: "Root dwmapi.dll + ue4ss/ + obse64_loader.exe route into OblivionRemastered/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "oblivionremastered_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+      - "obse64_loader.exe"
+      - "OBSE/Plugins/Example.dll"
+    expected_deployed:
+      - "OblivionRemastered/Binaries/Win64/dwmapi.dll"
+      - "OblivionRemastered/Binaries/Win64/UE4SS.dll"
+      - "OblivionRemastered/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "OblivionRemastered/Binaries/Win64/obse64_loader.exe"
+      - "OblivionRemastered/Binaries/Win64/OBSE/Plugins/Example.dll"
+
+  - id: "or_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into OblivionRemastered/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "oblivionremastered_nested_pak_routing"
+    files:
+      - "NestedMod/inner/Variant_P.pak"
+    expected_deployed:
+      - "OblivionRemastered/Content/Paks/~mods/Variant_P.pak"
+
+  - id: "or_plugins_txt_never_prefixes_esp_on_disk"
+    description: "plugins_txt strategy must never rename .esm/.esp/.esl filenames on disk even with order_index"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Master.esm"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Patch.esp"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Light.esl"
+    expected_deployed:
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Master.esm"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Patch.esp"
+      - "OblivionRemastered/Content/Dev/ObvData/Data/Light.esl"
+
+  # --- Negative / Guard Clauses ---
+  - id: "or_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "or_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "or_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still route ~mods pak via nested pak rule"
+    kind: "deploy"
+    expected_rule_id: "oblivionremastered_nested_pak_routing"
+    files:
+      - "__MACOSX/ModPkg/._Mod_P.pak"
+      - "README.txt"
+      - "ModPkg/Mod_P.pak"
+    expected_deployed:
+      - "OblivionRemastered/Content/Paks/~mods/Mod_P.pak"
+
+  - id: "or_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "OblivionRemastered\\Content\\Paks\\~mods\\WinMod_P.pak"
+    expected_deployed:
+      - "OblivionRemastered/Content/Paks/~mods/WinMod_P.pak"
+
+  - id: "or_manual_variant_pak_options"
+    description: "Non-FOMOD mutually exclusive pak variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Bright/OblivionRemastered/Content/Paks/~mods/LightBright_P.pak"
+      - "02 Dim/OblivionRemastered/Content/Paks/~mods/LightDim_P.pak"
+    expected_detected_variants:
+      - "01 Bright"
+      - "02 Dim"
+    variant_steps:
+      - root_subfolder: "01 Bright"
+        expected_deployed:
+          - "OblivionRemastered/Content/Paks/~mods/LightBright_P.pak"
+      - root_subfolder: "02 Dim"
+        expected_deployed:
+          - "OblivionRemastered/Content/Paks/~mods/LightDim_P.pak"

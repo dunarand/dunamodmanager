@@ -1,0 +1,131 @@
+# Headless compatibility edge-case catalog for WEBFISHING.
+schema_version: 1
+domain: "webfishing"
+
+proxy_probe_checks:
+  - rule_id: "gdweave"
+    files:
+      - "winmm.dll"
+      - "GDWeave/core/GDWeave.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "wf_canonical_gdweave"
+    description: "Canonical GDWeave framework, mods, and configs deploy with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "winmm.dll"
+      - "GDWeave/core/GDWeave.dll"
+      - "GDWeave/mods/SampleMod/manifest.json"
+      - "GDWeave/mods/SampleMod/SampleMod.pck"
+      - "GDWeave/configs/SampleMod.json"
+    expected_deployed:
+      - "winmm.dll"
+      - "GDWeave/core/GDWeave.dll"
+      - "GDWeave/mods/SampleMod/manifest.json"
+      - "GDWeave/mods/SampleMod/SampleMod.pck"
+      - "GDWeave/configs/SampleMod.json"
+    expected_fallback_strategies:
+      "winmm.dll": "copy"
+      "GDWeave/core/GDWeave.dll": "copy"
+      "GDWeave/mods/SampleMod/manifest.json": "copy"
+      "GDWeave/configs/SampleMod.json": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "wf_transform_mods_directory"
+    description: "Wrapped mods/ directory containing GDWeave mod folders routes into GDWeave/mods/"
+    kind: "deploy"
+    expected_rule_id: "webfishing_mods_directory"
+    files:
+      - "Release/mods/RodTweaks/manifest.json"
+      - "Release/mods/RodTweaks/RodTweaks.pck"
+    expected_deployed:
+      - "GDWeave/mods/RodTweaks/manifest.json"
+      - "GDWeave/mods/RodTweaks/RodTweaks.pck"
+
+  - id: "wf_transform_mod_folder"
+    description: "Release folder containing a GDWeave manifest moves into GDWeave/mods/"
+    kind: "deploy"
+    expected_rule_id: "webfishing_mod_folder"
+    files:
+      - "LureMod/manifest.json"
+      - "LureMod/LureMod.pck"
+      - "README.md"
+    expected_deployed:
+      - "GDWeave/mods/LureMod/manifest.json"
+      - "GDWeave/mods/LureMod/LureMod.pck"
+
+  # --- Negative / Guard Clauses ---
+  - id: "wf_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/GDWeave/mods/Opt/manifest.json": "{}"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "wf_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "wf_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/FishPack/GDWeave/mods/MyMod/._MyMod.pck"
+      - ".DS_Store"
+      - "README.txt"
+      - "FishPack/GDWeave/mods/MyMod/MyMod.pck"
+    expected_deployed:
+      - "GDWeave/mods/MyMod/MyMod.pck"
+
+  - id: "wf_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "GDWeave\\mods\\WinFish\\manifest.json"
+      - "GDWeave\\mods\\WinFish\\WinFish.pck"
+    expected_deployed:
+      - "GDWeave/mods/WinFish/manifest.json"
+      - "GDWeave/mods/WinFish/WinFish.pck"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "wf_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive GDWeave/ variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/GDWeave/mods/Std/Std.pck"
+      - "02 Alt/GDWeave/mods/Alt/Alt.pck"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Alt"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "GDWeave/mods/Std/Std.pck"
+      - root_subfolder: "02 Alt"
+        expected_deployed:
+          - "GDWeave/mods/Alt/Alt.pck"

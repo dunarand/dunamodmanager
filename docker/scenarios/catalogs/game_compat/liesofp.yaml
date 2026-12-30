@@ -1,0 +1,115 @@
+# Headless compatibility edge-case catalog for Lies of P (UE4 + UE4SS).
+schema_version: 1
+domain: "liesofp"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "LiesofP/Binaries/Win64/dwmapi.dll"
+  - rule_id: "reshade"
+    files:
+      - "LiesofP/Binaries/Win64/dxgi.dll"
+
+cases:
+  - id: "liesofp_pak_sig_prefix_rename"
+    description: "UE4 .pak + .sig bundle receives coordinated prefix_rename on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "LiesofP/Content/Paks/~mods/MyMod_P.pak"
+      - "LiesofP/Content/Paks/~mods/MyMod_P.sig"
+    expected_deployed:
+      - "LiesofP/Content/Paks/~mods/0010_MyMod_P.pak"
+      - "LiesofP/Content/Paks/~mods/0010_MyMod_P.sig"
+
+  - id: "liesofp_ue_pak_routing_logicmods"
+    description: "Wrapped LogicMods/ folder routes cleanly to LiesofP/Content/Paks/LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "liesofp_ue_pak_routing"
+    files:
+      - "LogicPack_v1/LogicMods/CustomUI.pak"
+      - "LogicPack_v1/README.md"
+    expected_deployed:
+      - "LiesofP/Content/Paks/LogicMods/CustomUI.pak"
+
+  - id: "liesofp_ue4ss_routing_to_win64"
+    description: "Root UE4SS package routes dwmapi.dll and ue4ss/ into LiesofP/Binaries/Win64/ with copy fallback for ue4ss"
+    kind: "deploy"
+    expected_rule_id: "liesofp_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+    expected_deployed:
+      - "LiesofP/Binaries/Win64/dwmapi.dll"
+      - "LiesofP/Binaries/Win64/UE4SS.dll"
+      - "LiesofP/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "LiesofP/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+      "LiesofP/Binaries/Win64/dwmapi.dll": "symlink"
+
+  - id: "liesofp_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into LiesofP/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "liesofp_nested_pak_routing"
+    files:
+      - "Pack/Sub/Outfit_P.pak"
+      - "Pack/Sub/Outfit_P.sig"
+    expected_deployed:
+      - "LiesofP/Content/Paks/~mods/Outfit_P.pak"
+      - "LiesofP/Content/Paks/~mods/Outfit_P.sig"
+
+  - id: "liesofp_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/MyMod_P.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "liesofp_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unknown root folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "variant.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "liesofp_crime_macos_junk_alongside_pak"
+    description: "macOS metadata folder alongside bare .pak does not block routing"
+    kind: "deploy"
+    expected_rule_id: "liesofp_ue_pak_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "WeaponSwap_P.pak"
+    expected_deployed:
+      - "LiesofP/Content/Paks/~mods/WeaponSwap_P.pak"
+
+  - id: "liesofp_manual_variant_outfits"
+    description: "Non-FOMOD outfit variants are detected, selectable, and switchable cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Black/LiesofP/Content/Paks/~mods/Black_P.pak"
+      - "02 White/LiesofP/Content/Paks/~mods/White_P.pak"
+    expected_detected_variants:
+      - "01 Black"
+      - "02 White"
+    variant_steps:
+      - root_subfolder: "01 Black"
+        expected_deployed:
+          - "LiesofP/Content/Paks/~mods/Black_P.pak"
+      - root_subfolder: "02 White"
+        expected_deployed:
+          - "LiesofP/Content/Paks/~mods/White_P.pak"

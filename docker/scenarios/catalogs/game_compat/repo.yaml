@@ -1,0 +1,149 @@
+# Headless compatibility edge-case catalog for R.E.P.O. (BepInEx + Thunderstore).
+schema_version: 1
+domain: "repo"
+
+proxy_probe_checks:
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "repo_canonical_bepinex_pack"
+    description: "Canonical BepInEx pack deploys config/doorstop_config with copy fallback and plugins with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/Sample/Sample.dll"
+      - "BepInEx/config/Sample.cfg"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/Sample/Sample.dll"
+      - "BepInEx/config/Sample.cfg"
+    expected_fallback_strategies:
+      "BepInEx/config/Sample.cfg": "copy"
+      "doorstop_config.ini": "copy"
+      "BepInEx/plugins/Sample/Sample.dll": "symlink"
+      "winhttp.dll": "symlink"
+
+  - id: "repo_transform_bepinex_subfolder_routing"
+    description: "Wrapped Thunderstore BepInEx subfolders route plugins, patchers, config, and monomod into BepInEx/"
+    kind: "deploy"
+    expected_rule_id: "repo_bepinex_subfolder_routing"
+    files:
+      - "Author-RepoMod-1.0.0/plugins/RepoMod.dll"
+      - "Author-RepoMod-1.0.0/patchers/Patcher.dll"
+      - "Author-RepoMod-1.0.0/config/RepoMod.cfg"
+      - "Author-RepoMod-1.0.0/monomod/Hook.mm.dll"
+      - "Author-RepoMod-1.0.0/manifest.json"
+      - "Author-RepoMod-1.0.0/icon.png"
+    expected_deployed:
+      - "BepInEx/plugins/RepoMod.dll"
+      - "BepInEx/patchers/Patcher.dll"
+      - "BepInEx/config/RepoMod.cfg"
+      - "BepInEx/monomod/Hook.mm.dll"
+
+  - id: "repo_transform_bare_dll_routing"
+    description: "Bare loose DLL with companion assets routes into BepInEx/plugins/ and skips Thunderstore metadata"
+    kind: "deploy"
+    expected_rule_id: "repo_bare_dll_routing"
+    files:
+      - "CartTweaks.dll"
+      - "CartTweaks.pdb"
+      - "assets/ui.bundle"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "BepInEx/plugins/CartTweaks.dll"
+      - "BepInEx/plugins/CartTweaks.pdb"
+      - "BepInEx/plugins/assets/ui.bundle"
+
+  # --- Negative / Guard Clauses ---
+  - id: "repo_guard_proxy_dll_not_remapped"
+    description: "Root winhttp.dll proxy loader must not be remapped into BepInEx/plugins/"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+    expected_deployed:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+
+  - id: "repo_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "repo_guard_metadata_nested_zip_and_junk"
+    description: "Thunderstore metadata, docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "nested.zip"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "repo_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still unwrap and route BepInEx subfolders"
+    kind: "deploy"
+    expected_rule_id: "repo_bepinex_subfolder_routing"
+    files:
+      - "__MACOSX/Author-Mod/plugins/._Mod.dll"
+      - "README.txt"
+      - "Author-Mod/plugins/Mod.dll"
+      - "Author-Mod/config/Mod.cfg"
+    expected_deployed:
+      - "BepInEx/plugins/Mod.dll"
+      - "BepInEx/config/Mod.cfg"
+
+  - id: "repo_crime_mixed_casing_bepinex"
+    description: "Mixed-case bepinex/PLUGINS/ matches case-insensitive deployment rules"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "bepinex/PLUGINS/CaseMod.DLL"
+    expected_deployed:
+      - "bepinex/PLUGINS/CaseMod.DLL"
+
+  - id: "repo_manual_variant_bepinex_options"
+    description: "Non-FOMOD mutually exclusive BepInEx variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Quiet/BepInEx/plugins/VoiceQuiet.dll"
+      - "02 Loud/BepInEx/plugins/VoiceLoud.dll"
+    expected_detected_variants:
+      - "01 Quiet"
+      - "02 Loud"
+    variant_steps:
+      - root_subfolder: "01 Quiet"
+        expected_deployed:
+          - "BepInEx/plugins/VoiceQuiet.dll"
+      - root_subfolder: "02 Loud"
+        expected_deployed:
+          - "BepInEx/plugins/VoiceLoud.dll"

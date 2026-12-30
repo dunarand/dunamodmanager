@@ -1,0 +1,113 @@
+# Headless compatibility edge-case catalog for Mount & Blade II: Bannerlord (Modules/ + documents_root).
+schema_version: 1
+domain: "mountandblade2bannerlord"
+
+tool_checks:
+  expected_ignored_exes:
+    - "Bannerlord.BLSE.LauncherEx.exe"
+    - "Bannerlord.exe"
+    - "TaleWorlds.MountAndBlade.Launcher.exe"
+
+proxy_probe_checks:
+  - rule_id: "reshade"
+    files:
+      - "bin/Win64_Shipping_Client/dxgi.dll"
+  - rule_id: "reshade_d3d11"
+    files:
+      - "bin/Win64_Shipping_Client/d3d11.dll"
+
+cases:
+  - id: "bannerlord_canonical_module_and_documents_config"
+    description: "Canonical Modules/ deploys DLLs with copy fallback, assets with symlink fallback, and Configs/ to documents_root"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Modules/SampleMod/SubModule.xml"
+      - "Modules/SampleMod/bin/Win64_Shipping_Client/SampleMod.dll"
+      - "Configs/ModSettings/sample.json"
+      - "README.md"
+    expected_deployed:
+      - "Modules/SampleMod/SubModule.xml"
+      - "Modules/SampleMod/bin/Win64_Shipping_Client/SampleMod.dll"
+      - "documents_root:Configs/ModSettings/sample.json"
+    expected_fallback_strategies:
+      "Modules/SampleMod/SubModule.xml": "symlink"
+      "Modules/SampleMod/bin/Win64_Shipping_Client/SampleMod.dll": "copy"
+
+  - id: "bannerlord_module_folder_routing"
+    description: "Top-level module folder containing SubModule.xml routes into Modules/"
+    kind: "deploy"
+    expected_rule_id: "bannerlord_module_folder_routing"
+    files:
+      - "Harmony/SubModule.xml"
+      - "Harmony/bin/Win64_Shipping_Client/0Harmony.dll"
+      - "README.txt"
+    expected_deployed:
+      - "Modules/Harmony/SubModule.xml"
+      - "Modules/Harmony/bin/Win64_Shipping_Client/0Harmony.dll"
+
+  - id: "bannerlord_flat_module_routing"
+    description: "Flat root SubModule.xml archive routes into Modules/<mod_title>/"
+    kind: "deploy"
+    expected_rule_id: "bannerlord_flat_module_routing"
+    files:
+      - "SubModule.xml"
+      - "bin/Win64_Shipping_Client/FlatMod.dll"
+      - "README.md"
+    expected_deployed:
+      - "Modules/SampleMod/SubModule.xml"
+      - "Modules/SampleMod/bin/Win64_Shipping_Client/FlatMod.dll"
+
+  - id: "bannerlord_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/SubModule.xml": "<Module/>"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "bannerlord_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unknown root folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "bannerlord_crime_macos_junk_alongside_module"
+    description: "macOS metadata folder alongside SubModule.xml folder does not block routing"
+    kind: "deploy"
+    expected_rule_id: "bannerlord_module_folder_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "CleanMod/SubModule.xml"
+    expected_deployed:
+      - "Modules/CleanMod/SubModule.xml"
+
+  - id: "bannerlord_manual_variant_options"
+    description: "Non-FOMOD option folders containing Modules/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Native/Modules/Balance/SubModule.xml"
+      - "Option B - Hard/Modules/Balance/SubModule.xml"
+    expected_detected_variants:
+      - "Option A - Native"
+      - "Option B - Hard"
+    variant_steps:
+      - root_subfolder: "Option A - Native"
+        expected_deployed:
+          - "Modules/Balance/SubModule.xml"
+      - root_subfolder: "Option B - Hard"
+        expected_deployed:
+          - "Modules/Balance/SubModule.xml"

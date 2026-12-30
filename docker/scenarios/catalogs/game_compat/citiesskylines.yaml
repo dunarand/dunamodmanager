@@ -1,0 +1,93 @@
+# Headless compatibility edge-case catalog for Cities: Skylines.
+schema_version: 1
+domain: "citiesskylines"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "cs1_canonical_mods_assets_and_files"
+    description: ".dll deploys to addons_mods, .crp deploys to addons_assets, and Files/** deploys to game_root"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "MyCodeMod/SampleMod.dll"
+      - "MyAsset/building.crp"
+      - "Files/Maps/custom.map"
+      - "README.md"
+    expected_deployed:
+      - "proton_mods:MyCodeMod/SampleMod.dll"
+      - "proton_assets:MyAsset/building.crp"
+      - "Files/Maps/custom.map"
+    expected_fallback_strategies:
+      "Files/Maps/custom.map": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  # --- Negative / Guard Clauses ---
+  - id: "cs1_guard_fomod_skipped"
+    description: "FOMOD archive bypasses deployment and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/opt.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "cs1_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "cs1_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Wrapper/Files/Maps/._mac.map"
+      - ".DS_Store"
+      - "README.txt"
+      - "Wrapper/Files/Maps/mac.map"
+    expected_deployed:
+      - "Files/Maps/mac.map"
+
+  - id: "cs1_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Files\\Maps\\win.map"
+    expected_deployed:
+      - "Files/Maps/win.map"
+
+  # --- Manual Variant Selection ---
+  - id: "cs1_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive Files/ variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Map A/Files/Maps/map_a.map"
+      - "02 Map B/Files/Maps/map_b.map"
+    expected_detected_variants:
+      - "01 Map A"
+      - "02 Map B"
+    variant_steps:
+      - root_subfolder: "01 Map A"
+        expected_deployed:
+          - "Files/Maps/map_a.map"
+      - root_subfolder: "02 Map B"
+        expected_deployed:
+          - "Files/Maps/map_b.map"

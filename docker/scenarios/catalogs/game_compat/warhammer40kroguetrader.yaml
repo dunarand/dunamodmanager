@@ -1,0 +1,159 @@
+# Headless compatibility edge-case catalog for Warhammer 40,000: Rogue Trader.
+schema_version: 1
+domain: "warhammer40kroguetrader"
+
+proxy_probe_checks:
+  - rule_id: "umm"
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "rt_canonical_umm_owlcat_and_doorstop"
+    description: "Canonical LocalLow UnityModManager/Modifications plus game_root Doorstop loader files deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "UnityModManager/ToyBox/Info.json"
+      - "UnityModManager/ToyBox/ToyBox.dll"
+      - "Modifications/MyOwlcat/OwlcatModificationManifest.json"
+      - "Modifications/MyOwlcat/content.asset"
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "README.md"
+    expected_deployed:
+      - "locallow_mods:UnityModManager/ToyBox/Info.json"
+      - "locallow_mods:UnityModManager/ToyBox/ToyBox.dll"
+      - "locallow_mods:Modifications/MyOwlcat/OwlcatModificationManifest.json"
+      - "locallow_mods:Modifications/MyOwlcat/content.asset"
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+    expected_fallback_strategies:
+      "winhttp.dll": "symlink"
+      "doorstop_config.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "rt_transform_umm_folder_routing"
+    description: "Top-level UMM mod folder containing Info.json routes into LocalLow UnityModManager/"
+    kind: "deploy"
+    expected_rule_id: "roguetrader_umm_folder_routing"
+    files:
+      - "ToyBox/Info.json"
+      - "ToyBox/ToyBox.dll"
+      - "README.txt"
+    expected_deployed:
+      - "locallow_mods:UnityModManager/ToyBox/Info.json"
+      - "locallow_mods:UnityModManager/ToyBox/ToyBox.dll"
+
+  - id: "rt_transform_umm_flat_routing"
+    description: "Bare Info.json UMM archive routes into LocalLow UnityModManager/{mod_title}/"
+    kind: "deploy"
+    mod_title: "FlatUMM"
+    expected_rule_id: "roguetrader_umm_flat_routing"
+    files:
+      - "Info.json"
+      - "FlatUMM.dll"
+      - "README.md"
+    expected_deployed:
+      - "locallow_mods:UnityModManager/FlatUMM/Info.json"
+      - "locallow_mods:UnityModManager/FlatUMM/FlatUMM.dll"
+
+  - id: "rt_transform_owlcat_folder_routing"
+    description: "Top-level Owlcat Modification folder routes into LocalLow Modifications/"
+    kind: "deploy"
+    expected_rule_id: "roguetrader_owlcat_folder_routing"
+    files:
+      - "PortraitPack/OwlcatModificationManifest.json"
+      - "PortraitPack/portrait.png"
+      - "README.txt"
+    expected_deployed:
+      - "locallow_mods:Modifications/PortraitPack/OwlcatModificationManifest.json"
+      - "locallow_mods:Modifications/PortraitPack/portrait.png"
+
+  - id: "rt_transform_owlcat_flat_routing"
+    description: "Bare OwlcatModificationManifest.json archive routes into LocalLow Modifications/{mod_title}/"
+    kind: "deploy"
+    mod_title: "FlatOwlcat"
+    expected_rule_id: "roguetrader_owlcat_flat_routing"
+    files:
+      - "OwlcatModificationManifest.json"
+      - "data.bundle"
+      - "README.md"
+    expected_deployed:
+      - "locallow_mods:Modifications/FlatOwlcat/OwlcatModificationManifest.json"
+      - "locallow_mods:Modifications/FlatOwlcat/data.bundle"
+
+  # --- Negative / Guard Clauses ---
+  - id: "rt_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/UnityModManager/Option/Info.json": "{}"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "rt_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "rt_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/RTMod/UnityModManager/Mod/._Mod.dll"
+      - ".DS_Store"
+      - "README.txt"
+      - "RTMod/UnityModManager/Mod/Mod.dll"
+    expected_deployed:
+      - "locallow_mods:UnityModManager/Mod/Mod.dll"
+
+  - id: "rt_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "UnityModManager\\WinMod\\Info.json"
+      - "UnityModManager\\WinMod\\WinMod.dll"
+    expected_deployed:
+      - "locallow_mods:UnityModManager/WinMod/Info.json"
+      - "locallow_mods:UnityModManager/WinMod/WinMod.dll"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "rt_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive UMM variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/UnityModManager/Std/Std.dll"
+      - "02 Alt/UnityModManager/Alt/Alt.dll"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Alt"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "locallow_mods:UnityModManager/Std/Std.dll"
+      - root_subfolder: "02 Alt"
+        expected_deployed:
+          - "locallow_mods:UnityModManager/Alt/Alt.dll"

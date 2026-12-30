@@ -1,0 +1,126 @@
+# Headless compatibility edge-case catalog for Hollow Knight (Modding API + BepInEx).
+schema_version: 1
+domain: "hollowknight"
+
+proxy_probe_checks:
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+  - rule_id: "bepinex"
+    files:
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  - id: "hk_canonical_managed_mods"
+    description: "Canonical hollow_knight_Data/Managed/Mods/ deploys with copy fallback while Managed/ uses symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "hollow_knight_Data/Managed/Mods/SampleMod/SampleMod.dll"
+      - "hollow_knight_Data/Managed/Assembly-CSharp.dll"
+      - "README.md"
+    expected_deployed:
+      - "hollow_knight_Data/Managed/Mods/SampleMod/SampleMod.dll"
+      - "hollow_knight_Data/Managed/Assembly-CSharp.dll"
+    expected_fallback_strategies:
+      "hollow_knight_Data/Managed/Mods/SampleMod/SampleMod.dll": "copy"
+      "hollow_knight_Data/Managed/Assembly-CSharp.dll": "symlink"
+
+  - id: "hk_mods_folder_routing"
+    description: "Top-level Mods/ folder routes into hollow_knight_Data/Managed/Mods/"
+    kind: "deploy"
+    expected_rule_id: "hk_mods_folder_routing"
+    files:
+      - "Mods/DebugMod/DebugMod.dll"
+    expected_deployed:
+      - "hollow_knight_Data/Managed/Mods/DebugMod/DebugMod.dll"
+
+  - id: "hk_bare_dll_routing"
+    description: "Bare root mod DLL routes into hollow_knight_Data/Managed/Mods/"
+    kind: "deploy"
+    expected_rule_id: "hk_bare_dll_routing"
+    files:
+      - "QuickCast.dll"
+      - "QuickCast.pdb"
+    expected_deployed:
+      - "hollow_knight_Data/Managed/Mods/QuickCast.dll"
+      - "hollow_knight_Data/Managed/Mods/QuickCast.pdb"
+
+  - id: "hk_managed_folder_routing"
+    description: "Top-level Managed/ folder routes into hollow_knight_Data/Managed/"
+    kind: "deploy"
+    expected_rule_id: "hk_managed_folder_routing"
+    files:
+      - "Managed/Assembly-CSharp.dll"
+    expected_deployed:
+      - "hollow_knight_Data/Managed/Assembly-CSharp.dll"
+
+  - id: "hk_bepinex_subfolder_routing"
+    description: "BepInEx subfolders (plugins/config) route into BepInEx/ with copy fallback for config"
+    kind: "deploy"
+    expected_rule_id: "hk_bepinex_subfolder_routing"
+    files:
+      - "plugins/MyPlugin.dll"
+      - "config/MyPlugin.cfg"
+    expected_deployed:
+      - "BepInEx/plugins/MyPlugin.dll"
+      - "BepInEx/config/MyPlugin.cfg"
+    expected_fallback_strategies:
+      "BepInEx/config/MyPlugin.cfg": "copy"
+      "BepInEx/plugins/MyPlugin.dll": "symlink"
+
+  - id: "hk_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/Sample.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "hk_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, Thunderstore manifest, nested zip, and unknown folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "hk_crime_macos_junk_alongside_bare_dll"
+    description: "macOS metadata folder alongside bare mod DLL does not block routing"
+    kind: "deploy"
+    expected_rule_id: "hk_bare_dll_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "BenchWarp.dll"
+    expected_deployed:
+      - "hollow_knight_Data/Managed/Mods/BenchWarp.dll"
+
+  - id: "hk_manual_variant_options"
+    description: "Non-FOMOD option folders containing BepInEx/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Lite/BepInEx/plugins/Lite.dll"
+      - "Option B - Full/BepInEx/plugins/Full.dll"
+    expected_detected_variants:
+      - "Option A - Lite"
+      - "Option B - Full"
+    variant_steps:
+      - root_subfolder: "Option A - Lite"
+        expected_deployed:
+          - "BepInEx/plugins/Lite.dll"
+      - root_subfolder: "Option B - Full"
+        expected_deployed:
+          - "BepInEx/plugins/Full.dll"

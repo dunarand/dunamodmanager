@@ -1,0 +1,153 @@
+# Headless compatibility edge-case catalog for Palworld (UE5 + UE4SS + prefix_rename).
+schema_version: 1
+domain: "palworld"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "Pal/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "Pal/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "Pal/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "pal_canonical_pak_and_ue4ss"
+    description: "Canonical ~mods pak/IoStore and Win64 UE4SS deploy with symlink/copy fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Pal/Content/Paks/~mods/PalSkin_P.pak"
+      - "Pal/Content/Paks/~mods/PalSkin_P.utoc"
+      - "Pal/Content/Paks/~mods/PalSkin_P.ucas"
+      - "Pal/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "Pal/Content/Paks/~mods/PalSkin_P.pak"
+      - "Pal/Content/Paks/~mods/PalSkin_P.utoc"
+      - "Pal/Content/Paks/~mods/PalSkin_P.ucas"
+      - "Pal/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "Pal/Content/Paks/~mods/PalSkin_P.pak": "symlink"
+      "Pal/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+
+  - id: "pal_prefix_rename_pak_and_companions"
+    description: "prefix_rename order strategy prefixes .pak and companion .utoc/.ucas/.sig together"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 30
+    files:
+      - "Pal/Content/Paks/~mods/Map_P.pak"
+      - "Pal/Content/Paks/~mods/Map_P.utoc"
+      - "Pal/Content/Paks/~mods/Map_P.ucas"
+      - "Pal/Content/Paks/~mods/Map_P.sig"
+    expected_deployed:
+      - "Pal/Content/Paks/~mods/0030_Map_P.pak"
+      - "Pal/Content/Paks/~mods/0030_Map_P.utoc"
+      - "Pal/Content/Paks/~mods/0030_Map_P.ucas"
+      - "Pal/Content/Paks/~mods/0030_Map_P.sig"
+
+  - id: "pal_transform_ue_pak_routing"
+    description: "Root bare .pak/.utoc/.ucas route into Pal/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "palworld_ue_pak_routing"
+    files:
+      - "BetterMap_P.pak"
+      - "BetterMap_P.utoc"
+      - "BetterMap_P.ucas"
+    expected_deployed:
+      - "Pal/Content/Paks/~mods/BetterMap_P.pak"
+      - "Pal/Content/Paks/~mods/BetterMap_P.utoc"
+      - "Pal/Content/Paks/~mods/BetterMap_P.ucas"
+
+  - id: "pal_transform_ue4ss_routing"
+    description: "Root dwmapi.dll + ue4ss/ + LogicMods pak route into Win64 and LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "palworld_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+      - "LogicMods/Tool.pak"
+    expected_deployed:
+      - "Pal/Binaries/Win64/dwmapi.dll"
+      - "Pal/Binaries/Win64/UE4SS.dll"
+      - "Pal/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "Pal/Content/Paks/LogicMods/Tool.pak"
+
+  - id: "pal_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into Pal/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "palworld_nested_pak_routing"
+    files:
+      - "NestedMod/inner/Base_P.pak"
+    expected_deployed:
+      - "Pal/Content/Paks/~mods/Base_P.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "pal_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "pal_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "pal_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still route ~mods pak via nested pak rule"
+    kind: "deploy"
+    expected_rule_id: "palworld_nested_pak_routing"
+    files:
+      - "__MACOSX/PalMod/._PalMod_P.pak"
+      - "README.txt"
+      - "PalMod/PalMod_P.pak"
+    expected_deployed:
+      - "Pal/Content/Paks/~mods/PalMod_P.pak"
+
+  - id: "pal_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Pal\\Content\\Paks\\~mods\\WinPal_P.pak"
+    expected_deployed:
+      - "Pal/Content/Paks/~mods/WinPal_P.pak"
+
+  - id: "pal_manual_variant_pak_options"
+    description: "Non-FOMOD mutually exclusive pak variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Blue/Pal/Content/Paks/~mods/HudBlue_P.pak"
+      - "02 Green/Pal/Content/Paks/~mods/HudGreen_P.pak"
+    expected_detected_variants:
+      - "01 Blue"
+      - "02 Green"
+    variant_steps:
+      - root_subfolder: "01 Blue"
+        expected_deployed:
+          - "Pal/Content/Paks/~mods/HudBlue_P.pak"
+      - root_subfolder: "02 Green"
+        expected_deployed:
+          - "Pal/Content/Paks/~mods/HudGreen_P.pak"

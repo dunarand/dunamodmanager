@@ -1,0 +1,112 @@
+# Headless compatibility edge-case catalog for Slay the Spire.
+schema_version: 1
+domain: "slaythespire"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sts_canonical_mods_and_loader"
+    description: "Canonical mods/*.jar, mods/beta/*.jar, and ModTheSpire.jar deploy with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mods/BaseMod.jar"
+      - "mods/beta/BetaCard.jar"
+      - "ModTheSpire.jar"
+    expected_deployed:
+      - "mods/BaseMod.jar"
+      - "mods/beta/BetaCard.jar"
+      - "ModTheSpire.jar"
+    expected_fallback_strategies:
+      "mods/BaseMod.jar": "copy"
+      "mods/beta/BetaCard.jar": "copy"
+      "ModTheSpire.jar": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "sts_transform_jar_routing"
+    description: "Loose mod JARs route into mods/, ModTheSpire.jar routes to root, and vanilla launcher JARs are excluded"
+    kind: "deploy"
+    expected_rule_id: "slaythespire_jar_routing"
+    files:
+      - "MyBundle/CoolMod.jar"
+      - "MyBundle/ModTheSpire.jar"
+      - "MyBundle/mods/beta/BetaMod.jar"
+      - "MyBundle/desktop-1.0.jar"
+      - "MyBundle/SlayTheSpire.jar"
+    expected_deployed:
+      - "mods/CoolMod.jar"
+      - "ModTheSpire.jar"
+      - "mods/beta/BetaMod.jar"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sts_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/MyCardMod.jar": "jar"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sts_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sts_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/SpirePack/mods/._Relic.jar"
+      - ".DS_Store"
+      - "README.txt"
+      - "SpirePack/mods/Relic.jar"
+    expected_deployed:
+      - "mods/Relic.jar"
+
+  - id: "sts_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mods\\WinRelic.jar"
+      - "mods\\beta\\WinBeta.jar"
+    expected_deployed:
+      - "mods/WinRelic.jar"
+      - "mods/beta/WinBeta.jar"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "sts_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive mods/ variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/mods/BalanceStd.jar"
+      - "02 Hardcore/mods/BalanceHard.jar"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Hardcore"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "mods/BalanceStd.jar"
+      - root_subfolder: "02 Hardcore"
+        expected_deployed:
+          - "mods/BalanceHard.jar"

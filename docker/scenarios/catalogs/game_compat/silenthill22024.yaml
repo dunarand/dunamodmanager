@@ -1,0 +1,178 @@
+# Headless compatibility edge-case catalog for Silent Hill 2 (2024).
+schema_version: 1
+domain: "silenthill22024"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "SHProto/Binaries/Win64/dwmapi.dll"
+  - rule_id: "reshade"
+    files:
+      - "SHProto/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sh2_canonical_ue5_pak_and_ue4ss"
+    description: "Canonical UE5 pak/IoStore, UE4SS scripts/ini, and movie replacer deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SHProto/Content/Paks/~mods/sample.pak"
+      - "SHProto/Content/Paks/~mods/sample.utoc"
+      - "SHProto/Content/Paks/~mods/sample.ucas"
+      - "SHProto/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "SHProto/Binaries/Win64/UE4SS-settings.ini"
+      - "SHProto/Content/Movies/intro.bk2"
+      - "README.md"
+    expected_deployed:
+      - "SHProto/Content/Paks/~mods/sample.pak"
+      - "SHProto/Content/Paks/~mods/sample.utoc"
+      - "SHProto/Content/Paks/~mods/sample.ucas"
+      - "SHProto/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "SHProto/Binaries/Win64/UE4SS-settings.ini"
+      - "SHProto/Content/Movies/intro.bk2"
+    expected_fallback_strategies:
+      "SHProto/Content/Paks/~mods/sample.pak": "symlink"
+      "SHProto/Content/Paks/~mods/sample.utoc": "symlink"
+      "SHProto/Content/Paks/~mods/sample.ucas": "symlink"
+      "SHProto/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua": "copy"
+      "SHProto/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "SHProto/Content/Movies/intro.bk2": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "sh2_transform_ue_pak_routing"
+    description: "Bare root IoStore pak files route into SHProto/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "silenthill22024_ue_pak_routing"
+    files:
+      - "custom.pak"
+      - "custom.utoc"
+      - "custom.ucas"
+      - "custom.sig"
+      - "README.txt"
+    expected_deployed:
+      - "SHProto/Content/Paks/~mods/custom.pak"
+      - "SHProto/Content/Paks/~mods/custom.utoc"
+      - "SHProto/Content/Paks/~mods/custom.ucas"
+      - "SHProto/Content/Paks/~mods/custom.sig"
+
+  - id: "sh2_transform_ue4ss_routing"
+    description: "Root UE4SS loader binaries and config route into SHProto/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "silenthill22024_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "UE4SS-settings.ini"
+      - "ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_deployed:
+      - "SHProto/Binaries/Win64/dwmapi.dll"
+      - "SHProto/Binaries/Win64/UE4SS.dll"
+      - "SHProto/Binaries/Win64/UE4SS-settings.ini"
+      - "SHProto/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_fallback_strategies:
+      "SHProto/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "SHProto/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua": "copy"
+
+  - id: "sh2_transform_nested_pak_routing"
+    description: "Subfolder-nested bare pak/utoc/ucas files route into SHProto/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "silenthill22024_nested_pak_routing"
+    files:
+      - "NestedFolderA/extra.pak"
+      - "NestedFolderB/extra.utoc"
+      - "NestedFolderB/extra.ucas"
+    expected_deployed:
+      - "SHProto/Content/Paks/~mods/extra.pak"
+      - "SHProto/Content/Paks/~mods/extra.utoc"
+      - "SHProto/Content/Paks/~mods/extra.ucas"
+
+  - id: "sh2_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and IoStore companions on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 15
+    files:
+      - "SHProto/Content/Paks/~mods/lighting.pak"
+      - "SHProto/Content/Paks/~mods/lighting.utoc"
+      - "SHProto/Content/Paks/~mods/lighting.ucas"
+      - "SHProto/Content/Paks/~mods/lighting.sig"
+    expected_deployed:
+      - "SHProto/Content/Paks/~mods/0015_lighting.pak"
+      - "SHProto/Content/Paks/~mods/0015_lighting.utoc"
+      - "SHProto/Content/Paks/~mods/0015_lighting.ucas"
+      - "SHProto/Content/Paks/~mods/0015_lighting.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sh2_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/SHProto/Content/Paks/~mods/option.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sh2_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sh2_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/SilentHill2/SHProto/Content/Paks/~mods/._tex.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "SilentHill2/SHProto/Content/Paks/~mods/tex.pak"
+    expected_deployed:
+      - "SHProto/Content/Paks/~mods/tex.pak"
+
+  - id: "sh2_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SHProto\\Content\\Paks\\~mods\\win_mod.pak"
+      - "SHProto\\Binaries\\Win64\\UE4SS-settings.ini"
+    expected_deployed:
+      - "SHProto/Content/Paks/~mods/win_mod.pak"
+      - "SHProto/Binaries/Win64/UE4SS-settings.ini"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "sh2_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive pak variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Darker Fog/SHProto/Content/Paks/~mods/fog_dark.pak"
+      - "02 Clear Fog/SHProto/Content/Paks/~mods/fog_clear.pak"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Darker Fog"
+      - "02 Clear Fog"
+    variant_steps:
+      - root_subfolder: "01 Darker Fog"
+        expected_deployed:
+          - "SHProto/Content/Paks/~mods/fog_dark.pak"
+      - root_subfolder: "02 Clear Fog"
+        expected_deployed:
+          - "SHProto/Content/Paks/~mods/fog_clear.pak"

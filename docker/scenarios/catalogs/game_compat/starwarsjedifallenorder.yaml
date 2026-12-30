@@ -1,0 +1,168 @@
+# Headless compatibility edge-case catalog for Star Wars Jedi: Fallen Order.
+schema_version: 1
+domain: "starwarsjedifallenorder"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "SwGame/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "SwGame/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "SwGame/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "jfo_canonical_ue4_pak_and_ue4ss"
+    description: "Canonical UE4 pak/sig, UE4SS scripts/ini, and movie replacer deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SwGame/Content/Paks/~mods/sample.pak"
+      - "SwGame/Content/Paks/~mods/sample.sig"
+      - "SwGame/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "SwGame/Binaries/Win64/UE4SS-settings.ini"
+      - "SwGame/Content/Movies/intro.bk2"
+      - "README.md"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/sample.pak"
+      - "SwGame/Content/Paks/~mods/sample.sig"
+      - "SwGame/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "SwGame/Binaries/Win64/UE4SS-settings.ini"
+      - "SwGame/Content/Movies/intro.bk2"
+    expected_fallback_strategies:
+      "SwGame/Content/Paks/~mods/sample.pak": "symlink"
+      "SwGame/Content/Paks/~mods/sample.sig": "symlink"
+      "SwGame/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua": "copy"
+      "SwGame/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "SwGame/Content/Movies/intro.bk2": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "jfo_transform_ue_pak_routing"
+    description: "Bare root pak/sig files route into SwGame/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "jedifallenorder_ue_pak_routing"
+    files:
+      - "saber.pak"
+      - "saber.sig"
+      - "README.txt"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/saber.pak"
+      - "SwGame/Content/Paks/~mods/saber.sig"
+
+  - id: "jfo_transform_ue4ss_routing"
+    description: "Root UE4SS loader binaries and config route into SwGame/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "jedifallenorder_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "UE4SS-settings.ini"
+      - "ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_deployed:
+      - "SwGame/Binaries/Win64/dwmapi.dll"
+      - "SwGame/Binaries/Win64/UE4SS.dll"
+      - "SwGame/Binaries/Win64/UE4SS-settings.ini"
+      - "SwGame/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_fallback_strategies:
+      "SwGame/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "SwGame/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua": "copy"
+
+  - id: "jfo_transform_nested_pak_routing"
+    description: "Subfolder-nested bare pak files route into SwGame/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "jedifallenorder_nested_pak_routing"
+    files:
+      - "NestedFolderA/extra.pak"
+      - "NestedFolderB/extra.sig"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/extra.pak"
+      - "SwGame/Content/Paks/~mods/extra.sig"
+
+  - id: "jfo_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and .sig companion on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 15
+    files:
+      - "SwGame/Content/Paks/~mods/poncho.pak"
+      - "SwGame/Content/Paks/~mods/poncho.sig"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/0015_poncho.pak"
+      - "SwGame/Content/Paks/~mods/0015_poncho.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "jfo_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/SwGame/Content/Paks/~mods/option.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "jfo_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "jfo_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/JFOMod/SwGame/Content/Paks/~mods/._tex.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "JFOMod/SwGame/Content/Paks/~mods/tex.pak"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/tex.pak"
+
+  - id: "jfo_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SwGame\\Content\\Paks\\~mods\\win_mod.pak"
+      - "SwGame\\Binaries\\Win64\\UE4SS-settings.ini"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/win_mod.pak"
+      - "SwGame/Binaries/Win64/UE4SS-settings.ini"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "jfo_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive pak variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Blue Blade/SwGame/Content/Paks/~mods/blue.pak"
+      - "02 Green Blade/SwGame/Content/Paks/~mods/green.pak"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Blue Blade"
+      - "02 Green Blade"
+    variant_steps:
+      - root_subfolder: "01 Blue Blade"
+        expected_deployed:
+          - "SwGame/Content/Paks/~mods/blue.pak"
+      - root_subfolder: "02 Green Blade"
+        expected_deployed:
+          - "SwGame/Content/Paks/~mods/green.pak"

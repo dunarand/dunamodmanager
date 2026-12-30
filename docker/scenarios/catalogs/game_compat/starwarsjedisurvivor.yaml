@@ -1,0 +1,184 @@
+# Headless compatibility edge-case catalog for Star Wars Jedi: Survivor.
+schema_version: 1
+domain: "starwarsjedisurvivor"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "SwGame/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "SwGame/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "SwGame/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "jsurv_canonical_ue4_iostore_and_config"
+    description: "Canonical UE4 IoStore pak/utoc/ucas, UE4SS scripts/ini, and SwGame/Config deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SwGame/Content/Paks/~mods/sample.pak"
+      - "SwGame/Content/Paks/~mods/sample.utoc"
+      - "SwGame/Content/Paks/~mods/sample.ucas"
+      - "SwGame/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "SwGame/Binaries/Win64/UE4SS-settings.ini"
+      - "SwGame/Config/DefaultEngine.ini"
+      - "SwGame/Content/Movies/intro.bk2"
+      - "README.md"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/sample.pak"
+      - "SwGame/Content/Paks/~mods/sample.utoc"
+      - "SwGame/Content/Paks/~mods/sample.ucas"
+      - "SwGame/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "SwGame/Binaries/Win64/UE4SS-settings.ini"
+      - "SwGame/Config/DefaultEngine.ini"
+      - "SwGame/Content/Movies/intro.bk2"
+    expected_fallback_strategies:
+      "SwGame/Content/Paks/~mods/sample.pak": "symlink"
+      "SwGame/Content/Paks/~mods/sample.utoc": "symlink"
+      "SwGame/Content/Paks/~mods/sample.ucas": "symlink"
+      "SwGame/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua": "copy"
+      "SwGame/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "SwGame/Config/DefaultEngine.ini": "copy"
+      "SwGame/Content/Movies/intro.bk2": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "jsurv_transform_ue_pak_routing"
+    description: "Bare root pak/utoc/ucas/sig files route into SwGame/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "jedisurvivor_ue_pak_routing"
+    files:
+      - "outfit.pak"
+      - "outfit.utoc"
+      - "outfit.ucas"
+      - "outfit.sig"
+      - "README.txt"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/outfit.pak"
+      - "SwGame/Content/Paks/~mods/outfit.utoc"
+      - "SwGame/Content/Paks/~mods/outfit.ucas"
+      - "SwGame/Content/Paks/~mods/outfit.sig"
+
+  - id: "jsurv_transform_ue4ss_routing"
+    description: "Root UE4SS loader binaries and config route into SwGame/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "jedisurvivor_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "UE4SS-settings.ini"
+      - "ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_deployed:
+      - "SwGame/Binaries/Win64/dwmapi.dll"
+      - "SwGame/Binaries/Win64/UE4SS.dll"
+      - "SwGame/Binaries/Win64/UE4SS-settings.ini"
+      - "SwGame/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_fallback_strategies:
+      "SwGame/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "SwGame/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua": "copy"
+
+  - id: "jsurv_transform_nested_pak_routing"
+    description: "Subfolder-nested bare pak/utoc/ucas files route into SwGame/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "jedisurvivor_nested_pak_routing"
+    files:
+      - "NestedFolderA/extra.pak"
+      - "NestedFolderB/extra.utoc"
+      - "NestedFolderB/extra.ucas"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/extra.pak"
+      - "SwGame/Content/Paks/~mods/extra.utoc"
+      - "SwGame/Content/Paks/~mods/extra.ucas"
+
+  - id: "jsurv_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and IoStore companions on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 15
+    files:
+      - "SwGame/Content/Paks/~mods/blade.pak"
+      - "SwGame/Content/Paks/~mods/blade.utoc"
+      - "SwGame/Content/Paks/~mods/blade.ucas"
+      - "SwGame/Content/Paks/~mods/blade.sig"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/0015_blade.pak"
+      - "SwGame/Content/Paks/~mods/0015_blade.utoc"
+      - "SwGame/Content/Paks/~mods/0015_blade.ucas"
+      - "SwGame/Content/Paks/~mods/0015_blade.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "jsurv_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/SwGame/Content/Paks/~mods/option.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "jsurv_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "jsurv_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/SurvivorPack/SwGame/Content/Paks/~mods/._tex.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "SurvivorPack/SwGame/Content/Paks/~mods/tex.pak"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/tex.pak"
+
+  - id: "jsurv_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SwGame\\Content\\Paks\\~mods\\win_mod.pak"
+      - "SwGame\\Config\\win_tweaks.ini"
+    expected_deployed:
+      - "SwGame/Content/Paks/~mods/win_mod.pak"
+      - "SwGame/Config/win_tweaks.ini"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "jsurv_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive pak variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/SwGame/Content/Paks/~mods/std.pak"
+      - "02 Alt/SwGame/Content/Paks/~mods/alt.pak"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Alt"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "SwGame/Content/Paks/~mods/std.pak"
+      - root_subfolder: "02 Alt"
+        expected_deployed:
+          - "SwGame/Content/Paks/~mods/alt.pak"

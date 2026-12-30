@@ -1,0 +1,115 @@
+# Headless compatibility edge-case catalog for Darkest Dungeon.
+schema_version: 1
+domain: "darkestdungeon"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "dd_canonical_mods_folder"
+    description: "Canonical mods/<ModName>/project.xml deploys with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mods/SampleClass/project.xml"
+      - "mods/SampleClass/heroes/sample/sample.info.darkest"
+      - "README.md"
+    expected_deployed:
+      - "mods/SampleClass/project.xml"
+      - "mods/SampleClass/heroes/sample/sample.info.darkest"
+    expected_fallback_strategies:
+      "mods/SampleClass/project.xml": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "dd_transform_mod_folder"
+    description: "Top-level mod folder containing project.xml routes into mods/"
+    kind: "deploy"
+    expected_rule_id: "darkestdungeon_mod_folder_routing"
+    files:
+      - "CustomHero/project.xml"
+      - "CustomHero/heroes/custom/custom.info.darkest"
+      - "README.txt"
+    expected_deployed:
+      - "mods/CustomHero/project.xml"
+      - "mods/CustomHero/heroes/custom/custom.info.darkest"
+
+  - id: "dd_transform_flat_mod"
+    description: "Flat project.xml archive routes into mods/{mod_title}/"
+    kind: "deploy"
+    mod_title: "FlatHero"
+    expected_rule_id: "darkestdungeon_flat_mod_routing"
+    files:
+      - "project.xml"
+      - "heroes/flat/flat.info.darkest"
+      - "README.md"
+    expected_deployed:
+      - "mods/FlatHero/project.xml"
+      - "mods/FlatHero/heroes/flat/flat.info.darkest"
+
+  # --- Negative / Guard Clauses ---
+  - id: "dd_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/mods/Opt/project.xml": "<project/>"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "dd_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "dd_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/mods/MacHero/._project.xml"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/mods/MacHero/project.xml"
+    expected_deployed:
+      - "mods/MacHero/project.xml"
+
+  - id: "dd_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mods\\WinHero\\project.xml"
+    expected_deployed:
+      - "mods/WinHero/project.xml"
+
+  # --- Manual Variant Selection ---
+  - id: "dd_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive mods/ variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Balanced/mods/Hero/project.xml"
+      - "02 OP/mods/Hero/project.xml"
+    expected_detected_variants:
+      - "01 Balanced"
+      - "02 OP"
+    variant_steps:
+      - root_subfolder: "01 Balanced"
+        expected_deployed:
+          - "mods/Hero/project.xml"
+      - root_subfolder: "02 OP"
+        expected_deployed:
+          - "mods/Hero/project.xml"

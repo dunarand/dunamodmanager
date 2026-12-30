@@ -1,0 +1,169 @@
+# Headless compatibility edge-case catalog for Satisfactory (UE5 + SML uplugin + UE4SS + prefix_rename).
+schema_version: 1
+domain: "satisfactory"
+
+proxy_probe_checks:
+  - rule_id: "sml_xinput"
+    files:
+      - "FactoryGame/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "ue4ss"
+    files:
+      - "FactoryGame/Binaries/Win64/dwmapi.dll"
+  - rule_id: "reshade"
+    files:
+      - "FactoryGame/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sat_canonical_sml_and_pak"
+    description: "Canonical FactoryGame/Mods uplugin, ~mods pak/IoStore, and Win64 UE4SS deploy with copy/symlink fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "FactoryGame/Mods/SampleMod/SampleMod.uplugin"
+      - "FactoryGame/Content/Paks/~mods/Belt_P.pak"
+      - "FactoryGame/Content/Paks/~mods/Belt_P.utoc"
+      - "FactoryGame/Content/Paks/~mods/Belt_P.ucas"
+      - "FactoryGame/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "FactoryGame/Mods/SampleMod/SampleMod.uplugin"
+      - "FactoryGame/Content/Paks/~mods/Belt_P.pak"
+      - "FactoryGame/Content/Paks/~mods/Belt_P.utoc"
+      - "FactoryGame/Content/Paks/~mods/Belt_P.ucas"
+      - "FactoryGame/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "FactoryGame/Mods/SampleMod/SampleMod.uplugin": "copy"
+      "FactoryGame/Content/Paks/~mods/Belt_P.pak": "symlink"
+      "FactoryGame/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+
+  - id: "sat_prefix_rename_pak_and_companions"
+    description: "prefix_rename order strategy prefixes .pak and companion .utoc/.ucas/.sig together"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "FactoryGame/Content/Paks/~mods/Factory_P.pak"
+      - "FactoryGame/Content/Paks/~mods/Factory_P.utoc"
+      - "FactoryGame/Content/Paks/~mods/Factory_P.ucas"
+      - "FactoryGame/Content/Paks/~mods/Factory_P.sig"
+    expected_deployed:
+      - "FactoryGame/Content/Paks/~mods/0010_Factory_P.pak"
+      - "FactoryGame/Content/Paks/~mods/0010_Factory_P.utoc"
+      - "FactoryGame/Content/Paks/~mods/0010_Factory_P.ucas"
+      - "FactoryGame/Content/Paks/~mods/0010_Factory_P.sig"
+
+  - id: "sat_transform_uplugin_mod_routing"
+    description: "Top-level SML plugin folders containing *.uplugin route into FactoryGame/Mods/"
+    kind: "deploy"
+    expected_rule_id: "satisfactory_uplugin_mod_routing"
+    files:
+      - "ModA/ModA.uplugin"
+      - "ModA/Content/Paks/ModA.pak"
+      - "ModB/ModB.uplugin"
+    expected_deployed:
+      - "FactoryGame/Mods/ModA/ModA.uplugin"
+      - "FactoryGame/Mods/ModA/Content/Paks/ModA.pak"
+      - "FactoryGame/Mods/ModB/ModB.uplugin"
+
+  - id: "sat_transform_sml_and_pak_routing"
+    description: "Root bare .pak/.utoc/.ucas route into FactoryGame/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "satisfactory_sml_and_pak_routing"
+    files:
+      - "Pipes_P.pak"
+      - "Pipes_P.utoc"
+      - "Pipes_P.ucas"
+    expected_deployed:
+      - "FactoryGame/Content/Paks/~mods/Pipes_P.pak"
+      - "FactoryGame/Content/Paks/~mods/Pipes_P.utoc"
+      - "FactoryGame/Content/Paks/~mods/Pipes_P.ucas"
+
+  - id: "sat_transform_ue4ss_routing"
+    description: "Root xinput1_3.dll + ue4ss/ + LogicMods pak route into Win64 and LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "satisfactory_ue4ss_routing"
+    files:
+      - "xinput1_3.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+      - "LogicMods/Helper.pak"
+    expected_deployed:
+      - "FactoryGame/Binaries/Win64/xinput1_3.dll"
+      - "FactoryGame/Binaries/Win64/UE4SS.dll"
+      - "FactoryGame/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "FactoryGame/Content/Paks/LogicMods/Helper.pak"
+
+  - id: "sat_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into FactoryGame/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "satisfactory_nested_pak_routing"
+    files:
+      - "NestedMod/inner/Conveyor_P.pak"
+    expected_deployed:
+      - "FactoryGame/Content/Paks/~mods/Conveyor_P.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sat_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sat_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sat_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still route ~mods pak via nested pak rule"
+    kind: "deploy"
+    expected_rule_id: "satisfactory_nested_pak_routing"
+    files:
+      - "__MACOSX/SatMod/._SatMod_P.pak"
+      - "README.txt"
+      - "SatMod/SatMod_P.pak"
+    expected_deployed:
+      - "FactoryGame/Content/Paks/~mods/SatMod_P.pak"
+
+  - id: "sat_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "FactoryGame\\Mods\\WinMod\\WinMod.uplugin"
+    expected_deployed:
+      - "FactoryGame/Mods/WinMod/WinMod.uplugin"
+
+  - id: "sat_manual_variant_pak_options"
+    description: "Non-FOMOD mutually exclusive pak variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Fast/FactoryGame/Content/Paks/~mods/BeltsFast_P.pak"
+      - "02 Slow/FactoryGame/Content/Paks/~mods/BeltsSlow_P.pak"
+    expected_detected_variants:
+      - "01 Fast"
+      - "02 Slow"
+    variant_steps:
+      - root_subfolder: "01 Fast"
+        expected_deployed:
+          - "FactoryGame/Content/Paks/~mods/BeltsFast_P.pak"
+      - root_subfolder: "02 Slow"
+        expected_deployed:
+          - "FactoryGame/Content/Paks/~mods/BeltsSlow_P.pak"

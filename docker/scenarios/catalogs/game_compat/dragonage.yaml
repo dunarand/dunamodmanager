@@ -1,0 +1,134 @@
+# Headless compatibility edge-case catalog for Dragon Age: Origins.
+schema_version: 1
+domain: "dragonage"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "chargenmorph_compiler"
+      exe_path: "DragonAgeXmlCompiler.exe"
+    - id: "daupdater"
+      exe_path: "DAUpdater.exe"
+  expected_ignored_exes:
+    - "DAOrigins.exe"
+    - "daorigins.exe"
+    - "DAOriginsConfig.exe"
+    - "DAOriginsLauncher.exe"
+
+proxy_probe_checks:
+  - rule_id: "reshade"
+    files:
+      - "bin_ship/d3d9.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "dao_canonical_override_addins_and_bin_ship"
+    description: "Canonical override/, AddIns/, and bin_ship/ deploy to their respective target roots"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "override/sample.erf"
+      - "AddIns/my_addin/manifest.xml"
+      - "bin_ship/d3d9.dll"
+      - "bin_ship/ReShade.ini"
+      - "README.md"
+    expected_deployed:
+      - "documents_override:override/sample.erf"
+      - "documents_addins:AddIns/my_addin/manifest.xml"
+      - "bin_ship/d3d9.dll"
+      - "bin_ship/ReShade.ini"
+    expected_fallback_strategies:
+      "bin_ship/d3d9.dll": "copy"
+      "bin_ship/ReShade.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "dao_transform_packages_override_routing"
+    description: "packages/core/override/** flattens into override/ (documents_override)"
+    kind: "deploy"
+    expected_rule_id: "dao_packages_override_routing"
+    files:
+      - "packages/core/override/armor.gda"
+      - "packages/core/override/armor.dds"
+    expected_deployed:
+      - "documents_override:override/armor.gda"
+      - "documents_override:override/armor.dds"
+
+  - id: "dao_transform_loose_override_routing"
+    description: "Loose Eclipse Engine assets route into override/ (documents_override)"
+    kind: "deploy"
+    expected_rule_id: "dao_loose_override_routing"
+    files:
+      - "tweak.gda"
+      - "texture.dds"
+    expected_deployed:
+      - "documents_override:override/tweak.gda"
+      - "documents_override:override/texture.dds"
+
+  # --- Negative / Guard Clauses ---
+  - id: "dao_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/override/opt.erf": "erf"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "dao_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "dao_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/override/._mac.erf"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/override/mac.erf"
+    expected_deployed:
+      - "documents_override:override/mac.erf"
+
+  - id: "dao_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "bin_ship\\ReShade.ini"
+    expected_deployed:
+      - "bin_ship/ReShade.ini"
+
+  # --- Manual Variant Selection ---
+  - id: "dao_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive AddIns/ variants deploy selected option to documents_addins and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Light/AddIns/light_mod/manifest.xml"
+      - "02 Dark/AddIns/dark_mod/manifest.xml"
+    expected_detected_variants:
+      - "01 Light"
+      - "02 Dark"
+    variant_steps:
+      - root_subfolder: "01 Light"
+        expected_deployed:
+          - "documents_addins:AddIns/light_mod/manifest.xml"
+      - root_subfolder: "02 Dark"
+        expected_deployed:
+          - "documents_addins:AddIns/dark_mod/manifest.xml"

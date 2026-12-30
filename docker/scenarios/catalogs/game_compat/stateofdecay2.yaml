@@ -1,0 +1,166 @@
+# Headless compatibility edge-case catalog for State of Decay 2.
+schema_version: 1
+domain: "stateofdecay2"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "StateOfDecay2/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "StateOfDecay2/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "StateOfDecay2/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sod2_canonical_appdata_and_game_root"
+    description: "Canonical AppData Paks/Cooked plus game_root Paks/~mods and UE4SS files deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Paks/sample_appdata.pak"
+      - "Cooked/WindowsNoEditor/data.uasset"
+      - "StateOfDecay2/Content/Paks/~mods/sample_root.pak"
+      - "StateOfDecay2/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "StateOfDecay2/Binaries/Win64/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "appdata_saved:Paks/sample_appdata.pak"
+      - "appdata_saved:Cooked/WindowsNoEditor/data.uasset"
+      - "StateOfDecay2/Content/Paks/~mods/sample_root.pak"
+      - "StateOfDecay2/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua"
+      - "StateOfDecay2/Binaries/Win64/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "StateOfDecay2/Content/Paks/~mods/sample_root.pak": "symlink"
+      "StateOfDecay2/Binaries/Win64/ue4ss/Mods/SampleMod/Scripts/main.lua": "copy"
+      "StateOfDecay2/Binaries/Win64/UE4SS-settings.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "sod2_transform_ue_pak_routing"
+    description: "Bare root pak/sig files route into AppData Paks/"
+    kind: "deploy"
+    expected_rule_id: "sod2_ue_pak_routing"
+    files:
+      - "community.pak"
+      - "community.sig"
+      - "README.txt"
+    expected_deployed:
+      - "appdata_saved:Paks/community.pak"
+      - "appdata_saved:Paks/community.sig"
+
+  - id: "sod2_transform_ue4ss_routing"
+    description: "Root UE4SS loader binaries and config route into StateOfDecay2/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "sod2_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "UE4SS-settings.ini"
+      - "ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_deployed:
+      - "StateOfDecay2/Binaries/Win64/dwmapi.dll"
+      - "StateOfDecay2/Binaries/Win64/UE4SS.dll"
+      - "StateOfDecay2/Binaries/Win64/UE4SS-settings.ini"
+      - "StateOfDecay2/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua"
+    expected_fallback_strategies:
+      "StateOfDecay2/Binaries/Win64/UE4SS-settings.ini": "copy"
+      "StateOfDecay2/Binaries/Win64/ue4ss/Mods/MyScript/Scripts/main.lua": "copy"
+
+  - id: "sod2_transform_nested_pak_routing"
+    description: "Subfolder-nested bare pak files route into AppData Paks/"
+    kind: "deploy"
+    expected_rule_id: "sod2_nested_pak_routing"
+    files:
+      - "NestedFolderA/extra.pak"
+      - "NestedFolderB/extra.sig"
+    expected_deployed:
+      - "appdata_saved:Paks/extra.pak"
+      - "appdata_saved:Paks/extra.sig"
+
+  - id: "sod2_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and .sig companion on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 15
+    files:
+      - "StateOfDecay2/Content/Paks/~mods/zombies.pak"
+      - "StateOfDecay2/Content/Paks/~mods/zombies.sig"
+    expected_deployed:
+      - "StateOfDecay2/Content/Paks/~mods/0015_zombies.pak"
+      - "StateOfDecay2/Content/Paks/~mods/0015_zombies.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sod2_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Paks/option.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sod2_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional_patch.zip"
+      - "RandomFolder/unknown.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sod2_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/SOD2Mod/Paks/._loot.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "SOD2Mod/Paks/loot.pak"
+    expected_deployed:
+      - "appdata_saved:Paks/loot.pak"
+
+  - id: "sod2_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "StateOfDecay2\\Content\\Paks\\~mods\\win_mod.pak"
+      - "StateOfDecay2\\Binaries\\Win64\\UE4SS-settings.ini"
+    expected_deployed:
+      - "StateOfDecay2/Content/Paks/~mods/win_mod.pak"
+      - "StateOfDecay2/Binaries/Win64/UE4SS-settings.ini"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "sod2_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive Paks/ variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/Paks/std.pak"
+      - "02 Extreme/Paks/ext.pak"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Extreme"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "appdata_saved:Paks/std.pak"
+      - root_subfolder: "02 Extreme"
+        expected_deployed:
+          - "appdata_saved:Paks/ext.pak"

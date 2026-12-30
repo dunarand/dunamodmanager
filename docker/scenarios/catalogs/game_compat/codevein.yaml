@@ -1,0 +1,150 @@
+# Headless compatibility edge-case catalog for Code Vein.
+schema_version: 1
+domain: "codevein"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "CodeVein/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "CodeVein/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "CodeVein/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "cv_canonical_pak_and_ue4ss"
+    description: "Canonical CodeVein pak and UE4SS files deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "CodeVein/Content/Paks/~mods/sample.pak"
+      - "CodeVein/Content/Paks/~mods/sample.sig"
+      - "CodeVein/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "CodeVein/Binaries/Win64/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "CodeVein/Content/Paks/~mods/sample.pak"
+      - "CodeVein/Content/Paks/~mods/sample.sig"
+      - "CodeVein/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "CodeVein/Binaries/Win64/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "CodeVein/Content/Paks/~mods/sample.pak": "symlink"
+      "CodeVein/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua": "copy"
+      "CodeVein/Binaries/Win64/UE4SS-settings.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "cv_transform_ue_pak_routing"
+    description: "Root bare .pak routes into CodeVein/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "codevein_ue_pak_routing"
+    files:
+      - "veil.pak"
+      - "README.txt"
+    expected_deployed:
+      - "CodeVein/Content/Paks/~mods/veil.pak"
+
+  - id: "cv_transform_ue4ss_routing"
+    description: "Root dwmapi.dll and ue4ss/ route into CodeVein/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "codevein_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "ue4ss/Mods/Helper/Scripts/main.lua"
+    expected_deployed:
+      - "CodeVein/Binaries/Win64/dwmapi.dll"
+      - "CodeVein/Binaries/Win64/ue4ss/Mods/Helper/Scripts/main.lua"
+
+  - id: "cv_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into CodeVein/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "codevein_nested_pak_routing"
+    files:
+      - "PackA/nested.pak"
+      - "Docs/info.txt"
+    expected_deployed:
+      - "CodeVein/Content/Paks/~mods/nested.pak"
+
+  - id: "cv_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and companion .sig"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "CodeVein/Content/Paks/~mods/ordered.pak"
+      - "CodeVein/Content/Paks/~mods/ordered.sig"
+    expected_deployed:
+      - "CodeVein/Content/Paks/~mods/0010_ordered.pak"
+      - "CodeVein/Content/Paks/~mods/0010_ordered.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "cv_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/CodeVein/Content/Paks/~mods/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "cv_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "cv_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/CodeVein/Content/Paks/~mods/._mac.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/CodeVein/Content/Paks/~mods/mac.pak"
+    expected_deployed:
+      - "CodeVein/Content/Paks/~mods/mac.pak"
+
+  - id: "cv_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "CodeVein\\Content\\Paks\\~mods\\win.pak"
+    expected_deployed:
+      - "CodeVein/Content/Paks/~mods/win.pak"
+
+  # --- Manual Variant Selection ---
+  - id: "cv_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive UE4 variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Black/CodeVein/Content/Paks/~mods/black.pak"
+      - "02 White/CodeVein/Content/Paks/~mods/white.pak"
+    expected_detected_variants:
+      - "01 Black"
+      - "02 White"
+    variant_steps:
+      - root_subfolder: "01 Black"
+        expected_deployed:
+          - "CodeVein/Content/Paks/~mods/black.pak"
+      - root_subfolder: "02 White"
+        expected_deployed:
+          - "CodeVein/Content/Paks/~mods/white.pak"

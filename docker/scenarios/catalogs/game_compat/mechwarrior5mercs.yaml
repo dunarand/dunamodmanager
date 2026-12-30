@@ -1,0 +1,147 @@
+# Headless compatibility edge-case catalog for MechWarrior 5: Mercenaries (UE4 + native Mods/ + UE4SS).
+schema_version: 1
+domain: "mechwarrior5mercs"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "MW5Mercs/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "MW5Mercs/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "MW5Mercs/Binaries/Win64/dxgi.dll"
+
+cases:
+  - id: "mw5_native_mod_and_pak_prefix_rename"
+    description: "Canonical MW5Mercs/Mods/ deploys with copy fallback while ~mods/*.pak gets prefix_rename"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "MW5Mercs/Mods/SampleMod/mod.json"
+      - "MW5Mercs/Content/Paks/~mods/Sample_P.pak"
+      - "MW5Mercs/Content/Paks/~mods/Sample_P.sig"
+    expected_deployed:
+      - "MW5Mercs/Mods/SampleMod/mod.json"
+      - "MW5Mercs/Content/Paks/~mods/0010_Sample_P.pak"
+      - "MW5Mercs/Content/Paks/~mods/0010_Sample_P.sig"
+    expected_fallback_strategies:
+      "MW5Mercs/Mods/SampleMod/mod.json": "copy"
+      "MW5Mercs/Content/Paks/~mods/0010_Sample_P.pak": "symlink"
+
+  - id: "mw5_native_mod_folder_routing"
+    description: "Top-level mod folder containing mod.json routes into MW5Mercs/Mods/"
+    kind: "deploy"
+    expected_rule_id: "mw5mercs_native_mod_routing"
+    files:
+      - "YAMLMod/mod.json"
+      - "YAMLMod/Paks/YAMLMod.pak"
+      - "README.txt"
+    expected_deployed:
+      - "MW5Mercs/Mods/YAMLMod/mod.json"
+      - "MW5Mercs/Mods/YAMLMod/Paks/YAMLMod.pak"
+
+  - id: "mw5_flat_native_mod_routing"
+    description: "Flat root mod.json archive routes into MW5Mercs/Mods/<mod_title>/"
+    kind: "deploy"
+    expected_rule_id: "mw5mercs_flat_native_mod_routing"
+    files:
+      - "mod.json"
+      - "Paks/FlatMod.pak"
+      - "README.md"
+    expected_deployed:
+      - "MW5Mercs/Mods/SampleMod/mod.json"
+      - "MW5Mercs/Mods/SampleMod/Paks/FlatMod.pak"
+
+  - id: "mw5_ue_pak_routing_logicmods"
+    description: "Wrapped LogicMods/ folder routes into MW5Mercs/Content/Paks/LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "mw5mercs_mod_routing"
+    files:
+      - "LogicPack_v1/LogicMods/HudMod.pak"
+      - "LogicPack_v1/README.md"
+    expected_deployed:
+      - "MW5Mercs/Content/Paks/LogicMods/HudMod.pak"
+
+  - id: "mw5_ue4ss_routing_to_win64"
+    description: "Root UE4SS package routes dwmapi.dll and ue4ss/ into MW5Mercs/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "mw5mercs_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+    expected_deployed:
+      - "MW5Mercs/Binaries/Win64/dwmapi.dll"
+      - "MW5Mercs/Binaries/Win64/UE4SS.dll"
+      - "MW5Mercs/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "MW5Mercs/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+      "MW5Mercs/Binaries/Win64/dwmapi.dll": "symlink"
+
+  - id: "mw5_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into MW5Mercs/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "mw5mercs_nested_pak_routing"
+    files:
+      - "Pack/Sub/Skin_P.pak"
+      - "Pack/Sub/Skin_P.sig"
+    expected_deployed:
+      - "MW5Mercs/Content/Paks/~mods/Skin_P.pak"
+      - "MW5Mercs/Content/Paks/~mods/Skin_P.sig"
+
+  - id: "mw5_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/mod.json": "{}"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "mw5_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unknown root folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "variant.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "mw5_crime_macos_junk_alongside_native_mod"
+    description: "macOS metadata folder alongside native mod.json folder does not block routing"
+    kind: "deploy"
+    expected_rule_id: "mw5mercs_native_mod_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "CleanMod/mod.json"
+    expected_deployed:
+      - "MW5Mercs/Mods/CleanMod/mod.json"
+
+  - id: "mw5_manual_variant_options"
+    description: "Non-FOMOD option folders containing MW5Mercs/Mods/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Standard/MW5Mercs/Mods/Std/mod.json"
+      - "Option B - Hardcore/MW5Mercs/Mods/Hard/mod.json"
+    expected_detected_variants:
+      - "Option A - Standard"
+      - "Option B - Hardcore"
+    variant_steps:
+      - root_subfolder: "Option A - Standard"
+        expected_deployed:
+          - "MW5Mercs/Mods/Std/mod.json"
+      - root_subfolder: "Option B - Hardcore"
+        expected_deployed:
+          - "MW5Mercs/Mods/Hard/mod.json"

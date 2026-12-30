@@ -1,0 +1,129 @@
+# Headless compatibility edge-case catalog for Monster Hunter Rise (RE Engine + REFramework).
+schema_version: 1
+domain: "monsterhunterrise"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "retool"
+      exe_path: "REtool/REtool.exe"
+
+proxy_probe_checks:
+  - rule_id: "reframework"
+    files:
+      - "dinput8.dll"
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+
+cases:
+  - id: "mhrise_canonical_reframework_and_natives"
+    description: "Canonical reframework/ deploys with copy fallback and natives/ deploys with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "reframework/autorun/sample.lua"
+      - "natives/STM/player/armor.mesh"
+      - "modinfo.ini"
+      - "README.md"
+    expected_deployed:
+      - "reframework/autorun/sample.lua"
+      - "natives/STM/player/armor.mesh"
+    expected_fallback_strategies:
+      "reframework/autorun/sample.lua": "copy"
+      "natives/STM/player/armor.mesh": "symlink"
+
+  - id: "mhrise_sequential_index_pak_rename"
+    description: "Loose .pak receives RE Engine sequential_index patch renaming on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 3
+    files:
+      - "MyArmorMod.pak"
+    expected_deployed:
+      - "re_chunk_000.pak.patch_003.pak"
+
+  - id: "mhrise_reframework_subfolder_routing"
+    description: "Top-level autorun/ and plugins/ route into reframework/"
+    kind: "deploy"
+    expected_rule_id: "mhrise_reframework_subfolder_routing"
+    files:
+      - "autorun/overlay.lua"
+      - "plugins/plugin.dll"
+    expected_deployed:
+      - "reframework/autorun/overlay.lua"
+      - "reframework/plugins/plugin.dll"
+
+  - id: "mhrise_natives_subfolder_routing"
+    description: "Top-level STM/ folder routes into natives/STM/"
+    kind: "deploy"
+    expected_rule_id: "mhrise_natives_subfolder_routing"
+    files:
+      - "STM/weapon/sword.mesh"
+    expected_deployed:
+      - "natives/STM/weapon/sword.mesh"
+
+  - id: "mhrise_wrapped_pak_routing"
+    description: "Subfolder-wrapped .pak flattens to game root and receives sequential index"
+    kind: "deploy"
+    expected_rule_id: "mhrise_wrapped_pak_routing"
+    order_index: 2
+    files:
+      - "ArmorPack/Nested/Armor.pak"
+      - "ArmorPack/modinfo.ini"
+    expected_deployed:
+      - "re_chunk_000.pak.patch_002.pak"
+
+  - id: "mhrise_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/Mod.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "mhrise_guard_docs_and_unknown_dir_not_deployed"
+    description: "Fluffy modinfo.ini, docs, nested zip, and unknown folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "modinfo.ini"
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "mhrise_crime_macos_junk_alongside_natives"
+    description: "macOS metadata folder alongside natives/ does not block deployment"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "natives/STM/ui/hud.tex"
+    expected_deployed:
+      - "natives/STM/ui/hud.tex"
+
+  - id: "mhrise_manual_variant_options"
+    description: "Non-FOMOD option folders containing natives/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Red/natives/STM/armor/red.tex"
+      - "Option B - Blue/natives/STM/armor/blue.tex"
+    expected_detected_variants:
+      - "Option A - Red"
+      - "Option B - Blue"
+    variant_steps:
+      - root_subfolder: "Option A - Red"
+        expected_deployed:
+          - "natives/STM/armor/red.tex"
+      - root_subfolder: "Option B - Blue"
+        expected_deployed:
+          - "natives/STM/armor/blue.tex"

@@ -1,0 +1,152 @@
+# Headless compatibility edge-case catalog for Borderlands 3.
+schema_version: 1
+domain: "borderlands3"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "OakGame/Binaries/Win64/dwmapi.dll"
+  - rule_id: "b3hm_d3d11"
+    files:
+      - "OakGame/Binaries/Win64/d3d11.dll"
+  - rule_id: "reshade"
+    files:
+      - "OakGame/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "bl3_canonical_pak_plugins_and_ue4ss"
+    description: "Canonical OakGame pak, Plugins, and UE4SS files deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "OakGame/Content/Paks/~mods/sample.pak"
+      - "OakGame/Content/Paks/~mods/sample.sig"
+      - "OakGame/Binaries/Win64/Plugins/ohl-mods/hotfix.bl3hotfix"
+      - "OakGame/Binaries/Win64/ue4ss/Mods/Test/Scripts/main.lua"
+      - "README.md"
+    expected_deployed:
+      - "OakGame/Content/Paks/~mods/sample.pak"
+      - "OakGame/Content/Paks/~mods/sample.sig"
+      - "OakGame/Binaries/Win64/Plugins/ohl-mods/hotfix.bl3hotfix"
+      - "OakGame/Binaries/Win64/ue4ss/Mods/Test/Scripts/main.lua"
+    expected_fallback_strategies:
+      "OakGame/Content/Paks/~mods/sample.pak": "symlink"
+      "OakGame/Binaries/Win64/Plugins/ohl-mods/hotfix.bl3hotfix": "copy"
+      "OakGame/Binaries/Win64/ue4ss/Mods/Test/Scripts/main.lua": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "bl3_transform_ue_pak_routing"
+    description: "Root bare .pak routes into OakGame/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "borderlands3_ue_pak_routing"
+    files:
+      - "loot_mod.pak"
+      - "README.txt"
+    expected_deployed:
+      - "OakGame/Content/Paks/~mods/loot_mod.pak"
+
+  - id: "bl3_transform_ue4ss_and_b3hm_routing"
+    description: "Root d3d11.dll and ohl-mods/ route into OakGame/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "borderlands3_ue4ss_routing"
+    files:
+      - "d3d11.dll"
+      - "OpenHotfixLoader.dll"
+      - "ohl-mods/fix.bl3hotfix"
+    expected_deployed:
+      - "OakGame/Binaries/Win64/d3d11.dll"
+      - "OakGame/Binaries/Win64/Plugins/OpenHotfixLoader.dll"
+      - "OakGame/Binaries/Win64/Plugins/ohl-mods/fix.bl3hotfix"
+
+  - id: "bl3_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into OakGame/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "borderlands3_nested_pak_routing"
+    files:
+      - "SubA/nested.pak"
+      - "Docs/info.txt"
+    expected_deployed:
+      - "OakGame/Content/Paks/~mods/nested.pak"
+
+  - id: "bl3_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and companion .sig"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 30
+    files:
+      - "OakGame/Content/Paks/~mods/ordered.pak"
+      - "OakGame/Content/Paks/~mods/ordered.sig"
+    expected_deployed:
+      - "OakGame/Content/Paks/~mods/0030_ordered.pak"
+      - "OakGame/Content/Paks/~mods/0030_ordered.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "bl3_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/OakGame/Content/Paks/~mods/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "bl3_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "bl3_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/OakGame/Content/Paks/~mods/._mac.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/OakGame/Content/Paks/~mods/mac.pak"
+    expected_deployed:
+      - "OakGame/Content/Paks/~mods/mac.pak"
+
+  - id: "bl3_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "OakGame\\Content\\Paks\\~mods\\win.pak"
+    expected_deployed:
+      - "OakGame/Content/Paks/~mods/win.pak"
+
+  # --- Manual Variant Selection ---
+  - id: "bl3_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Option A/OakGame/Content/Paks/~mods/a.pak"
+      - "02 Option B/OakGame/Content/Paks/~mods/b.pak"
+    expected_detected_variants:
+      - "01 Option A"
+      - "02 Option B"
+    variant_steps:
+      - root_subfolder: "01 Option A"
+        expected_deployed:
+          - "OakGame/Content/Paks/~mods/a.pak"
+      - root_subfolder: "02 Option B"
+        expected_deployed:
+          - "OakGame/Content/Paks/~mods/b.pak"

@@ -1,0 +1,119 @@
+# Headless compatibility edge-case catalog for Kingdom Come: Deliverance (CryEngine Mods/).
+schema_version: 1
+domain: "kingdomcomedeliverance"
+
+proxy_probe_checks:
+  - rule_id: "reshade"
+    files:
+      - "Bin/Win64/dxgi.dll"
+
+cases:
+  - id: "kcd_canonical_mods_and_user_cfg"
+    description: "Canonical Mods/ deploys with symlink fallback while user.cfg deploys with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods/SampleMod/mod.manifest"
+      - "Mods/SampleMod/Data/sample.pak"
+      - "user.cfg"
+      - "README.md"
+    expected_deployed:
+      - "Mods/SampleMod/mod.manifest"
+      - "Mods/SampleMod/Data/sample.pak"
+      - "user.cfg"
+    expected_fallback_strategies:
+      "Mods/SampleMod/mod.manifest": "symlink"
+      "Mods/SampleMod/Data/sample.pak": "symlink"
+      "user.cfg": "copy"
+
+  - id: "kcd_mod_folder_routing"
+    description: "Top-level mod folder containing mod.manifest routes into Mods/"
+    kind: "deploy"
+    expected_rule_id: "kcd_mod_folder_routing"
+    files:
+      - "BetterArchery/mod.manifest"
+      - "BetterArchery/Data/archery.pak"
+      - "README.txt"
+    expected_deployed:
+      - "Mods/BetterArchery/mod.manifest"
+      - "Mods/BetterArchery/Data/archery.pak"
+
+  - id: "kcd_flat_mod_routing"
+    description: "Flat root mod.manifest archive routes into Mods/<mod_title>/"
+    kind: "deploy"
+    expected_rule_id: "kcd_flat_mod_routing"
+    files:
+      - "mod.manifest"
+      - "Data/flat.pak"
+      - "README.md"
+    expected_deployed:
+      - "Mods/SampleMod/mod.manifest"
+      - "Mods/SampleMod/Data/flat.pak"
+
+  - id: "kcd_text_lines_order_no_disk_prefix"
+    description: "text_lines deploy_order strategy must not rename Mods/ folder entries on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "Mods/OrderedMod/mod.manifest"
+      - "Mods/OrderedMod/Data/ordered.pak"
+    expected_deployed:
+      - "Mods/OrderedMod/mod.manifest"
+      - "Mods/OrderedMod/Data/ordered.pak"
+
+  - id: "kcd_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/mod.manifest": "<kcd_mod/>"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "kcd_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unrecognized folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "kcd_crime_macos_junk_alongside_mod"
+    description: "macOS metadata folder alongside mod.manifest subfolder does not block routing"
+    kind: "deploy"
+    expected_rule_id: "kcd_mod_folder_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "CleanMod/mod.manifest"
+      - "CleanMod/Data/clean.pak"
+    expected_deployed:
+      - "Mods/CleanMod/mod.manifest"
+      - "Mods/CleanMod/Data/clean.pak"
+
+  - id: "kcd_manual_variant_options"
+    description: "Non-FOMOD option folders containing Mods/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Easy/Mods/Weight/mod.manifest"
+      - "Option B - Hard/Mods/Weight/mod.manifest"
+    expected_detected_variants:
+      - "Option A - Easy"
+      - "Option B - Hard"
+    variant_steps:
+      - root_subfolder: "Option A - Easy"
+        expected_deployed:
+          - "Mods/Weight/mod.manifest"
+      - root_subfolder: "Option B - Hard"
+        expected_deployed:
+          - "Mods/Weight/mod.manifest"

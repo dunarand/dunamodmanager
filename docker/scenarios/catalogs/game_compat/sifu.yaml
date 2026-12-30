@@ -1,0 +1,145 @@
+# Headless compatibility edge-case catalog for Sifu (UE4 + UE4SS + prefix_rename).
+schema_version: 1
+domain: "sifu"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "Sifu/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "Sifu/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "Sifu/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sifu_canonical_pak_and_ue4ss"
+    description: "Canonical ~mods pak/sig and Win64 UE4SS deploy with symlink/copy fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Sifu/Content/Paks/~mods/Outfit_P.pak"
+      - "Sifu/Content/Paks/~mods/Outfit_P.sig"
+      - "Sifu/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "Sifu/Content/Paks/~mods/Outfit_P.pak"
+      - "Sifu/Content/Paks/~mods/Outfit_P.sig"
+      - "Sifu/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "Sifu/Content/Paks/~mods/Outfit_P.pak": "symlink"
+      "Sifu/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+
+  - id: "sifu_prefix_rename_pak_and_sig"
+    description: "prefix_rename order strategy prefixes .pak and companion .sig together"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 20
+    files:
+      - "Sifu/Content/Paks/~mods/Skin_P.pak"
+      - "Sifu/Content/Paks/~mods/Skin_P.sig"
+    expected_deployed:
+      - "Sifu/Content/Paks/~mods/0020_Skin_P.pak"
+      - "Sifu/Content/Paks/~mods/0020_Skin_P.sig"
+
+  - id: "sifu_transform_ue_pak_routing"
+    description: "Root bare .pak/.sig route into Sifu/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "sifu_ue_pak_routing"
+    files:
+      - "Moveset_P.pak"
+      - "Moveset_P.sig"
+    expected_deployed:
+      - "Sifu/Content/Paks/~mods/Moveset_P.pak"
+      - "Sifu/Content/Paks/~mods/Moveset_P.sig"
+
+  - id: "sifu_transform_ue4ss_routing"
+    description: "Root dwmapi.dll + ue4ss/ + LogicMods pak route into Win64 and LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "sifu_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+      - "LogicMods/Helper.pak"
+    expected_deployed:
+      - "Sifu/Binaries/Win64/dwmapi.dll"
+      - "Sifu/Binaries/Win64/UE4SS.dll"
+      - "Sifu/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "Sifu/Content/Paks/LogicMods/Helper.pak"
+
+  - id: "sifu_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into Sifu/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "sifu_nested_pak_routing"
+    files:
+      - "NestedMod/inner/Jacket_P.pak"
+    expected_deployed:
+      - "Sifu/Content/Paks/~mods/Jacket_P.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sifu_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sifu_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sifu_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still route ~mods pak via nested pak rule"
+    kind: "deploy"
+    expected_rule_id: "sifu_nested_pak_routing"
+    files:
+      - "__MACOSX/SifuMod/._SifuMod_P.pak"
+      - "README.txt"
+      - "SifuMod/SifuMod_P.pak"
+    expected_deployed:
+      - "Sifu/Content/Paks/~mods/SifuMod_P.pak"
+
+  - id: "sifu_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Sifu\\Content\\Paks\\~mods\\WinSifu_P.pak"
+    expected_deployed:
+      - "Sifu/Content/Paks/~mods/WinSifu_P.pak"
+
+  - id: "sifu_manual_variant_pak_options"
+    description: "Non-FOMOD mutually exclusive pak variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Classic/Sifu/Content/Paks/~mods/StyleClassic_P.pak"
+      - "02 Modern/Sifu/Content/Paks/~mods/StyleModern_P.pak"
+    expected_detected_variants:
+      - "01 Classic"
+      - "02 Modern"
+    variant_steps:
+      - root_subfolder: "01 Classic"
+        expected_deployed:
+          - "Sifu/Content/Paks/~mods/StyleClassic_P.pak"
+      - root_subfolder: "02 Modern"
+        expected_deployed:
+          - "Sifu/Content/Paks/~mods/StyleModern_P.pak"

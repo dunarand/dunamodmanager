@@ -1,0 +1,128 @@
+# Headless compatibility edge-case catalog for Dark Souls III.
+schema_version: 1
+domain: "darksouls3"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "smithbox"
+      exe_path: "Smithbox.exe"
+    - id: "uxm_selective_unpacker"
+      exe_path: "UXM.exe"
+    - id: "witchybnd"
+      exe_path: "WitchyBND.exe"
+  expected_ignored_exes:
+    - "modengine2_launcher.exe"
+    - "DarkSoulsIII.exe"
+    - "ds3sc_launcher.exe"
+
+proxy_probe_checks:
+  - rule_id: "dinput8_loader"
+    files:
+      - "Game/dinput8.dll"
+  - rule_id: "reshade"
+    files:
+      - "Game/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "ds3_canonical_modengine2_and_seamless"
+    description: "Canonical mod/, config_darksouls3.toml, and Game/mods/ deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mod/parts/wp_a_0100.partsbnd.dcx"
+      - "config_darksouls3.toml"
+      - "Game/mods/plugin.dll"
+      - "README.md"
+    expected_deployed:
+      - "mod/parts/wp_a_0100.partsbnd.dcx"
+      - "config_darksouls3.toml"
+      - "Game/mods/plugin.dll"
+    expected_fallback_strategies:
+      "mod/parts/wp_a_0100.partsbnd.dcx": "symlink"
+      "config_darksouls3.toml": "copy"
+      "Game/mods/plugin.dll": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "ds3_transform_mod_folder_elevation"
+    description: "Loose parts/ and regulation.bin elevate into mod/ while ignoring repo artifacts"
+    kind: "deploy"
+    expected_rule_id: "ds3_mod_folder_elevation"
+    files:
+      - "parts/bd_f_0100.partsbnd.dcx"
+      - "regulation.bin"
+      - ".git/HEAD"
+      - "README.md"
+    expected_deployed:
+      - "mod/parts/bd_f_0100.partsbnd.dcx"
+      - "mod/regulation.bin"
+
+  # --- Negative / Guard Clauses ---
+  - id: "ds3_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/mod/parts/opt.partsbnd.dcx": "dcx"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ds3_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "ds3_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/mod/parts/._mac.partsbnd.dcx"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/mod/parts/mac.partsbnd.dcx"
+    expected_deployed:
+      - "mod/parts/mac.partsbnd.dcx"
+
+  - id: "ds3_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "mod\\parts\\win.partsbnd.dcx"
+    expected_deployed:
+      - "mod/parts/win.partsbnd.dcx"
+
+  # --- Manual Variant Selection ---
+  - id: "ds3_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive mod/ variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Silver/mod/parts/silver.partsbnd.dcx"
+      - "02 Gold/mod/parts/gold.partsbnd.dcx"
+    expected_detected_variants:
+      - "01 Silver"
+      - "02 Gold"
+    variant_steps:
+      - root_subfolder: "01 Silver"
+        expected_deployed:
+          - "mod/parts/silver.partsbnd.dcx"
+      - root_subfolder: "02 Gold"
+        expected_deployed:
+          - "mod/parts/gold.partsbnd.dcx"

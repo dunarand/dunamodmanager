@@ -1,0 +1,166 @@
+# Headless compatibility edge-case catalog for Schedule I (MelonLoader primary + BepInEx alternate).
+schema_version: 1
+domain: "schedule1"
+
+proxy_probe_checks:
+  - rule_id: "melonloader"
+    files:
+      - "version.dll"
+      - "MelonLoader/net6/MelonLoader.dll"
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "s1_canonical_melonloader_pack"
+    description: "Canonical MelonLoader framework and Mods/UserData deploy with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "version.dll"
+      - "dobby.dll"
+      - "MelonLoader/net6/MelonLoader.dll"
+      - "Mods/SampleMod.dll"
+      - "UserData/SampleMod.cfg"
+      - "README.md"
+    expected_deployed:
+      - "version.dll"
+      - "dobby.dll"
+      - "MelonLoader/net6/MelonLoader.dll"
+      - "Mods/SampleMod.dll"
+      - "UserData/SampleMod.cfg"
+    expected_fallback_strategies:
+      "version.dll": "copy"
+      "dobby.dll": "copy"
+      "MelonLoader/net6/MelonLoader.dll": "copy"
+      "Mods/SampleMod.dll": "copy"
+      "UserData/SampleMod.cfg": "copy"
+
+  - id: "s1_canonical_bepinex_alternate"
+    description: "Alternate BepInEx package deploys config/doorstop_config with copy and plugins with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/AltMod.dll"
+      - "BepInEx/config/AltMod.cfg"
+    expected_deployed:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/AltMod.dll"
+      - "BepInEx/config/AltMod.cfg"
+    expected_fallback_strategies:
+      "BepInEx/config/AltMod.cfg": "copy"
+      "doorstop_config.ini": "copy"
+      "BepInEx/plugins/AltMod.dll": "symlink"
+      "winhttp.dll": "symlink"
+
+  - id: "s1_transform_bepinex_subfolder_routing"
+    description: "Wrapped BepInEx subfolders without MelonLoader files route into BepInEx/"
+    kind: "deploy"
+    expected_rule_id: "schedule1_bepinex_subfolder_routing"
+    files:
+      - "Author-Mod-1.0.0/plugins/Mod.dll"
+      - "Author-Mod-1.0.0/patchers/Patcher.dll"
+      - "Author-Mod-1.0.0/config/Mod.cfg"
+      - "Author-Mod-1.0.0/monomod/Hook.mm.dll"
+    expected_deployed:
+      - "BepInEx/plugins/Mod.dll"
+      - "BepInEx/patchers/Patcher.dll"
+      - "BepInEx/config/Mod.cfg"
+      - "BepInEx/monomod/Hook.mm.dll"
+
+  - id: "s1_transform_bare_dll_routing"
+    description: "Bare loose DLL routes into Mods/ for MelonLoader"
+    kind: "deploy"
+    expected_rule_id: "schedule1_bare_dll_routing"
+    files:
+      - "StackLimit.dll"
+      - "README.md"
+    expected_deployed:
+      - "Mods/StackLimit.dll"
+
+  # --- Negative / Guard Clauses ---
+  - id: "s1_guard_proxy_dll_not_remapped"
+    description: "Root version.dll and dobby.dll proxy loaders must not be remapped into Mods/"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "version.dll"
+      - "dobby.dll"
+    expected_deployed:
+      - "version.dll"
+      - "dobby.dll"
+
+  - id: "s1_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "s1_guard_metadata_nested_zip_and_junk"
+    description: "Metadata, docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "nested.zip"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "s1_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still unwrap and route bare DLL to Mods/"
+    kind: "deploy"
+    expected_rule_id: "schedule1_bare_dll_routing"
+    files:
+      - "__MACOSX/ModPkg/._Mod.dll"
+      - "README.txt"
+      - "ModPkg/Mod.dll"
+    expected_deployed:
+      - "Mods/Mod.dll"
+
+  - id: "s1_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly into Mods/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods\\WinMod.dll"
+      - "UserData\\WinMod.cfg"
+    expected_deployed:
+      - "Mods/WinMod.dll"
+      - "UserData/WinMod.cfg"
+
+  - id: "s1_manual_variant_mods_options"
+    description: "Non-FOMOD mutually exclusive Mods/ variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Normal/Mods/EconomyNormal.dll"
+      - "02 Rich/Mods/EconomyRich.dll"
+    expected_detected_variants:
+      - "01 Normal"
+      - "02 Rich"
+    variant_steps:
+      - root_subfolder: "01 Normal"
+        expected_deployed:
+          - "Mods/EconomyNormal.dll"
+      - root_subfolder: "02 Rich"
+        expected_deployed:
+          - "Mods/EconomyRich.dll"

@@ -1,0 +1,154 @@
+# Headless compatibility edge-case catalog for Timberborn.
+schema_version: 1
+domain: "timberborn"
+
+proxy_probe_checks:
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "tb_canonical_native_and_bepinex"
+    description: "Canonical Documents Mods/ plus game_root BepInEx framework and plugins deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods/SampleNative/manifest.json"
+      - "Mods/SampleNative/SampleNative.dll"
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/Sample/Sample.dll"
+      - "BepInEx/config/Sample.cfg"
+      - "manifest.json"
+      - "README.md"
+    expected_deployed:
+      - "documents_mods:Mods/SampleNative/manifest.json"
+      - "documents_mods:Mods/SampleNative/SampleNative.dll"
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/Sample/Sample.dll"
+      - "BepInEx/config/Sample.cfg"
+    expected_fallback_strategies:
+      "winhttp.dll": "symlink"
+      "doorstop_config.ini": "copy"
+      "BepInEx/plugins/Sample/Sample.dll": "symlink"
+      "BepInEx/config/Sample.cfg": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "tb_transform_native_folder_routing"
+    description: "Top-level native mod folder with manifest.json routes into Documents Mods/"
+    kind: "deploy"
+    expected_rule_id: "timberborn_native_folder_routing"
+    files:
+      - "BeaverTools/manifest.json"
+      - "BeaverTools/BeaverTools.dll"
+      - "README.txt"
+    expected_deployed:
+      - "documents_mods:Mods/BeaverTools/manifest.json"
+      - "documents_mods:Mods/BeaverTools/BeaverTools.dll"
+
+  - id: "tb_transform_bepinex_subfolder_routing"
+    description: "Wrapped BepInEx subfolders route into BepInEx/"
+    kind: "deploy"
+    expected_rule_id: "timberborn_bepinex_subfolder_routing"
+    files:
+      - "Author-Mod-1.0/plugins/Mod.dll"
+      - "Author-Mod-1.0/patchers/Patch.dll"
+      - "Author-Mod-1.0/config/Mod.cfg"
+      - "Author-Mod-1.0/manifest.json"
+    expected_deployed:
+      - "BepInEx/plugins/Mod.dll"
+      - "BepInEx/patchers/Patch.dll"
+      - "BepInEx/config/Mod.cfg"
+
+  - id: "tb_transform_bare_dll_routing"
+    description: "Loose mod DLL with companion files routes into BepInEx/plugins/"
+    kind: "deploy"
+    expected_rule_id: "timberborn_bare_dll_routing"
+    files:
+      - "DamMod.dll"
+      - "DamMod.pdb"
+      - "manifest.json"
+      - "README.md"
+    expected_deployed:
+      - "BepInEx/plugins/DamMod.dll"
+      - "BepInEx/plugins/DamMod.pdb"
+
+  # --- Negative / Guard Clauses ---
+  - id: "tb_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "tb_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, metadata, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "optional_patch.zip"
+      - "UnknownFolder/payload.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "tb_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    expected_rule_id: "timberborn_bepinex_subfolder_routing"
+    files:
+      - "__MACOSX/Author-Mod/plugins/._Mod.dll"
+      - ".DS_Store"
+      - "README.txt"
+      - "Author-Mod/plugins/Mod.dll"
+    expected_deployed:
+      - "BepInEx/plugins/Mod.dll"
+
+  - id: "tb_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BepInEx\\plugins\\WinMod.dll"
+      - "BepInEx\\config\\WinMod.cfg"
+    expected_deployed:
+      - "BepInEx/plugins/WinMod.dll"
+      - "BepInEx/config/WinMod.cfg"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "tb_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive BepInEx variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/BepInEx/plugins/Std.dll"
+      - "02 Drought/BepInEx/plugins/Drought.dll"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Drought"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "BepInEx/plugins/Std.dll"
+      - root_subfolder: "02 Drought"
+        expected_deployed:
+          - "BepInEx/plugins/Drought.dll"

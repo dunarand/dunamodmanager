@@ -1,0 +1,143 @@
+# Headless compatibility edge-case catalog for Divinity: Original Sin 2 - Definitive Edition.
+schema_version: 1
+domain: "divinityoriginalsin2definitiveedition"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "lslib_converter"
+      exe_path: "ConverterApp.exe"
+    - id: "lslib_divine"
+      exe_path: "Divine.exe"
+
+proxy_probe_checks:
+  - rule_id: "dos2se"
+    files:
+      - "DefEd/bin/DXGI.dll"
+  - rule_id: "reshade"
+    files:
+      - "DefEd/bin/d3d11.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "dos2_canonical_pak_and_defed"
+    description: "Root .pak deploys to documents_mods while DefEd overrides deploy to game_root with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SampleOverhaul.pak"
+      - "DefEd/bin/OsirisExtenderSettings.json"
+      - "DefEd/Data/Public/Sample/Stats/Item.txt"
+      - "info.json"
+      - "README.md"
+    expected_deployed:
+      - "documents_mods:SampleOverhaul.pak"
+      - "DefEd/bin/OsirisExtenderSettings.json"
+      - "DefEd/Data/Public/Sample/Stats/Item.txt"
+    expected_fallback_strategies:
+      "DefEd/bin/OsirisExtenderSettings.json": "copy"
+      "DefEd/Data/Public/Sample/Stats/Item.txt": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "dos2_transform_se_bin_routing"
+    description: "Bare root DXGI.dll and OsirisExtenderSettings.json route into DefEd/bin/"
+    kind: "deploy"
+    expected_rule_id: "dos2_se_bin_routing"
+    files:
+      - "DXGI.dll"
+      - "OsirisExtenderSettings.json"
+    expected_deployed:
+      - "DefEd/bin/DXGI.dll"
+      - "DefEd/bin/OsirisExtenderSettings.json"
+    expected_fallback_strategies:
+      "DefEd/bin/OsirisExtenderSettings.json": "copy"
+
+  - id: "dos2_transform_mods_pak_routing"
+    description: "Mods/*.pak unwraps single folder and deploys into documents_mods"
+    kind: "deploy"
+    expected_rule_id: "unwrap_single_folder"
+    files:
+      - "Mods/GiftBagMod.pak"
+      - "info.json"
+    expected_deployed:
+      - "documents_mods:GiftBagMod.pak"
+
+  - id: "dos2_transform_wrapped_pak_routing"
+    description: "Single-folder wrapped .pak unwraps to root and deploys into documents_mods"
+    kind: "deploy"
+    expected_rule_id: "unwrap_single_folder"
+    files:
+      - "PackA/nested.pak"
+      - "README.txt"
+    expected_deployed:
+      - "documents_mods:nested.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "dos2_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "dos2_guard_info_json_docs_and_unknown_dir"
+    description: "info.json, docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "info.json"
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "dos2_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Wrapper/._mac.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Wrapper/mac.pak"
+    expected_deployed:
+      - "documents_mods:mac.pak"
+
+  - id: "dos2_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "DefEd\\Data\\Public\\WinMod\\file.txt"
+    expected_deployed:
+      - "DefEd/Data/Public/WinMod/file.txt"
+
+  # --- Manual Variant Selection ---
+  - id: "dos2_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive .pak variants deploy selected option to documents_mods and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Classic/classic.pak"
+      - "02 Rebalance/rebalance.pak"
+    expected_detected_variants:
+      - "01 Classic"
+      - "02 Rebalance"
+    variant_steps:
+      - root_subfolder: "01 Classic"
+        expected_deployed:
+          - "documents_mods:classic.pak"
+      - root_subfolder: "02 Rebalance"
+        expected_deployed:
+          - "documents_mods:rebalance.pak"

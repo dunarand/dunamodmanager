@@ -1,0 +1,175 @@
+# Headless compatibility edge-case catalog for Rain World (BepInEx + Remix mods).
+schema_version: 1
+domain: "rainworld"
+
+proxy_probe_checks:
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "rw_canonical_bepinex_and_remix"
+    description: "Canonical BepInEx pack and Remix StreamingAssets/mods deploy with copy/symlink fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/Sample/Sample.dll"
+      - "BepInEx/config/Sample.cfg"
+      - "RainWorld_Data/StreamingAssets/mods/SampleRemix/modinfo.json"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "BepInEx/core/BepInEx.dll"
+      - "BepInEx/plugins/Sample/Sample.dll"
+      - "BepInEx/config/Sample.cfg"
+      - "RainWorld_Data/StreamingAssets/mods/SampleRemix/modinfo.json"
+    expected_fallback_strategies:
+      "BepInEx/config/Sample.cfg": "copy"
+      "doorstop_config.ini": "copy"
+      "BepInEx/plugins/Sample/Sample.dll": "symlink"
+      "RainWorld_Data/StreamingAssets/mods/SampleRemix/modinfo.json": "symlink"
+
+  - id: "rw_transform_remix_folder_routing"
+    description: "Top-level Remix mod folders containing modinfo.json route into RainWorld_Data/StreamingAssets/mods/"
+    kind: "deploy"
+    expected_rule_id: "rainworld_remix_folder_routing"
+    files:
+      - "RemixA/modinfo.json"
+      - "RemixA/plugins/RemixA.dll"
+      - "RemixB/modinfo.json"
+    expected_deployed:
+      - "RainWorld_Data/StreamingAssets/mods/RemixA/modinfo.json"
+      - "RainWorld_Data/StreamingAssets/mods/RemixA/plugins/RemixA.dll"
+      - "RainWorld_Data/StreamingAssets/mods/RemixB/modinfo.json"
+
+  - id: "rw_transform_remix_flat_routing"
+    description: "Bare modinfo.json Remix archive routes into RainWorld_Data/StreamingAssets/mods/{mod_title}/"
+    kind: "deploy"
+    expected_rule_id: "rainworld_remix_flat_routing"
+    mod_title: "FlatRemix"
+    files:
+      - "modinfo.json"
+      - "plugins/FlatRemix.dll"
+      - "README.md"
+    expected_deployed:
+      - "RainWorld_Data/StreamingAssets/mods/FlatRemix/modinfo.json"
+      - "RainWorld_Data/StreamingAssets/mods/FlatRemix/plugins/FlatRemix.dll"
+
+  - id: "rw_transform_bepinex_subfolder_routing"
+    description: "Wrapped BepInEx subfolders without modinfo.json route into BepInEx/"
+    kind: "deploy"
+    expected_rule_id: "rainworld_bepinex_subfolder_routing"
+    files:
+      - "Author-Mod-1.0.0/plugins/Mod.dll"
+      - "Author-Mod-1.0.0/patchers/Patcher.dll"
+      - "Author-Mod-1.0.0/config/Mod.cfg"
+      - "Author-Mod-1.0.0/monomod/Hook.mm.dll"
+    expected_deployed:
+      - "BepInEx/plugins/Mod.dll"
+      - "BepInEx/patchers/Patcher.dll"
+      - "BepInEx/config/Mod.cfg"
+      - "BepInEx/monomod/Hook.mm.dll"
+
+  - id: "rw_transform_bare_dll_routing"
+    description: "Bare loose DLL with companion assets routes into BepInEx/plugins/"
+    kind: "deploy"
+    expected_rule_id: "rainworld_bare_dll_routing"
+    files:
+      - "RainFix.dll"
+      - "RainFix.pdb"
+      - "assets/sprite.png"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "BepInEx/plugins/RainFix.dll"
+      - "BepInEx/plugins/RainFix.pdb"
+      - "BepInEx/plugins/assets/sprite.png"
+
+  # --- Negative / Guard Clauses ---
+  - id: "rw_guard_proxy_dll_not_remapped"
+    description: "Root winhttp.dll proxy loader must not be remapped into BepInEx/plugins/"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+    expected_deployed:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+
+  - id: "rw_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "rw_guard_metadata_nested_zip_and_junk"
+    description: "Metadata, docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "nested.zip"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "rw_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still unwrap and route BepInEx subfolders"
+    kind: "deploy"
+    expected_rule_id: "rainworld_bepinex_subfolder_routing"
+    files:
+      - "__MACOSX/Author-Mod/plugins/._Mod.dll"
+      - "README.txt"
+      - "Author-Mod/plugins/Mod.dll"
+      - "Author-Mod/config/Mod.cfg"
+    expected_deployed:
+      - "BepInEx/plugins/Mod.dll"
+      - "BepInEx/config/Mod.cfg"
+
+  - id: "rw_crime_mixed_casing_bepinex"
+    description: "Mixed-case bepinex/PLUGINS/ matches case-insensitive deployment rules"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "bepinex/PLUGINS/CaseMod.DLL"
+    expected_deployed:
+      - "bepinex/PLUGINS/CaseMod.DLL"
+
+  - id: "rw_manual_variant_bepinex_options"
+    description: "Non-FOMOD mutually exclusive BepInEx variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Chill/BepInEx/plugins/RainChill.dll"
+      - "02 Harsh/BepInEx/plugins/RainHarsh.dll"
+    expected_detected_variants:
+      - "01 Chill"
+      - "02 Harsh"
+    variant_steps:
+      - root_subfolder: "01 Chill"
+        expected_deployed:
+          - "BepInEx/plugins/RainChill.dll"
+      - root_subfolder: "02 Harsh"
+        expected_deployed:
+          - "BepInEx/plugins/RainHarsh.dll"

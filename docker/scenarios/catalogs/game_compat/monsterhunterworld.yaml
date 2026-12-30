@@ -1,0 +1,116 @@
+# Headless compatibility edge-case catalog for Monster Hunter: World (MT Framework + Stracker's Loader).
+schema_version: 1
+domain: "monsterhunterworld"
+
+proxy_probe_checks:
+  - rule_id: "strackers_loader"
+    files:
+      - "dinput8.dll"
+  - rule_id: "strackers_loader_hid"
+    files:
+      - "hid.dll"
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+
+cases:
+  - id: "mhw_canonical_nativepc_and_plugins"
+    description: "Canonical nativePC/plugins/ deploys with copy fallback and nativePC/ assets deploy with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "nativePC/plugins/SamplePlugin.dll"
+      - "nativePC/pl/f_equip/pl001.mod3"
+      - "README.md"
+    expected_deployed:
+      - "nativePC/plugins/SamplePlugin.dll"
+      - "nativePC/pl/f_equip/pl001.mod3"
+    expected_fallback_strategies:
+      "nativePC/plugins/SamplePlugin.dll": "copy"
+      "nativePC/pl/f_equip/pl001.mod3": "symlink"
+
+  - id: "mhw_nativepc_elevation"
+    description: "Top-level MT Framework folders (pl/, wp/, plugins/) elevate cleanly into nativePC/"
+    kind: "deploy"
+    expected_rule_id: "mhw_nativepc_elevation"
+    files:
+      - "pl/f_equip/pl002.mod3"
+      - "wp/swd/wp001.mod3"
+      - "plugins/loader_helper.dll"
+      - "README.txt"
+    expected_deployed:
+      - "nativePC/pl/f_equip/pl002.mod3"
+      - "nativePC/wp/swd/wp001.mod3"
+      - "nativePC/plugins/loader_helper.dll"
+
+  - id: "mhw_guard_strackers_root_not_elevated"
+    description: "Stracker's Loader root archive must not be elevated into nativePC/"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "dinput8.dll"
+      - "loader.dll"
+      - "loader-config.json"
+      - "nativePC/plugins/keep.dll"
+    expected_deployed:
+      - "dinput8.dll"
+      - "loader.dll"
+      - "loader-config.json"
+      - "nativePC/plugins/keep.dll"
+
+  - id: "mhw_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/pl/armor.mod3": "mod3"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "mhw_guard_dev_artifacts_and_unknown_dir_not_deployed"
+    description: "Git/VSCode dev artifacts, PDBs, docs, nested zip, and unknown folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - ".git/HEAD"
+      - ".vscode/settings.json"
+      - "debug.pdb"
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "mhw_crime_macos_junk_alongside_nativepc"
+    description: "macOS metadata folder alongside nativePC/ does not block deployment"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "nativePC/ui/hud.tex"
+    expected_deployed:
+      - "nativePC/ui/hud.tex"
+
+  - id: "mhw_manual_variant_options"
+    description: "Non-FOMOD option folders containing nativePC/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - 2K/nativePC/pl/armor_2k.tex"
+      - "Option B - 4K/nativePC/pl/armor_4k.tex"
+    expected_detected_variants:
+      - "Option A - 2K"
+      - "Option B - 4K"
+    variant_steps:
+      - root_subfolder: "Option A - 2K"
+        expected_deployed:
+          - "nativePC/pl/armor_2k.tex"
+      - root_subfolder: "Option B - 4K"
+        expected_deployed:
+          - "nativePC/pl/armor_4k.tex"

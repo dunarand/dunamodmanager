@@ -1,0 +1,110 @@
+# Headless compatibility edge-case catalog for Hades (ModImporter Content/Mods layout).
+schema_version: 1
+domain: "hades"
+
+cases:
+  - id: "hades_canonical_content_mods"
+    description: "Canonical Content/Mods/<Mod>/modfile.txt deploys cleanly with copy strategy"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Content/Mods/SampleMod/modfile.txt"
+      - "Content/Mods/SampleMod/SampleMod.lua"
+      - "README.md"
+    expected_deployed:
+      - "Content/Mods/SampleMod/modfile.txt"
+      - "Content/Mods/SampleMod/SampleMod.lua"
+    expected_fallback_strategies:
+      "Content/Mods/SampleMod/modfile.txt": "copy"
+      "Content/Mods/SampleMod/SampleMod.lua": "copy"
+
+  - id: "hades_mods_directory_transform"
+    description: "Top-level Mods/<Mod>/modfile.txt routes into Content/Mods/<Mod>/"
+    kind: "deploy"
+    expected_rule_id: "hades_mods_directory"
+    files:
+      - "Mods/CoolMod/modfile.txt"
+      - "Mods/CoolMod/CoolMod.lua"
+    expected_deployed:
+      - "Content/Mods/CoolMod/modfile.txt"
+      - "Content/Mods/CoolMod/CoolMod.lua"
+
+  - id: "hades_flat_mod_transform"
+    description: "Flat root modfile.txt archive routes into Content/Mods/<mod_title>/"
+    kind: "deploy"
+    expected_rule_id: "hades_flat_mod"
+    files:
+      - "modfile.txt"
+      - "MyFlatMod.lua"
+      - "README.md"
+    expected_deployed:
+      - "Content/Mods/SampleMod/modfile.txt"
+      - "Content/Mods/SampleMod/MyFlatMod.lua"
+
+  - id: "hades_named_mods_transform"
+    description: "Named subfolder containing modfile.txt routes into Content/Mods/"
+    kind: "deploy"
+    expected_rule_id: "hades_named_mods"
+    files:
+      - "FirstMod/modfile.txt"
+      - "FirstMod/FirstMod.lua"
+      - "README.txt"
+    expected_deployed:
+      - "Content/Mods/FirstMod/modfile.txt"
+      - "Content/Mods/FirstMod/FirstMod.lua"
+
+  - id: "hades_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/modfile.txt": "To \"Scripts/RoomData.lua\""
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "hades_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unrecognized folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "hades_crime_macos_junk_alongside_mod"
+    description: "macOS metadata folder alongside Content/Mods/ does not block deployment"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "Content/Mods/CleanMod/modfile.txt"
+      - "Content/Mods/CleanMod/CleanMod.lua"
+    expected_deployed:
+      - "Content/Mods/CleanMod/modfile.txt"
+      - "Content/Mods/CleanMod/CleanMod.lua"
+
+  - id: "hades_manual_variant_options"
+    description: "Non-FOMOD option folders containing Content/Mods/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Easy/Content/Mods/Balance/modfile.txt"
+      - "Option B - Hard/Content/Mods/Balance/modfile.txt"
+    expected_detected_variants:
+      - "Option A - Easy"
+      - "Option B - Hard"
+    variant_steps:
+      - root_subfolder: "Option A - Easy"
+        expected_deployed:
+          - "Content/Mods/Balance/modfile.txt"
+      - root_subfolder: "Option B - Hard"
+        expected_deployed:
+          - "Content/Mods/Balance/modfile.txt"

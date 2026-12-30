@@ -1,0 +1,140 @@
+# Headless compatibility edge-case catalog for Sons of the Forest.
+schema_version: 1
+domain: "sonsoftheforest"
+
+proxy_probe_checks:
+  - rule_id: "redloader"
+    files:
+      - "version.dll"
+      - "_Redloader/net6/RedLoader.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "sotf_canonical_redloader"
+    description: "Canonical RedLoader framework and mods deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "version.dll"
+      - "dobby.dll"
+      - "_Redloader/net6/RedLoader.dll"
+      - "Mods/SampleMod/SampleMod.dll"
+      - "Libs/Helper.dll"
+      - "UserData/SampleMod.cfg"
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "README.md"
+    expected_deployed:
+      - "version.dll"
+      - "dobby.dll"
+      - "_Redloader/net6/RedLoader.dll"
+      - "Mods/SampleMod/SampleMod.dll"
+      - "Libs/Helper.dll"
+      - "UserData/SampleMod.cfg"
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+    expected_fallback_strategies:
+      "version.dll": "copy"
+      "_Redloader/net6/RedLoader.dll": "copy"
+      "Mods/SampleMod/SampleMod.dll": "copy"
+      "Libs/Helper.dll": "copy"
+      "UserData/SampleMod.cfg": "copy"
+      "winhttp.dll": "symlink"
+      "doorstop_config.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "sotf_transform_redloader_folder_routing"
+    description: "Top-level RedLoader mod folder with manifest.json routes into Mods/"
+    kind: "deploy"
+    expected_rule_id: "sotf_redloader_folder_routing"
+    files:
+      - "ForestTools/manifest.json"
+      - "ForestTools/ForestTools.dll"
+      - "README.txt"
+    expected_deployed:
+      - "Mods/ForestTools/manifest.json"
+      - "Mods/ForestTools/ForestTools.dll"
+
+  - id: "sotf_transform_bare_dll_routing"
+    description: "Root-level mod DLL routes into Mods/"
+    kind: "deploy"
+    expected_rule_id: "sotf_bare_dll_routing"
+    files:
+      - "QuickBuild.dll"
+      - "README.md"
+    expected_deployed:
+      - "Mods/QuickBuild.dll"
+
+  # --- Negative / Guard Clauses ---
+  - id: "sotf_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Mods/Option.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "sotf_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, metadata, nested zip, and unrecognized root folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+      - "optional_patch.zip"
+      - "UnknownFolder/payload.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "sotf_crime_macosx_and_sibling_readme_wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/ForestMod/Mods/._Build.dll"
+      - ".DS_Store"
+      - "README.txt"
+      - "ForestMod/Mods/Build.dll"
+    expected_deployed:
+      - "Mods/Build.dll"
+
+  - id: "sotf_crime_windows_backslash_paths"
+    description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods\\WinForest.dll"
+      - "UserData\\WinForest.cfg"
+    expected_deployed:
+      - "Mods/WinForest.dll"
+      - "UserData/WinForest.cfg"
+
+  # --- Non-FOMOD Manual Variant Selection ---
+  - id: "sotf_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive Mods/ variants are detected, selectable, and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Easy/Mods/Easy.dll"
+      - "02 Survival/Mods/Survival.dll"
+    expected_detected_variants:
+      - "01 Easy"
+      - "02 Survival"
+    variant_steps:
+      - root_subfolder: "01 Easy"
+        expected_deployed:
+          - "Mods/Easy.dll"
+      - root_subfolder: "02 Survival"
+        expected_deployed:
+          - "Mods/Survival.dll"

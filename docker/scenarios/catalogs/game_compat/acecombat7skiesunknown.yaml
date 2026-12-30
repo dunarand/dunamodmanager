@@ -1,0 +1,150 @@
+# Headless compatibility edge-case catalog for Ace Combat 7: Skies Unknown.
+schema_version: 1
+domain: "acecombat7skiesunknown"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "Game/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "Game/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "Game/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "ac7_canonical_pak_and_ue4ss"
+    description: "Canonical Game/Content/Paks/~mods and UE4SS files deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Game/Content/Paks/~mods/skin.pak"
+      - "Game/Content/Paks/~mods/skin.sig"
+      - "Game/Binaries/Win64/ue4ss/Mods/HUD/Scripts/main.lua"
+      - "Game/Binaries/Win64/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "Game/Content/Paks/~mods/skin.pak"
+      - "Game/Content/Paks/~mods/skin.sig"
+      - "Game/Binaries/Win64/ue4ss/Mods/HUD/Scripts/main.lua"
+      - "Game/Binaries/Win64/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "Game/Content/Paks/~mods/skin.pak": "symlink"
+      "Game/Binaries/Win64/ue4ss/Mods/HUD/Scripts/main.lua": "copy"
+      "Game/Binaries/Win64/UE4SS-settings.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "ac7_transform_ue_pak_routing"
+    description: "Root bare .pak routes into Game/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "ac7_ue_pak_routing"
+    files:
+      - "livery_P.pak"
+      - "README.txt"
+    expected_deployed:
+      - "Game/Content/Paks/~mods/livery_P.pak"
+
+  - id: "ac7_transform_ue4ss_routing"
+    description: "Root dwmapi.dll and ue4ss/ route into Game/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "ac7_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "ue4ss/Mods/Camera/Scripts/main.lua"
+    expected_deployed:
+      - "Game/Binaries/Win64/dwmapi.dll"
+      - "Game/Binaries/Win64/ue4ss/Mods/Camera/Scripts/main.lua"
+
+  - id: "ac7_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into Game/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "ac7_nested_pak_routing"
+    files:
+      - "SkinA/jet_skin.pak"
+      - "Docs/notes.txt"
+    expected_deployed:
+      - "Game/Content/Paks/~mods/jet_skin.pak"
+
+  - id: "ac7_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and companion .sig"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "Game/Content/Paks/~mods/ordered.pak"
+      - "Game/Content/Paks/~mods/ordered.sig"
+    expected_deployed:
+      - "Game/Content/Paks/~mods/0010_ordered.pak"
+      - "Game/Content/Paks/~mods/0010_ordered.sig"
+
+  # --- Negative / Guard Clauses ---
+  - id: "ac7_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Game/Content/Paks/~mods/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ac7_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "ac7_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Mod/Game/Content/Paks/~mods/._jet.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Mod/Game/Content/Paks/~mods/jet.pak"
+    expected_deployed:
+      - "Game/Content/Paks/~mods/jet.pak"
+
+  - id: "ac7_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Game\\Content\\Paks\\~mods\\win.pak"
+    expected_deployed:
+      - "Game/Content/Paks/~mods/win.pak"
+
+  # --- Manual Variant Selection ---
+  - id: "ac7_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive livery variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Blue Livery/Game/Content/Paks/~mods/blue.pak"
+      - "02 Red Livery/Game/Content/Paks/~mods/red.pak"
+    expected_detected_variants:
+      - "01 Blue Livery"
+      - "02 Red Livery"
+    variant_steps:
+      - root_subfolder: "01 Blue Livery"
+        expected_deployed:
+          - "Game/Content/Paks/~mods/blue.pak"
+      - root_subfolder: "02 Red Livery"
+        expected_deployed:
+          - "Game/Content/Paks/~mods/red.pak"

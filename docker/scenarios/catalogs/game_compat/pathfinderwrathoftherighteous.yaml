@@ -1,0 +1,165 @@
+# Headless compatibility edge-case catalog for Pathfinder: Wrath of the Righteous (UMM + Owlcat native Modifications target_root).
+schema_version: 1
+domain: "pathfinderwrathoftherighteous"
+
+proxy_probe_checks:
+  - rule_id: "umm"
+    files:
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "pfwotr_canonical_umm_mod_and_loader"
+    description: "Canonical Mods/ and Doorstop loader deploy to game_root with copy/symlink fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods/ToyBox/Info.json"
+      - "Mods/ToyBox/ToyBox.dll"
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "Wrath_Data/Managed/UnityModManager/UnityModManager.dll"
+      - "README.md"
+    expected_deployed:
+      - "Mods/ToyBox/Info.json"
+      - "Mods/ToyBox/ToyBox.dll"
+      - "winhttp.dll"
+      - "doorstop_config.ini"
+      - "Wrath_Data/Managed/UnityModManager/UnityModManager.dll"
+    expected_fallback_strategies:
+      "Mods/ToyBox/Info.json": "symlink"
+      "winhttp.dll": "symlink"
+      "doorstop_config.ini": "copy"
+      "Wrath_Data/Managed/UnityModManager/UnityModManager.dll": "copy"
+
+  - id: "pfwotr_canonical_owlcat_modification_target_root"
+    description: "Canonical Modifications/ deploys to locallow_mods named target_root"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Modifications/NativeMod/OwlcatModificationManifest.json"
+      - "Modifications/NativeMod/NativeMod.dll"
+    expected_deployed:
+      - "locallow_mods:Modifications/NativeMod/OwlcatModificationManifest.json"
+      - "locallow_mods:Modifications/NativeMod/NativeMod.dll"
+
+  - id: "pfwotr_transform_owlcat_folder_routing"
+    description: "Top-level Owlcat modification folder routes into locallow_mods:Modifications/"
+    kind: "deploy"
+    expected_rule_id: "wrath_owlcat_folder_routing"
+    files:
+      - "NativeModA/OwlcatModificationManifest.json"
+      - "NativeModA/NativeModA.dll"
+      - "NativeModB/OwlcatModificationManifest.json"
+    expected_deployed:
+      - "locallow_mods:Modifications/NativeModA/OwlcatModificationManifest.json"
+      - "locallow_mods:Modifications/NativeModA/NativeModA.dll"
+      - "locallow_mods:Modifications/NativeModB/OwlcatModificationManifest.json"
+
+  - id: "pfwotr_transform_owlcat_flat_routing"
+    description: "Bare OwlcatModificationManifest.json routes into locallow_mods:Modifications/{mod_title}/"
+    kind: "deploy"
+    expected_rule_id: "wrath_owlcat_flat_routing"
+    mod_title: "FlatOwlcat"
+    files:
+      - "OwlcatModificationManifest.json"
+      - "FlatOwlcat.dll"
+    expected_deployed:
+      - "locallow_mods:Modifications/FlatOwlcat/OwlcatModificationManifest.json"
+      - "locallow_mods:Modifications/FlatOwlcat/FlatOwlcat.dll"
+
+  - id: "pfwotr_transform_umm_folder_routing"
+    description: "Top-level UMM mod folders containing Info.json route into Mods/"
+    kind: "deploy"
+    expected_rule_id: "wrath_umm_folder_routing"
+    files:
+      - "ModA/Info.json"
+      - "ModA/ModA.dll"
+      - "ModB/Info.json"
+    expected_deployed:
+      - "Mods/ModA/Info.json"
+      - "Mods/ModA/ModA.dll"
+      - "Mods/ModB/Info.json"
+
+  - id: "pfwotr_transform_umm_flat_routing"
+    description: "Bare Info.json routes into Mods/{mod_title}/"
+    kind: "deploy"
+    expected_rule_id: "wrath_umm_flat_routing"
+    mod_title: "FlatUmm"
+    files:
+      - "Info.json"
+      - "FlatUmm.dll"
+    expected_deployed:
+      - "Mods/FlatUmm/Info.json"
+      - "Mods/FlatUmm/FlatUmm.dll"
+
+  # --- Negative / Guard Clauses ---
+  - id: "pfwotr_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Info.json": "{}"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "pfwotr_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "pfwotr_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still route UMM folder into Mods/"
+    kind: "deploy"
+    expected_rule_id: "wrath_umm_folder_routing"
+    mod_title: "MacUmm"
+    files:
+      - "__MACOSX/MacUmm/._Info.json"
+      - "README.txt"
+      - "MacUmm/Info.json"
+      - "MacUmm/MacUmm.dll"
+    expected_deployed:
+      - "Mods/MacUmm/Info.json"
+      - "Mods/MacUmm/MacUmm.dll"
+
+  - id: "pfwotr_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly into Mods/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods\\WinMod\\Info.json"
+      - "Mods\\WinMod\\WinMod.dll"
+    expected_deployed:
+      - "Mods/WinMod/Info.json"
+      - "Mods/WinMod/WinMod.dll"
+
+  - id: "pfwotr_manual_variant_mods_options"
+    description: "Non-FOMOD mutually exclusive Mods/ variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/Mods/TuneStandard/Info.json"
+      - "02 Brutal/Mods/TuneBrutal/Info.json"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Brutal"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "Mods/TuneStandard/Info.json"
+      - root_subfolder: "02 Brutal"
+        expected_deployed:
+          - "Mods/TuneBrutal/Info.json"

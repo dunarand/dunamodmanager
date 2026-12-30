@@ -1,0 +1,118 @@
+# Headless compatibility edge-case catalog for Final Fantasy VII Remake Intergrade (UE4 + FFVIIHook + UE4SS).
+schema_version: 1
+domain: "finalfantasy7remake"
+
+proxy_probe_checks:
+  - rule_id: "ffviihook"
+    files:
+      - "End/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "ue4ss"
+    files:
+      - "End/Binaries/Win64/dwmapi.dll"
+  - rule_id: "reshade"
+    files:
+      - "End/Binaries/Win64/dxgi.dll"
+
+cases:
+  - id: "ff7remake_pak_sig_prefix_rename"
+    description: "UE4 .pak + .sig companion bundle receives coordinated prefix_rename on disk"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "End/Content/Paks/~mods/MyMod_P.pak"
+      - "End/Content/Paks/~mods/MyMod_P.sig"
+    expected_deployed:
+      - "End/Content/Paks/~mods/0010_MyMod_P.pak"
+      - "End/Content/Paks/~mods/0010_MyMod_P.sig"
+
+  - id: "ff7remake_ue_pak_routing_logicmods"
+    description: "Wrapped LogicMods/ folder routes cleanly to End/Content/Paks/LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "ff7remake_ue_pak_routing"
+    files:
+      - "LogicPack_v1/LogicMods/CustomMenu.pak"
+      - "LogicPack_v1/README.md"
+    expected_deployed:
+      - "End/Content/Paks/LogicMods/CustomMenu.pak"
+
+  - id: "ff7remake_hook_routing_to_win64"
+    description: "Root xinput1_3.dll and ue4ss/ route into End/Binaries/Win64/ with copy fallback for ue4ss"
+    kind: "deploy"
+    expected_rule_id: "ff7remake_hook_routing"
+    files:
+      - "xinput1_3.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+    expected_deployed:
+      - "End/Binaries/Win64/xinput1_3.dll"
+      - "End/Binaries/Win64/UE4SS.dll"
+      - "End/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "End/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+      "End/Binaries/Win64/xinput1_3.dll": "symlink"
+
+  - id: "ff7remake_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into End/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "ff7remake_nested_pak_routing"
+    files:
+      - "Pack/Sub/Outfit_P.pak"
+      - "Pack/Sub/Outfit_P.sig"
+    expected_deployed:
+      - "End/Content/Paks/~mods/Outfit_P.pak"
+      - "End/Content/Paks/~mods/Outfit_P.sig"
+
+  - id: "ff7remake_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/MyMod_P.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ff7remake_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unknown root folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "variant.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "ff7remake_crime_macos_junk_alongside_pak"
+    description: "macOS metadata folder alongside bare .pak does not block routing"
+    kind: "deploy"
+    expected_rule_id: "ff7remake_ue_pak_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "DressSwap_P.pak"
+    expected_deployed:
+      - "End/Content/Paks/~mods/DressSwap_P.pak"
+
+  - id: "ff7remake_manual_variant_outfits"
+    description: "Non-FOMOD outfit variants are detected, selectable, and switchable cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Default/End/Content/Paks/~mods/Default_P.pak"
+      - "02 Purple/End/Content/Paks/~mods/Purple_P.pak"
+    expected_detected_variants:
+      - "01 Default"
+      - "02 Purple"
+    variant_steps:
+      - root_subfolder: "01 Default"
+        expected_deployed:
+          - "End/Content/Paks/~mods/Default_P.pak"
+      - root_subfolder: "02 Purple"
+        expected_deployed:
+          - "End/Content/Paks/~mods/Purple_P.pak"

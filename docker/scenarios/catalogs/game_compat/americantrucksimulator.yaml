@@ -1,0 +1,112 @@
+# Headless compatibility edge-case catalog for American Truck Simulator.
+schema_version: 1
+domain: "americantrucksimulator"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "scs_extractor"
+      exe_path: "scs_extractor.exe"
+
+proxy_probe_checks:
+  - rule_id: "reshade"
+    files:
+      - "bin/win_x64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "ats_canonical_scs_and_plugins"
+    description: "Root .scs deploys to user_mods target root while bin plugins deploy to game root with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "sample_truck.scs"
+      - "bin/linux_x64/plugins/telemetry.so"
+      - "bin/win_x64/plugins/telemetry.dll"
+      - "README.md"
+    expected_deployed:
+      - "proton_mods:sample_truck.scs"
+      - "bin/linux_x64/plugins/telemetry.so"
+      - "bin/win_x64/plugins/telemetry.dll"
+    expected_fallback_strategies:
+      "bin/linux_x64/plugins/telemetry.so": "copy"
+      "bin/win_x64/plugins/telemetry.dll": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "ats_transform_wrapped_scs"
+    description: "Wrapped mod/*.scs flattens to root and deploys to proton_mods target root"
+    kind: "deploy"
+    expected_rule_id: "ats_wrapped_scs_routing"
+    files:
+      - "MyMod/mod/nested_trailer.scs"
+      - "MyMod/README.txt"
+    expected_deployed:
+      - "proton_mods:nested_trailer.scs"
+
+  # --- Negative / Guard Clauses ---
+  - id: "ats_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/opt.scs": "scs"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ats_guard_docs_and_unknown_dir"
+    description: "Docs and unknown root folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "ats_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/TruckPack/._truck.scs"
+      - ".DS_Store"
+      - "README.txt"
+      - "TruckPack/truck.scs"
+    expected_deployed:
+      - "proton_mods:truck.scs"
+
+  - id: "ats_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "bin\\win_x64\\plugins\\win_sdk.dll"
+    expected_deployed:
+      - "bin/win_x64/plugins/win_sdk.dll"
+
+  # --- Manual Variant Selection ---
+  - id: "ats_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive .scs variants deploy selected option to proton_mods and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Heavy Cargo/heavy.scs"
+      - "02 Light Cargo/light.scs"
+    expected_detected_variants:
+      - "01 Heavy Cargo"
+      - "02 Light Cargo"
+    variant_steps:
+      - root_subfolder: "01 Heavy Cargo"
+        expected_deployed:
+          - "proton_mods:heavy.scs"
+      - root_subfolder: "02 Light Cargo"
+        expected_deployed:
+          - "proton_mods:light.scs"

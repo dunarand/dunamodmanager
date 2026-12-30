@@ -1,0 +1,120 @@
+# Headless compatibility edge-case catalog for Cities: Skylines II.
+schema_version: 1
+domain: "citiesskylines2"
+
+proxy_probe_checks:
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "cs2_canonical_bepinex"
+    description: "Canonical BepInEx plugins and config deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BepInEx/plugins/SampleMod.dll"
+      - "BepInEx/config/sample.cfg"
+      - "README.md"
+    expected_deployed:
+      - "BepInEx/plugins/SampleMod.dll"
+      - "BepInEx/config/sample.cfg"
+    expected_fallback_strategies:
+      "BepInEx/plugins/SampleMod.dll": "symlink"
+      "BepInEx/config/sample.cfg": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "cs2_transform_bepinex_subfolders"
+    description: "Loose plugins/ and config/ folders route into BepInEx/"
+    kind: "deploy"
+    expected_rule_id: "citiesskylines2_bepinex_subfolder_routing"
+    files:
+      - "plugins/CityMod.dll"
+      - "config/citymod.cfg"
+    expected_deployed:
+      - "BepInEx/plugins/CityMod.dll"
+      - "BepInEx/config/citymod.cfg"
+
+  - id: "cs2_transform_bare_dll"
+    description: "Bare mod DLL routes into BepInEx/plugins/ and skips Thunderstore manifest/docs"
+    kind: "deploy"
+    expected_rule_id: "citiesskylines2_bare_dll_routing"
+    files:
+      - "BareCity.dll"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "BepInEx/plugins/BareCity.dll"
+
+  # --- Negative / Guard Clauses ---
+  - id: "cs2_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/BepInEx/plugins/opt.dll": "dll"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "cs2_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "cs2_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/BepInEx/plugins/._mac.dll"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/BepInEx/plugins/mac.dll"
+    expected_deployed:
+      - "BepInEx/plugins/mac.dll"
+
+  - id: "cs2_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BepInEx\\plugins\\win.dll"
+    expected_deployed:
+      - "BepInEx/plugins/win.dll"
+
+  # --- Manual Variant Selection ---
+  - id: "cs2_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive BepInEx variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Lite/BepInEx/plugins/lite.dll"
+      - "02 Full/BepInEx/plugins/full.dll"
+    expected_detected_variants:
+      - "01 Lite"
+      - "02 Full"
+    variant_steps:
+      - root_subfolder: "01 Lite"
+        expected_deployed:
+          - "BepInEx/plugins/lite.dll"
+      - root_subfolder: "02 Full"
+        expected_deployed:
+          - "BepInEx/plugins/full.dll"

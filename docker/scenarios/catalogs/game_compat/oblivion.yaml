@@ -1,0 +1,163 @@
+# Headless compatibility edge-case catalog for The Elder Scrolls IV: Oblivion (Gamebryo + xOBSE + plugins_txt).
+schema_version: 1
+domain: "oblivion"
+
+tool_checks:
+  expected_detected_tools:
+    - id: "tes4edit"
+      exe_path: "TES4Edit/TES4Edit.exe"
+    - id: "wrye_bash"
+      exe_path: "Mopy/Wrye Bash.exe"
+    - id: "tes4lodgen"
+      exe_path: "TES4LODGen/TES4LODGen.exe"
+    - id: "oblivion_4gb_patch"
+      exe_path: "4gb_patch.exe"
+  expected_ignored_exes:
+    - "obse_loader.exe"
+    - "Oblivion.exe"
+    - "OblivionLauncher.exe"
+    - "enbhost.exe"
+
+proxy_probe_checks:
+  - rule_id: "d3d9_wrapper"
+    files:
+      - "d3d9.dll"
+  - rule_id: "dinput8_loader"
+    files:
+      - "dinput8.dll"
+  - rule_id: "reshade"
+    files:
+      - "dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "obl_canonical_data_and_obse_plugin"
+    description: "Canonical Data/ mod deploys OBSE plugins with copy fallback and ESP/BSA assets with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data/SampleMod.esp"
+      - "Data/SampleMod.bsa"
+      - "Data/OBSE/Plugins/SamplePlugin.dll"
+      - "Data/OBSE/Plugins/SamplePlugin.ini"
+      - "README.md"
+    expected_deployed:
+      - "Data/SampleMod.esp"
+      - "Data/SampleMod.bsa"
+      - "Data/OBSE/Plugins/SamplePlugin.dll"
+      - "Data/OBSE/Plugins/SamplePlugin.ini"
+    expected_fallback_strategies:
+      "Data/OBSE/Plugins/SamplePlugin.dll": "copy"
+      "Data/OBSE/Plugins/SamplePlugin.ini": "copy"
+      "Data/SampleMod.esp": "symlink"
+      "Data/SampleMod.bsa": "symlink"
+
+  - id: "obl_data_elevation_flat_mod"
+    description: "Wrapped flat Oblivion mod (.esp + meshes/ + OBSE/) elevates cleanly into Data/"
+    kind: "deploy"
+    expected_rule_id: "oblivion_data_elevation"
+    files:
+      - "MyQuestMod_v1/MyQuest.esp"
+      - "MyQuestMod_v1/meshes/clutter/book.nif"
+      - "MyQuestMod_v1/OBSE/Plugins/MyQuest.dll"
+      - "MyQuestMod_v1/README.txt"
+    expected_deployed:
+      - "Data/MyQuest.esp"
+      - "Data/meshes/clutter/book.nif"
+      - "Data/OBSE/Plugins/MyQuest.dll"
+
+  - id: "obl_plugins_txt_never_prefixes_esp_on_disk"
+    description: "plugins_txt strategy must never rename .esm/.esp filenames on disk even with order_index"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 20
+    files:
+      - "Data/MyMaster.esm"
+      - "Data/MyPatch.esp"
+    expected_deployed:
+      - "Data/MyMaster.esm"
+      - "Data/MyPatch.esp"
+
+  # --- Negative / Guard Clauses ---
+  - id: "obl_guard_obse_root_loader_not_elevated"
+    description: "xOBSE root loader archive must not be elevated into Data/ by oblivion_data_elevation"
+    kind: "guard_no_transform"
+    expected_rule_id: null
+    files:
+      - "obse_loader.exe"
+      - "obse_1_2_416.dll"
+      - "Data/OBSE/Plugins/core.dll"
+    expected_deployed:
+      - "obse_loader.exe"
+      - "obse_1_2_416.dll"
+      - "Data/OBSE/Plugins/core.dll"
+
+  - id: "obl_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/Sample.esp": "esp"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "obl_guard_meta_docs_nested_zip_and_junk"
+    description: "meta.ini, src/, docs, nested zip, and unknown folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "meta.ini"
+      - "src/main.cpp"
+      - "README.md"
+      - "nested.zip"
+      - "UnknownDir/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "obl_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still unwrap and elevate into Data/"
+    kind: "deploy"
+    expected_rule_id: "oblivion_data_elevation"
+    files:
+      - "__MACOSX/CoolMod/._CoolMod.esp"
+      - "README.txt"
+      - "CoolMod/CoolMod.esp"
+      - "CoolMod/textures/armor/helm.dds"
+    expected_deployed:
+      - "Data/CoolMod.esp"
+      - "Data/textures/armor/helm.dds"
+
+  - id: "obl_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy into Data/"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Data\\meshes\\weapon\\blade.nif"
+      - "Data\\OBSE\\Plugins\\blade.dll"
+    expected_deployed:
+      - "Data/meshes/weapon/blade.nif"
+      - "Data/OBSE/Plugins/blade.dll"
+
+  - id: "obl_manual_variant_esp_options"
+    description: "Non-FOMOD mutually exclusive Oblivion Data/ variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/Data/LightingStandard.esp"
+      - "02 Dark/Data/LightingDark.esp"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Dark"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "Data/LightingStandard.esp"
+      - root_subfolder: "02 Dark"
+        expected_deployed:
+          - "Data/LightingDark.esp"

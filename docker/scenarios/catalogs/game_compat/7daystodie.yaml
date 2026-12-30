@@ -1,0 +1,151 @@
+# Headless compatibility edge-case catalog for 7 Days to Die.
+schema_version: 1
+domain: "7daystodie"
+
+proxy_probe_checks:
+  - rule_id: "bepinex"
+    files:
+      - "winhttp.dll"
+      - "BepInEx/core/BepInEx.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "7dtd_canonical_modlet_and_bepinex"
+    description: "Canonical Mods/ modlet deploys to user_modlets target root while BepInEx deploys to game root with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Mods/SampleModlet/ModInfo.xml"
+      - "Mods/SampleModlet/Config/items.xml"
+      - "BepInEx/plugins/SamplePlugin.dll"
+      - "BepInEx/config/sample.cfg"
+      - "README.md"
+    expected_deployed:
+      - "proton_modlets:Mods/SampleModlet/ModInfo.xml"
+      - "proton_modlets:Mods/SampleModlet/Config/items.xml"
+      - "BepInEx/plugins/SamplePlugin.dll"
+      - "BepInEx/config/sample.cfg"
+    expected_fallback_strategies:
+      "BepInEx/plugins/SamplePlugin.dll": "symlink"
+      "BepInEx/config/sample.cfg": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "7dtd_transform_modlet_folder"
+    description: "Top-level modlet folder with ModInfo.xml routes into Mods/ (proton_modlets)"
+    kind: "deploy"
+    expected_rule_id: "7daystodie_modlet_routing"
+    files:
+      - "MyModlet/ModInfo.xml"
+      - "MyModlet/Config/recipes.xml"
+      - "README.txt"
+    expected_deployed:
+      - "proton_modlets:Mods/MyModlet/ModInfo.xml"
+      - "proton_modlets:Mods/MyModlet/Config/recipes.xml"
+
+  - id: "7dtd_transform_flat_modlet"
+    description: "Flat ModInfo.xml archive routes into Mods/{mod_title}/ (proton_modlets)"
+    kind: "deploy"
+    mod_title: "FlatModlet"
+    expected_rule_id: "7daystodie_flat_modlet_routing"
+    files:
+      - "ModInfo.xml"
+      - "Config/loot.xml"
+      - "README.md"
+    expected_deployed:
+      - "proton_modlets:Mods/FlatModlet/ModInfo.xml"
+      - "proton_modlets:Mods/FlatModlet/Config/loot.xml"
+
+  - id: "7dtd_transform_bepinex_subfolders"
+    description: "Loose plugins/ and config/ folders route into BepInEx/"
+    kind: "deploy"
+    expected_rule_id: "7daystodie_bepinex_subfolder_routing"
+    files:
+      - "plugins/Helper.dll"
+      - "config/helper.cfg"
+    expected_deployed:
+      - "BepInEx/plugins/Helper.dll"
+      - "BepInEx/config/helper.cfg"
+
+  - id: "7dtd_transform_bare_dll"
+    description: "Bare mod DLL routes into BepInEx/plugins/ and skips Thunderstore manifest/docs"
+    kind: "deploy"
+    expected_rule_id: "7daystodie_bare_dll_routing"
+    files:
+      - "BareMod.dll"
+      - "manifest.json"
+      - "icon.png"
+      - "README.md"
+    expected_deployed:
+      - "BepInEx/plugins/BareMod.dll"
+
+  # --- Negative / Guard Clauses ---
+  - id: "7dtd_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Mods/Option/ModInfo.xml": "<xml/>"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "7dtd_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unrecognized folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "optional.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "7dtd_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Wrapper/Mods/MacMod/._ModInfo.xml"
+      - ".DS_Store"
+      - "README.txt"
+      - "Wrapper/Mods/MacMod/ModInfo.xml"
+    expected_deployed:
+      - "proton_modlets:Mods/MacMod/ModInfo.xml"
+
+  - id: "7dtd_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BepInEx\\plugins\\WinMod.dll"
+    expected_deployed:
+      - "BepInEx/plugins/WinMod.dll"
+
+  # --- Manual Variant Selection ---
+  - id: "7dtd_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive modlet variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Easy Mode/Mods/BalanceMod/ModInfo.xml"
+      - "02 Hard Mode/Mods/BalanceMod/ModInfo.xml"
+      - "README.txt"
+    expected_detected_variants:
+      - "01 Easy Mode"
+      - "02 Hard Mode"
+    variant_steps:
+      - root_subfolder: "01 Easy Mode"
+        expected_deployed:
+          - "proton_modlets:Mods/BalanceMod/ModInfo.xml"
+      - root_subfolder: "02 Hard Mode"
+        expected_deployed:
+          - "proton_modlets:Mods/BalanceMod/ModInfo.xml"

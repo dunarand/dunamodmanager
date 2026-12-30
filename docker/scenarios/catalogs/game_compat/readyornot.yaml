@@ -1,0 +1,153 @@
+# Headless compatibility edge-case catalog for Ready or Not (UE5 + UE4SS + prefix_rename).
+schema_version: 1
+domain: "readyornot"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "ReadyOrNot/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "ReadyOrNot/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "ReadyOrNot/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "ron_canonical_pak_and_ue4ss"
+    description: "Canonical ~mods pak/IoStore and Win64 UE4SS deploy with symlink/copy fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "ReadyOrNot/Content/Paks/~mods/MapMod_P.pak"
+      - "ReadyOrNot/Content/Paks/~mods/MapMod_P.utoc"
+      - "ReadyOrNot/Content/Paks/~mods/MapMod_P.ucas"
+      - "ReadyOrNot/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "ReadyOrNot/Content/Paks/~mods/MapMod_P.pak"
+      - "ReadyOrNot/Content/Paks/~mods/MapMod_P.utoc"
+      - "ReadyOrNot/Content/Paks/~mods/MapMod_P.ucas"
+      - "ReadyOrNot/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "ReadyOrNot/Content/Paks/~mods/MapMod_P.pak": "symlink"
+      "ReadyOrNot/Binaries/Win64/ue4ss/UE4SS-settings.ini": "copy"
+
+  - id: "ron_prefix_rename_pak_and_companions"
+    description: "prefix_rename order strategy prefixes .pak and companion .utoc/.ucas/.sig together"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "ReadyOrNot/Content/Paks/~mods/Optic_P.pak"
+      - "ReadyOrNot/Content/Paks/~mods/Optic_P.utoc"
+      - "ReadyOrNot/Content/Paks/~mods/Optic_P.ucas"
+      - "ReadyOrNot/Content/Paks/~mods/Optic_P.sig"
+    expected_deployed:
+      - "ReadyOrNot/Content/Paks/~mods/0010_Optic_P.pak"
+      - "ReadyOrNot/Content/Paks/~mods/0010_Optic_P.utoc"
+      - "ReadyOrNot/Content/Paks/~mods/0010_Optic_P.ucas"
+      - "ReadyOrNot/Content/Paks/~mods/0010_Optic_P.sig"
+
+  - id: "ron_transform_ue_pak_routing"
+    description: "Root bare .pak/.utoc/.ucas route into ReadyOrNot/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "readyornot_ue_pak_routing"
+    files:
+      - "Gear_P.pak"
+      - "Gear_P.utoc"
+      - "Gear_P.ucas"
+    expected_deployed:
+      - "ReadyOrNot/Content/Paks/~mods/Gear_P.pak"
+      - "ReadyOrNot/Content/Paks/~mods/Gear_P.utoc"
+      - "ReadyOrNot/Content/Paks/~mods/Gear_P.ucas"
+
+  - id: "ron_transform_ue4ss_routing"
+    description: "Root dwmapi.dll + ue4ss/ + LogicMods pak route into Win64 and LogicMods/"
+    kind: "deploy"
+    expected_rule_id: "readyornot_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "UE4SS.dll"
+      - "ue4ss/UE4SS-settings.ini"
+      - "LogicMods/Helper.pak"
+    expected_deployed:
+      - "ReadyOrNot/Binaries/Win64/dwmapi.dll"
+      - "ReadyOrNot/Binaries/Win64/UE4SS.dll"
+      - "ReadyOrNot/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+      - "ReadyOrNot/Content/Paks/LogicMods/Helper.pak"
+
+  - id: "ron_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into ReadyOrNot/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "readyornot_nested_pak_routing"
+    files:
+      - "NestedMod/inner/Voice_P.pak"
+    expected_deployed:
+      - "ReadyOrNot/Content/Paks/~mods/Voice_P.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "ron_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sample.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "ron_guard_docs_nested_zip_and_junk"
+    description: "Docs, nested zip, and unrecognized folder deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "nested.zip"
+      - "UnknownFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "ron_crime_macosx_and_sibling_readme"
+    description: "__MACOSX metadata and sibling README.txt next to single wrapper folder still route ~mods pak via nested pak rule"
+    kind: "deploy"
+    expected_rule_id: "readyornot_nested_pak_routing"
+    files:
+      - "__MACOSX/RonMod/._RonMod_P.pak"
+      - "README.txt"
+      - "RonMod/RonMod_P.pak"
+    expected_deployed:
+      - "ReadyOrNot/Content/Paks/~mods/RonMod_P.pak"
+
+  - id: "ron_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize and deploy cleanly"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "ReadyOrNot\\Content\\Paks\\~mods\\WinRon_P.pak"
+    expected_deployed:
+      - "ReadyOrNot/Content/Paks/~mods/WinRon_P.pak"
+
+  - id: "ron_manual_variant_pak_options"
+    description: "Non-FOMOD mutually exclusive pak variants are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "01 Realism/ReadyOrNot/Content/Paks/~mods/AIReal_P.pak"
+      - "02 Casual/ReadyOrNot/Content/Paks/~mods/AICasual_P.pak"
+    expected_detected_variants:
+      - "01 Realism"
+      - "02 Casual"
+    variant_steps:
+      - root_subfolder: "01 Realism"
+        expected_deployed:
+          - "ReadyOrNot/Content/Paks/~mods/AIReal_P.pak"
+      - root_subfolder: "02 Casual"
+        expected_deployed:
+          - "ReadyOrNot/Content/Paks/~mods/AICasual_P.pak"

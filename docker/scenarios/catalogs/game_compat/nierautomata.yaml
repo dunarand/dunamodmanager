@@ -1,0 +1,107 @@
+# Headless compatibility edge-case catalog for NieR: Automata (Special K / FAR + data/).
+schema_version: 1
+domain: "nierautomata"
+
+proxy_probe_checks:
+  - rule_id: "specialk_dinput8"
+    files:
+      - "dinput8.dll"
+  - rule_id: "specialk_dxgi"
+    files:
+      - "dxgi.dll"
+  - rule_id: "specialk_d3d11"
+    files:
+      - "d3d11.dll"
+
+cases:
+  - id: "nier_canonical_sk_res_and_data"
+    description: "Canonical SK_Res/ and data/ deploy with symlink fallback while FAR.ini deploys with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "SK_Res/inject/textures/hud.dds"
+      - "data/pl/pl0000.dat"
+      - "FAR.ini"
+      - "README.md"
+    expected_deployed:
+      - "SK_Res/inject/textures/hud.dds"
+      - "data/pl/pl0000.dat"
+      - "FAR.ini"
+    expected_fallback_strategies:
+      "SK_Res/inject/textures/hud.dds": "symlink"
+      "data/pl/pl0000.dat": "symlink"
+      "FAR.ini": "copy"
+
+  - id: "nier_pl_data_routing"
+    description: "Bare top-level pl/ folder routes into data/pl/"
+    kind: "deploy"
+    expected_rule_id: "nierautomata_pl_data_routing"
+    files:
+      - "pl/pl0000.dat"
+      - "pl/pl0000.dtt"
+    expected_deployed:
+      - "data/pl/pl0000.dat"
+      - "data/pl/pl0000.dtt"
+
+  - id: "nier_sk_inject_routing"
+    description: "Bare top-level inject/ texture pack routes into SK_Res/inject/"
+    kind: "deploy"
+    expected_rule_id: "nierautomata_sk_inject_routing"
+    files:
+      - "inject/textures/title.dds"
+    expected_deployed:
+      - "SK_Res/inject/textures/title.dds"
+
+  - id: "nier_guard_fomod_skipped"
+    description: "FOMOD archive must bypass auto-transform and deploy nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Core/pl/pl0000.dat": "dat"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "nier_guard_docs_and_unknown_dir_not_deployed"
+    description: "Docs, nested zip, and unknown root folders deploy zero files"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  - id: "nier_crime_macos_junk_alongside_pl"
+    description: "macOS metadata folder alongside bare pl/ does not block routing"
+    kind: "deploy"
+    expected_rule_id: "nierautomata_pl_data_routing"
+    files:
+      - "__MACOSX/._README.txt"
+      - "README.txt"
+      - "pl/pl0001.dat"
+    expected_deployed:
+      - "data/pl/pl0001.dat"
+
+  - id: "nier_manual_variant_options"
+    description: "Non-FOMOD option folders containing data/ are detected and switchable"
+    kind: "manual_variant"
+    files:
+      - "Option A - Default/data/pl/pl0000.dat"
+      - "Option B - Alt/data/pl/pl0000.dat"
+    expected_detected_variants:
+      - "Option A - Default"
+      - "Option B - Alt"
+    variant_steps:
+      - root_subfolder: "Option A - Default"
+        expected_deployed:
+          - "data/pl/pl0000.dat"
+      - root_subfolder: "Option B - Alt"
+        expected_deployed:
+          - "data/pl/pl0000.dat"

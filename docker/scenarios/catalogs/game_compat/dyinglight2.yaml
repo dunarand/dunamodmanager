@@ -1,0 +1,121 @@
+# Headless compatibility edge-case catalog for Dying Light 2 Stay Human.
+schema_version: 1
+domain: "dyinglight2"
+
+proxy_probe_checks:
+  - rule_id: "dinput8_asi_loader"
+    files:
+      - "ph/work/bin/x64/dinput8.dll"
+  - rule_id: "reshade"
+    files:
+      - "ph/work/bin/x64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "dl2_canonical_source_and_asi"
+    description: "Canonical ph/source/ and ph/work/bin/x64/ deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "ph/source/sample.pak"
+      - "ph/work/bin/x64/dinput8.dll"
+      - "ph/work/bin/x64/devmenu.asi"
+      - "README.md"
+    expected_deployed:
+      - "ph/source/sample.pak"
+      - "ph/work/bin/x64/dinput8.dll"
+      - "ph/work/bin/x64/devmenu.asi"
+    expected_fallback_strategies:
+      "ph/work/bin/x64/dinput8.dll": "copy"
+      "ph/work/bin/x64/devmenu.asi": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "dl2_transform_pak_routing"
+    description: "Bare and nested .pak route into ph/source/"
+    kind: "deploy"
+    expected_rule_id: "dyinglight2_pak_routing"
+    files:
+      - "better_parkour.pak"
+      - "README.txt"
+    expected_deployed:
+      - "ph/source/better_parkour.pak"
+
+  - id: "dl2_deploy_order_sequential_index"
+    description: "Deploy order sequential_index renames ph/source/*.pak to data{index}.pak"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 5
+    files:
+      - "ph/source/custom_mod.pak"
+    expected_deployed:
+      - "ph/source/data5.pak"
+
+  # --- Negative / Guard Clauses ---
+  - id: "dl2_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/ph/source/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "dl2_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "dl2_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/ph/work/bin/x64/._dev.asi"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/ph/work/bin/x64/dev.asi"
+    expected_deployed:
+      - "ph/work/bin/x64/dev.asi"
+
+  - id: "dl2_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "ph\\work\\bin\\x64\\win.asi"
+    expected_deployed:
+      - "ph/work/bin/x64/win.asi"
+
+  # --- Manual Variant Selection ---
+  - id: "dl2_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive ph/ variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Fast/ph/work/bin/x64/fast.asi"
+      - "02 Slow/ph/work/bin/x64/slow.asi"
+    expected_detected_variants:
+      - "01 Fast"
+      - "02 Slow"
+    variant_steps:
+      - root_subfolder: "01 Fast"
+        expected_deployed:
+          - "ph/work/bin/x64/fast.asi"
+      - root_subfolder: "02 Slow"
+        expected_deployed:
+          - "ph/work/bin/x64/slow.asi"

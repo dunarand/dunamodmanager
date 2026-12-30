@@ -1,0 +1,116 @@
+# Headless compatibility edge-case catalog for Blade & Sorcery.
+schema_version: 1
+domain: "bladeandsorcery"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "bas_canonical_streaming_assets_mod"
+    description: "Canonical BladeAndSorcery_Data/StreamingAssets/Mods/ deploys with symlink fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/SampleWeapon/manifest.json"
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/SampleWeapon/Item_Weapon.json"
+      - "README.md"
+    expected_deployed:
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/SampleWeapon/manifest.json"
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/SampleWeapon/Item_Weapon.json"
+    expected_fallback_strategies:
+      "BladeAndSorcery_Data/StreamingAssets/Mods/SampleWeapon/manifest.json": "symlink"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "bas_transform_mod_folder"
+    description: "Top-level mod folder containing manifest.json routes into StreamingAssets/Mods/"
+    kind: "deploy"
+    expected_rule_id: "bas_mods_folder_routing"
+    files:
+      - "CoolSword/manifest.json"
+      - "CoolSword/sword.bundle"
+      - "README.txt"
+    expected_deployed:
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/CoolSword/manifest.json"
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/CoolSword/sword.bundle"
+
+  - id: "bas_transform_flat_mod"
+    description: "Bare manifest.json archive routes into StreamingAssets/Mods/{mod_title}/"
+    kind: "deploy"
+    mod_title: "FlatSword"
+    expected_rule_id: "bas_flat_mod_routing"
+    files:
+      - "manifest.json"
+      - "flat.bundle"
+      - "README.md"
+    expected_deployed:
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/FlatSword/manifest.json"
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/FlatSword/flat.bundle"
+
+  # --- Negative / Guard Clauses ---
+  - id: "bas_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/BladeAndSorcery_Data/StreamingAssets/Mods/Opt/manifest.json": "{}"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "bas_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown root folders deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "notes.txt"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "bas_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/BladeAndSorcery_Data/StreamingAssets/Mods/Mac/._manifest.json"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/BladeAndSorcery_Data/StreamingAssets/Mods/Mac/manifest.json"
+    expected_deployed:
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/Mac/manifest.json"
+
+  - id: "bas_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "BladeAndSorcery_Data\\StreamingAssets\\Mods\\Win\\manifest.json"
+    expected_deployed:
+      - "BladeAndSorcery_Data/StreamingAssets/Mods/Win/manifest.json"
+
+  # --- Manual Variant Selection ---
+  - id: "bas_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Standard/BladeAndSorcery_Data/StreamingAssets/Mods/Std/manifest.json"
+      - "02 Extended/BladeAndSorcery_Data/StreamingAssets/Mods/Ext/manifest.json"
+    expected_detected_variants:
+      - "01 Standard"
+      - "02 Extended"
+    variant_steps:
+      - root_subfolder: "01 Standard"
+        expected_deployed:
+          - "BladeAndSorcery_Data/StreamingAssets/Mods/Std/manifest.json"
+      - root_subfolder: "02 Extended"
+        expected_deployed:
+          - "BladeAndSorcery_Data/StreamingAssets/Mods/Ext/manifest.json"

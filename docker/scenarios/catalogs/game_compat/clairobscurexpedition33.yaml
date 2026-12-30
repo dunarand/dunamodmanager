@@ -1,0 +1,162 @@
+# Headless compatibility edge-case catalog for Clair Obscur: Expedition 33.
+schema_version: 1
+domain: "clairobscurexpedition33"
+
+proxy_probe_checks:
+  - rule_id: "ue4ss"
+    files:
+      - "Sandfall/Binaries/Win64/dwmapi.dll"
+  - rule_id: "ue4ss_xinput"
+    files:
+      - "Sandfall/Binaries/Win64/xinput1_3.dll"
+  - rule_id: "reshade"
+    files:
+      - "Sandfall/Binaries/Win64/dxgi.dll"
+
+cases:
+  # --- Positive: Expected to deploy ---
+  - id: "coe33_canonical_pak_iostore_and_ue4ss"
+    description: "Canonical UE5 pak/IoStore and UE4SS files deploy with expected fallback strategies"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Sandfall/Content/Paks/~mods/sample.pak"
+      - "Sandfall/Content/Paks/~mods/sample.utoc"
+      - "Sandfall/Content/Paks/~mods/sample.ucas"
+      - "Sandfall/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "Sandfall/Binaries/Win64/UE4SS-settings.ini"
+      - "README.md"
+    expected_deployed:
+      - "Sandfall/Content/Paks/~mods/sample.pak"
+      - "Sandfall/Content/Paks/~mods/sample.utoc"
+      - "Sandfall/Content/Paks/~mods/sample.ucas"
+      - "Sandfall/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua"
+      - "Sandfall/Binaries/Win64/UE4SS-settings.ini"
+    expected_fallback_strategies:
+      "Sandfall/Content/Paks/~mods/sample.pak": "symlink"
+      "Sandfall/Binaries/Win64/ue4ss/Mods/Sample/Scripts/main.lua": "copy"
+      "Sandfall/Binaries/Win64/UE4SS-settings.ini": "copy"
+    expected_issues:
+      is_fomod: false
+      has_nested_archives: false
+      has_unrecognized_items: false
+      has_deployable_files: true
+
+  - id: "coe33_transform_ue_pak_routing"
+    description: "Root bare .pak/.utoc/.ucas route into Sandfall/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "expedition33_ue_pak_routing"
+    files:
+      - "outfit.pak"
+      - "outfit.utoc"
+      - "outfit.ucas"
+      - "README.txt"
+    expected_deployed:
+      - "Sandfall/Content/Paks/~mods/outfit.pak"
+      - "Sandfall/Content/Paks/~mods/outfit.utoc"
+      - "Sandfall/Content/Paks/~mods/outfit.ucas"
+
+  - id: "coe33_transform_ue4ss_routing"
+    description: "Root dwmapi.dll and ue4ss/ route into Sandfall/Binaries/Win64/"
+    kind: "deploy"
+    expected_rule_id: "expedition33_ue4ss_routing"
+    files:
+      - "dwmapi.dll"
+      - "ue4ss/Mods/Parry/Scripts/main.lua"
+    expected_deployed:
+      - "Sandfall/Binaries/Win64/dwmapi.dll"
+      - "Sandfall/Binaries/Win64/ue4ss/Mods/Parry/Scripts/main.lua"
+
+  - id: "coe33_transform_nested_pak_routing"
+    description: "Subfolder-wrapped bare .pak routes into Sandfall/Content/Paks/~mods/"
+    kind: "deploy"
+    expected_rule_id: "expedition33_nested_pak_routing"
+    files:
+      - "VariantA/nested.pak"
+      - "VariantA/nested.utoc"
+      - "VariantA/nested.ucas"
+      - "Docs/info.txt"
+    expected_deployed:
+      - "Sandfall/Content/Paks/~mods/nested.pak"
+      - "Sandfall/Content/Paks/~mods/nested.utoc"
+      - "Sandfall/Content/Paks/~mods/nested.ucas"
+
+  - id: "coe33_deploy_order_prefix_rename"
+    description: "Deploy order prefix_rename prefixes ~mods/*.pak and IoStore companions"
+    kind: "deploy"
+    expected_rule_id: null
+    order_index: 10
+    files:
+      - "Sandfall/Content/Paks/~mods/ordered.pak"
+      - "Sandfall/Content/Paks/~mods/ordered.utoc"
+      - "Sandfall/Content/Paks/~mods/ordered.ucas"
+    expected_deployed:
+      - "Sandfall/Content/Paks/~mods/0010_ordered.pak"
+      - "Sandfall/Content/Paks/~mods/0010_ordered.utoc"
+      - "Sandfall/Content/Paks/~mods/0010_ordered.ucas"
+
+  # --- Negative / Guard Clauses ---
+  - id: "coe33_guard_fomod_skipped"
+    description: "FOMOD archive bypasses auto-transform and deploys nothing"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    expected_skipped_reason: "fomod"
+    files:
+      "fomod/ModuleConfig.xml": "<config/>"
+      "00 Main/Sandfall/Content/Paks/~mods/opt.pak": "pak"
+    expected_deployed: []
+    expected_issues:
+      is_fomod: true
+
+  - id: "coe33_guard_docs_nested_zip_and_unknown_dir"
+    description: "Docs, nested zip, and unknown folder deploy zero files and report issues"
+    kind: "guard_no_deploy"
+    expected_rule_id: null
+    files:
+      - "README.md"
+      - "extra.zip"
+      - "RandomFolder/junk.bin"
+    expected_deployed: []
+    expected_issues:
+      has_nested_archives: true
+      has_unrecognized_items: true
+      has_deployable_files: false
+
+  # --- Mod Author Packaging Crimes ---
+  - id: "coe33_crime_macosx_and_sibling_readme"
+    description: "__MACOSX junk and sibling README.txt do not block unwrapping a single mod folder"
+    kind: "deploy"
+    files:
+      - "__MACOSX/Pack/Sandfall/Content/Paks/~mods/._mac.pak"
+      - ".DS_Store"
+      - "README.txt"
+      - "Pack/Sandfall/Content/Paks/~mods/mac.pak"
+    expected_deployed:
+      - "Sandfall/Content/Paks/~mods/mac.pak"
+
+  - id: "coe33_crime_windows_backslashes"
+    description: "Windows backslash ZIP paths normalize cleanly on Linux"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Sandfall\\Content\\Paks\\~mods\\win.pak"
+    expected_deployed:
+      - "Sandfall/Content/Paks/~mods/win.pak"
+
+  # --- Manual Variant Selection ---
+  - id: "coe33_manual_variant_switch"
+    description: "Non-FOMOD mutually exclusive UE5 variants deploy selected option and switch cleanly"
+    kind: "manual_variant"
+    files:
+      - "01 Default/Sandfall/Content/Paks/~mods/def.pak"
+      - "02 Alt/Sandfall/Content/Paks/~mods/alt.pak"
+    expected_detected_variants:
+      - "01 Default"
+      - "02 Alt"
+    variant_steps:
+      - root_subfolder: "01 Default"
+        expected_deployed:
+          - "Sandfall/Content/Paks/~mods/def.pak"
+      - root_subfolder: "02 Alt"
+        expected_deployed:
+          - "Sandfall/Content/Paks/~mods/alt.pak"
