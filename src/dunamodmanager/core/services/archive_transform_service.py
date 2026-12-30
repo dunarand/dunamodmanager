@@ -148,7 +148,10 @@ class ArchiveTransformEngine:
             return ArchiveTransformPreviewResult(skipped_reason="missing_dir")
 
         evaluated_files = 0
-        for _root, _dirs, files in staging_dir.walk():
+        for _root, dirs, files in staging_dir.walk():
+            dirs[:] = [
+                d for d in dirs if not any(d.lower().startswith(p) for p in METADATA_DIR_PREFIXES)
+            ]
             for fname in files:
                 if not any(fname.lower().startswith(p) for p in METADATA_DIR_PREFIXES):
                     evaluated_files += 1
@@ -232,6 +235,26 @@ class ArchiveTransformEngine:
                                 unwrapped_wrapper=None,
                                 folder_mappings=mappings,
                             )
+                    canonical_root_map = self._get_canonical_root_map(plugin)
+                    case_mappings: dict[str, str] = {}
+                    for item in sorted(inner_dir.iterdir()):
+                        if not item.is_dir():
+                            continue
+                        canonical_name = canonical_root_map.get(item.name.lower())
+                        if (
+                            canonical_name
+                            and item.name != canonical_name
+                            and not (inner_dir / canonical_name).exists()
+                        ):
+                            case_mappings[item.name] = canonical_name
+                    if case_mappings:
+                        return _TransformMatch(
+                            rule_id="unwrap_single_folder",
+                            rule_name=None,
+                            recipe_type=RecipeType.HYBRID,
+                            unwrapped_wrapper=wrapper,
+                            folder_mappings=case_mappings,
+                        )
                     return _TransformMatch(
                         rule_id="unwrap_single_folder",
                         rule_name=None,
@@ -443,17 +466,28 @@ class ArchiveTransformEngine:
 
         return wrapper_name
 
+    def _get_canonical_root_map(self, plugin: BaseGamePlugin) -> dict[str, str]:
+        """Map lowercased top-level canonical folder names to their declared casing."""
+        roots: dict[str, str] = {}
+        for r in getattr(plugin, "deployment_rules", []):
+            if r.strategy == "ignore":
+                continue
+            parts = PurePath(r.pattern).parts
+            if parts and not parts[0].startswith(("*", ".")):
+                roots.setdefault(parts[0].lower(), parts[0])
+        for custom_folder in getattr(plugin, "allowed_custom_folders", []):
+            roots.setdefault(custom_folder.lower(), custom_folder)
+        return roots
+
     def _get_canonical_roots(self, plugin: BaseGamePlugin) -> set[str]:
         """Extract set of top-level canonical folder names for the game plugin."""
-        roots: set[str] = set()
+        roots = set(self._get_canonical_root_map(plugin))
         for r in getattr(plugin, "deployment_rules", []):
             if r.pattern == "**" and r.strategy == "ignore":
                 continue
             parts = PurePath(r.pattern).parts
             if parts and not parts[0].startswith(("*", ".")):
                 roots.add(parts[0].lower())
-        for custom_folder in getattr(plugin, "allowed_custom_folders", []):
-            roots.add(custom_folder.lower())
         return roots
 
     def _is_canonical_root_file(
@@ -493,9 +527,10 @@ class ArchiveTransformEngine:
         all_rel_paths: list[str] = []
         for root, dirs, files in eval_root.walk():
             rel_root = root.relative_to(eval_root)
+            dirs[:] = [
+                d for d in dirs if not any(d.lower().startswith(p) for p in METADATA_DIR_PREFIXES)
+            ]
             for d in dirs:
-                if any(d.lower().startswith(p) for p in METADATA_DIR_PREFIXES):
-                    continue
                 all_rel_paths.append((rel_root / d).as_posix())
             for f in files:
                 if any(f.lower().startswith(p) for p in METADATA_DIR_PREFIXES):
@@ -578,9 +613,12 @@ class ArchiveTransformEngine:
         all_files: list[str] = []
         for root, dirs, files in eval_root.walk():
             rel_root = root.relative_to(eval_root)
-            for d in sorted(dirs):
-                if any(d.lower().startswith(p) for p in METADATA_DIR_PREFIXES):
-                    continue
+            dirs[:] = [
+                d
+                for d in sorted(dirs)
+                if not any(d.lower().startswith(p) for p in METADATA_DIR_PREFIXES)
+            ]
+            for d in dirs:
                 all_dirs.append((rel_root / d).as_posix())
             for f in sorted(files):
                 if any(f.lower().startswith(p) for p in METADATA_DIR_PREFIXES):

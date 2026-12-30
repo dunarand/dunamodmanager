@@ -834,3 +834,67 @@ def test_single_wrapper_unwraps_canonical_root_file_without_flattening_variants(
     (nested_dll / "PluginFolder").mkdir(parents=True)
     (nested_dll / "PluginFolder" / "Plugin.dll").write_bytes(b"dll")
     assert engine.evaluate_transforms(nested_dll, recursive_plugin, mod_uid, "DllMod") is None
+
+
+def test_macosx_subtree_is_pruned_from_condition_and_mapping_scans(tmp_path: Path) -> None:
+    """Metadata directories like __MACOSX are pruned before matching, mapping, or counting."""
+    staging = tmp_path / "staging"
+    junk = staging / "__MACOSX" / "mods" / "Pack" / "._manifest.json"
+    junk.parent.mkdir(parents=True)
+    junk.write_text("resource fork")
+
+    plugin = _create_mock_plugin(
+        deployment_rules=[
+            DeploymentRule("mods/**", "copy"),
+            DeploymentRule("**", "ignore"),
+        ],
+        archive_transforms=[
+            ArchiveTransformRule(
+                id="nested_mods",
+                name="Nested Mods",
+                when=ArchiveTransformCondition(has_any=["*/mods/**/*.json"]),
+                route=[ArchiveTransformMapping(match="*/mods/**", to="mods")],
+            )
+        ],
+    )
+    engine = ArchiveTransformEngine()
+    assert (
+        engine.evaluate_transforms(
+            staging, plugin, "00000000-0000-4000-8000-000000000123", "Sample"
+        )
+        is None
+    )
+    preview = engine.preview_transforms(staging, plugin)
+    assert not preview.matched
+    assert preview.evaluated_files == 0
+
+
+def test_single_wrapper_normalizes_mismatched_canonical_root_casing(tmp_path: Path) -> None:
+    """Unwrapping a single wrapper canonicalizes top-level folder casing to deployment_rules."""
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+
+    staging = tmp_path / "staging"
+    files = ["Release/Mods/Pack/item.bin", "README.md"]
+    for rel in files:
+        path = staging / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    plugin = _create_mock_plugin(
+        deployment_rules=[
+            DeploymentRule("mods/**", "copy"),
+            DeploymentRule("**", "ignore"),
+        ],
+        archive_transforms=[],
+    )
+    recipe = ArchiveTransformEngine().evaluate_transforms(
+        staging, plugin, "00000000-0000-4000-8000-000000000123", "Sample"
+    )
+    assert recipe is not None
+    assert recipe.auto_transform_id == "unwrap_single_folder"
+    assert recipe.recipe_type == RecipeType.HYBRID
+    assert recipe.root_subfolder == "Release"
+    assert recipe.folder_mappings == {"Mods": "mods"}
+
+    plan = build_transformation_plan(files, recipe, staging_dir=staging)
+    assert set(plan.resulting_files) == {"mods/Pack/item.bin"}

@@ -30,26 +30,16 @@ mod_log_dirs:
   - "$XDG_DATA_HOME/SlayTheSpire2/logs"
   - "%APPDATA%/SlayTheSpire2/logs"
 archive_transforms:
-  - id: "slaythespire2_mods_directory"
-    name: "Slay the Spire 2 Mods Directory"
-    description: "Places a packaged mods directory at the game root."
-    when:
-      has_any:
-        - "mods/**/*.json"
-        - "*/mods/**/*.json"
-    route:
-      - match: "mods/**"
-        to: "mods"
-      - match: "*/mods/**"
-        to: "mods"
   - id: "slaythespire2_manifest_routing"
     name: "Slay the Spire 2 Mod Routing"
-    description: "Keeps the mod manifest and its files together under mods/."
+    description: "Keeps a root-level mod manifest and its files together under mods/."
+    unwrap_single_folder: true
     when:
       has_any:
-        - "**/*.json"
+        - "*.json"
       missing_all:
         - "mods/**"
+        - "*/mods/**"
     route:
       - match: "*"
         to: "mods/{mod_uid}"

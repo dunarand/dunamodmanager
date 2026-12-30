@@ -1567,6 +1567,140 @@ def test_bundled_loader_mod_package_routing(
     assert deployed == expected
 
 
+@pytest.mark.parametrize("root_dir", ["mods", "MODS"])
+def test_slaythespire2_canonical_mods_directory_is_idempotent(
+    tmp_path: Path, root_dir: str
+) -> None:
+    """Already-canonical mods/ and MODS/ archives are not re-transformed."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+
+    plugin = plugin_registry.get_plugin("slaythespire2")
+    staging_dir = tmp_path / "staging"
+    for rel in [f"{root_dir}/Sample/sample.json", f"{root_dir}/Sample/sample.dll"]:
+        path = staging_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    recipe = ArchiveTransformEngine().evaluate_transforms(
+        staging_dir, plugin, "00000000-0000-4000-8000-000000000123", "Sample"
+    )
+    assert recipe is None
+
+
+def test_slaythespire2_unwraps_wrapped_mods_and_ignores_macosx_junk(tmp_path: Path) -> None:
+    """Single-folder wrapped mods/ unwraps cleanly without routing __MACOSX resource forks."""
+    from dunamodmanager.core.models.recipe import RecipeType
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+
+    plugin = plugin_registry.get_plugin("slaythespire2")
+    staging_dir = tmp_path / "staging"
+    files = [
+        "MyDeckMod-1.0.0/mods/MyMod/mod.json",
+        "MyDeckMod-1.0.0/mods/MyMod/MyMod.pck",
+        "__MACOSX/mods/MyMod/._mod_manifest.json",
+        "README.txt",
+    ]
+    for rel in files:
+        path = staging_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    recipe = ArchiveTransformEngine().evaluate_transforms(
+        staging_dir, plugin, "00000000-0000-4000-8000-000000000123", "MyDeckMod"
+    )
+    assert recipe is not None
+    assert recipe.auto_transform_id == "unwrap_single_folder"
+    assert recipe.recipe_type == RecipeType.FILE_FILTER
+    assert recipe.root_subfolder == "MyDeckMod-1.0.0"
+
+    plan = build_transformation_plan(files, recipe, staging_dir=staging_dir)
+    deployed = {
+        name
+        for name in plan.resulting_files
+        if isinstance(plugin.get_deployment_strategy(Path(name), can_hardlink=False), CopyStrategy)
+    }
+    assert deployed == {"mods/MyMod/mod.json", "mods/MyMod/MyMod.pck"}
+
+
+def test_slaythespire2_competing_multi_variant_mods_returns_none(tmp_path: Path) -> None:
+    """Competing multi-variant archives are left untransformed for manual variant selection."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+
+    plugin = plugin_registry.get_plugin("slaythespire2")
+    staging_dir = tmp_path / "staging"
+    files = [
+        "Option A - Standard/mods/Std/mod.json",
+        "Option A - Standard/mods/Std/Std.pck",
+        "Option B - HardMode/mods/Hard/mod.json",
+        "Option B - HardMode/mods/Hard/Hard.pck",
+    ]
+    for rel in files:
+        path = staging_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    recipe = ArchiveTransformEngine().evaluate_transforms(
+        staging_dir, plugin, "00000000-0000-4000-8000-000000000123", "MultiVariant"
+    )
+    assert recipe is None
+
+
+def test_slaythespire2_repo_junk_does_not_trigger_manifest_routing(tmp_path: Path) -> None:
+    """Developer repo junk with nested .json files does not route into mods/."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+
+    plugin = plugin_registry.get_plugin("slaythespire2")
+    staging_dir = tmp_path / "staging"
+    files = [
+        ".git/HEAD",
+        ".gitignore",
+        ".vscode/settings.json",
+        "obj/Debug/temp.pdb",
+    ]
+    for rel in files:
+        path = staging_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    recipe = ArchiveTransformEngine().evaluate_transforms(
+        staging_dir, plugin, "00000000-0000-4000-8000-000000000123", "RepoJunk"
+    )
+    assert recipe is None
+
+    destinations = (
+        build_transformation_plan(files, recipe, staging_dir=staging_dir).resulting_files
+        if recipe
+        else files
+    )
+    deployed = {
+        name
+        for name in destinations
+        if isinstance(plugin.get_deployment_strategy(Path(name), can_hardlink=False), CopyStrategy)
+    }
+    assert deployed == set()
+
+
+def test_slaythespire2_all_transform_rules_are_reachable(tmp_path: Path) -> None:
+    """Every declared archive transform rule in slaythespire2 is reachable."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+
+    plugin = plugin_registry.get_plugin("slaythespire2")
+    declared_ids = {rule.id for rule in plugin.archive_transforms}
+    assert declared_ids == {"slaythespire2_manifest_routing"}
+
+    staging_dir = tmp_path / "staging"
+    staging_dir.mkdir()
+    (staging_dir / "sample.json").touch()
+
+    recipe = ArchiveTransformEngine().evaluate_transforms(
+        staging_dir, plugin, "00000000-0000-4000-8000-000000000123", "Sample"
+    )
+    assert recipe is not None
+    assert recipe.auto_transform_id in declared_ids
+
+
 @pytest.mark.parametrize("registered", [False, True])
 def test_hell2modding_routes_thunderstore_identity(
     tmp_path: Path, isolated_db, registered: bool
