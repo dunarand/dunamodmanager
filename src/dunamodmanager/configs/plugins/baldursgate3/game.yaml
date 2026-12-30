@@ -166,20 +166,17 @@ proxy_overrides:
 archive_transforms:
   - id: "bg3_wrapped_pak_routing"
     name: "BG3 Wrapped PAK Flattening"
-    description: "Flattens Mods/*.pak and subfolder-wrapped .pak files to root so mods deploy into Mods/."
+    description: "Flattens Mods/*.pak archives to root so mods deploy into Mods/ without flattening multi-variant folders."
     unwrap_single_folder: true
     when:
       has_any:
         - "Mods/*.pak"
-        - "**/*.pak"
       missing_all:
         - "*.pak"
         - "bin/**"
         - "Data/**"
     route:
       - match: "Mods/*.pak"
-        to: "."
-      - match: "**/*.pak"
         to: "."
   - id: "bg3_se_bin_routing"
     name: "BG3 Script Extender bin/ Routing"

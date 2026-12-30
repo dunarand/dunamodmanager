@@ -456,13 +456,32 @@ class ArchiveTransformEngine:
             roots.add(custom_folder.lower())
         return roots
 
+    def _is_canonical_root_file(
+        self, filename: str, wrapper_name: str, plugin: BaseGamePlugin
+    ) -> bool:
+        """Check if a file directly inside a wrapper matches a root-only canonical rule."""
+        if any(filename.lower().startswith(p) for p in METADATA_DIR_PREFIXES):
+            return False
+        inner_rule = plugin.get_deployment_rule(Path(filename))
+        if inner_rule is None or inner_rule.strategy == "ignore":
+            return False
+        pattern = inner_rule.pattern.strip()
+        if "/" in pattern or "\\" in pattern or pattern in ("*", "**", "*.*"):
+            return False
+        # Preserve wrapper folders when the wrapped path already matches a non-ignore rule.
+        outer_rule = plugin.get_deployment_rule(Path(wrapper_name) / filename)
+        return outer_rule is None or outer_rule.strategy == "ignore"
+
     def _wraps_canonical_roots(self, inner_dir: Path, plugin: BaseGamePlugin) -> bool:
-        """Check if inner_dir directly contains canonical game folders."""
+        """Check if inner_dir directly contains canonical game folders or root files."""
         if not inner_dir.exists() or not inner_dir.is_dir():
             return False
         canonical_roots = self._get_canonical_roots(plugin)
+        wrapper_name = inner_dir.name
         for item in inner_dir.iterdir():
             if item.is_dir() and item.name.lower() in canonical_roots:
+                return True
+            if item.is_file() and self._is_canonical_root_file(item.name, wrapper_name, plugin):
                 return True
         return False
 

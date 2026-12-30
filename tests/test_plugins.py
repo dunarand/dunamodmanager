@@ -1743,6 +1743,50 @@ def test_larian_family_plugins_targets_lsx_and_se_routing(tmp_path: Path) -> Non
     assert se_recipe is not None
     assert se_recipe.folder_mappings == {"DWrite.dll": "bin"}
 
+    # Canonical root .pak deploys directly without transform.
+    canonical_pak_dir = tmp_path / "bg3_canonical"
+    canonical_pak_dir.mkdir()
+    (canonical_pak_dir / "Sample.pak").write_bytes(b"pak")
+    assert engine.evaluate_transforms(canonical_pak_dir, bg3, mod_uid, "Canonical") is None
+
+    # Single wrapper around root .pak unwraps cleanly via unwrap_single_folder.
+    single_wrapped_dir = tmp_path / "bg3_single_wrapper"
+    (single_wrapped_dir / "MyMod_v1").mkdir(parents=True)
+    (single_wrapped_dir / "MyMod_v1" / "Sample.pak").write_bytes(b"pak")
+    single_recipe = engine.evaluate_transforms(single_wrapped_dir, bg3, mod_uid, "SingleWrapped")
+    assert single_recipe is not None
+    assert single_recipe.auto_transform_id == "unwrap_single_folder"
+    assert single_recipe.root_subfolder == "MyMod_v1"
+    assert single_recipe.folder_mappings == {}
+
+    # Mods/*.pak and single-wrapped Mods/*.pak flatten to root.
+    mods_dir = tmp_path / "bg3_mods_folder"
+    (mods_dir / "Mods").mkdir(parents=True)
+    (mods_dir / "Mods" / "Sample.pak").write_bytes(b"pak")
+    mods_recipe = engine.evaluate_transforms(mods_dir, bg3, mod_uid, "ModsFolder")
+    assert mods_recipe is not None
+    assert mods_recipe.root_subfolder == "Mods"
+    assert mods_recipe.folder_mappings == {}
+
+    wrapped_mods_dir = tmp_path / "bg3_wrapped_mods_folder"
+    (wrapped_mods_dir / "MyMod_v1" / "Mods").mkdir(parents=True)
+    (wrapped_mods_dir / "MyMod_v1" / "Mods" / "Sample.pak").write_bytes(b"pak")
+    wrapped_mods_recipe = engine.evaluate_transforms(
+        wrapped_mods_dir, bg3, mod_uid, "WrappedModsFolder"
+    )
+    assert wrapped_mods_recipe is not None
+    assert wrapped_mods_recipe.auto_transform_id == "bg3_wrapped_pak_routing"
+    assert wrapped_mods_recipe.root_subfolder == "MyMod_v1"
+    assert wrapped_mods_recipe.folder_mappings == {"Mods/Sample.pak": "."}
+
+    # Multi-variant non-FOMOD .pak folders must NOT be flattened blindly.
+    multi_variant_dir = tmp_path / "bg3_multi_variant"
+    (multi_variant_dir / "01 Vanilla Stats").mkdir(parents=True)
+    (multi_variant_dir / "01 Vanilla Stats" / "VanillaMod.pak").write_bytes(b"pak")
+    (multi_variant_dir / "02 Rebalanced").mkdir(parents=True)
+    (multi_variant_dir / "02 Rebalanced" / "RebalancedMod.pak").write_bytes(b"pak")
+    assert engine.evaluate_transforms(multi_variant_dir, bg3, mod_uid, "MultiVariant") is None
+
     dos2 = plugin_registry.get_plugin("divinityoriginalsin2definitiveedition")
     assert dos2.deploy_order.enabled is False
     dos2_pak = dos2.get_deployment_rule(Path("Campaign.pak"))
@@ -2131,7 +2175,9 @@ def test_re_engine_wrapped_pak_and_unreal_logicmods_non_shadowing(tmp_path: Path
     (re4_stg / "OptionA" / "patch.pak").write_bytes(b"pak")
     re4_recipe = engine.evaluate_transforms(re4_stg, re4, mod_uid, "Wrapped Pak")
     assert re4_recipe is not None
-    assert re4_recipe.folder_mappings == {"OptionA/patch.pak": "."}
+    assert re4_recipe.auto_transform_id == "unwrap_single_folder"
+    assert re4_recipe.root_subfolder == "OptionA"
+    assert re4_recipe.folder_mappings == {}
 
     pal = plugin_registry.get_plugin("palworld")
     pal_stg = tmp_path / "pal_combo"
@@ -2200,7 +2246,9 @@ def test_remediated_non_unity_transforms_and_executables(tmp_path: Path) -> None
     (bg3_stg / "Nested" / "Faces.pak").write_bytes(b"pak")
     bg3_recipe = engine.evaluate_transforms(bg3_stg, bg3, mod_uid, "Faces")
     assert bg3_recipe is not None
-    assert bg3_recipe.folder_mappings == {"Nested/Faces.pak": "."}
+    assert bg3_recipe.auto_transform_id == "unwrap_single_folder"
+    assert bg3_recipe.root_subfolder == "Nested"
+    assert bg3_recipe.folder_mappings == {}
 
     dl2 = plugin_registry.get_plugin("dyinglight2")
     assert "%USERPROFILE%/Documents/Dying Light 2/out/logs" in dl2.game_log_dirs

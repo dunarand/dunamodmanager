@@ -779,3 +779,58 @@ def test_versioned_mod_title_route_plans_and_applies_without_collision(tmp_path:
     actual_paths = service.apply_recipe_to_staging(staging_dir, recipe)
     actual_rels = sorted(p.relative_to(staging_dir).as_posix() for p in actual_paths)
     assert actual_rels == expected_files
+
+
+def test_single_wrapper_unwraps_canonical_root_file_without_flattening_variants(
+    tmp_path: Path,
+) -> None:
+    """Single wrapper around a root-canonical file unwraps; multi-variant folders stay untouched."""
+    plugin = _create_mock_plugin(
+        deployment_rules=[
+            DeploymentRule(pattern="*.pak", strategy="hardlink"),
+            DeploymentRule(pattern="info.json", strategy="ignore"),
+            DeploymentRule(pattern="**", strategy="ignore"),
+        ],
+        archive_transforms=[
+            ArchiveTransformRule(
+                id="mods_pak_routing",
+                name="Mods PAK Routing",
+                unwrap_single_folder=True,
+                when=ArchiveTransformCondition(has_any=["Mods/*.pak"], missing_all=["*.pak"]),
+                route=[ArchiveTransformMapping(match="Mods/*.pak", to=".")],
+            )
+        ],
+    )
+    engine = ArchiveTransformEngine()
+    mod_uid = "00000000-0000-4000-8000-000000000456"
+
+    single = tmp_path / "single"
+    (single / "Release_v1").mkdir(parents=True)
+    (single / "Release_v1" / "Sample.pak").write_bytes(b"pak")
+    (single / "info.json").write_text("{}", encoding="utf-8")
+    recipe = engine.evaluate_transforms(single, plugin, mod_uid, "Single")
+    assert recipe is not None
+    assert recipe.recipe_type == RecipeType.FILE_FILTER
+    assert recipe.auto_transform_id == "unwrap_single_folder"
+    assert recipe.root_subfolder == "Release_v1"
+    assert recipe.folder_mappings == {}
+
+    variants = tmp_path / "variants"
+    (variants / "Option A").mkdir(parents=True)
+    (variants / "Option A" / "A.pak").write_bytes(b"pak")
+    (variants / "Option B").mkdir(parents=True)
+    (variants / "Option B" / "B.pak").write_bytes(b"pak")
+    assert engine.evaluate_transforms(variants, plugin, mod_uid, "Variants") is None
+
+    # Recursive non-ignore rules (e.g. **/*.dll) keep their wrapper folder intact.
+    recursive_plugin = _create_mock_plugin(
+        deployment_rules=[
+            DeploymentRule(pattern="**/*.dll", strategy="hardlink"),
+            DeploymentRule(pattern="*.dll", strategy="hardlink"),
+            DeploymentRule(pattern="**", strategy="ignore"),
+        ]
+    )
+    nested_dll = tmp_path / "nested_dll"
+    (nested_dll / "PluginFolder").mkdir(parents=True)
+    (nested_dll / "PluginFolder" / "Plugin.dll").write_bytes(b"dll")
+    assert engine.evaluate_transforms(nested_dll, recursive_plugin, mod_uid, "DllMod") is None
