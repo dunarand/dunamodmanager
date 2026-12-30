@@ -3029,3 +3029,112 @@ def test_bundled_storefront_domain_mappings() -> None:
     generic = plugin_registry.get_plugin("generic")
     assert generic.nexus_domain is None
     assert generic.thunderstore_community is None
+
+
+def test_thesims4_package_deployment_guards_and_nested_cc_behavior(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Sims 4 deploys nested CC/scripts while blocking FOMOD and macOS junk."""
+    from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
+    from dunamodmanager.core.staging import stage_mod
+
+    sims4 = plugin_registry.get_plugin("thesims4")
+    game_root = tmp_path / "game"
+    mods_root = tmp_path / "documents_mods"
+    tray_root = tmp_path / "documents_tray"
+    for directory in (game_root, mods_root, tray_root):
+        directory.mkdir()
+
+    monkeypatch.setattr(
+        sims4,
+        "resolve_target_roots",
+        lambda deployment_root=None: {
+            "game_root": game_root,
+            "documents_mods": mods_root,
+            "documents_tray": tray_root,
+        },
+    )
+
+    # 1. Explicit ignore rules precede recursive asset globs
+    for ignored in (
+        "__MACOSX/MyCC/._hair.package",
+        "Wrapper/__MACOSX/._hair.package",
+        "MyCC/._hair.package",
+        "._hair.package",
+        "MyCC/.DS_Store",
+        "MyCC/Thumbs.db",
+        "fomod/ModuleConfig.xml",
+        "fomod/preview.package",
+        "Wrapper/fomod/preview.package",
+    ):
+        assert isinstance(sims4.get_deployment_strategy(Path(ignored)), IgnoreStrategy), ignored
+
+    # 2. Single-wrapper CC + __MACOSX/._* junk deploys only the real .package
+    mac_mod = tmp_path / "staging" / "thesims4" / "HairCC_00000000-0000-4000-8000-000000000101"
+    (mac_mod / "__MACOSX" / "MyCC").mkdir(parents=True)
+    (mac_mod / "__MACOSX" / "MyCC" / "._hair.package").write_bytes(b"appledouble")
+    (mac_mod / "MyCC").mkdir(parents=True)
+    (mac_mod / "MyCC" / "._hair.package").write_bytes(b"appledouble")
+    (mac_mod / "MyCC" / "hair.package").write_bytes(b"dbpf-hair")
+    (mac_mod / ".DS_Store").write_bytes(b"ds")
+    (mac_mod / "README.txt").write_text("notes", encoding="utf-8")
+
+    deployed_mac = stage_mod(mac_mod, game_root, plugin=sims4)
+    assert deployed_mac == [mods_root / "MyCC" / "hair.package"]
+    assert not (mods_root / "__MACOSX").exists()
+    assert not (mods_root / "MyCC" / "._hair.package").exists()
+
+    # 3. Legitimate nested .package CC (multi-subfolder & multi-category) and 0-1 subfolder scripts
+    cc_mod = tmp_path / "staging" / "thesims4" / "CreatorPack_00000000-0000-4000-8000-000000000102"
+    (cc_mod / "AuthorName" / "Hair").mkdir(parents=True)
+    (cc_mod / "AuthorName" / "Hair" / "style.package").write_bytes(b"hair")
+    (cc_mod / "Eyes").mkdir(parents=True)
+    (cc_mod / "Eyes" / "eyes.package").write_bytes(b"eyes")
+    (cc_mod / "MCCC").mkdir(parents=True)
+    (cc_mod / "MCCC" / "mc.ts4script").write_bytes(b"script")
+    (cc_mod / "root_script.ts4script").write_bytes(b"root-script")
+
+    deployed_cc = stage_mod(cc_mod, game_root, plugin=sims4)
+    assert set(deployed_cc) == {
+        mods_root / "AuthorName" / "Hair" / "style.package",
+        mods_root / "Eyes" / "eyes.package",
+        mods_root / "MCCC" / "mc.ts4script",
+        mods_root / "root_script.ts4script",
+    }
+
+    # 4. Unconfigured FOMOD archive never deploys unselected options
+    fomod_mod = tmp_path / "staging" / "thesims4" / "FomodCC_00000000-0000-4000-8000-000000000103"
+    (fomod_mod / "fomod").mkdir(parents=True)
+    (fomod_mod / "fomod" / "ModuleConfig.xml").write_text("<config/>", encoding="utf-8")
+    (fomod_mod / "00 Main").mkdir(parents=True)
+    (fomod_mod / "00 Main" / "option.package").write_bytes(b"unselected")
+
+    deployed_unconfigured = stage_mod(fomod_mod, game_root, plugin=sims4)
+    assert deployed_unconfigured == []
+    assert not (mods_root / "00 Main" / "option.package").exists()
+
+    # Once configured (.dmm_fomod cache replaces raw fomod/), selected payload deploys cleanly
+    configured_fomod = (
+        tmp_path / "staging" / "thesims4" / "ConfiguredFomod_00000000-0000-4000-8000-000000000104"
+    )
+    (configured_fomod / ".dmm_fomod").mkdir(parents=True)
+    (configured_fomod / ".dmm_fomod" / "ModuleConfig.xml").write_text("<config/>", encoding="utf-8")
+    (configured_fomod / "selected.package").write_bytes(b"selected")
+
+    deployed_configured = stage_mod(configured_fomod, game_root, plugin=sims4)
+    assert deployed_configured == [mods_root / "selected.package"]
+
+    # 5. Competing multi-variant folders remain discoverable for variant selection
+    variant_mod = (
+        tmp_path / "staging" / "thesims4" / "Variants_00000000-0000-4000-8000-000000000105"
+    )
+    (variant_mod / "01 Maxis Match").mkdir(parents=True)
+    (variant_mod / "01 Maxis Match" / "style.package").write_bytes(b"mm")
+    (variant_mod / "02 Alpha").mkdir(parents=True)
+    (variant_mod / "02 Alpha" / "style.package").write_bytes(b"alpha")
+
+    recipe_service = StagingRecipeService.__new__(StagingRecipeService)
+    assert recipe_service.detect_variant_folders(variant_mod, game_id="thesims4") == [
+        "01 Maxis Match",
+        "02 Alpha",
+    ]

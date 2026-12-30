@@ -83,6 +83,56 @@ def has_raw_fomod_dir(staging_dir: Path) -> bool:
     return False
 
 
+def _dir_has_module_config(fomod_dir: Path) -> bool:
+    """Return True if fomod_dir directly contains a regular ModuleConfig.xml file."""
+    if not fomod_dir.is_dir() or fomod_dir.is_symlink():
+        return False
+    direct = fomod_dir / "ModuleConfig.xml"
+    if direct.is_file() and not direct.is_symlink():
+        return True
+    try:
+        for child in fomod_dir.iterdir():
+            if (
+                child.name.casefold() == "moduleconfig.xml"
+                and child.is_file()
+                and not child.is_symlink()
+            ):
+                return True
+    except OSError as exc:
+        logger.debug("Failed inspecting FOMOD directory '%s': %s", fomod_dir, exc)
+    return False
+
+
+def has_unconfigured_fomod(staging_dir: Path) -> bool:
+    """Return True if staging_dir contains an unconfigured raw fomod/ModuleConfig.xml.
+
+    Installed FOMODs move installer metadata into `.dmm_fomod/`, so cached metadata
+    under `.dmm_fomod/` does not count as unconfigured. Metadata-only `fomod/info.xml`
+    directories without `ModuleConfig.xml` also return False.
+    """
+    if not staging_dir.is_dir():
+        return False
+    try:
+        for child in staging_dir.iterdir():
+            if not child.is_dir() or child.is_symlink():
+                continue
+            name_cf = child.name.casefold()
+            if name_cf.startswith(".dmm_") or name_cf == "__macosx":
+                continue
+            if name_cf == "fomod" and _dir_has_module_config(child):
+                return True
+            # Also guard wrapped FOMOD archives (e.g. <Wrapper>/fomod/ModuleConfig.xml).
+            try:
+                for nested in child.iterdir():
+                    if nested.name.casefold() == "fomod" and _dir_has_module_config(nested):
+                        return True
+            except OSError as exc:
+                logger.debug("Failed checking nested FOMOD directory in '%s': %s", child, exc)
+    except OSError as exc:
+        logger.debug("Failed checking unconfigured FOMOD in '%s': %s", staging_dir, exc)
+    return False
+
+
 def is_installed_fomod_staging(staging_dir: Path) -> bool:
     """Return True if staging_dir holds an installed FOMOD output tree without raw input."""
     if not staging_dir.is_dir() or has_raw_fomod_dir(staging_dir):

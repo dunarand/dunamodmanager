@@ -870,3 +870,89 @@ def test_multistep_fomod_archive_extraction_and_selection(tmp_path: Path):
 
     # Metadata cached for future reconfiguration
     assert (staging / ".dmm_fomod" / "ModuleConfig.xml").is_file()
+
+
+def test_has_unconfigured_fomod_distinguishes_raw_wrapped_cached_and_info_only(
+    tmp_path: Path,
+) -> None:
+    from dunamodmanager.core.fomod import has_unconfigured_fomod
+
+    raw = tmp_path / "raw"
+    (raw / "FOMOD").mkdir(parents=True)
+    (raw / "FOMOD" / "moduleconfig.xml").write_text("<config/>", encoding="utf-8")
+    assert has_unconfigured_fomod(raw) is True
+
+    wrapped = tmp_path / "wrapped"
+    (wrapped / "OuterWrapper" / "fomod").mkdir(parents=True)
+    (wrapped / "OuterWrapper" / "fomod" / "ModuleConfig.xml").write_text(
+        "<config/>", encoding="utf-8"
+    )
+    assert has_unconfigured_fomod(wrapped) is True
+
+    configured = tmp_path / "configured"
+    (configured / ".dmm_fomod").mkdir(parents=True)
+    (configured / ".dmm_fomod" / "ModuleConfig.xml").write_text("<config/>", encoding="utf-8")
+    assert has_unconfigured_fomod(configured) is False
+
+    info_only = tmp_path / "info_only"
+    (info_only / "fomod").mkdir(parents=True)
+    (info_only / "fomod" / "info.xml").write_text("<fomod/>", encoding="utf-8")
+    assert has_unconfigured_fomod(info_only) is False
+
+    macosx_only = tmp_path / "macosx_only"
+    (macosx_only / "__MACOSX" / "fomod").mkdir(parents=True)
+    (macosx_only / "__MACOSX" / "fomod" / "ModuleConfig.xml").write_text(
+        "<config/>", encoding="utf-8"
+    )
+    assert has_unconfigured_fomod(macosx_only) is False
+
+
+def test_stage_mod_skips_unconfigured_fomod_and_macos_resource_forks(tmp_path: Path) -> None:
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.models import DeploymentRule
+    from dunamodmanager.core.staging import stage_mod
+
+    game_root = tmp_path / "game"
+    game_root.mkdir()
+    plugin = BaseGamePlugin(
+        game_id="Test Game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deployment_root=game_root,
+        deployment_rules=[
+            DeploymentRule(pattern="**/*.pkg", strategy="hardlink", fallback="symlink"),
+            DeploymentRule(pattern="**", strategy="ignore"),
+        ],
+    )
+
+    # Unconfigured FOMOD must not deploy any option files even with a recursive rule
+    unconfigured = (
+        tmp_path / "staging" / "test_game" / "Unconfigured_00000000-0000-4000-8000-000000000201"
+    )
+    (unconfigured / "fomod").mkdir(parents=True)
+    (unconfigured / "fomod" / "ModuleConfig.xml").write_text("<config/>", encoding="utf-8")
+    (unconfigured / "00 Main").mkdir(parents=True)
+    (unconfigured / "00 Main" / "option.pkg").write_bytes(b"opt")
+    assert stage_mod(unconfigured, game_root, plugin=plugin) == []
+    assert not (game_root / "00 Main" / "option.pkg").exists()
+
+    # Metadata-only fomod/info.xml without ModuleConfig.xml deploys normally
+    metadata_only = (
+        tmp_path / "staging" / "test_game" / "InfoOnly_00000000-0000-4000-8000-000000000202"
+    )
+    (metadata_only / "fomod").mkdir(parents=True)
+    (metadata_only / "fomod" / "info.xml").write_text("<fomod/>", encoding="utf-8")
+    (metadata_only / "Pack").mkdir(parents=True)
+    (metadata_only / "Pack" / "item.pkg").write_bytes(b"item")
+    assert stage_mod(metadata_only, game_root, plugin=plugin) == [game_root / "Pack" / "item.pkg"]
+
+    # __MACOSX directories and ._ AppleDouble files are skipped even without explicit ignore rules
+    mac_mod = tmp_path / "staging" / "test_game" / "MacJunk_00000000-0000-4000-8000-000000000203"
+    (mac_mod / "__MACOSX" / "Pack").mkdir(parents=True)
+    (mac_mod / "__MACOSX" / "Pack" / "._asset.pkg").write_bytes(b"junk")
+    (mac_mod / "Pack").mkdir(parents=True)
+    (mac_mod / "Pack" / "._asset.pkg").write_bytes(b"junk")
+    (mac_mod / "Pack" / "asset.pkg").write_bytes(b"real")
+    assert stage_mod(mac_mod, game_root, plugin=plugin) == [game_root / "Pack" / "asset.pkg"]
+    assert not (game_root / "__MACOSX").exists()
+    assert not (game_root / "Pack" / "._asset.pkg").exists()

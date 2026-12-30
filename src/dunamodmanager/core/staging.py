@@ -4157,11 +4157,23 @@ def stage_mod(
 
     sequential_stem_indices = get_sequential_stem_indices(mod_dir, plugin, order_index)
 
-    for root, dirs, files in os.walk(mod_dir_str, onerror=_raise_walk_error):
-        dirs[:] = [d for d in dirs if not d.casefold().startswith(".dmm_")]
+    from dunamodmanager.core.fomod import has_unconfigured_fomod
+
+    if has_unconfigured_fomod(mod_dir):
+        logger.warning(
+            "Skipping deployment for unconfigured FOMOD staging directory: %s", mod_dir.name
+        )
+        walk_entries: Iterable[tuple[str, list[str], list[str]]] = ()
+    else:
+        walk_entries = os.walk(mod_dir_str, onerror=_raise_walk_error)
+
+    for root, dirs, files in walk_entries:
+        dirs[:] = [
+            d for d in dirs if not d.casefold().startswith(".dmm_") and d.casefold() != "__macosx"
+        ]
         rel_dir = root[prefix_len:]
         for f in files:
-            if f.casefold().startswith(".dmm_"):
+            if f.casefold().startswith(".dmm_") or f.startswith("._"):
                 continue
             rel_path = Path(rel_dir, f) if rel_dir else Path(f)
             moving = moving_records.pop(rel_path.as_posix(), None)

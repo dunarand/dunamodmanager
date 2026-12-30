@@ -24,13 +24,33 @@ target_roots:
     label: "The Sims 4 Tray (Documents)"
     path: "%USERPROFILE%/Documents/Electronic Arts/The Sims 4/Tray"
 deployment_rules:
+  # 0. Installer metadata & OS resource-fork junk (must precede recursive asset globs)
+  - pattern: "fomod/**"
+    strategy: "ignore"
+  - pattern: "**/fomod/**"
+    strategy: "ignore"
+  - pattern: "__MACOSX/**"
+    strategy: "ignore"
+  - pattern: "**/__MACOSX/**"
+    strategy: "ignore"
+  - pattern: "**/._*"
+    strategy: "ignore"
+  - pattern: "**/.DS_Store"
+    strategy: "ignore"
+  - pattern: "**/Thumbs.db"
+    strategy: "ignore"
+
   # 1. Script mods (.ts4script) require copy fallback in Documents/.../Mods
+  #    (Sims 4 loads .ts4script up to 1 subfolder deep; deeper scripts are lifted by archive_transforms)
   - pattern: "**/*.ts4script"
     target_root: "documents_mods"
     strategy: "hardlink"
     fallback: "copy"
 
   # 2. Custom content and tuning packages (.package) in Documents/.../Mods
+  #    Intentionally recursive because Sims 4's Resource.cfg loads .package CC up to 5 subfolders deep
+  #    (e.g. AuthorName/Hair/style.package or multi-category packs like Hair/ + Eyes/).
+  #    Competing multi-variant archives without FOMOD are handled via DMM's variant folder selector.
   - pattern: "**/*.package"
     target_root: "documents_mods"
     strategy: "hardlink"
@@ -85,8 +105,6 @@ deployment_rules:
     fallback: "copy"
 
   # 5. Packaging & documentation to skip
-  - pattern: "fomod/**"
-    strategy: "ignore"
   - pattern: "*.txt"
     strategy: "ignore"
   - pattern: "*.md"
@@ -110,10 +128,6 @@ deployment_rules:
   - pattern: "*.gz"
     strategy: "ignore"
   - pattern: "*.url"
-    strategy: "ignore"
-  - pattern: "**/.DS_Store"
-    strategy: "ignore"
-  - pattern: "**/Thumbs.db"
     strategy: "ignore"
   - pattern: "**"
     strategy: "ignore"
