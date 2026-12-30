@@ -22,7 +22,7 @@ import tempfile
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -31,6 +31,7 @@ from dunamodmanager.core.archive import extract_archive
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.models.recipe import RecipeType, StagingRecipe
 from dunamodmanager.core.plugins.base import BaseGamePlugin
+from dunamodmanager.core.plugins.models import ArchiveTransformRule, match_glob_pattern
 from dunamodmanager.core.plugins.paths import resolve_portable_path
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.plugins.strategies import (
@@ -39,10 +40,14 @@ from dunamodmanager.core.plugins.strategies import (
     IgnoreStrategy,
     SymlinkStrategy,
 )
-from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+from dunamodmanager.core.services.archive_transform_service import (
+    KNOWN_PROTECTED_ROOT_BINARIES,
+    ArchiveTransformEngine,
+)
 from dunamodmanager.core.services.proton.detector import ProxyDllDetector
 from dunamodmanager.core.services.proton.environment import ProtonEnvironmentService
 from dunamodmanager.core.services.proton.registry import ProtonPrefixRegService
+from dunamodmanager.core.services.recipe_plan import build_transformation_plan
 from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
 from dunamodmanager.core.services.steam.vdf import SteamVdfService
 from dunamodmanager.core.services.tool_config_loader import ToolConfigLoader
@@ -331,7 +336,7 @@ def _check_portable_paths(
     game_dir: Path,
     prefix_dir: Path,
 ) -> CheckOutcome:
-    """Verify target_roots, game_log_dirs, and mod_log_dirs resolve cleanly."""
+    """Verify target_roots, game_log_dirs, mod_log_dirs, and deploy_order paths resolve cleanly."""
     errors: list[str] = []
 
     for root_id, target in (plugin.target_roots or {}).items():
@@ -357,6 +362,25 @@ def _check_portable_paths(
             if resolved is None:
                 errors.append(f"{label} entry {raw_path!r} failed to resolve")
 
+    deploy_order_checked = 0
+    deploy_order = getattr(plugin, "deploy_order", None)
+    if deploy_order is not None and getattr(deploy_order, "enabled", False):
+        for attr in (
+            "output_file",
+            "proton_output_file",
+            "native_output_file",
+            "plugins_txt_path",
+            "loadorder_txt_path",
+        ):
+            raw_path = getattr(deploy_order, attr, None)
+            if raw_path:
+                deploy_order_checked += 1
+                resolved = resolve_portable_path(
+                    raw_path, prefix_dir=prefix_dir, deployment_root=game_dir
+                )
+                if resolved is None:
+                    errors.append(f"deploy_order.{attr}={raw_path!r} failed to resolve")
+
     return CheckOutcome(
         name="portable_paths",
         category="environment",
@@ -364,7 +388,386 @@ def _check_portable_paths(
         details=(
             f"Checked {len(plugin.target_roots or {})} target roots, "
             f"{len(plugin.game_log_dirs or [])} game log dirs, "
-            f"{len(plugin.mod_log_dirs or [])} mod log dirs"
+            f"{len(plugin.mod_log_dirs or [])} mod log dirs, "
+            f"{deploy_order_checked} deploy_order paths"
+        ),
+        errors=errors,
+    )
+
+
+def _format_route_target(route_to: str, plugin: BaseGamePlugin) -> str:
+    """Format a transform route target template with synthetic preview tokens."""
+    return (
+        route_to.replace("{mod_uid}", "preview")
+        .replace("{mod_title}", "SampleMod")
+        .replace("{game_domain}", plugin.domain_name)
+        .replace("{thunderstore_package}", "Author-SampleMod")
+        .strip()
+        .strip("/")
+    )
+
+
+def _extract_extension_hint(
+    rule: ArchiveTransformRule,
+    plugin: BaseGamePlugin,
+) -> str:
+    """Choose a concrete file extension likely accepted by the rule and deployment_rules."""
+    for pat in list(rule.when.has_any) + [rt.match for rt in rule.route]:
+        clean = pat.strip().replace("\\", "/")
+        if clean.endswith("/**") or clean in ("*", "**"):
+            continue
+        name = PurePosixPath(clean).name
+        if "." in name:
+            ext = "." + name.rsplit(".", 1)[1]
+            if ext and not any(ch in ext for ch in "*?[]/"):
+                return ext
+
+    route_targets = [
+        tgt for rt in rule.route if (tgt := _format_route_target(rt.to, plugin)) and tgt != "."
+    ]
+
+    # If a generic .dat file is already accepted at any route target, keep .dat to avoid
+    # colliding with extension-specific earlier rules (e.g. **/*.pak).
+    for tgt in route_targets:
+        dep_rule = plugin.get_deployment_rule(Path(f"{tgt}/sample_mod.dat"))
+        if dep_rule is not None and dep_rule.strategy != "ignore":
+            return ".dat"
+
+    # Inspect non-ignore deployment_rules scoped to a route target directory
+    for dep in plugin.deployment_rules or []:
+        if dep.strategy == "ignore":
+            continue
+        dep_pat = dep.pattern.strip().replace("\\", "/")
+        dep_lower = dep_pat.lower()
+        if route_targets and not any(
+            dep_lower.startswith(f"{tgt.lower()}/") or dep_lower.startswith("**/")
+            for tgt in route_targets
+        ):
+            continue
+        name = PurePosixPath(dep_pat).name
+        if "." in name:
+            ext = "." + name.rsplit(".", 1)[1]
+            if ext and not any(ch in ext for ch in "*?[]/"):
+                return ext
+
+    return ".dat"
+
+
+def _extract_trailing_subpath_hint(
+    rule: ArchiveTransformRule,
+    plugin: BaseGamePlugin,
+    fallback_ext: str,
+) -> str:
+    """Choose a relative leaf path under a routed directory when deployment_rules need a subdir."""
+    for rt in rule.route:
+        if not rt.match.strip().replace("\\", "/").endswith("/**"):
+            continue
+        tgt = _format_route_target(rt.to, plugin)
+        if not tgt or tgt == ".":
+            continue
+        direct_rule = plugin.get_deployment_rule(Path(f"{tgt}/sample_mod{fallback_ext}"))
+        if direct_rule is not None and direct_rule.strategy != "ignore":
+            return f"sample_mod{fallback_ext}"
+        tgt_prefix = f"{tgt.lower()}/"
+        for dep in plugin.deployment_rules or []:
+            if dep.strategy == "ignore":
+                continue
+            dep_pat = dep.pattern.strip().replace("\\", "/")
+            if not dep_pat.lower().startswith(tgt_prefix):
+                continue
+            suffix = dep_pat[len(tgt_prefix) :].strip("/")
+            if not suffix:
+                continue
+            parts: list[str] = []
+            for seg in suffix.split("/"):
+                if seg == "**":
+                    parts.append(f"sample_mod{fallback_ext}")
+                else:
+                    parts.append(seg.replace("*", "sample_mod").replace("?", "x"))
+            if parts and "." not in parts[-1]:
+                parts.append(f"sample_mod{fallback_ext}")
+            if parts:
+                return "/".join(parts)
+    return f"sample_mod{fallback_ext}"
+
+
+def _synthesize_paths_for_glob(
+    pattern: str,
+    *,
+    fallback_ext: str,
+    protected_names: set[str],
+    trailing_subpath: str | None = None,
+) -> list[str]:
+    """Synthesize up to two minimal concrete relative POSIX file paths matching a glob pattern."""
+    clean = pattern.strip().replace("\\", "/").strip("/")
+    leaf_path = trailing_subpath or f"sample_mod{fallback_ext}"
+    if not clean or clean in ("*", "**"):
+        return [f"sample_mod{fallback_ext}"]
+
+    raw_parts = [p for p in clean.split("/") if p]
+    variants_parts: list[list[str]] = []
+
+    if "**" in raw_parts:
+        # Variant 1: collapse non-trailing '**' to zero directory levels
+        v0: list[str] = []
+        for idx, part in enumerate(raw_parts):
+            if part == "**":
+                if idx == len(raw_parts) - 1:
+                    v0.extend(leaf_path.split("/"))
+            else:
+                v0.append(part)
+        if v0:
+            variants_parts.append(v0)
+
+        # Variant 2: expand non-trailing '**' to one nested directory level
+        v1: list[str] = []
+        for idx, part in enumerate(raw_parts):
+            if part == "**":
+                if idx == len(raw_parts) - 1:
+                    v1.extend(leaf_path.split("/"))
+                else:
+                    v1.append("nested")
+            else:
+                v1.append(part)
+        if v1 and v1 != v0:
+            variants_parts.append(v1)
+    else:
+        variants_parts.append(raw_parts)
+
+    results: list[str] = []
+    for parts in variants_parts:
+        concrete: list[str] = []
+        for part in parts:
+            seg = part.replace("*", "sample_mod").replace("?", "x")
+            concrete.append(seg)
+
+        # If the final segment looks like a bare directory (no extension and no wildcards in
+        # the original final segment), place a concrete file inside it so both the directory
+        # and a routable file exist on disk.
+        orig_last = raw_parts[-1]
+        if (
+            orig_last != "**"
+            and "." not in orig_last
+            and "*" not in orig_last
+            and "?" not in orig_last
+        ):
+            concrete.append(f"sample_mod{fallback_ext}")
+
+        # Avoid protected root binary collisions on the leaf filename
+        if concrete[-1].lower() in protected_names:
+            stem = PurePosixPath(concrete[-1]).stem
+            suffix = PurePosixPath(concrete[-1]).suffix
+            if "*" in orig_last or "?" in orig_last:
+                concrete[-1] = f"safe_{stem}{suffix}"
+
+        rel = "/".join(concrete)
+        if rel not in results:
+            results.append(rel)
+
+    return results
+
+
+def _path_and_parents(rel_path: str) -> list[str]:
+    """Return a relative POSIX path and all of its non-empty parent directory paths."""
+    parts = PurePosixPath(rel_path).parts
+    return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
+def _violates_missing_all(paths: list[str], missing_all: list[str]) -> bool:
+    """Return True if any synthesized file or parent directory matches when.missing_all."""
+    if not missing_all:
+        return False
+    all_entries: set[str] = set()
+    for p in paths:
+        all_entries.update(_path_and_parents(p))
+    return any(match_glob_pattern(entry, pat) for entry in all_entries for pat in missing_all)
+
+
+def _was_path_routed(
+    src_rel: str,
+    folder_mappings: dict[str, str],
+    unwrapped_wrapper: str | None,
+) -> bool:
+    """Return True if src_rel was matched by folder_mappings (directly or via parent dir)."""
+    effective_src = src_rel
+    if unwrapped_wrapper:
+        prefix = f"{unwrapped_wrapper}/"
+        if effective_src.startswith(prefix):
+            effective_src = effective_src[len(prefix) :]
+        else:
+            return False
+    if effective_src in folder_mappings:
+        return True
+    for mapped_src in folder_mappings:
+        norm = mapped_src.strip("/")
+        if norm and effective_src.startswith(f"{norm}/"):
+            return True
+    return False
+
+
+def _check_archive_transform_rules(
+    plugin: BaseGamePlugin,
+    work_root: Path,
+    db: DatabaseManager,
+) -> CheckOutcome:
+    """Synthesize minimal layouts for each archive_transform rule to verify reachability."""
+    active_rules = [r for r in (plugin.archive_transforms or []) if getattr(r, "enabled", True)]
+    if not active_rules:
+        return CheckOutcome(
+            name="archive_transform_rules",
+            category="transforms",
+            passed=True,
+            details="No active archive_transforms rules defined",
+        )
+
+    protected_names = set(KNOWN_PROTECTED_ROOT_BINARIES)
+    for po in plugin.proxy_overrides or []:
+        target = getattr(po, "target_dll", "")
+        if target:
+            protected_names.add(f"{target.lower().removesuffix('.dll')}.dll")
+    for exe in plugin.exe_names or []:
+        protected_names.add(PurePosixPath(exe).name.lower())
+
+    engine = ArchiveTransformEngine(db)
+    errors: list[str] = []
+    verified_count = 0
+    skipped_count = 0
+
+    for rule in active_rules:
+        fallback_ext = _extract_extension_hint(rule, plugin)
+        trailing_subpath = _extract_trailing_subpath_hint(rule, plugin, fallback_ext)
+        uses_ts_pkg = any("{thunderstore_package}" in rt.to for rt in rule.route)
+        mod_title = "SampleMod"
+        preview_mod_uid = str(uuid.uuid4())
+        file_name = "Author-SampleMod-1.0.0.zip" if uses_ts_pkg else f"{rule.id}.zip"
+
+        # Synthesize candidate layouts from when.has_any (and route.match when needed)
+        trigger_patterns = list(rule.when.has_any) or [rt.match for rt in rule.route]
+        route_extras: list[str] = []
+        for rt in rule.route:
+            if rt.match == "*":
+                continue
+            for cand in _synthesize_paths_for_glob(
+                rt.match,
+                fallback_ext=fallback_ext,
+                protected_names=protected_names,
+                trailing_subpath=trailing_subpath,
+            ):
+                if not _violates_missing_all([cand], rule.when.missing_all):
+                    route_extras.append(cand)
+                    break
+            if route_extras:
+                break
+
+        candidate_layouts: list[list[str]] = []
+        for pat in trigger_patterns:
+            for trig in _synthesize_paths_for_glob(
+                pat,
+                fallback_ext=fallback_ext,
+                protected_names=protected_names,
+                trailing_subpath=trailing_subpath,
+            ):
+                if _violates_missing_all([trig], rule.when.missing_all):
+                    continue
+                if [trig] not in candidate_layouts:
+                    candidate_layouts.append([trig])
+                for extra in route_extras:
+                    if extra != trig:
+                        combo = [trig, extra]
+                        if not _violates_missing_all(combo, rule.when.missing_all):
+                            if combo not in candidate_layouts:
+                                candidate_layouts.append(combo)
+
+        if not candidate_layouts:
+            skipped_count += 1
+            continue
+
+        matched_layout: list[str] | None = None
+        matched_case_dir: Path | None = None
+        matched_preview = None
+        shadowed_by: str | None = None
+        isolated_matched = False
+
+        for idx, layout in enumerate(candidate_layouts):
+            case_dir = work_root / f"xform_{rule.id}_{idx}_{uuid.uuid4().hex[:6]}"
+            case_dir.mkdir(parents=True, exist_ok=True)
+            for rel in layout:
+                target_file = case_dir / rel
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                target_file.write_text(f"synthetic payload for {rel}\n", encoding="utf-8")
+
+            preview = engine.preview_transforms(
+                case_dir,
+                plugin,
+                mod_uid=preview_mod_uid,
+                mod_title=mod_title,
+                file_name=file_name,
+            )
+            if preview.matched_rule_id == rule.id:
+                matched_layout = layout
+                matched_case_dir = case_dir
+                matched_preview = preview
+                break
+
+            # Distinguish genuine shadowing from an incomplete synthetic layout
+            iso = engine.preview_transforms(
+                case_dir,
+                plugin,
+                rules_override=[rule],
+                mod_uid=preview_mod_uid,
+                mod_title=mod_title,
+                file_name=file_name,
+            )
+            if iso.matched_rule_id == rule.id:
+                isolated_matched = True
+                if shadowed_by is None:
+                    shadowed_by = preview.matched_rule_id or preview.skipped_reason
+
+        if matched_preview is None or matched_layout is None or matched_case_dir is None:
+            if isolated_matched:
+                errors.append(
+                    f"Rule {rule.id!r} is shadowed/unreachable "
+                    f"(matched {shadowed_by!r} instead when all rules are active)"
+                )
+            else:
+                skipped_count += 1
+            continue
+
+        verified_count += 1
+
+        # Verify every routed output path is accepted by a non-ignore deployment rule
+        recipe = StagingRecipe(
+            game_id=plugin.domain_name,
+            mod_uid=preview_mod_uid,
+            recipe_type=(
+                RecipeType.HYBRID
+                if matched_preview.unwrapped_wrapper and matched_preview.folder_mappings
+                else RecipeType.FOLDER_MAP
+            ),
+            root_subfolder=matched_preview.unwrapped_wrapper,
+            folder_mappings=dict(matched_preview.folder_mappings),
+            auto_transform_id=matched_preview.matched_rule_id,
+        )
+        plan = build_transformation_plan(matched_layout, recipe, staging_dir=matched_case_dir)
+        for src_rel, dest_rel in plan.source_to_dest.items():
+            if not _was_path_routed(
+                src_rel, matched_preview.folder_mappings, matched_preview.unwrapped_wrapper
+            ):
+                continue
+            dep_rule = plugin.get_deployment_rule(Path(dest_rel))
+            if dep_rule is None or dep_rule.strategy == "ignore":
+                errors.append(
+                    f"Rule {rule.id!r} routed {src_rel!r} -> {dest_rel!r}, which is ignored by "
+                    f"deployment_rules (matched={dep_rule.pattern if dep_rule else None!r})"
+                )
+
+    return CheckOutcome(
+        name="archive_transform_rules",
+        category="transforms",
+        passed=not errors,
+        details=(
+            f"Verified {verified_count}/{len(active_rules)} archive_transforms rules"
+            + (f" ({skipped_count} skipped)" if skipped_count else "")
         ),
         errors=errors,
     )
@@ -933,13 +1336,21 @@ def verify_game_config(
         db = DatabaseManager(work_root / "compat.db")
         try:
             checks.append(_check_portable_paths(plugin_bound, game_dir, prefix_dir))
+            checks.append(_check_archive_transform_rules(plugin_bound, work_root, db))
+
+            game_spec = (catalog.get("games") or {}).get(domain, {})
+            common_xfails = game_spec.get("common_xfails") or {}
 
             # Common guard-clause cases (applied to every game)
             for common_case in catalog.get("common_cases", []):
+                effective_case = common_case
+                cid = str(common_case.get("id", ""))
+                if cid in common_xfails and not common_case.get("xfail_reason"):
+                    effective_case = {**common_case, "xfail_reason": common_xfails[cid]}
                 checks.append(
                     _run_mod_case(
                         plugin_bound,
-                        common_case,
+                        effective_case,
                         work_root,
                         game_dir,
                         prefix_dir,
@@ -948,7 +1359,6 @@ def verify_game_config(
                     )
                 )
 
-            game_spec = (catalog.get("games") or {}).get(domain, {})
             for case in game_spec.get("cases", []):
                 checks.append(
                     _run_mod_case(
