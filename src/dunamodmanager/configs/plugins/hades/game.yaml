@@ -30,10 +30,11 @@ mod_log_dirs:
 archive_transforms:
   - id: "hades_mods_directory"
     name: "Mod Importer Mods Directory"
+    unwrap_single_folder: true
     when:
-      has_any: ["Content/Mods/*/modfile.txt", "Mods/*/modfile.txt"]
+      has_any: ["Mods/*/modfile.txt"]
+      missing_all: ["Content/Mods/**"]
     route:
-      - { match: "Content/Mods/**", to: "Content/Mods" }
       - { match: "Mods/**", to: "Content/Mods" }
   - id: "hades_flat_mod"
     name: "Flat Mod Importer Package"

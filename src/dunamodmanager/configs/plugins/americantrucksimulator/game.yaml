@@ -109,16 +109,16 @@ proxy_overrides:
     url: "https://reshade.me/"
 archive_transforms:
   - id: "ats_wrapped_scs_routing"
-    name: "ATS Wrapped SCS Archive Flattening"
-    description: "Flattens subfolder-wrapped .scs mod files to root for user mod deployment."
+    name: "ATS Mod Folder SCS Flattening"
+    description: "Flattens mod/*.scs archives to root for user mod deployment without flattening multi-variant folders."
     unwrap_single_folder: true
     when:
       has_any:
-        - "**/*.scs"
+        - "mod/*.scs"
       missing_all:
         - "*.scs"
         - "bin/**"
     route:
-      - match: "**/*.scs"
+      - match: "mod/*.scs"
         to: "."
 internal_version: 1

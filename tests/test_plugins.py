@@ -3229,3 +3229,312 @@ def test_obj_elevation_ignores_repo_junk_and_deploys_valid_assets(
         if (r := plugin.get_deployment_rule(Path(rel))) is not None and r.strategy != "ignore"
     ]
     assert deployed_assets == [f"{target_prefix}/{asset_rel}"]
+
+
+def test_ats_and_dos2_preserve_multi_variant_folders_and_unwrap_single_wrappers(
+    tmp_path: Path,
+) -> None:
+    """ATS and DOS2 unwrap single wrappers and mod/Mods dirs without flattening multi-variants."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+
+    engine = ArchiveTransformEngine()
+    mod_uid = "00000000-0000-4000-8000-000000000971"
+
+    def _stage(name: str, files: list[str]) -> Path:
+        root = tmp_path / name
+        for rel in files:
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"data")
+        return root
+
+    # --- American Truck Simulator ---
+    ats = plugin_registry.get_plugin("americantrucksimulator")
+    ats_reached: set[str] = set()
+
+    ats_single = _stage("ats_single", ["MyMod_v1/truck.scs", "README.txt"])
+    ats_single_recipe = engine.evaluate_transforms(ats_single, ats, mod_uid, "TruckMod")
+    assert ats_single_recipe is not None
+    assert ats_single_recipe.auto_transform_id == "unwrap_single_folder"
+    ats_single_plan = build_transformation_plan(
+        ["MyMod_v1/truck.scs", "README.txt"], ats_single_recipe, staging_dir=ats_single
+    )
+    assert "truck.scs" in ats_single_plan.resulting_files
+    assert engine.evaluate_transforms(_stage("ats_canon", ["truck.scs"]), ats, mod_uid, "T") is None
+
+    ats_mod_dir = _stage("ats_mod_dir", ["MyMod/mod/nested_trailer.scs"])
+    ats_mod_recipe = engine.evaluate_transforms(ats_mod_dir, ats, mod_uid, "TrailerMod")
+    assert ats_mod_recipe is not None
+    assert ats_mod_recipe.auto_transform_id == "ats_wrapped_scs_routing"
+    ats_reached.add(ats_mod_recipe.auto_transform_id)
+    ats_mod_plan = build_transformation_plan(
+        ["MyMod/mod/nested_trailer.scs"], ats_mod_recipe, staging_dir=ats_mod_dir
+    )
+    assert ats_mod_plan.resulting_files == ["nested_trailer.scs"]
+
+    ats_multi = _stage("ats_multi", ["01 Heavy Cargo/heavy.scs", "02 Light Cargo/light.scs"])
+    assert engine.evaluate_transforms(ats_multi, ats, mod_uid, "CargoVariants") is None
+    assert ats_reached == {r.id for r in ats.archive_transforms}
+
+    # --- Divinity: Original Sin 2 - Definitive Edition ---
+    dos2 = plugin_registry.get_plugin("divinityoriginalsin2definitiveedition")
+    dos2_reached: set[str] = set()
+
+    dos2_single = _stage("dos2_single", ["MyMod/overhaul.pak", "README.txt"])
+    dos2_single_recipe = engine.evaluate_transforms(dos2_single, dos2, mod_uid, "Overhaul")
+    assert dos2_single_recipe is not None
+    assert dos2_single_recipe.auto_transform_id == "unwrap_single_folder"
+    dos2_single_plan = build_transformation_plan(
+        ["MyMod/overhaul.pak", "README.txt"], dos2_single_recipe, staging_dir=dos2_single
+    )
+    assert "overhaul.pak" in dos2_single_plan.resulting_files
+    assert (
+        engine.evaluate_transforms(_stage("dos2_canon", ["overhaul.pak"]), dos2, mod_uid, "O")
+        is None
+    )
+
+    dos2_mods = _stage("dos2_mods", ["Wrapper/Mods/GiftBagMod.pak"])
+    dos2_mods_recipe = engine.evaluate_transforms(dos2_mods, dos2, mod_uid, "GiftBag")
+    assert dos2_mods_recipe is not None
+    assert dos2_mods_recipe.auto_transform_id == "dos2_mods_pak_routing"
+    dos2_reached.add(dos2_mods_recipe.auto_transform_id)
+    dos2_mods_plan = build_transformation_plan(
+        ["Wrapper/Mods/GiftBagMod.pak"], dos2_mods_recipe, staging_dir=dos2_mods
+    )
+    assert dos2_mods_plan.resulting_files == ["GiftBagMod.pak"]
+
+    dos2_se = _stage("dos2_se", ["DXGI.dll", "OsirisExtenderSettings.json"])
+    dos2_se_recipe = engine.evaluate_transforms(dos2_se, dos2, mod_uid, "SE")
+    assert dos2_se_recipe is not None
+    assert dos2_se_recipe.auto_transform_id == "dos2_se_bin_routing"
+    dos2_reached.add(dos2_se_recipe.auto_transform_id)
+
+    dos2_multi = _stage("dos2_multi", ["01 Classic/classic.pak", "02 Rebalance/rebalance.pak"])
+    assert engine.evaluate_transforms(dos2_multi, dos2, mod_uid, "PakVariants") is None
+    assert dos2_reached == {r.id for r in dos2.archive_transforms}
+
+
+def test_hades_mods_directory_transform_is_idempotent_and_reachable(tmp_path: Path) -> None:
+    """Hades Content/Mods/ is idempotent while Mods/, flat, and named rules remain reachable."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+
+    hades = plugin_registry.get_plugin("hades")
+    engine = ArchiveTransformEngine()
+    mod_uid = "00000000-0000-4000-8000-000000000972"
+    reached: set[str] = set()
+
+    def _stage(name: str, files: list[str]) -> Path:
+        root = tmp_path / name
+        for rel in files:
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+        return root
+
+    # Canonical Content/Mods/<Mod>/modfile.txt must be idempotent (no transform)
+    canonical = _stage(
+        "hades_canonical",
+        ["Content/Mods/Sample/modfile.txt", "Content/Mods/Sample/main.lua"],
+    )
+    assert engine.evaluate_transforms(canonical, hades, mod_uid, "Sample") is None
+
+    # Wrapped canonical release/Content/Mods/ unwraps cleanly and becomes idempotent
+    wrapped_files = ["release/Content/Mods/Sample/modfile.txt", "release/Content/Mods/Sample/a.lua"]
+    wrapped = _stage("hades_wrapped", wrapped_files)
+    wrapped_recipe = engine.evaluate_transforms(wrapped, hades, mod_uid, "Sample")
+    assert wrapped_recipe is not None
+    assert wrapped_recipe.auto_transform_id == "unwrap_single_folder"
+    wrapped_plan = build_transformation_plan(wrapped_files, wrapped_recipe, staging_dir=wrapped)
+    assert set(wrapped_plan.resulting_files) == {
+        "Content/Mods/Sample/modfile.txt",
+        "Content/Mods/Sample/a.lua",
+    }
+
+    # Mods/<Mod>/modfile.txt (including inside a single wrapper) hits hades_mods_directory
+    mods_files = ["Wrapper/Mods/CoolMod/modfile.txt", "Wrapper/Mods/CoolMod/CoolMod.lua"]
+    mods_dir = _stage("hades_mods", mods_files)
+    mods_recipe = engine.evaluate_transforms(mods_dir, hades, mod_uid, "CoolMod")
+    assert mods_recipe is not None
+    assert mods_recipe.auto_transform_id == "hades_mods_directory"
+    reached.add(mods_recipe.auto_transform_id)
+    mods_plan = build_transformation_plan(mods_files, mods_recipe, staging_dir=mods_dir)
+    assert set(mods_plan.resulting_files) == {
+        "Content/Mods/CoolMod/modfile.txt",
+        "Content/Mods/CoolMod/CoolMod.lua",
+    }
+    assert (
+        engine.evaluate_transforms(
+            _stage("hades_mods_rerun", mods_plan.resulting_files), hades, mod_uid, "CoolMod"
+        )
+        is None
+    )
+
+    # Flat modfile.txt hits hades_flat_mod
+    flat_dir = _stage("hades_flat", ["modfile.txt", "MyMod.lua"])
+    flat_recipe = engine.evaluate_transforms(flat_dir, hades, mod_uid, "SampleMod")
+    assert flat_recipe is not None
+    assert flat_recipe.auto_transform_id == "hades_flat_mod"
+    reached.add(flat_recipe.auto_transform_id)
+
+    # Named subfolder hits hades_named_mods
+    named_dir = _stage("hades_named", ["NamedMod/modfile.txt", "NamedMod/init.lua"])
+    named_recipe = engine.evaluate_transforms(named_dir, hades, mod_uid, "NamedMod")
+    assert named_recipe is not None
+    assert named_recipe.auto_transform_id == "hades_named_mods"
+    reached.add(named_recipe.auto_transform_id)
+
+    assert reached == {r.id for r in hades.archive_transforms}
+
+
+def test_bannerlord_flat_module_with_bin_dll_routes_into_modules(tmp_path: Path) -> None:
+    """Flat Bannerlord modules with SubModule.xml and bin/ DLLs route into Modules/<ModTitle>/."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+
+    bannerlord = plugin_registry.get_plugin("mountandblade2bannerlord")
+    engine = ArchiveTransformEngine()
+    mod_uid = "00000000-0000-4000-8000-000000000973"
+    reached: set[str] = set()
+
+    def _stage(name: str, files: list[str]) -> Path:
+        root = tmp_path / name
+        for rel in files:
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"data")
+        return root
+
+    flat_files = ["SubModule.xml", "bin/Win64_Shipping_Client/FlatMod.dll", "README.md"]
+    flat_dir = _stage("bl_flat", flat_files)
+    flat_recipe = engine.evaluate_transforms(flat_dir, bannerlord, mod_uid, "SampleMod")
+    assert flat_recipe is not None
+    assert flat_recipe.auto_transform_id == "bannerlord_flat_module_routing"
+    reached.add(flat_recipe.auto_transform_id)
+    flat_plan = build_transformation_plan(flat_files, flat_recipe, staging_dir=flat_dir)
+    assert "Modules/SampleMod/SubModule.xml" in flat_plan.resulting_files
+    assert "Modules/SampleMod/bin/Win64_Shipping_Client/FlatMod.dll" in flat_plan.resulting_files
+    # Re-evaluating the transformed canonical layout must be idempotent
+    assert (
+        engine.evaluate_transforms(
+            _stage("bl_flat_rerun", flat_plan.resulting_files), bannerlord, mod_uid, "SampleMod"
+        )
+        is None
+    )
+
+    # Named module folder with bin/ DLL still preserves its folder name via module_folder_routing
+    folder_files = ["Harmony/SubModule.xml", "Harmony/bin/Win64_Shipping_Client/0Harmony.dll"]
+    folder_dir = _stage("bl_folder", folder_files)
+    folder_recipe = engine.evaluate_transforms(folder_dir, bannerlord, mod_uid, "Harmony")
+    assert folder_recipe is not None
+    assert folder_recipe.auto_transform_id == "bannerlord_module_folder_routing"
+    reached.add(folder_recipe.auto_transform_id)
+    folder_plan = build_transformation_plan(folder_files, folder_recipe, staging_dir=folder_dir)
+    assert set(folder_plan.resulting_files) == {
+        "Modules/Harmony/SubModule.xml",
+        "Modules/Harmony/bin/Win64_Shipping_Client/0Harmony.dll",
+    }
+
+    assert reached == {r.id for r in bannerlord.archive_transforms}
+
+
+def test_slaythespire_jar_routing_idempotency_and_multi_variant_protection(tmp_path: Path) -> None:
+    """Slay the Spire routing is idempotent on canonical layouts and preserves multi-variants."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+
+    sts = plugin_registry.get_plugin("slaythespire")
+    engine = ArchiveTransformEngine()
+    mod_uid = "00000000-0000-4000-8000-000000000974"
+    reached: set[str] = set()
+
+    def _stage(name: str, files: list[str]) -> Path:
+        root = tmp_path / name
+        for rel in files:
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"jar")
+        return root
+
+    # Canonical layouts must return None (idempotent)
+    for label, files in (
+        ("sts_canon_full", ["mods/BaseMod.jar", "mods/beta/BetaCard.jar", "ModTheSpire.jar"]),
+        ("sts_canon_mods", ["mods/WinRelic.jar", "mods/beta/WinBeta.jar"]),
+        ("sts_canon_loader", ["ModTheSpire.jar"]),
+    ):
+        assert engine.evaluate_transforms(_stage(label, files), sts, mod_uid, "Canon") is None
+
+    # Competing multi-variant archives must return None
+    for label, files in (
+        (
+            "sts_multi_mods",
+            ["01 Standard/mods/BalanceStd.jar", "02 Hardcore/mods/BalanceHard.jar", "README.txt"],
+        ),
+        (
+            "sts_multi_bare",
+            ["01 Standard/BalanceStd.jar", "02 Hardcore/BalanceHard.jar"],
+        ),
+    ):
+        assert engine.evaluate_transforms(_stage(label, files), sts, mod_uid, "Variants") is None
+
+    # Bare root .jar and single-wrapped .jar route into mods/ and become idempotent
+    for label, files in (
+        ("sts_bare", ["Sample.jar"]),
+        ("sts_wrapped_jar", ["MyMod/Sample.jar"]),
+    ):
+        staged = _stage(label, files)
+        recipe = engine.evaluate_transforms(staged, sts, mod_uid, "Sample")
+        assert recipe is not None
+        assert recipe.auto_transform_id == "slaythespire_jar_routing"
+        reached.add(recipe.auto_transform_id)
+        plan = build_transformation_plan(files, recipe, staging_dir=staged)
+        assert plan.resulting_files == ["mods/Sample.jar"]
+        assert (
+            engine.evaluate_transforms(
+                _stage(f"{label}_rerun", plan.resulting_files), sts, mod_uid, "Sample"
+            )
+            is None
+        )
+
+    # Single-wrapped bundle with ModTheSpire.jar, loose mod JAR, beta JAR, and excluded vanilla JARs
+    bundle_files = [
+        "MyBundle/CoolMod.jar",
+        "MyBundle/ModTheSpire.jar",
+        "MyBundle/mods/beta/BetaMod.jar",
+        "MyBundle/desktop-1.0.jar",
+        "MyBundle/SlayTheSpire.jar",
+    ]
+    bundle_dir = _stage("sts_bundle", bundle_files)
+    bundle_recipe = engine.evaluate_transforms(bundle_dir, sts, mod_uid, "Bundle")
+    assert bundle_recipe is not None
+    assert bundle_recipe.auto_transform_id == "slaythespire_jar_routing"
+    bundle_plan = build_transformation_plan(bundle_files, bundle_recipe, staging_dir=bundle_dir)
+    deployed = {
+        rel
+        for rel in bundle_plan.resulting_files
+        if (r := sts.get_deployment_rule(Path(rel))) is not None and r.strategy != "ignore"
+    }
+    assert deployed == {"mods/CoolMod.jar", "ModTheSpire.jar", "mods/beta/BetaMod.jar"}
+    assert (
+        engine.evaluate_transforms(
+            _stage("sts_bundle_rerun", sorted(deployed)), sts, mod_uid, "Bundle"
+        )
+        is None
+    )
+
+    # Single-wrapped canonical mods/ with macOS junk unwraps cleanly
+    mac_files = [
+        "__MACOSX/SpirePack/mods/._Relic.jar",
+        ".DS_Store",
+        "README.txt",
+        "SpirePack/mods/Relic.jar",
+    ]
+    mac_dir = _stage("sts_mac", mac_files)
+    mac_recipe = engine.evaluate_transforms(mac_dir, sts, mod_uid, "Relic")
+    assert mac_recipe is not None
+    assert mac_recipe.auto_transform_id == "unwrap_single_folder"
+    mac_plan = build_transformation_plan(mac_files, mac_recipe, staging_dir=mac_dir)
+    assert "mods/Relic.jar" in mac_plan.resulting_files
+
+    assert reached == {r.id for r in sts.archive_transforms}

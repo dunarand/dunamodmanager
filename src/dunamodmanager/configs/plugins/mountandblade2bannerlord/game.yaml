@@ -168,7 +168,6 @@ archive_transforms:
         - "SubModule.xml"
       missing_all:
         - "Modules/**"
-        - "bin/**"
     route:
       - match: "*"
         to: "Modules/{mod_title}"

@@ -144,7 +144,7 @@ archive_transforms:
         to: "DefEd/bin"
   - id: "dos2_mods_pak_routing"
     name: "DOS2 Mods Folder PAK Flattening"
-    description: "Flattens Mods/*.pak archives so .pak files deploy directly into Documents Mods/."
+    description: "Flattens Mods/*.pak archives so .pak files deploy directly into Documents Mods/ without flattening multi-variant folders."
     unwrap_single_folder: true
     when:
       has_any:
@@ -154,19 +154,5 @@ archive_transforms:
         - "DefEd/**"
     route:
       - match: "Mods/*.pak"
-        to: "."
-  - id: "dos2_wrapped_pak_routing"
-    name: "DOS2 Wrapped PAK Flattening"
-    description: "Flattens subfolder-wrapped *.pak mods to root for Documents Mods/ deployment."
-    unwrap_single_folder: true
-    when:
-      has_any:
-        - "*/*.pak"
-      missing_all:
-        - "*.pak"
-        - "Mods/**"
-        - "DefEd/**"
-    route:
-      - match: "*/*.pak"
         to: "."
 internal_version: 1

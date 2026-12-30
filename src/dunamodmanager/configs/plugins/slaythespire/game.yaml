@@ -34,20 +34,33 @@ mod_log_dirs: []
 archive_transforms:
   - id: "slaythespire_jar_routing"
     name: "ModTheSpire JAR Routing"
-    description: "Places mod JARs in mods/ and the standalone loader in the game root."
+    description: "Places loose mod JARs in mods/ and nested ModTheSpire.jar in the game root."
+    unwrap_single_folder: true
     when:
       has_any:
-        - "**/*.jar"
+        - "*.jar"
+        - "*/ModTheSpire.jar"
+      missing_all:
+        - "mods/*.jar"
     route:
-      - match: "**/ModTheSpire.jar"
+      - match: "*/ModTheSpire.jar"
         to: "."
-      - match: "**/mods/beta/**"
+      - match: "*/mods/beta/**"
         to: "mods/beta"
-      - match: "**/*.jar"
+      - match: "*.jar"
         to: "mods"
         exclude:
-          - "**/desktop-1.0.jar"
-          - "**/desktop-1.0-patched.jar"
-          - "**/SlayTheSpire.jar"
-          - "**/mts-launcher.jar"
+          - "ModTheSpire.jar"
+          - "desktop-1.0.jar"
+          - "desktop-1.0-patched.jar"
+          - "SlayTheSpire.jar"
+          - "mts-launcher.jar"
+      - match: "*/*.jar"
+        to: "mods"
+        exclude:
+          - "mods/*.jar"
+          - "*/desktop-1.0.jar"
+          - "*/desktop-1.0-patched.jar"
+          - "*/SlayTheSpire.jar"
+          - "*/mts-launcher.jar"
 internal_version: 1
