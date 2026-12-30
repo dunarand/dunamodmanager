@@ -25,6 +25,7 @@ Scenarios & Testing:
   phase           Toggle scenario phase in the container (e.g. ./docker/run.sh phase --set published)
   bisect          Run automated bisection in the container (e.g. ./docker/run.sh bisect --case culprit)
   scenario        Run any seed_modlist.py command in container (e.g. ./docker/run.sh scenario list)
+  verify-games    Run offline headless game-config compatibility suite (e.g. ./docker/run.sh verify-games [--games ...])
   test            Run container smoke tests headlessly via Xvfb
 
 Profiling & Benchmarks:
@@ -162,6 +163,22 @@ case "$cmd" in
         shift || true
         echo "[dmm-docker] Running headless container tests..."
         docker compose -f "${SCRIPT_DIR}/docker-compose.yml" run --rm dmm-broadway test "$@"
+        ;;
+    verify-games)
+        shift || true
+        echo "[dmm-docker] Running offline game-config compatibility suite (--network none)..."
+        docker run --rm --init \
+            --network none \
+            --user "${DMM_UID}:${DMM_GID}" \
+            -e DMM_DEV_CONTAINER=1 \
+            -e DMM_DEV_PLAINTEXT_KEYRING=1 \
+            -e PYTHONPYCACHEPREFIX=/tmp/pycache \
+            --tmpfs /home/dev:exec,mode=1777,size=512M \
+            --tmpfs /tmp:exec,mode=1777,size=2G \
+            --tmpfs /mnt/secondary_drive:exec,mode=1777,size=512M \
+            -v "${REPO_ROOT}:/workspace/dunamodmanager:ro" \
+            dunamodmanager-dev:latest \
+            python docker/scenarios/verify_game_configs.py "$@"
         ;;
     recipe-inspect|inspect-recipes)
         shift
