@@ -182,6 +182,14 @@ scenario-bisect *args:
 recipe-inspect *args:
     ./docker/run.sh recipe-inspect "$@"
 
+# Run offline headless game-config compatibility suite (flags: just verify-games --help)
+verify-games *args:
+    ./docker/run.sh verify-games "$@"
+
+# Run offline game-config compatibility suite across all bundled plugins (flags: just verify-games-all --help)
+verify-games-all *args:
+    ./docker/run.sh verify-games --all-plugins "$@"
+
 # -----------------------------------------------------------------------------
 # Setup & Maintenance
 # -----------------------------------------------------------------------------

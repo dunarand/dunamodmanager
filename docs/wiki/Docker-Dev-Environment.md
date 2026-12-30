@@ -507,6 +507,37 @@ just scenario-bisect vanilla_damaged
 just scenario-bisect framework_crash
 ```
 
+### Offline Game-Configuration Compatibility Verifier
+
+To validate bundled game plugin configurations end-to-end without network access or host Steam
+installations, run the offline compatibility verifier (`docker/scenarios/verify_game_configs.py`).
+The runner executes inside an ephemeral `--network none` container backed by RAM tmpfs mounts, using
+per-game declarative catalogs under `docker/scenarios/catalogs/game_compat/` (`_common.yaml` plus
+`<domain>.yaml`).
+
+Each game run verifies portable path and `target_roots` resolution, `archive_transforms` rule
+reachability and idempotency, real ZIP/TAR.GZ extraction and security guards, same-FS and cross-FS
+deployment and clean undeploy, manual variant folder detection and switching, tool preset discovery,
+Proton proxy DLL override probes, and troubleshooting workflow integrity.
+
+```bash
+# Verify all cataloged games
+just verify-games
+# or: ./docker/run.sh verify-games
+
+# Verify every bundled non-generic plugin
+just verify-games-all
+# or: ./docker/run.sh verify-games --all-plugins
+
+# Verify specific game domains
+just verify-games --games cyberpunk2077 thesims4
+# or: ./docker/run.sh verify-games --games cyberpunk2077 thesims4
+
+# Emit machine-readable JSON report (to container /tmp or stdout)
+./docker/run.sh verify-games --json -o /tmp/game_compat.json
+./docker/run.sh verify-games --games thesims4 --json > game_compat.json
+```
+
 ---
 
 ## 8. High-Scale Stress & Responsiveness Benchmarks

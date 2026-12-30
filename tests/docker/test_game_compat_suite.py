@@ -12,6 +12,7 @@ from docker.scenarios.scenario_lib.game_compat import (
     DEFAULT_CATALOG_DIR,
     _check_archive_transform_rules,
     _check_portable_paths,
+    _run_mod_case,
     _seed_fake_game_env,
     load_compat_catalog,
     verify_game_config,
@@ -44,8 +45,25 @@ def test_verify_game_configs_host_guard_blocks_unisolated_execution() -> None:
     assert "Host Environment Protection Guard" in proc.stderr
 
 
-def test_directory_catalog_loading_and_verification(tmp_path: Path) -> None:
+def test_directory_catalog_loading_and_verification(tmp_path: Path, monkeypatch) -> None:
     """Directory catalogs load _common.yaml plus per-game YAML files and verify end-to-end."""
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    synthetic_plugin = BaseGamePlugin(
+        game_id="Test Game",
+        domain_name="test_game",
+        display_name="Test Game",
+        steam_app_id="999100",
+        exe_names=["TestGame.exe"],
+        deployment_rules=[
+            DeploymentRule(pattern="mods/**", strategy="hardlink", fallback="symlink"),
+            DeploymentRule(pattern="fomod/**", strategy="ignore"),
+            DeploymentRule(pattern="*.md", strategy="ignore"),
+            DeploymentRule(pattern="**", strategy="ignore"),
+        ],
+    )
+    monkeypatch.setattr(plugin_registry, "get_plugin", lambda _domain: synthetic_plugin)
+
     catalog_dir = tmp_path / "game_compat"
     catalog_dir.mkdir()
     (catalog_dir / "_common.yaml").write_text(
@@ -60,27 +78,27 @@ common_cases:
 """,
         encoding="utf-8",
     )
-    (catalog_dir / "cyberpunk2077.yaml").write_text(
+    (catalog_dir / "test_game.yaml").write_text(
         """schema_version: 1
-domain: "cyberpunk2077"
+domain: "test_game"
 cases:
-  - id: "cp_valid_archive"
+  - id: "tg_valid_archive"
     description: "Canonical archive deploys cleanly"
     kind: "deploy"
     expected_rule_id: null
     files:
-      - "archive/pc/mod/sample.archive"
+      - "mods/sample.pak"
       - "README.md"
     expected_deployed:
-      - "archive/pc/mod/sample.archive"
-  - id: "cp_guard_fomod"
+      - "mods/sample.pak"
+  - id: "tg_guard_fomod"
     description: "FOMOD archive is skipped"
     kind: "guard_no_deploy"
     expected_rule_id: null
     expected_skipped_reason: "fomod"
     files:
       "fomod/ModuleConfig.xml": "<config/>"
-      "00 Main/archive/pc/mod/opt.archive": "arc"
+      "00 Main/mods/opt.pak": "pak"
     expected_deployed: []
     expected_issues:
       is_fomod: true
@@ -89,11 +107,11 @@ cases:
     )
 
     catalog = load_compat_catalog(catalog_dir)
-    assert "cyberpunk2077" in catalog["games"]
+    assert "test_game" in catalog["games"]
     assert len(catalog["common_cases"]) == 1
 
-    report = verify_game_config("cyberpunk2077", catalog)
-    assert report.passed, f"cyberpunk2077 failed: {[c.errors for c in report.failed_checks]}"
+    report = verify_game_config("test_game", catalog)
+    assert report.passed, f"test_game failed: {[c.errors for c in report.failed_checks]}"
     assert len(report.checks) >= 5
 
 
@@ -107,13 +125,30 @@ def test_present_bundled_catalogs_pass() -> None:
         assert report.passed, f"{domain} failed: {[c.errors for c in report.failed_checks]}"
 
 
-def test_verify_game_config_catches_unexpected_deployment_and_rule_mismatch() -> None:
+def test_verify_game_config_catches_unexpected_deployment_and_rule_mismatch(
+    monkeypatch,
+) -> None:
     """The verifier must fail when a guard clause or transform expectation is violated."""
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    synthetic_plugin = BaseGamePlugin(
+        game_id="Test Game",
+        domain_name="test_game",
+        display_name="Test Game",
+        steam_app_id="999101",
+        exe_names=["TestGame.exe"],
+        deployment_rules=[
+            DeploymentRule(pattern="mods/**", strategy="hardlink", fallback="symlink"),
+            DeploymentRule(pattern="**", strategy="ignore"),
+        ],
+    )
+    monkeypatch.setattr(plugin_registry, "get_plugin", lambda _domain: synthetic_plugin)
+
     synthetic_catalog = {
         "schema_version": 1,
         "common_cases": [],
         "games": {
-            "cyberpunk2077": {
+            "test_game": {
                 "cases": [
                     {
                         "id": "intentionally_wrong_expectation",
@@ -122,7 +157,7 @@ def test_verify_game_config_catches_unexpected_deployment_and_rule_mismatch() ->
                         ),
                         "kind": "guard_no_deploy",
                         "expected_rule_id": "nonexistent_rule",
-                        "files": ["archive/pc/mod/valid.archive"],
+                        "files": ["mods/valid.pak"],
                         "expected_deployed": [],
                     }
                 ]
@@ -130,7 +165,7 @@ def test_verify_game_config_catches_unexpected_deployment_and_rule_mismatch() ->
         },
     }
 
-    report = verify_game_config("cyberpunk2077", synthetic_catalog)
+    report = verify_game_config("test_game", synthetic_catalog)
     assert not report.passed
     failed = {c.name: c.errors for c in report.failed_checks}
     assert "intentionally_wrong_expectation" in failed
@@ -143,18 +178,18 @@ def test_verify_game_configs_cli_json_output(tmp_path: Path) -> None:
     """CLI emits structured JSON report and exits 0 when sandboxed override is enabled."""
     catalog_dir = tmp_path / "catalog"
     catalog_dir.mkdir()
-    (catalog_dir / "cyberpunk2077.yaml").write_text(
+    (catalog_dir / "generic.yaml").write_text(
         """schema_version: 1
-domain: "cyberpunk2077"
+domain: "generic"
 cases:
-  - id: "cp_basic"
+  - id: "generic_basic"
     description: "Basic archive deploy"
     kind: "deploy"
     expected_rule_id: null
     files:
-      - "archive/pc/mod/basic.archive"
+      - "mods/basic.bin"
     expected_deployed:
-      - "archive/pc/mod/basic.archive"
+      - "mods/basic.bin"
 """,
         encoding="utf-8",
     )
@@ -170,7 +205,7 @@ cases:
             "--catalog",
             str(catalog_dir),
             "--games",
-            "cyberpunk2077",
+            "generic",
             "--json",
             "-o",
             str(out_file),
@@ -184,7 +219,7 @@ cases:
     assert out_file.is_file()
     payload = json.loads(out_file.read_text(encoding="utf-8"))
     assert payload["all_passed"] is True
-    assert {g["domain"] for g in payload["games"]} == {"cyberpunk2077"}
+    assert {g["domain"] for g in payload["games"]} == {"generic"}
 
 
 def test_portable_paths_checks_enabled_deploy_order_paths(tmp_path: Path) -> None:
@@ -356,3 +391,63 @@ def test_archive_transform_rules_detects_transform_routing_to_ignored_path(
     assert "misrouted_pak_rule" in joined
     assert "WrongDir/Paks/" in joined
     assert "ignored by deployment_rules" in joined
+
+
+def test_manual_variant_allow_raw_deploy(tmp_path: Path) -> None:
+    """manual_variant fails raw deploy by default, but succeeds with allow_raw_deploy: true."""
+    plugin = BaseGamePlugin(
+        game_id="Test Game",
+        domain_name="test_game",
+        display_name="Test Game",
+        deployment_rules=[
+            DeploymentRule(pattern="**/*.pak", strategy="hardlink"),
+            DeploymentRule(pattern="**", strategy="ignore"),
+        ],
+    )
+    env = _seed_fake_game_env(plugin, tmp_path / "env")
+    plugin.deployment_root = env["game_dir"]
+    base_case = {
+        "id": "multi_variant_raw_deployable",
+        "description": "Mutually exclusive variants for engines allowing multi-folder raw deploy",
+        "kind": "manual_variant",
+        "files": [
+            "01 Option A/style.pak",
+            "02 Option B/style.pak",
+            "README.txt",
+        ],
+        "expected_detected_variants": ["01 Option A", "02 Option B"],
+        "variant_steps": [
+            {"root_subfolder": "01 Option A", "expected_deployed": ["style.pak"]},
+            {"root_subfolder": "02 Option B", "expected_deployed": ["style.pak"]},
+        ],
+    }
+
+    db = DatabaseManager(tmp_path / "compat.db")
+    try:
+        strict_outcome = _run_mod_case(
+            plugin,
+            base_case,
+            tmp_path / "work_strict",
+            env["game_dir"],
+            env["prefix_dir"],
+            None,
+            db,
+        )
+        allowed_outcome = _run_mod_case(
+            plugin,
+            {**base_case, "allow_raw_deploy": True},
+            tmp_path / "work_allowed",
+            env["game_dir"],
+            env["prefix_dir"],
+            None,
+            db,
+        )
+    finally:
+        db.close()
+
+    assert not strict_outcome.passed
+    assert any(
+        "Raw multi-variant archive deployed without selection" in err
+        for err in strict_outcome.errors
+    )
+    assert allowed_outcome.passed, allowed_outcome.errors

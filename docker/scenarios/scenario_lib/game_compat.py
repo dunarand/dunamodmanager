@@ -734,7 +734,7 @@ def _check_archive_transform_rules(
                         block_pat, fallback_ext=".bin", protected_names=protected_names
                     )
                     for witness in witnesses:
-                        if _violates_missing_all(witness, rule.when.missing_all):
+                        if _violates_missing_all([witness], rule.when.missing_all):
                             continue
                         if Path(witness).name.lower() in protected_names:
                             continue
@@ -904,16 +904,22 @@ def _run_mod_case(
                 "Multi-variant archive should not auto-transform, "
                 f"got {raw_recipe.auto_transform_id!r}"
             )
-        raw_deployed = stage_mod(staging_dir, game_dir, plugin=plugin, clear_conflict_cache=False)
-        if raw_deployed:
-            errors.append(f"Raw multi-variant archive deployed without selection: {raw_deployed}")
-            disable_mod(
-                staging_dir,
-                game_dir,
-                plugin=plugin,
-                clear_conflict_cache=False,
-                redeploy_fallbacks=False,
+        allow_raw_deploy = bool(case.get("allow_raw_deploy", False))
+        if not allow_raw_deploy:
+            raw_deployed = stage_mod(
+                staging_dir, game_dir, plugin=plugin, clear_conflict_cache=False
             )
+            if raw_deployed:
+                errors.append(
+                    f"Raw multi-variant archive deployed without selection: {raw_deployed}"
+                )
+                disable_mod(
+                    staging_dir,
+                    game_dir,
+                    plugin=plugin,
+                    clear_conflict_cache=False,
+                    redeploy_fallbacks=False,
+                )
 
         detected = sorted(
             recipe_svc.detect_variant_folders(staging_dir, game_id=plugin.domain_name)

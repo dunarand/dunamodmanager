@@ -665,3 +665,48 @@ cycle when two parents are available. They disclose actual overview rows, valida
 filter/search sections, and remove added requirements afterward. The Python pane-suite API also
 accepts `fixture_kind="empty"` for explicit empty-state checks; empty scrolling remains
 inapplicable.
+
+---
+
+## 6. Offline Game-Configuration Compatibility Verifier (`verify_game_configs.py`)
+
+Runs headless, offline (`--network none`, RAM tmpfs) end-to-end compatibility verification for
+bundled game plugins without touching host Steam libraries or user state. Each run seeds an isolated
+synthetic Steam library, Proton prefix, and optional cross-filesystem secondary mount, then
+verifies:
+
+- Portable path, named `target_roots`, log directory, and `deploy_order` path resolution
+- `archive_transforms` rule reachability, idempotency, and guard clauses
+- Real ZIP / TAR.GZ archive extraction, traversal/symlink rejection, same-FS and cross-FS
+  deployment/undeploy, and manual variant selection (`detect_variant_folders` + option switching)
+- Tool preset discovery and ignored-binary filtering
+- Proton proxy DLL override probe detection
+- Troubleshooting workflow graph integrity
+
+Declarative test cases live in per-game catalogs under `docker/scenarios/catalogs/game_compat/`
+(`_common.yaml` for shared guard clauses plus `<domain>.yaml` per game).
+
+```bash
+# Verify all games defined in docker/scenarios/catalogs/game_compat/
+just verify-games
+# or directly:
+./docker/run.sh verify-games
+
+# Verify every bundled non-generic game plugin (catalog cases + common checks)
+just verify-games-all
+# or:
+./docker/run.sh verify-games --all-plugins
+
+# Verify specific game domains only
+just verify-games --games cyberpunk2077 thesims4
+# or:
+./docker/run.sh verify-games --games cyberpunk2077 thesims4
+
+# Emit structured JSON report to a writable container path (or stream via stdout)
+./docker/run.sh verify-games --json -o /tmp/game_compat.json
+./docker/run.sh verify-games --games thesims4 --json > game_compat.json
+```
+
+> [!NOTE]
+> `verify_game_configs.py` enforces the same Host Environment Protection Guard as the benchmark
+> drivers. For sandboxed host execution without Docker, export `DMM_DEV_ALLOW_HOST=1`.
