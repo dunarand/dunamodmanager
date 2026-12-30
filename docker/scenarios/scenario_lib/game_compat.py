@@ -723,6 +723,45 @@ def _check_archive_transform_rules(
                 if shadowed_by is None:
                     shadowed_by = preview.matched_rule_id or preview.skipped_reason
 
+        # If shadowed by an earlier rule, try adding a witness file from the shadowing
+        # rule's `missing_all` (that does not violate this rule's own `missing_all`).
+        if matched_preview is None and isolated_matched and shadowed_by:
+            shadow_rule = next((r for r in active_rules if r.id == shadowed_by), None)
+            if shadow_rule is not None and shadow_rule.when.missing_all:
+                base_layout = candidate_layouts[0]
+                for idx, block_pat in enumerate(shadow_rule.when.missing_all):
+                    witnesses = _synthesize_paths_for_glob(
+                        block_pat, fallback_ext=".bin", protected_names=protected_names
+                    )
+                    for witness in witnesses:
+                        if _violates_missing_all(witness, rule.when.missing_all):
+                            continue
+                        if Path(witness).name.lower() in protected_names:
+                            continue
+                        combined = list(dict.fromkeys([*base_layout, witness]))
+                        case_dir = work_root / f"xform_{rule.id}_w{idx}_{uuid.uuid4().hex[:6]}"
+                        case_dir.mkdir(parents=True, exist_ok=True)
+                        for rel in combined:
+                            target_file = case_dir / rel
+                            target_file.parent.mkdir(parents=True, exist_ok=True)
+                            target_file.write_text(
+                                f"synthetic payload for {rel}\n", encoding="utf-8"
+                            )
+                        preview = engine.preview_transforms(
+                            case_dir,
+                            plugin,
+                            mod_uid=preview_mod_uid,
+                            mod_title=mod_title,
+                            file_name=file_name,
+                        )
+                        if preview.matched_rule_id == rule.id:
+                            matched_layout = combined
+                            matched_case_dir = case_dir
+                            matched_preview = preview
+                            break
+                    if matched_preview is not None:
+                        break
+
         if matched_preview is None or matched_layout is None or matched_case_dir is None:
             if isolated_matched:
                 errors.append(

@@ -198,7 +198,6 @@ cases:
     description: "Hostile punctuation/path chars and version dot in mod_title are sanitized safely when routing bare init.lua"
     kind: "deploy"
     mod_title: "../Author's <HUD> & [v2.0]: (Fixed)"
-    xfail_reason: "Known bug: recipe_plan._resolve_mapped_file_dest treats dots in {mod_title} directory names as file extensions"
     expected_rule_id: "cp2077_cet_bare_routing"
     files:
       - "init.lua"

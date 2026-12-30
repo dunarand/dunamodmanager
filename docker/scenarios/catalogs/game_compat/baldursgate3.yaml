@@ -87,9 +87,8 @@ cases:
       has_deployable_files: false
 
   - id: "bg3_manual_variant_pak_options_to_target_root"
-    description: "Non-FOMOD mutually exclusive .pak variants should not auto-flatten both options into appdata_mods"
+    description: "Non-FOMOD mutually exclusive .pak variants deploy selected option to appdata_mods and switch cleanly"
     kind: "manual_variant"
-    xfail_reason: "Known game.yaml bug: bg3_wrapped_pak_routing (**/*.pak -> .) flattens competing multi-variant .pak folders"
     files:
       - "01 Vanilla Stats/VanillaMod.pak"
       - "02 Rebalanced/RebalancedMod.pak"

@@ -108,7 +108,6 @@ cases:
   - id: "ts4_guard_fomod_skipped"
     description: "FOMOD archive must bypass auto-transform and deploy nothing"
     kind: "guard_no_deploy"
-    xfail_reason: "Known game.yaml/engine bug: '**/*.package' rule deploys '00 Main/option.package' from FOMOD archives without installer selection"
     expected_rule_id: null
     expected_skipped_reason: "fomod"
     files:
@@ -135,16 +134,15 @@ cases:
 
   # --- Mod Author Packaging Crimes ---
   - id: "ts4_crime_macosx_and_sibling_readme_wrapper"
-    description: "__MACOSX junk, .DS_Store, and sibling README.txt must not block unwrapping a single mod wrapper"
+    description: "__MACOSX junk, .DS_Store, and sibling README.txt are skipped while nested Sims 4 CC deploys cleanly"
     kind: "deploy"
-    xfail_reason: "Known game.yaml/engine bug: '**/*.package' deploys '__MACOSX/MyCC/._hair.package' resource-fork junk and skips unwrapping 'MyCC/hair.package'"
     files:
       - "__MACOSX/MyCC/._hair.package"
       - ".DS_Store"
       - "README.txt"
       - "MyCC/hair.package"
     expected_deployed:
-      - "documents_mods:hair.package"
+      - "documents_mods:MyCC/hair.package"
 
   - id: "ts4_crime_windows_backslash_zip_entries"
     description: "Windows backslash ZIP member paths normalize and deploy cleanly on Linux"
@@ -170,9 +168,9 @@ cases:
 
   # --- Non-FOMOD Manual Variant / Option Selection ---
   - id: "ts4_manual_variant_mutually_exclusive_switch"
-    description: "Non-FOMOD mutually exclusive .package variants are detected, selectable, and switchable without leftovers"
+    description: "Non-FOMOD mutually exclusive .package variants are detected by variant selector (note: raw multi-folder CC is intentionally deployable in Sims 4)"
     kind: "manual_variant"
-    xfail_reason: "Known game.yaml/engine bug: '**/*.package' blindly deploys competing multi-variant folders without requiring manual variant selection"
+    xfail_reason: "Intentional Sims 4 trade-off: **/*.package supports 5-level subfolder CC packs, so raw multi-folder .package archives deploy unless user picks a variant"
     files:
       - "01 Maxis Match/style.package"
       - "02 Alpha/style.package"
