@@ -16,6 +16,20 @@ domains:
   nexus: "monsterhunterworld"
   thunderstore: null
 deployment_rules:
+  # 0. Developer repo & build artifacts to skip
+  - pattern: "**/.git/**"
+    strategy: "ignore"
+  - pattern: "**/.vscode/**"
+    strategy: "ignore"
+  - pattern: "**/.gitignore"
+    strategy: "ignore"
+  - pattern: "**/obj/Debug/**"
+    strategy: "ignore"
+  - pattern: "**/obj/Release/**"
+    strategy: "ignore"
+  - pattern: "**/*.pdb"
+    strategy: "ignore"
+
   # 1. Stracker's Loader C++ plugins under nativePC/plugins/
   - pattern: "nativePC/plugins/**"
     strategy: "hardlink"
@@ -156,11 +170,17 @@ archive_transforms:
         - "dtdata.dll"
         - "loader-config.json"
         - "loader.dll"
+        - "obj/Debug/**"
+        - "obj/Release/**"
     route:
       - match: "*"
         to: "nativePC"
         exclude:
           - "fomod"
+          - ".git"
+          - ".vscode"
+          - ".gitignore"
+          - "*.pdb"
           - "*.txt"
           - "*.md"
           - "*.pdf"

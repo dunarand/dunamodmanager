@@ -16,6 +16,20 @@ domains:
   nexus: "sekiro"
   thunderstore: null
 deployment_rules:
+  # 0. Developer repo & build artifacts to skip
+  - pattern: "**/.git/**"
+    strategy: "ignore"
+  - pattern: "**/.vscode/**"
+    strategy: "ignore"
+  - pattern: "**/.gitignore"
+    strategy: "ignore"
+  - pattern: "**/obj/Debug/**"
+    strategy: "ignore"
+  - pattern: "**/obj/Release/**"
+    strategy: "ignore"
+  - pattern: "**/*.pdb"
+    strategy: "ignore"
+
   # 1. Sekiro Mod Engine mod directory and loader
   - pattern: "mods/**"
     strategy: "hardlink"
@@ -129,11 +143,17 @@ archive_transforms:
         - "mods/**"
         - "dinput8.dll"
         - "modengine.ini"
+        - "obj/Debug/**"
+        - "obj/Release/**"
     route:
       - match: "*"
         to: "mods"
         exclude:
           - "fomod"
+          - ".git"
+          - ".vscode"
+          - ".gitignore"
+          - "*.pdb"
           - "*.txt"
           - "*.md"
           - "*.pdf"

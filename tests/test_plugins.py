@@ -3138,3 +3138,94 @@ def test_thesims4_package_deployment_guards_and_nested_cc_behavior(
         "01 Maxis Match",
         "02 Alpha",
     ]
+
+
+@pytest.mark.parametrize(
+    ("domain", "target_prefix", "rule_id", "asset_rel"),
+    [
+        ("darksouls3", "mod", "ds3_mod_folder_elevation", "obj/o001000.objbnd.dcx"),
+        ("monsterhunterworld", "nativePC", "mhw_nativepc_elevation", "obj/item.mod3"),
+        ("sekiro", "mods", "sekiro_mods_folder_elevation", "obj/o001000.objbnd.dcx"),
+    ],
+)
+def test_obj_elevation_ignores_repo_junk_and_deploys_valid_assets(
+    tmp_path: Path,
+    domain: str,
+    target_prefix: str,
+    rule_id: str,
+    asset_rel: str,
+) -> None:
+    """Repo junk archives deploy zero files while legitimate obj/ asset mods still elevate."""
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+    from dunamodmanager.core.services.recipe_plan import build_transformation_plan
+
+    plugin = plugin_registry.get_plugin(domain)
+    engine = ArchiveTransformEngine()
+    mod_uid = "00000000-0000-4000-8000-000000000970"
+
+    # 1. Pure developer repo junk archive (with obj/Debug/temp.pdb) must not trigger elevation
+    junk_files = [
+        ".git/HEAD",
+        ".gitignore",
+        ".vscode/settings.json",
+        "obj/Debug/temp.pdb",
+    ]
+    junk_dir = tmp_path / f"junk_{domain}"
+    for rel in junk_files:
+        p = junk_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("junk", encoding="utf-8")
+    (junk_dir / "empty_dir").mkdir()
+
+    assert engine.evaluate_transforms(junk_dir, plugin, mod_uid, "RepoJunk") is None
+    for rel in junk_files:
+        for candidate in (Path(rel), Path(target_prefix) / rel):
+            rule = plugin.get_deployment_rule(candidate)
+            assert rule is not None and rule.strategy == "ignore", candidate
+
+    # 2. Even obj/temp.pdb without Debug/ must deploy zero files
+    pdb_dir = tmp_path / f"pdb_{domain}"
+    pdb_files = [".git/HEAD", ".gitignore", ".vscode/settings.json", "obj/temp.pdb"]
+    for rel in pdb_files:
+        p = pdb_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("junk", encoding="utf-8")
+    pdb_recipe = engine.evaluate_transforms(pdb_dir, plugin, mod_uid, "PdbJunk")
+    pdb_paths = (
+        build_transformation_plan(pdb_files, pdb_recipe, staging_dir=pdb_dir).resulting_files
+        if pdb_recipe is not None
+        else pdb_files
+    )
+    deployed_pdb = [
+        rel
+        for rel in pdb_paths
+        if (r := plugin.get_deployment_rule(Path(rel))) is not None and r.strategy != "ignore"
+    ]
+    assert deployed_pdb == []
+
+    # 3. Legitimate obj/ asset mod (even alongside stray repo metadata) elevates and deploys
+    asset_dir = tmp_path / f"asset_{domain}"
+    asset_path = asset_dir / asset_rel
+    asset_path.parent.mkdir(parents=True, exist_ok=True)
+    asset_path.write_bytes(b"asset")
+    for junk in (".git/HEAD", ".gitignore", ".vscode/settings.json"):
+        jp = asset_dir / junk
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text("junk", encoding="utf-8")
+
+    recipe = engine.evaluate_transforms(asset_dir, plugin, mod_uid, "ValidObjMod")
+    assert recipe is not None
+    assert recipe.auto_transform_id == rule_id
+    assert recipe.folder_mappings == {"obj": f"{target_prefix}/obj"}
+
+    plan = build_transformation_plan(
+        [asset_rel, ".git/HEAD", ".gitignore", ".vscode/settings.json"],
+        recipe,
+        staging_dir=asset_dir,
+    )
+    deployed_assets = [
+        rel
+        for rel in plan.resulting_files
+        if (r := plugin.get_deployment_rule(Path(rel))) is not None and r.strategy != "ignore"
+    ]
+    assert deployed_assets == [f"{target_prefix}/{asset_rel}"]

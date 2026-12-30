@@ -31,6 +31,20 @@ launch_targets:
     runner: "steam"
     steam_app_id: "374320"
 deployment_rules:
+  # 0. Developer repo & build artifacts to skip
+  - pattern: "**/.git/**"
+    strategy: "ignore"
+  - pattern: "**/.vscode/**"
+    strategy: "ignore"
+  - pattern: "**/.gitignore"
+    strategy: "ignore"
+  - pattern: "**/obj/Debug/**"
+    strategy: "ignore"
+  - pattern: "**/obj/Release/**"
+    strategy: "ignore"
+  - pattern: "**/*.pdb"
+    strategy: "ignore"
+
   # 1. ModEngine2 mod assets & launcher runtime
   - pattern: "mod/**"
     strategy: "hardlink"
@@ -175,11 +189,17 @@ archive_transforms:
         - "SeamlessCoop/**"
         - "ds3sc_launcher.exe"
         - "Game/**"
+        - "obj/Debug/**"
+        - "obj/Release/**"
     route:
       - match: "*"
         to: "mod"
         exclude:
           - "fomod"
+          - ".git"
+          - ".vscode"
+          - ".gitignore"
+          - "*.pdb"
           - "*.txt"
           - "*.md"
           - "*.pdf"
