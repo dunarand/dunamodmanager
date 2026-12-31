@@ -15,6 +15,11 @@ packages and UE4SS in Stray and Black Myth: Wukong, and BepInEx Mono on Proton i
 Content Warning, and Risk of Rain 2. Monster Hunter Rise, Monster Hunter Wilds, and Resident Evil 4
 Remake share REFramework and numbered pak guidance.
 
+> Looking for live verification status? See the
+> **[Game Compatibility Matrix](https://github.com/dunarand/dunamodmanager/issues?q=is%3Aissue+is%3Aopen+author%3Aapp%2Fgithub-actions+%22Game+Compatibility+Matrix%22)**
+> or submit a report in
+> **[Compatibility Testing Discussions](https://github.com/dunarand/dunamodmanager/discussions/categories/compatibility-testing)**.
+>
 > Looking to add support for a new game? Start with the
 > **[Plugin Archetypes Guide](Plugin-Archetypes-Guide.md)** and starter templates under
 > [`docs/examples/starter_plugin/`](https://github.com/dunarand/dunamodmanager/blob/main/docs/examples/starter_plugin/README.md).
@@ -179,6 +184,35 @@ layout.
 | **Euro Truck Simulator 2** | `eurotrucksimulator2` | `.scs` deployment for the selected build, wrapped archive flattening, SDK plugins & ReShade | Native Linux XDG data or Proton Documents. ReShade uses `dxgi=n,b` under Proton. |
 | **American Truck Simulator** | `americantrucksimulator` | `.scs` deployment for the selected build, wrapped archive flattening, SDK plugins & ReShade | Native Linux XDG data or Proton Documents. ReShade uses `dxgi=n,b` under Proton. |
 | **The Sims 4** | `thesims4` | Documents `Mods/` (`.package`, `.ts4script` depth limit) & flat `Tray/`, DX9/DX11 ReShade | Proton Documents targets; `tools.yaml` presets |
+
+---
+
+## Verification Status & Known Limitations
+
+The
+**[Game Compatibility Matrix](https://github.com/dunarand/dunamodmanager/issues?q=is%3Aissue+is%3Aopen+author%3Aapp%2Fgithub-actions+%22Game+Compatibility+Matrix%22)**
+tracks compatibility for every bundled profile across five signals: bundled support, automated
+offline Docker checks, open `game-plugin` issues, reviewed community test reports, and
+maintainer-verified test reports.
+
+- **What automated Docker tests verify**: Each bundled profile is tested offline against synthetic
+  Steam/Proton and native Linux layouts for path resolution, archive transform rules, hardlink and
+  cross-filesystem fallback deployment, clean mod removal, load order generation, tool preset
+  discovery, proxy DLL override detection, and troubleshooting workflow integrity.
+- **What requires real-game testing**: Automated container checks do not launch real games, run
+  third-party external modding tools, or exercise live Steam/Proton runtime behavior. Profiles
+  without a reviewed report in
+  [Compatibility Testing](https://github.com/dunarand/dunamodmanager/discussions/categories/compatibility-testing)
+  should be treated as **synthetically verified only** until tested on a live installation.
+- **Native Linux vs. Proton**: For titles that ship both native Linux and Proton builds, results are
+  tracked separately by runtime so a passing Proton report does not mask an untested or broken
+  native configuration.
+- **Reporting issues or results**: Share reproducible playtest results (passes and failures alike)
+  in
+  [Compatibility Testing](https://github.com/dunarand/dunamodmanager/discussions/new?category=compatibility-testing),
+  and open a
+  [Game Plugin Bug](https://github.com/dunarand/dunamodmanager/issues/new?template=game_plugin_bug.yml)
+  issue when a deployment rule or path needs fixing.
 
 ---
 

@@ -15,6 +15,20 @@ body:
       description: Which game, and what is wrong?
     validations:
       required: true
+  - type: input
+    id: game_domains
+    attributes:
+      label: Game Domain(s) (optional)
+      description: Copy the Domain Identifier from the Supported Games guide (for example `cyberpunk2077`),
+        or enter a comma-separated list when multiple games are affected.
+      placeholder: cyberpunk2077
+  - type: checkboxes
+    id: multiple_configs
+    attributes:
+      label: Multiple Configurations (optional)
+      description: Check this if the issue persists across multiple game configurations.
+      options:
+        - label: This issue affects multiple game configurations
   - type: textarea
     id: details
     attributes:
