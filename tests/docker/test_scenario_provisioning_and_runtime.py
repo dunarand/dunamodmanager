@@ -1574,20 +1574,22 @@ def test_initial_metadata_request_routes_to_fake_api_during_async_init(
 
     worker_thread = threading.Thread(target=_worker)
     worker_thread.start()
+    try:
+        assert not request_finished.is_set()
 
-    assert not request_finished.is_set()
+        allow_finish.set()
+        assert request_finished.wait(timeout=5.0)
+    finally:
+        allow_finish.set()
+        worker_thread.join(timeout=5.0)
+        dev_harness.stop_scenario_runtime()
 
-    allow_finish.set()
-    assert request_finished.wait(timeout=5.0)
-    worker_thread.join(timeout=3.0)
-
+    assert not worker_thread.is_alive(), "Worker thread did not terminate before cleanup finished"
     assert metadata_result, "Worker must have received metadata"
     mod_data = metadata_result[0]
     assert mod_data["name"] == "Scenario Mod 301"
     assert mod_data["version"] == "1.2.3"
     assert mod_data["summary"] == "Scenario summary"
-
-    dev_harness.stop_scenario_runtime()
 
 
 def test_closing_app_during_async_initialization_cannot_leave_or_recreate_resources(

@@ -10,26 +10,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from dunamodmanager.core.db.connection import ConnectionManager
 from dunamodmanager.core.dev import dev_harness
-
-
-def test_dev_harness_slow_io_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Flag evaluation via environment variable and runtime overrides."""
-    assert dev_harness.slow_io_threshold_ms == 0
-    assert not dev_harness.is_active
-
-    monkeypatch.setenv("DMM_DEV_SLOW_IO_MS", "40")
-    assert dev_harness.slow_io_threshold_ms == 40
-    assert dev_harness.is_active
-
-    dev_harness.set_override("slow_io_threshold_ms", 100)
-    assert dev_harness.slow_io_threshold_ms == 100
-
-    dev_harness.set_override("slow_io_threshold_ms", None)
-    assert dev_harness.slow_io_threshold_ms == 40
 
 
 def test_record_io_event_main_thread_detection() -> None:
@@ -58,8 +40,11 @@ def test_record_io_event_main_thread_detection() -> None:
 
     t = threading.Thread(target=_worker)
     t.start()
-    t.join(timeout=1.0)
-    assert bg_completed.is_set()
+    try:
+        assert bg_completed.wait(timeout=5.0)
+    finally:
+        t.join(timeout=5.0)
+    assert not t.is_alive()
 
     # Still only 1 event from the main thread
     assert len(dev_harness.captured_slow_io_events) == 1

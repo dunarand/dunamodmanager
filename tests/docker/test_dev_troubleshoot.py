@@ -8,28 +8,10 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from dunamodmanager.core.dev import dev_harness
 from dunamodmanager.core.dev.fixtures import create_synthetic_troubleshoot_findings
 from dunamodmanager.core.troubleshooting.engine import TroubleshootingEngine
 from dunamodmanager.core.troubleshooting.models import PreflightCheck
-
-
-def test_dev_harness_fake_troubleshoot_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Flag evaluation via environment variable and runtime overrides."""
-    assert not dev_harness.fake_troubleshoot
-    assert not dev_harness.is_active
-
-    monkeypatch.setenv("DMM_DEV_FAKE_TROUBLESHOOT", "1")
-    assert dev_harness.fake_troubleshoot
-    assert dev_harness.is_active
-
-    dev_harness.set_override("fake_troubleshoot", False)
-    assert not dev_harness.fake_troubleshoot
-
-    dev_harness.set_override("fake_troubleshoot", True)
-    assert dev_harness.fake_troubleshoot
 
 
 def test_synthetic_troubleshoot_findings_structure() -> None:

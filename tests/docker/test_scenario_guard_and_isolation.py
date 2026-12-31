@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-# ruff: noqa: E402
 import errno
 import os
 import subprocess
@@ -11,10 +10,6 @@ import zipfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
-
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import pytest
 
@@ -27,6 +22,8 @@ from dunamodmanager.core.dev.catalog import ScenarioMod
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.registry import plugin_registry
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def test_lazy_ui_suite_imports(monkeypatch: pytest.MonkeyPatch) -> None:

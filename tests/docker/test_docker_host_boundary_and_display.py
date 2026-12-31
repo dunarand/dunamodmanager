@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -12,13 +13,35 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 COMPOSE_FILE = REPO_ROOT / "docker" / "docker-compose.yml"
 DOCKERFILE = REPO_ROOT / "docker" / "Dockerfile"
 RUN_SCRIPT = REPO_ROOT / "docker" / "run.sh"
 ENTRYPOINT = REPO_ROOT / "docker" / "entrypoint.sh"
+
+
+def _run_compose_config() -> subprocess.CompletedProcess[str]:
+    """Run ``docker compose config``, skipping only when the CLI or plugin is unavailable."""
+    if shutil.which("docker") is None:
+        pytest.skip("docker CLI is unavailable on host")
+    probe = subprocess.run(
+        ["docker", "compose", "version"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if probe.returncode != 0:
+        pytest.skip("docker compose plugin is unavailable on host")
+    res = subprocess.run(
+        ["docker", "compose", "-f", str(COMPOSE_FILE), "config"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert res.returncode == 0, res.stderr
+    return res
 
 
 def _load_compose() -> dict:
@@ -50,17 +73,10 @@ def test_broadway_port_allows_explicit_remote_opt_in(monkeypatch: pytest.MonkeyP
     compose_text = COMPOSE_FILE.read_text(encoding="utf-8")
     assert re.search(r"\$\{BROADWAY_HOST_IP:-127\.0\.0\.1\}", compose_text) is not None
 
-    # If docker compose is available, verify actual resolution with custom IP
+    # Verify actual resolution with custom IP via docker compose
     monkeypatch.setenv("BROADWAY_HOST_IP", "0.0.0.0")
-    res = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), "config"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    if res.returncode == 0:
-        assert "host_ip: 0.0.0.0" in res.stdout
+    res = _run_compose_config()
+    assert "host_ip: 0.0.0.0" in res.stdout
 
 
 # --- Restricted Source Mounts & Writable Cache Reconciliation ---
@@ -414,23 +430,16 @@ def test_compose_resolved_environments_with_host_opt_outs(
     """Resolved Compose configuration honors host dev opt-outs (keyring=0 and fake_api=0)."""
     monkeypatch.setenv("DMM_DEV_PLAINTEXT_KEYRING", "0")
     monkeypatch.setenv("DMM_DEV_FAKE_API", "0")
-    res = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), "config"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    if res.returncode == 0:
-        config = yaml.safe_load(res.stdout)
-        for service_name in ("dmm-broadway", "dmm-native"):
-            service_env = config["services"][service_name]["environment"]
-            assert str(service_env.get("DMM_DEV_PLAINTEXT_KEYRING")) == "0", (
-                f"{service_name} must resolve DMM_DEV_PLAINTEXT_KEYRING to '0'"
-            )
-            assert str(service_env.get("DMM_DEV_FAKE_API")) == "0", (
-                f"{service_name} must resolve DMM_DEV_FAKE_API to '0'"
-            )
+    res = _run_compose_config()
+    config = yaml.safe_load(res.stdout)
+    for service_name in ("dmm-broadway", "dmm-native"):
+        service_env = config["services"][service_name]["environment"]
+        assert str(service_env.get("DMM_DEV_PLAINTEXT_KEYRING")) == "0", (
+            f"{service_name} must resolve DMM_DEV_PLAINTEXT_KEYRING to '0'"
+        )
+        assert str(service_env.get("DMM_DEV_FAKE_API")) == "0", (
+            f"{service_name} must resolve DMM_DEV_FAKE_API to '0'"
+        )
 
 
 def test_compose_resolved_environments_default_opt_outs(
@@ -439,23 +448,16 @@ def test_compose_resolved_environments_default_opt_outs(
     """Resolved Compose configuration defaults dev keyring to 1 and omits fake_api when unset."""
     monkeypatch.delenv("DMM_DEV_PLAINTEXT_KEYRING", raising=False)
     monkeypatch.delenv("DMM_DEV_FAKE_API", raising=False)
-    res = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), "config"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    if res.returncode == 0:
-        config = yaml.safe_load(res.stdout)
-        for service_name in ("dmm-broadway", "dmm-native"):
-            service_env = config["services"][service_name]["environment"]
-            assert str(service_env.get("DMM_DEV_PLAINTEXT_KEYRING")) == "1", (
-                f"{service_name} must default DMM_DEV_PLAINTEXT_KEYRING to '1'"
-            )
-            assert service_env.get("DMM_DEV_FAKE_API") is None, (
-                f"{service_name} must not set DMM_DEV_FAKE_API when unset on host"
-            )
+    res = _run_compose_config()
+    config = yaml.safe_load(res.stdout)
+    for service_name in ("dmm-broadway", "dmm-native"):
+        service_env = config["services"][service_name]["environment"]
+        assert str(service_env.get("DMM_DEV_PLAINTEXT_KEYRING")) == "1", (
+            f"{service_name} must default DMM_DEV_PLAINTEXT_KEYRING to '1'"
+        )
+        assert service_env.get("DMM_DEV_FAKE_API") is None, (
+            f"{service_name} must not set DMM_DEV_FAKE_API when unset on host"
+        )
 
 
 def test_compose_xauthority_resolution_explicit_and_fallback(
@@ -465,31 +467,17 @@ def test_compose_xauthority_resolution_explicit_and_fallback(
     # Case 1: DMM_XAUTHORITY set, XAUTHORITY unset
     monkeypatch.setenv("DMM_XAUTHORITY", "/tmp/fallback.xauth")
     monkeypatch.delenv("XAUTHORITY", raising=False)
-    res = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), "config"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    if res.returncode == 0:
-        config = yaml.safe_load(res.stdout)
-        native_env = config["services"]["dmm-native"]["environment"]
-        assert native_env.get("XAUTHORITY") == "/tmp/fallback.xauth"
+    res = _run_compose_config()
+    config = yaml.safe_load(res.stdout)
+    native_env = config["services"]["dmm-native"]["environment"]
+    assert native_env.get("XAUTHORITY") == "/tmp/fallback.xauth"
 
     # Case 2: Explicit XAUTHORITY set
     monkeypatch.setenv("XAUTHORITY", "/tmp/explicit.xauth")
-    res = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), "config"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    if res.returncode == 0:
-        config = yaml.safe_load(res.stdout)
-        native_env = config["services"]["dmm-native"]["environment"]
-        assert native_env.get("XAUTHORITY") == "/tmp/explicit.xauth"
+    res = _run_compose_config()
+    config = yaml.safe_load(res.stdout)
+    native_env = config["services"]["dmm-native"]["environment"]
+    assert native_env.get("XAUTHORITY") == "/tmp/explicit.xauth"
 
 
 def test_entrypoint_sanitizes_empty_xauthority(tmp_path: Path) -> None:

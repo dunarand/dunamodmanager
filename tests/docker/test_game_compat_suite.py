@@ -116,11 +116,12 @@ cases:
 
 
 def test_present_bundled_catalogs_pass() -> None:
-    """Any per-game YAML catalogs present in DEFAULT_CATALOG_DIR pass cleanly."""
-    if not DEFAULT_CATALOG_DIR.is_dir():
-        return
+    """All bundled per-game YAML catalogs in DEFAULT_CATALOG_DIR pass cleanly."""
+    assert DEFAULT_CATALOG_DIR.is_dir(), f"Missing compat catalog directory: {DEFAULT_CATALOG_DIR}"
     catalog = load_compat_catalog(DEFAULT_CATALOG_DIR)
-    for domain in sorted((catalog.get("games") or {}).keys()):
+    games = sorted((catalog.get("games") or {}).keys())
+    assert games, f"No bundled game catalogs found in {DEFAULT_CATALOG_DIR}"
+    for domain in games:
         report = verify_game_config(domain, catalog)
         assert report.passed, f"{domain} failed: {[c.errors for c in report.failed_checks]}"
 
