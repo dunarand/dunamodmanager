@@ -150,6 +150,8 @@ include = [
     "scripts/validate_plugin.py",
     "scripts/check_protected_paths.py",
     "scripts/ci_changes.py",
+    "scripts/compat_matrix.py",
+    "scripts/compat_tools",
 ]
 exclude = [".venv", "tests"]
 reportMissingModuleSource = "none"
