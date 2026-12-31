@@ -57,12 +57,19 @@ def wait_until(predicate: Callable[[], bool], *, timeout: float = 10.0) -> None:
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
-    source = GLib.timeout_add(5, check)
+    def idle_check() -> bool:
+        check()
+        return GLib.SOURCE_REMOVE
+
+    idle_source = GLib.idle_add(idle_check)
+    timeout_source = GLib.timeout_add(5, check)
     try:
         loop.run()
     finally:
-        if GLib.MainContext.default().find_source_by_id(source) is not None:
-            GLib.source_remove(source)
+        ctx = GLib.MainContext.default()
+        for source_id in (idle_source, timeout_source):
+            if ctx.find_source_by_id(source_id) is not None:
+                GLib.source_remove(source_id)
     assert not expired and predicate(), "Asynchronous outcome did not arrive before the deadline"
 
 

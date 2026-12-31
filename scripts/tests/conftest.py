@@ -6,6 +6,18 @@ from pathlib import Path
 
 import pytest
 
+# Isolate script tests from host packaging environments (e.g., AppImage/Flatpak/Snap IDE shells)
+for _packaging_var in (
+    "APPIMAGE",
+    "APPDIR",
+    "OWD",
+    "DMM_APPIMAGE",
+    "FLATPAK_ID",
+    "SNAP",
+    "SNAP_NAME",
+):
+    os.environ.pop(_packaging_var, None)
+
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))

@@ -41,6 +41,18 @@ os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={_global_test_path / 'isola
 # Ensure headless test execution never prompts host desktop keyring for authentication
 os.environ["DMM_DEV_PLAINTEXT_KEYRING"] = "1"
 
+# Isolate from host packaging environments (e.g., running pytest from an AppImage/Flatpak/Snap IDE)
+for _packaging_var in (
+    "APPIMAGE",
+    "APPDIR",
+    "OWD",
+    "DMM_APPIMAGE",
+    "FLATPAK_ID",
+    "SNAP",
+    "SNAP_NAME",
+):
+    os.environ.pop(_packaging_var, None)
+
 # Force software rendering and test accessibility backend to avoid host GPU & AT-SPI contention
 os.environ.setdefault("GSK_RENDERER", "cairo")
 os.environ.setdefault("GTK_A11Y", "test")
@@ -270,15 +282,15 @@ def disable_trim_memory() -> Generator[None, None, None]:
     """Skip expensive full-heap gc.collect() and malloc_trim() calls during test runs."""
     import dunamodmanager.core.config as config_module
 
+    orig_trim_memory = config_module.trim_memory
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(config_module, "trim_memory", _noop_trim_memory)
-        for module_name in (
-            "dunamodmanager.core.downloader",
-            "dunamodmanager.core.cache",
-            "dunamodmanager.gui.cache.texture_cache",
-        ):
-            module = sys.modules.get(module_name)
-            if module is not None and hasattr(module, "trim_memory"):
+        for module_name, module in list(sys.modules.items()):
+            if (
+                module is not None
+                and module_name.startswith("dunamodmanager.")
+                and getattr(module, "trim_memory", None) is orig_trim_memory
+            ):
                 patch.setattr(module, "trim_memory", _noop_trim_memory)
         yield
 
@@ -362,6 +374,7 @@ def isolate_test_environment(
             state.load_state()
             plugin_registry.plugins_dir = test_plugins_dir
             orig_overlay.user_dir = test_plugins_dir
+            _reset_process_caches(config.cache_dir / "storage")
 
             texture_module = sys.modules.get("dunamodmanager.gui.cache.texture_cache")
             if texture_module is not None:
@@ -378,7 +391,7 @@ def isolate_test_environment(
                     cleanup.callback(_reset_gui_singletons)
                     dev_module = sys.modules.get("dunamodmanager.core.dev.harness")
                     if dev_module is not None:
-                        cleanup.callback(dev_module.dev_harness._overrides.clear)
+                        cleanup.callback(dev_module.dev_harness.reset)
                     logger_module = sys.modules.get("dunamodmanager.core.logger")
                     if logger_module is not None:
                         cleanup.callback(logger_module.gui_handler.clear_callbacks)
@@ -396,6 +409,7 @@ def isolate_test_environment(
                 vars(state).update(orig_state)
                 vars(config).clear()
                 vars(config).update(orig_config)
+                _reset_process_caches(config.cache_dir / "storage")
                 plugin_registry.plugins_dir = orig_plugins_dir
                 plugin_registry.overlay_loader = orig_overlay
                 orig_overlay.user_dir = orig_user_dir
@@ -496,6 +510,50 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         )
 
 
+def _reset_process_caches(disk_cache_dir: Path) -> None:
+    """Clear process-global caches and rebind DiskCache to the isolated test directory."""
+    disk_cache_module = sys.modules.get("dunamodmanager.core.cache.disk_cache")
+    if disk_cache_module is not None:
+        dc = getattr(disk_cache_module, "disk_cache", None)
+        if dc is not None:
+            with dc._lock:
+                dc.base_dir = disk_cache_dir
+                dc._total_size = None
+                dc._dir_mtimes = None
+
+    memory_cache_module = sys.modules.get("dunamodmanager.core.cache.memory_cache")
+    if memory_cache_module is not None:
+        mc = getattr(memory_cache_module, "memory_cache", None)
+        if mc is not None:
+            mc.clear()
+
+    github_module = sys.modules.get("dunamodmanager.core.services.github_service")
+    if github_module is not None:
+        with github_module._metadata_cache_lock:
+            github_module._metadata_cache.clear()
+            github_module._disk_cache_salts.clear()
+        with github_module._cooldown_lock:
+            github_module._credential_cooldowns.clear()
+
+    api_client_module = sys.modules.get("dunamodmanager.core.api.client")
+    if api_client_module is not None:
+        client = getattr(api_client_module, "nexus_client", None)
+        if client is not None:
+            with client._numeric_game_id_cache_lock:
+                client._numeric_game_id_cache.clear()
+            transport = getattr(client, "transport", None)
+            cooldowns = getattr(transport, "cooldown_tracker", None)
+            if cooldowns is not None and hasattr(cooldowns, "_cooldowns"):
+                with cooldowns._lock:
+                    cooldowns._cooldowns.clear()
+
+    mod_details_utils = sys.modules.get("dunamodmanager.gui.mod_details.utils")
+    if mod_details_utils is not None:
+        get_archive_contents = getattr(mod_details_utils, "get_archive_contents", None)
+        if get_archive_contents is not None and hasattr(get_archive_contents, "cache_clear"):
+            get_archive_contents.cache_clear()
+
+
 def _reset_background_services() -> None:
     downloader = sys.modules.get("dunamodmanager.core.downloader")
     if downloader is not None:
@@ -503,6 +561,8 @@ def _reset_background_services() -> None:
     scheduler = sys.modules.get("dunamodmanager.core.services.post_download_service")
     if scheduler is not None:
         scheduler.reset_post_download_scheduler()
+        with scheduler._scheduler_lock:
+            scheduler._default_manager_factory = None
 
 
 def _drain_background_work() -> None:
@@ -704,6 +764,7 @@ def cleanup_gtk_windows(
             with ExitStack() as managers:
                 seen_managers = set()
                 destroyed = list(reversed(created))
+                had_windows = bool(destroyed)
                 for win in destroyed:
                     manager = getattr(win, "manager", None)
                     if manager is not None and not isinstance(manager, Mock):
@@ -716,19 +777,22 @@ def cleanup_gtk_windows(
                     except Exception:
                         pass
                 created.clear()
-                _drain_background_work()
-                if destroyed:
+                if had_windows:
+                    _drain_background_work()
                     _release_destroyed_window_refs(destroyed)
                 destroyed.clear()
-            _, thresh1, thresh2 = gc.get_threshold()
-            _, after_gen1, after_gen2 = gc.get_count()
-            if after_gen2 > before_gen2 or after_gen2 >= thresh2:
-                gc.collect(2)
-            elif after_gen1 > before_gen1 or after_gen1 >= thresh1:
-                gc.collect(1)
+            if had_windows:
+                _, thresh1, thresh2 = gc.get_threshold()
+                _, after_gen1, after_gen2 = gc.get_count()
+                if after_gen2 > before_gen2 or after_gen2 >= thresh2:
+                    gc.collect(2)
+                elif after_gen1 > before_gen1 or after_gen1 >= thresh1:
+                    gc.collect(1)
+                else:
+                    gc.collect(0)
+                _drain_background_work()
             else:
                 gc.collect(0)
-            _drain_background_work()
         finally:
             if was_gc_enabled:
                 gc.enable()
