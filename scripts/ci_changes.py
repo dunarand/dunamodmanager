@@ -29,6 +29,7 @@ NO_CI_EXACT_PATHS: frozenset[str] = frozenset(
     {
         "AGENTS.md",
         "CHANGELOG.md",
+        "CODE_OF_CONDUCT.md",
         "CONTRIBUTING.md",
         "LICENSE",
         "README.md",

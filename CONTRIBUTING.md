@@ -9,8 +9,9 @@ Please take a few moments to review these guidelines before submitting an issue 
 
 ## Table of Contents
 
-1. [Code of Conduct & AI Policy](#code-of-conduct--ai-policy)
-2. [Ways to Contribute](#ways-to-contribute)
+1. [Code of Conduct](#code-of-conduct)
+2. [AI-Assisted Contributions](#ai-assisted-contributions)
+3. [Ways to Contribute](#ways-to-contribute)
    - [Reporting Bugs](#reporting-bugs)
    - [Requesting Features](#requesting-features)
    - [Choosing a Discussion Category](#choosing-a-discussion-category)
@@ -18,24 +19,30 @@ Please take a few moments to review these guidelines before submitting an issue 
    - [Authoring Game Plugins](#authoring-game-plugins)
    - [Localization & Translations](#localization--translations)
    - [Code Contributions](#code-contributions)
-3. [Development Environment Setup](#development-environment-setup)
-4. [Running the Application](#running-the-application)
-5. [Development & Simulation Harness](#development--simulation-harness)
-6. [Testing & Quality Assurance](#testing--quality-assurance)
-7. [Architectural & Coding Guidelines](#architectural--coding-guidelines)
-8. [Protected Files Notice](#protected-files-notice)
-9. [Git Workflow & Conventional Commits](#git-workflow--conventional-commits)
-10. [Release Stages](#release-stages)
+4. [Development Environment Setup](#development-environment-setup)
+5. [Running the Application](#running-the-application)
+6. [Development & Simulation Harness](#development--simulation-harness)
+7. [Testing & Quality Assurance](#testing--quality-assurance)
+8. [Architectural & Coding Guidelines](#architectural--coding-guidelines)
+9. [Protected Files Notice](#protected-files-notice)
+10. [Git Workflow & Conventional Commits](#git-workflow--conventional-commits)
+11. [Release Stages](#release-stages)
 
 ---
 
-## Code of Conduct & AI Policy
+## Code of Conduct
 
-- **Be Respectful**: Treat everyone in the community with courtesy, patience, and respect.
-- **AI Coding Assistance**: We welcome contributions assisted by AI tools (such as GitHub Copilot,
-  Claude, Gemini, ChatGPT, etc.). However,
-  **all generated code must be thoroughly inspected, tested, and understood by the human author**.
-  Unreviewed, automated bot pull requests or spam will be closed immediately.
+Participation in **dunamodmanager** is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). By
+contributing to this repository, you agree to abide by its standards.
+
+---
+
+## AI-Assisted Contributions
+
+We welcome contributions assisted by AI tools (such as GitHub Copilot, Claude, Gemini, ChatGPT,
+etc.). However,
+**all generated code must be thoroughly inspected, tested, and understood by the human author**.
+Unreviewed, automated bot pull requests or spam will be closed immediately.
 
 ---
 
