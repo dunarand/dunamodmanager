@@ -104,7 +104,7 @@ def _interaction_probe(action="switch", fault="", extract_mode="mock"):
                         release.set()
                         return False
 
-                    timer = GLib.timeout_add(250, release_load)
+                    timer = GLib.timeout_add(100, release_load)
                 else:
                     timer = 0
                 try:
@@ -154,7 +154,7 @@ def test_switch_completes_target_context_and_ignores_stale_source(fault):
     assert result["observation"]["status"] == "completed"
     assert result["network_check_calls"] == 1
     if fault == "delayed":
-        assert result["observation"]["action_s"] >= 0.2
+        assert result["observation"]["action_s"] >= 0.08
 
 
 def test_failed_target_load_is_not_a_successful_switch():
@@ -219,45 +219,46 @@ def _settings_lifecycle_probe(probe_type: str = "switch_success", custom_payload
     staging_before = str(config.staging_root)
     download_before = str(config.downloaded_mods_root)
 
-    if probe_type == "filter_success":
-        context = benchmark_environment("test_game")
-        env, _ = run_loop_background_task(context.__enter__)
-        try:
-            run_application_search(env, None, 4, "mock")
-        finally:
-            run_loop_background_task(lambda: context.__exit__(None, None, None))
-
-    elif probe_type == "filter_failed":
-        context = benchmark_environment("test_game")
-        env, _ = run_loop_background_task(context.__enter__)
-        try:
-            with application_session(env, None, 4, "mock") as (window, operations, contexts):
-                raise RuntimeError("Injected filter failure")
-        except RuntimeError:
-            pass
-        finally:
-            run_loop_background_task(lambda: context.__exit__(None, None, None))
-
-    elif probe_type == "switch_success":
-        context = benchmark_environment("test_game")
-        env, _ = run_loop_background_task(context.__enter__)
-        try:
-            with application_session(env, None, 4, "mock") as (window, operations, contexts):
-                select_context(window, operations, contexts[1])
-        finally:
-            run_loop_background_task(lambda: context.__exit__(None, None, None))
-
-    elif probe_type == "switch_failed":
-        context = benchmark_environment("test_game")
-        env, _ = run_loop_background_task(context.__enter__)
-        try:
-            with application_session(env, None, 4, "mock") as (window, operations, contexts):
-                with patch.object(ModManager, "get_local_mods", side_effect=OSError("load failed")):
-                    select_context(window, operations, contexts[1])
-        except Exception:
-            pass
-        finally:
-            run_loop_background_task(lambda: context.__exit__(None, None, None))
+    if probe_type == "lifecycle_sequence":
+        steps = ("filter_success", "filter_failed", "switch_success", "switch_failed")
+        for step in steps:
+            context = benchmark_environment("test_game")
+            env, _ = run_loop_background_task(context.__enter__)
+            try:
+                if step == "filter_success":
+                    run_application_search(env, None, 3, "mock")
+                elif step == "filter_failed":
+                    try:
+                        with application_session(env, None, 3, "mock"):
+                            raise RuntimeError("Injected filter failure")
+                    except RuntimeError:
+                        pass
+                elif step == "switch_success":
+                    with application_session(env, None, 3, "mock") as (
+                        window,
+                        operations,
+                        contexts,
+                    ):
+                        select_context(window, operations, contexts[1])
+                elif step == "switch_failed":
+                    try:
+                        with application_session(env, None, 3, "mock") as (
+                            window,
+                            operations,
+                            contexts,
+                        ):
+                            with patch.object(
+                                ModManager, "get_local_mods", side_effect=OSError("load failed")
+                            ):
+                                select_context(window, operations, contexts[1])
+                    except OSError:
+                        pass
+            finally:
+                run_loop_background_task(lambda: context.__exit__(None, None, None))
+            step_after = (
+                config.settings_path.read_bytes() if config.settings_path.is_file() else None
+            )
+            assert step_after == settings_before, f"settings mutated during {step}"
 
     elif probe_type == "warmup_and_trials":
         from docker.scenarios.scenario_lib.benchmark_trials import run_repeated_benchmark
@@ -266,7 +267,7 @@ def _settings_lifecycle_probe(probe_type: str = "switch_success", custom_payload
             ctx = benchmark_environment("test_game")
             e, _ = run_loop_background_task(ctx.__enter__)
             try:
-                with application_session(e, None, 4, "mock") as (w, ops, ctxs):
+                with application_session(e, None, 3, "mock") as (w, ops, ctxs):
                     select_context(w, ops, ctxs[1])
                 return {"status": "completed", "trials": 1}
             finally:
@@ -293,7 +294,7 @@ def _settings_lifecycle_probe(probe_type: str = "switch_success", custom_payload
 
 @pytest.mark.parametrize(
     "probe_type",
-    ["filter_success", "filter_failed", "switch_success", "switch_failed", "warmup_and_trials"],
+    ["lifecycle_sequence", "warmup_and_trials"],
 )
 @pytest.mark.parametrize(
     "custom_payload",

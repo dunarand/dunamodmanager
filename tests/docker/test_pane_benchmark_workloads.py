@@ -46,7 +46,26 @@ def _probe_pane(suite: str, fault: str = "") -> dict:
     try:
 
         def setup():
-            env.prepare(count=16)
+            early_faults = {
+                "missing_frame_clock",
+                "paint_connect_failed",
+                "pane_construction_failed",
+                "load_failed",
+                "seed_failed",
+                "context",
+            }
+            if suite == "deploy":
+                env.prepare(count=16)
+                env.stage()
+                env.enable()
+                return
+            if fault in early_faults:
+                env.prepare(count=2)
+                if fault in {"load_failed", "context"}:
+                    env.stage()
+                    env.enable()
+                return
+            env.prepare(count=16 if not fault else 4)
             env.stage()
             env.enable()
 
@@ -130,7 +149,7 @@ def _probe_pane(suite: str, fault: str = "") -> dict:
                 measure = deploy_order_ui.PaneOperations.measure
 
                 def bounded_deploy(self, *a, **k):
-                    return measure(self, *a, **dict(k, timeout_s=0.5))
+                    return measure(self, *a, **dict(k, timeout_s=0.2))
 
                 patches.enter_context(
                     patch.object(deploy_order_ui.PaneOperations, "measure", bounded_deploy)
@@ -227,7 +246,7 @@ def _probe_pane(suite: str, fault: str = "") -> dict:
             measure = deploy_order_ui.PaneOperations.measure
 
             def bounded_feed(self, *args, **kwargs):
-                return measure(self, *args, **dict(kwargs, timeout_s=1.5))
+                return measure(self, *args, **dict(kwargs, timeout_s=0.25))
 
             patches.enter_context(
                 patch.object(deploy_order_ui.PaneOperations, "measure", bounded_feed)
@@ -303,7 +322,7 @@ def _probe_pane(suite: str, fault: str = "") -> dict:
             measure = deploy_order_ui.PaneOperations.measure
 
             def bounded_dependency(self, *args, **kwargs):
-                return measure(self, *args, **dict(kwargs, timeout_s=0.5))
+                return measure(self, *args, **dict(kwargs, timeout_s=0.2))
 
             patches.enter_context(
                 patch.object(deploy_order_ui.PaneOperations, "measure", bounded_dependency)
@@ -449,31 +468,18 @@ def test_deploy_mutation_errors_reject_success_rows(fault):
     assert result["restored"]
 
 
-@pytest.mark.parametrize(
-    "fault", ["missing_frame_clock", "paint_connect_failed", "pane_construction_failed"]
-)
-def test_deploy_setup_failure_restores_window_and_releases_paint_handler(fault):
-    result = run_isolated(__name__, "_probe_pane", {"suite": "deploy", "fault": fault})
-    assert result["error"] == "ValueError"
-    assert result["restored"]
+def _probe_setup_faults(suite: str) -> list[dict]:
+    return [
+        _probe_pane(suite=suite, fault=fault)
+        for fault in ("missing_frame_clock", "paint_connect_failed", "pane_construction_failed")
+    ]
 
 
-@pytest.mark.parametrize(
-    "fault", ["missing_frame_clock", "paint_connect_failed", "pane_construction_failed"]
-)
-def test_dependency_setup_failure_restores_window_and_releases_paint_handler(fault):
-    result = run_isolated(__name__, "_probe_pane", {"suite": "dependency", "fault": fault})
-    assert result["error"] == "ValueError"
-    assert result["restored"]
-
-
-@pytest.mark.parametrize(
-    "fault", ["missing_frame_clock", "paint_connect_failed", "pane_construction_failed"]
-)
-def test_feed_setup_failure_restores_window_and_releases_paint_handler(fault):
-    result = run_isolated(__name__, "_probe_pane", {"suite": "activity", "fault": fault})
-    assert result["error"] == "ValueError"
-    assert result["restored"]
+@pytest.mark.parametrize("suite", ["deploy", "dependency", "activity"])
+def test_pane_setup_failures_restore_window_and_release_paint_handler(suite):
+    results = run_isolated(__name__, "_probe_setup_faults", {"suite": suite})
+    assert len(results) == 3
+    assert all(item["error"] == "ValueError" and item["restored"] for item in results)
 
 
 @pytest.mark.parametrize("fault", ["missing_model_item", "scrambled_model", "unallocated_viewport"])

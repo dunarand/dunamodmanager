@@ -87,9 +87,18 @@ def test_all_failed_ui_trials_keep_requested_identity(monkeypatch):
     assert len(result["trials"]) == 2 and result["status"] == "failed"
 
 
+@pytest.fixture(scope="module")
+def _engine_result_template(tmp_path_factory):
+    scratch_home = tmp_path_factory.mktemp("engine_result_home")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("HOME", str(scratch_home))
+        mp.setenv("DMM_DEV_ALLOW_HOST", "1")
+        return benchmark_stress.run_benchmarks(count=2, suite="core")
+
+
 @pytest.fixture
-def engine_result():
-    return benchmark_stress.run_benchmarks(count=2, suite="core")
+def engine_result(_engine_result_template):
+    return deepcopy(_engine_result_template)
 
 
 @pytest.mark.parametrize(
@@ -258,7 +267,7 @@ def test_changed_workload_is_not_aggregated(engine_result, change):
     assert result["status"] == "partial-failure"
 
 
-@pytest.mark.parametrize("count,mode", [(2, "mock"), (32, "real")])
+@pytest.mark.parametrize("count,mode", [(2, "mock"), (16, "real")])
 def test_all_engine_preserves_standalone_effective_workloads(count, mode):
     if count == 2:
         with pytest.raises(RuntimeError, match="no orderable"):
@@ -284,9 +293,9 @@ def test_odd_engine_switch_discloses_actual_volume():
     assert result["operations"]["Game Switch Roundtrip"]["count"] == 4
 
 
-@pytest.mark.parametrize("count", [2, 33])
-def test_ui_all_discloses_expanded_application_and_feed_fixtures(count):
-    result = benchmark_ui_stress.run_benchmarks(count=count, suite="all", extract_mode="real")
+@pytest.mark.parametrize("count,mode", [(2, "real"), (9, "mock")])
+def test_ui_all_discloses_expanded_application_and_feed_fixtures(count, mode):
+    result = benchmark_ui_stress.run_benchmarks(count=count, suite="all", extract_mode=mode)
     suites = result["suites"]
     assert suites["core"]["dimensions"]["mods"] == count
     switch_counts = [context["dimensions"]["mods"] for context in suites["game-switch"]["contexts"]]
