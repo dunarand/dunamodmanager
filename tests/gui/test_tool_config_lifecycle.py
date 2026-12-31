@@ -25,31 +25,12 @@ from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.components.tools.tool_config_dialog import ToolConfigDialog
 from dunamodmanager.gui.components.tools.tool_config_view import ToolConfigView
 from dunamodmanager.gui.utils.mod_display import mod_source_label
-from tests.async_helpers import find_widgets, wait_until
-
-
-class QueuedTasks:
-    def __init__(self):
-        self.tasks = []
-
-    def __call__(self, task, on_success=None, on_error=None):
-        self.tasks.append((task, on_success, on_error))
-
-    def complete(self, index=0):
-        task, success, failure = self.tasks.pop(index)
-        try:
-            result = task()
-        except Exception as exc:
-            assert failure is not None
-            failure(exc)
-        else:
-            if success:
-                success(result)
+from tests.async_helpers import BackgroundTaskQueue, find_widgets, wait_until
 
 
 @pytest.fixture
 def queued(monkeypatch):
-    queue = QueuedTasks()
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.components.tools.tool_config_view.run_in_background", queue
     )
@@ -105,7 +86,7 @@ def test_edit_scan_preserves_execution_settings_until_candidate_selected(queued,
     try:
         view.setup_edit_tool(tool, [])
         assert view._collect_tool() == tool
-        queued.complete()
+        queued.run_next()
         view.name_row.set_text("Renamed Tool")
         view._on_save()
         assert asdict(saved[-1]) == asdict(replace(tool, name="Renamed Tool"))
@@ -147,7 +128,7 @@ def test_edit_tool_picker_keeps_prefill_closed_and_selects_overflow_by_keyboard(
         view.setup_edit_tool(
             replace(tool, mod_uid=mods[-2]["mod_uid"], executable_path="editor"), mods
         )
-        queued.complete()
+        queued.run_next()
         Gtk.Widget.set_visible(window, True)
         wait_until(lambda: mods[-2]["title"] in searches)
         assert not picker.scrolled.get_visible()
@@ -225,7 +206,7 @@ def test_delayed_scan_cannot_apply_to_replaced_form(queued, tool, invalidate):
             view.dispose()
         path = view.exe_row.get_text()
         feedback = view.banner.get_title()
-        queued.complete()
+        queued.run_next()
         assert calls == [(tool.game_id, "/opt/test")]
         assert view.exe_row.get_text() == path
         assert view.banner.get_title() == feedback
@@ -241,7 +222,7 @@ def test_scan_error_keeps_saved_fields_and_allows_manual_edit(queued, tool):
     view = ToolConfigView(SimpleNamespace(discover_candidate_tools_in_directory=discover))
     try:
         view.setup_edit_tool(tool, [])
-        queued.complete()
+        queued.run_next()
         assert view.banner.get_revealed()
         assert "test scan denied" in view.banner.get_title()
         assert view._collect_tool() == tool
@@ -265,10 +246,10 @@ def test_mod_scan_keeps_captured_source_and_ignores_earlier_completion(queued):
         view.setup_new_tool("test_game", [first, second])
         view._on_mod_selected(first)
         view._on_mod_selected(second)
-        queued.complete(1)
+        queued.run_next(1)
         view.detected_binary_combo.set_selected(0)
         assert view._collect_tool().executable_path == "Second.exe"
-        queued.complete()
+        queued.run_next()
         collected = view._collect_tool()
         assert collected.mod_uid == second["mod_uid"]
         assert collected.executable_path == "Second.exe"
@@ -373,14 +354,14 @@ def test_late_launch_callback_cannot_modify_replaced_form(queued, tool, lifetime
     view = ToolConfigView(manager)
     try:
         view.setup_edit_tool(tool, [])
-        queued.complete()
+        queued.run_next()
         view._on_test_launch()
         if lifetime == "game":
             view.setup_new_tool("other_game", [])
         else:
             view.dispose()
         old_feedback = view.banner.get_title()
-        queued.complete()
+        queued.run_next()
         event_bus.publish(
             ToolProcessChanged(
                 tool.game_id,
@@ -405,9 +386,9 @@ def test_launch_feedback_rejects_previous_execution_and_tracks_current(queued, t
     view = ToolConfigView(manager)
     try:
         view.setup_edit_tool(tool, [])
-        queued.complete()
+        queued.run_next()
         view._on_test_launch()
-        queued.complete()
+        queued.run_next()
         assert not view.test_btn.get_sensitive()
         running_feedback = view.banner.get_title()
         event_bus.publish(
@@ -518,9 +499,9 @@ def test_launch_feedback_anchors_accepted_run_after_newer_state_replaces_snapsho
     view = ToolConfigView(manager)
     try:
         view.setup_edit_tool(tool, [])
-        queued.complete()
+        queued.run_next()
         view._on_test_launch()
-        queued.complete()
+        queued.run_next()
         assert not view.test_btn.get_sensitive()
         event_bus.publish(
             ToolProcessChanged(
@@ -628,17 +609,6 @@ def test_file_dialog_passes_parent_window_when_rooted(queued, monkeypatch, kind)
         win.destroy()
 
 
-def _collect_preferences_groups(root: Gtk.Widget) -> list[Adw.PreferencesGroup]:
-    groups: list[Adw.PreferencesGroup] = []
-    if isinstance(root, Adw.PreferencesGroup):
-        groups.append(root)
-    child = root.get_first_child()
-    while child is not None:
-        groups.extend(_collect_preferences_groups(child))
-        child = child.get_next_sibling()
-    return groups
-
-
 def test_tool_config_dialog_group_markup_and_empty_executable_save_feedback():
     """ToolConfigDialog renders all group titles as valid Pango markup and shows validation
     feedback instead of closing silently when Save is clicked with an empty executable."""
@@ -647,7 +617,7 @@ def test_tool_config_dialog_group_markup_and_empty_executable_save_feedback():
     try:
         from tests.async_helpers import widget_markup_label
 
-        groups = _collect_preferences_groups(dialog.get_content())
+        groups = find_widgets(dialog.get_content(), Adw.PreferencesGroup)
         titles = [widget_markup_label(g, "title") for g in groups if g.get_title()]
         assert len(titles) >= 4
         parsed_titles = []

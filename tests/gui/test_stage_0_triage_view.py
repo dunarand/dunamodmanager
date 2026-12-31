@@ -1,7 +1,6 @@
 # pyright: reportAttributeAccessIssue=false
 """Tests for Stage0TriageView rendering and action callbacks."""
 
-from collections.abc import Callable
 from unittest.mock import MagicMock
 
 import gi
@@ -16,22 +15,7 @@ from dunamodmanager.core.troubleshooting.state import BisectorStage  # noqa: E40
 from dunamodmanager.gui.components.troubleshooting.stage_0_triage_view import (  # noqa: E402
     Stage0TriageView,
 )
-
-
-def _find_widgets(root: Gtk.Widget, predicate: Callable[[Gtk.Widget], bool]) -> list[Gtk.Widget]:
-    """Recursively search widget tree for nodes satisfying the predicate."""
-    found: list[Gtk.Widget] = []
-
-    def _walk(w: Gtk.Widget) -> None:
-        if predicate(w):
-            found.append(w)
-        child = w.get_first_child()
-        while child:
-            _walk(child)
-            child = child.get_next_sibling()
-
-    _walk(root)
-    return found
+from tests.async_helpers import find_widgets  # noqa: E402
 
 
 def _find_button_by_label(root: Gtk.Widget, label: str) -> Gtk.Button | None:
@@ -46,8 +30,8 @@ def _find_button_by_label(root: Gtk.Widget, label: str) -> Gtk.Button | None:
         )
         return visible_label == label
 
-    buttons = _find_widgets(root, matches)
-    return buttons[0] if buttons and isinstance(buttons[0], Gtk.Button) else None
+    buttons = find_widgets(root, Gtk.Button, predicate=matches)
+    return buttons[0] if buttons else None
 
 
 def test_stage_0_triage_view_structure_and_rendering() -> None:
@@ -63,15 +47,15 @@ def test_stage_0_triage_view_structure_and_rendering() -> None:
     assert view.get_orientation() == Gtk.Orientation.VERTICAL
 
     # Verify group titles for options (a), (b), and (c)
-    groups = _find_widgets(view, lambda w: isinstance(w, Adw.PreferencesGroup))
-    group_titles = [g.get_title() for g in groups if isinstance(g, Adw.PreferencesGroup)]
+    groups = find_widgets(view, Adw.PreferencesGroup)
+    group_titles = [g.get_title() for g in groups]
     assert translate("ui.troubleshooting.stage_0.option_a_title") in group_titles
     assert translate("ui.troubleshooting.stage_0.option_b_title") in group_titles
     assert translate("ui.troubleshooting.stage_0.option_c_title") in group_titles
 
     # Verify action rows
-    rows = _find_widgets(view, lambda w: isinstance(w, Adw.ActionRow))
-    row_titles = [r.get_title() for r in rows if isinstance(r, Adw.ActionRow)]
+    rows = find_widgets(view, Adw.ActionRow)
+    row_titles = [r.get_title() for r in rows]
     assert translate("ui.troubleshooting.stage_0.option_a_row") in row_titles
     assert translate("ui.troubleshooting.stage_0.new_game_result") in row_titles
     assert translate("ui.troubleshooting.stage_0.option_c_row") in row_titles
@@ -131,8 +115,8 @@ def test_stage_0_triage_view_with_launch_and_confirmed_save() -> None:
     view = Stage0TriageView(step_info=step_info, on_launch_game=mock_launch)
 
     # Option B launch row should be present
-    rows = _find_widgets(view, lambda w: isinstance(w, Adw.ActionRow))
-    row_titles = [r.get_title() for r in rows if isinstance(r, Adw.ActionRow)]
+    rows = find_widgets(view, Adw.ActionRow)
+    row_titles = [r.get_title() for r in rows]
     assert translate("ui.troubleshooting.stage_0.option_b_launch") in row_titles
     assert translate("ui.troubleshooting.stage_0.new_game_result_step") in row_titles
 

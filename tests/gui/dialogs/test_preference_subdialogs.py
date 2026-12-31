@@ -1,6 +1,5 @@
 import errno
 from dataclasses import replace
-from typing import Callable
 from unittest.mock import MagicMock, patch
 
 import gi
@@ -30,40 +29,27 @@ from dunamodmanager.gui.preferences.dialogs.ignored_updates import (  # noqa: E4
 from dunamodmanager.gui.preferences.dialogs.keyword_rule import (  # noqa: E402
     KeywordRuleDialog,
 )
-from tests.async_helpers import wait_until  # noqa: E402
-
-
-def _find_widgets(root: Gtk.Widget, predicate: Callable[[Gtk.Widget], bool]) -> list[Gtk.Widget]:
-    found: list[Gtk.Widget] = []
-
-    def _walk(w: Gtk.Widget) -> None:
-        if predicate(w):
-            found.append(w)
-        child = w.get_first_child()
-        while child:
-            _walk(child)
-            child = child.get_next_sibling()
-
-    _walk(root)
-    return found
+from tests.async_helpers import (  # noqa: E402
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+)
 
 
 def _find_entry_rows(root: Gtk.Widget) -> dict[str, Adw.EntryRow]:
-    rows = _find_widgets(root, lambda w: isinstance(w, Adw.EntryRow))
-    return {r.get_title(): r for r in rows if isinstance(r, Adw.EntryRow)}
+    return {r.get_title(): r for r in find_widgets(root, Adw.EntryRow)}
 
 
 def _find_button_by_label(root: Gtk.Widget, label: str) -> Gtk.Button | None:
-    def has_label(widget: Gtk.Widget) -> bool:
-        if not isinstance(widget, Gtk.Button):
-            return False
+    def has_label(widget: Gtk.Button) -> bool:
         child = widget.get_child()
         visible_label = (
             child.get_label() if isinstance(child, Adw.ButtonContent) else widget.get_label()
         )
         return visible_label == label
 
-    btns = _find_widgets(root, has_label)
+    btns = find_widgets(root, Gtk.Button, predicate=has_label)
     return btns[0] if btns else None
 
 
@@ -95,7 +81,7 @@ def test_dependency_alias_dialog_empty_validation():
 def test_dependency_alias_dialog_add_success(monkeypatch):
     monkeypatch.setattr(
         "dunamodmanager.gui.dependency_graph.dialogs.base.run_in_background",
-        lambda task, done=None, error=None: done(task()) if done else task(),
+        run_in_background_sync,
     )
     mock_manager = MagicMock()
     mock_manager.db.identities.get.return_value = None
@@ -138,7 +124,7 @@ def test_dependency_alias_dialog_add_success(monkeypatch):
 def test_dependency_alias_dialog_edit_mode_and_source_id_change(monkeypatch):
     monkeypatch.setattr(
         "dunamodmanager.gui.dependency_graph.dialogs.base.run_in_background",
-        lambda task, done=None, error=None: done(task()) if done else task(),
+        run_in_background_sync,
     )
     mock_manager = MagicMock()
     mock_manager.db.identities.get.return_value = None
@@ -221,7 +207,7 @@ def test_dependency_alias_dialog_cancel():
 def test_dependency_alias_dialog_provider_id_propagation(monkeypatch):
     monkeypatch.setattr(
         "dunamodmanager.gui.dependency_graph.dialogs.base.run_in_background",
-        lambda task, done=None, error=None: done(task()) if done else task(),
+        run_in_background_sync,
     )
     mock_manager = MagicMock()
     mock_manager.db.identities.get.return_value = None
@@ -284,7 +270,7 @@ def test_dependency_alias_dialog_provider_id_propagation(monkeypatch):
     entries2 = _find_entry_rows(dialog2)
     entries2["Outdated / Required Mod ID"].set_text("custom-req-uid")
 
-    (picker,) = _find_widgets(dialog2, lambda widget: isinstance(widget, SearchPicker))
+    (picker,) = find_widgets(dialog2, SearchPicker)
     picker.search_entry.set_text("999")
     wait_until(lambda: picker.scrolled.get_visible())
     result = picker.suggestions_list.get_row_at_index(0)
@@ -393,22 +379,17 @@ def test_add_custom_game_dialog_saves_latest_folder_metadata(
             {"appid": "123456", "name": steam_folder.name} if path == steam_folder else None
         ),
     )
-    pending = []
-
-    def queue_completion(task, success, _error):
-        result = task()
-        pending.append(lambda: success(result))
-
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.preferences.dialogs.custom_game.run_in_background",
-        queue_completion,
+        queue,
     )
     dialog = AddCustomGameDialog()
     add_button = _find_button_by_label(dialog, "Add Game")
     pick_game_folder(dialog, steam_folder)
-    finish_first = pending.pop(0)
+    finish_first = queue.jobs.pop(0)
     if not finish_out_of_order:
-        finish_first()
+        finish_first.run()
         entries = _find_entry_rows(dialog)
         assert entries["Steam App ID (optional)"].get_text() == "123456"
         assert entries["Cover Art URL (optional)"].get_text() == ""
@@ -416,14 +397,14 @@ def test_add_custom_game_dialog_saves_latest_folder_metadata(
     pick_game_folder(dialog, local_folder)
     assert not add_button.is_sensitive()
     add_button.emit("clicked")
-    assert len(pending) == 1
-    pending.pop(0)()
+    assert len(queue) == 1
+    queue.run_next(0)
     if finish_out_of_order:
-        finish_first()
+        finish_first.run()
 
     add_button.emit("clicked")
-    pending.pop(0)()
-    assert not pending
+    queue.run_next(0)
+    assert not queue
     saved = GamePluginRegistry(plugins_dir=plugin_registry.plugins_dir).find_plugin(
         local_folder.name
     )
@@ -440,10 +421,10 @@ def test_add_custom_game_dialog_ignores_detection_after_destroy(tmp_path, monkey
     monkeypatch.setattr(
         "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
     )
-    pending = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.preferences.dialogs.custom_game.run_in_background",
-        lambda task, success, _error: pending.append(lambda: success(task())),
+        queue,
     )
     dialog = AddCustomGameDialog(initial_path=tmp_path)
     dialog.realize()
@@ -452,7 +433,7 @@ def test_add_custom_game_dialog_ignores_detection_after_destroy(tmp_path, monkey
     name.connect("notify::text", changed)
     dialog.destroy()
 
-    pending.pop()()
+    queue.jobs.pop().run()
     changed.assert_not_called()
 
 
@@ -538,11 +519,10 @@ def test_add_custom_game_dialog_rejects_folderless_save():
     entries = _find_entry_rows(dialog)
     entries["Game Display Name"].set_text("Folderless Game")
     add_button = _find_button_by_label(dialog, "Add Game")
-    folder_row = _find_widgets(
+    folder_row = find_widgets(
         dialog,
-        lambda widget: (
-            isinstance(widget, Adw.ActionRow) and _find_button_by_label(widget, "Select Folder")
-        ),
+        Adw.ActionRow,
+        predicate=lambda widget: bool(_find_button_by_label(widget, "Select Folder")),
     )[0]
     assert not add_button.is_sensitive()
     assert folder_row.get_subtitle() == translate(
@@ -566,11 +546,10 @@ def test_add_custom_game_dialog_rejects_folder_removed_before_save(
     folder.rmdir()
     add_button.emit("clicked")
 
-    folder_row = _find_widgets(
+    folder_row = find_widgets(
         dialog,
-        lambda widget: (
-            isinstance(widget, Adw.ActionRow) and _find_button_by_label(widget, "Select Folder")
-        ),
+        Adw.ActionRow,
+        predicate=lambda widget: bool(_find_button_by_label(widget, "Select Folder")),
     )[0]
     message = translate("ui.preferences.dialogs.custom_game.game_dir_unavailable")
     wait_until(lambda: folder_row.get_subtitle() == message)
@@ -688,7 +667,7 @@ def test_keyword_rule_dialog():
         dlg = KeywordRuleDialog(old_pat="testpat", on_saved=cb)
         btn_save = _find_button_by_label(dlg, "Save")
         assert btn_save is not None
-        rows = _find_widgets(dlg, lambda w: isinstance(w, Adw.EntryRow))
+        rows = find_widgets(dlg, Adw.EntryRow)
         assert len(rows) > 0
         rows[0].set_text("newpat")
         btn_save.emit("clicked")
@@ -699,7 +678,7 @@ def test_keyword_rule_dialog():
 def test_ignored_updates_dialog(monkeypatch):
     monkeypatch.setattr(
         "dunamodmanager.gui.preferences.dialogs.ignored_updates.run_in_background",
-        lambda task, done=None, error=None: done(task()) if done else task(),
+        run_in_background_sync,
     )
     mgr = MagicMock()
     mgr.get_all_ignored_updates.return_value = {"e85f46ad-2490-538b-844a-e8aa2e22df0c": "1.0"}
@@ -735,7 +714,7 @@ def test_add_ignored_dependency_dialog():
     cb = MagicMock()
     parent = Gtk.Window()
     dlg = AddIgnoredDependencyDialog(parent=parent, manager=mgr, on_saved=cb)
-    rows = _find_widgets(dlg, lambda w: isinstance(w, Adw.EntryRow))
+    rows = find_widgets(dlg, Adw.EntryRow)
     assert len(rows) >= 2
     dlg.destroy()
     parent.destroy()
@@ -752,15 +731,10 @@ def test_add_custom_game_dialog_preserves_initial_name_and_user_edits_on_async_d
         "dunamodmanager.core.plugins.detection.find_steam_app_by_path",
         lambda _: {"appid": "999999", "name": "Detected Name"},
     )
-    pending: list[Callable[[], None]] = []
-
-    def _queue_bg(task, on_success, _on_error):
-        result = task()
-        pending.append(lambda: on_success(result))
-
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.preferences.dialogs.custom_game.run_in_background",
-        _queue_bg,
+        queue,
     )
 
     dialog = AddCustomGameDialog(initial_path=game_dir, initial_name="Caller Supplied Name")
@@ -773,8 +747,8 @@ def test_add_custom_game_dialog_preserves_initial_name_and_user_edits_on_async_d
         entries["Cover Art URL (optional)"].set_text("https://example.invalid/custom.jpg")
         entries["Executable Name(s) (comma-separated)"].set_text("custom.bin")
 
-        assert len(pending) == 1
-        pending.pop(0)()
+        assert len(queue) == 1
+        queue.run_next(0)
 
         assert entries["Game Display Name"].get_text() == "Caller Supplied Name"
         domain_title = translate("ui.preferences.dialogs.custom_game.nexus_domain_title")
@@ -815,15 +789,10 @@ def test_add_custom_game_dialog_leaves_steam_cover_to_local_resolution(
         "dunamodmanager.gui.preferences.dialogs.custom_game.detect_game_plugin_data",
         lambda path: replace(detect_game_plugin_data(path), cover_url=detected_cover),
     )
-    pending: list[Callable[[], None]] = []
-
-    def queue_completion(task, success, _error):
-        result = task()
-        pending.append(lambda: success(result))
-
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.preferences.dialogs.custom_game.run_in_background",
-        queue_completion,
+        queue,
     )
 
     dialog = AddCustomGameDialog(initial_path=tmp_path)
@@ -835,7 +804,7 @@ def test_add_custom_game_dialog_leaves_steam_cover_to_local_resolution(
             steam_id.set_text(entered_steam_id)
             assert cover_url.get_text() == ""
 
-        pending.pop(0)()
+        queue.run_next(0)
 
         assert steam_id.get_text() == expected_steam_id
         assert cover_url.get_text() == expected_cover
@@ -857,7 +826,7 @@ def test_add_custom_game_dialog_applies_selected_starter_template(tmp_path, monk
         btn_add = _find_button_by_label(dialog, "Add Game")
         wait_until(btn_add.is_sensitive)
 
-        combo = _find_widgets(dialog, lambda w: isinstance(w, Adw.ComboRow))[0]
+        combo = find_widgets(dialog, Adw.ComboRow)[0]
         assert combo.get_selected() == STARTER_TYPES.index("generic")
         combo.set_selected(STARTER_TYPES.index("unity-bepinex"))
 
@@ -888,22 +857,17 @@ def test_add_custom_game_dialog_auto_suggests_template_without_overwriting_user_
     )
     unity_dir = tmp_path / "Synthetic Unity"
     (unity_dir / "Synthetic_Data").mkdir(parents=True)
-    pending: list[Callable[[], None]] = []
-
-    def queue_completion(task, success, _error):
-        result = task()
-        pending.append(lambda: success(result))
-
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.preferences.dialogs.custom_game.run_in_background",
-        queue_completion,
+        queue,
     )
 
     # 1. Without manual edit, async detection auto-selects unity-bepinex
     dialog_auto = AddCustomGameDialog(initial_path=unity_dir)
     try:
-        combo_auto = _find_widgets(dialog_auto, lambda w: isinstance(w, Adw.ComboRow))[0]
-        pending.pop(0)()
+        combo_auto = find_widgets(dialog_auto, Adw.ComboRow)[0]
+        queue.run_next(0)
         assert combo_auto.get_selected() == STARTER_TYPES.index("unity-bepinex")
     finally:
         dialog_auto.destroy()
@@ -911,9 +875,9 @@ def test_add_custom_game_dialog_auto_suggests_template_without_overwriting_user_
     # 2. With manual user edit before detection completes, user's selection is preserved
     dialog_manual = AddCustomGameDialog(initial_path=unity_dir)
     try:
-        combo_manual = _find_widgets(dialog_manual, lambda w: isinstance(w, Adw.ComboRow))[0]
+        combo_manual = find_widgets(dialog_manual, Adw.ComboRow)[0]
         combo_manual.set_selected(STARTER_TYPES.index("unreal-engine"))
-        pending.pop(0)()
+        queue.run_next(0)
         assert combo_manual.get_selected() == STARTER_TYPES.index("unreal-engine")
     finally:
         dialog_manual.destroy()
@@ -923,39 +887,38 @@ pytestmark = pytest.mark.usefixtures("test_plugin")
 
 
 def test_ignored_updates_search_and_closed_completion(monkeypatch):
-    pending = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.preferences.dialogs.ignored_updates.run_in_background",
-        lambda task, done=None, error=None: pending.append((task, done)),
+        queue,
     )
     manager = MagicMock()
     manager.get_all_ignored_updates.return_value = {"mod-1": "1"}
     manager.db.get_installed_mod_summaries.return_value = [{"mod_uid": "mod-1", "title": "Example"}]
     parent = Gtk.Window()
     dialog = IgnoredUpdatesDialog(parent, manager, "test_game")
-    task, done = pending.pop(0)
-    result = task()
-    done(result)
+    queue.run_next(0)
     manager.reset_mock()
     dialog.search_entry.set_text("example")
     dialog._on_search_changed(dialog.search_entry)
     manager.get_all_ignored_updates.assert_not_called()
     manager.db.get_installed_mod_summaries.assert_not_called()
     dialog._load_list()
-    task, done = pending.pop(0)
-    result = task()
+    job = queue.jobs.pop(0)
+    result = job.task()
     dialog.destroy()
     manager.reset_mock()
-    done(result)
+    assert job.on_success is not None
+    job.on_success(result)
     manager.get_all_ignored_updates.assert_not_called()
     parent.destroy()
 
 
 def test_alias_save_completion_after_destroy_is_suppressed(monkeypatch):
-    pending = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.dependency_graph.dialogs.base.run_in_background",
-        lambda task, done=None, error=None: pending.append((task, done)),
+        queue,
     )
     manager = MagicMock()
     manager.db.get_installed_mod_summaries.return_value = []
@@ -963,20 +926,20 @@ def test_alias_save_completion_after_destroy_is_suppressed(monkeypatch):
     manager.db.identities.get_by_provider_id.return_value = None
     saved = MagicMock()
     dialog = DependencyAliasDialog(manager=manager, on_saved=saved)
-    load, loaded = pending.pop(0)
-    loaded(load())
+    queue.run_next(0)
     entries = _find_entry_rows(dialog)
     entries["Outdated / Required Mod ID"].set_text("source")
     entries["Replacement Mod ID"].set_text("target")
     button = _find_button_by_label(dialog, "Add")
     assert button is not None
     button.emit("clicked")
-    task, done = pending.pop(0)
+    job = queue.jobs.pop(0)
     assert not manager.set_dependency_alias.called
-    task()
+    job.task()
     manager.set_dependency_alias.assert_called_once()
     dialog.destroy()
-    done(None)
+    assert job.on_success is not None
+    job.on_success(None)
     saved.assert_not_called()
 
 
@@ -993,7 +956,7 @@ def test_standalone_dependency_dialogs_close_owned_manager_after_inflight_work(
         IgnoredDependencySelectorDialog,
     )
 
-    pending = []
+    queue = BackgroundTaskQueue()
     owned_manager = MagicMock()
     owned_manager.db.get_installed_mod_summaries.return_value = []
     owned_manager.db.get_all_requirements_for_game.return_value = []
@@ -1004,24 +967,16 @@ def test_standalone_dependency_dialogs_close_owned_manager_after_inflight_work(
         "dunamodmanager.gui.dependency_graph.dialogs.ignored_dependency.ModManager",
         lambda: owned_manager,
     )
+    monkeypatch.setattr(
+        "dunamodmanager.gui.dependency_graph.dialogs.base.run_in_background",
+        queue,
+    )
 
     if dialog_kind == "alias":
-        monkeypatch.setattr(
-            "dunamodmanager.gui.dependency_graph.dialogs.base.run_in_background",
-            lambda task, done=None, err=None: pending.append((task, done, err)),
-        )
         dialog = DependencyAliasDialog(manager=None)
     elif dialog_kind == "add_ignored":
-        monkeypatch.setattr(
-            "dunamodmanager.gui.dependency_graph.dialogs.base.run_in_background",
-            lambda task, done=None, err=None: pending.append((task, done, err)),
-        )
         dialog = AddIgnoredDependencyDialog(manager=None)
     else:
-        monkeypatch.setattr(
-            "dunamodmanager.gui.dependency_graph.dialogs.base.run_in_background",
-            lambda task, done=None, err=None: pending.append((task, done, err)),
-        )
         dialog = IgnoredDependencySelectorDialog(
             parent=None,
             game_name="test_game",
@@ -1030,15 +985,16 @@ def test_standalone_dependency_dialogs_close_owned_manager_after_inflight_work(
             manager=None,
         )
 
-    assert len(pending) == 1
-    task, done, _err = pending.pop(0)
+    assert len(queue) == 1
+    job = queue.jobs.pop(0)
+    assert job.on_success is not None
     if close_during_load:
         dialog.destroy()
         owned_manager.close.assert_not_called()
-        done(task())
+        job.on_success(job.task())
         owned_manager.close.assert_called_once_with()
     else:
-        done(task())
+        job.on_success(job.task())
         owned_manager.close.assert_not_called()
         dialog.destroy()
         owned_manager.close.assert_called_once_with()

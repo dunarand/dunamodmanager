@@ -17,20 +17,19 @@ from dunamodmanager.gui.wiki_icons import (  # noqa: E402
     WIKI_TOPIC_ICONS,
     get_wiki_topic_icon_name,
 )
+from tests.async_helpers import (  # noqa: E402
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+)
 
 
 @pytest.fixture(autouse=True)
 def immediate_wiki_dispatch(monkeypatch):
-    def dispatch(task, on_success, on_error=None):
-        try:
-            result = task()
-        except Exception as exc:
-            if on_error:
-                on_error(exc)
-        else:
-            on_success(result)
-
-    monkeypatch.setattr("dunamodmanager.gui.wiki_help_window.run_in_background", dispatch)
+    monkeypatch.setattr(
+        "dunamodmanager.gui.wiki_help_window.run_in_background", run_in_background_sync
+    )
 
 
 def test_wiki_help_window_initialization(tmp_path: Path):
@@ -50,19 +49,13 @@ def test_wiki_help_window_initialization(tmp_path: Path):
         assert not win.btn_back.get_sensitive()
         assert not win.btn_forward.get_sensitive()
 
-        document = win.rich_container.content_box.get_first_child()
+        document = next(iter(find_widgets(win.rich_container.content_box, Gtk.TextView)), None)
         assert isinstance(document, Gtk.TextView)
         buffer = document.get_buffer()
         assert "• Welcome to the help guide." in buffer.get_text(*buffer.get_bounds(), False)
 
         # Check topic row created in sidebar
-        child = win.topic_list.get_first_child()
-        rows = []
-        while child:
-            rows.append(child)
-            child = child.get_next_sibling()
-
-        topic_rows = [r for r in rows if isinstance(r, WikiTopicRow)]
+        topic_rows = find_widgets(win.topic_list, WikiTopicRow)
         assert len(topic_rows) == 1
         assert topic_rows[0].topic.title == "Home"
     finally:
@@ -188,18 +181,16 @@ def test_wiki_help_window_singleton_open(tmp_path: Path):
 
 
 def test_closed_window_ignores_pending_document(monkeypatch, tmp_path: Path):
-    jobs = []
-    monkeypatch.setattr(
-        "dunamodmanager.gui.wiki_help_window.run_in_background",
-        lambda task, success, error=None: jobs.append((task, success)),
-    )
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr("dunamodmanager.gui.wiki_help_window.run_in_background", queue)
     (tmp_path / "Home.md").write_text("# Home", encoding="utf-8")
     win = WikiHelpWindow(wiki_dir=tmp_path)
-    assert len(jobs) == 2
-    task, success = jobs[-1]
-    content = task()
+    assert len(queue) == 2
+    job = queue.jobs[-1]
+    content = job.task()
     win._on_close_request(win)
-    success(content)
+    assert job.on_success is not None
+    job.on_success(content)
     assert win.current_doc_path is None
     win.destroy()
 
@@ -230,20 +221,13 @@ def test_wiki_topic_icons_cover_sidebar_and_fallback(tmp_path: Path):
 
     win = WikiHelpWindow(wiki_dir=custom_wiki, initial_file="Home.md")
     try:
-        topic_rows: list[WikiTopicRow] = []
-        child = win.topic_list.get_first_child()
-        while child:
-            if isinstance(child, WikiTopicRow):
-                topic_rows.append(child)
-            child = child.get_next_sibling()
+        topic_rows = find_widgets(win.topic_list, WikiTopicRow)
 
         row_icons = {}
         for row in topic_rows:
-            box = row.get_child()
-            assert isinstance(box, Gtk.Box)
-            first_widget = box.get_first_child()
-            assert isinstance(first_widget, Gtk.Image)
-            row_icons[row.topic.filename] = first_widget.get_icon_name()
+            images = find_widgets(row, Gtk.Image)
+            assert images
+            row_icons[row.topic.filename] = images[0].get_icon_name()
 
         assert row_icons == {
             "Home.md": icons.BRAND,
@@ -256,8 +240,6 @@ def test_wiki_topic_icons_cover_sidebar_and_fallback(tmp_path: Path):
 
 def test_wiki_help_window_places_scrollbar_flush_with_content_edge(tmp_path: Path) -> None:
     """The document scroller spans the full content pane while text stays inset inside it."""
-    from tests.async_helpers import wait_until
-
     custom_wiki = tmp_path / "wiki"
     custom_wiki.mkdir()
     (custom_wiki / "Home.md").write_text("# Home\n\nBody text.", encoding="utf-8")
@@ -354,12 +336,7 @@ def test_wiki_help_window_localized_navigation_banners_and_language_switch(
         assert not win.status_banner.get_revealed()
 
         # 2. Bilingual search matches both German and English titles
-        topic_rows: list[WikiTopicRow] = []
-        child = win.topic_list.get_first_child()
-        while child:
-            if isinstance(child, WikiTopicRow):
-                topic_rows.append(child)
-            child = child.get_next_sibling()
+        topic_rows = find_widgets(win.topic_list, WikiTopicRow)
         home_row = next(r for r in topic_rows if r.topic.page_id == "Home")
         win._search_filter_text = "startseite"
         assert win._filter_topic_row(home_row) is True
@@ -403,8 +380,6 @@ def test_wiki_help_window_localized_navigation_banners_and_language_switch(
 
 
 def test_wiki_fragment_links_move_viewport_and_hide_identifiers(tmp_path: Path):
-    from tests.async_helpers import wait_until
-
     (tmp_path / "Home.md").write_text("# Home")
     (tmp_path / "Page.md").write_text(
         "# Start\n\n" + "Long paragraph.\n\n" * 90 + "## Section {#stable}\n\nBody."
@@ -416,7 +391,9 @@ def test_wiki_fragment_links_move_viewport_and_hide_identifiers(tmp_path: Path):
         assert win.current_resolved_page.anchor == "stable"
         adjustment = win.rich_container.get_child().get_vadjustment()
         wait_until(lambda: adjustment.get_value() > 0)
-        section = win.rich_container.content_box.get_last_child().get_buffer()
+        section_views = find_widgets(win.rich_container.content_box, Gtk.TextView)
+        assert section_views
+        section = section_views[-1].get_buffer()
         content = section.get_text(*section.get_bounds(), False)
         assert "Section" in content and "{#stable}" not in content
         assert win._on_doc_link_clicked("#start")
@@ -427,11 +404,8 @@ def test_wiki_fragment_links_move_viewport_and_hide_identifiers(tmp_path: Path):
 
 
 def test_document_before_sidebar_and_failed_navigation(tmp_path, monkeypatch):
-    jobs = []
-    monkeypatch.setattr(
-        "dunamodmanager.gui.wiki_help_window.run_in_background",
-        lambda task, success, error: jobs.append((task, success, error)),
-    )
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr("dunamodmanager.gui.wiki_help_window.run_in_background", queue)
     (tmp_path / "Home.md").write_text("# Home")
     (tmp_path / "_Sidebar.md").write_text("### Guides\n* [Start here](Home.md)\n")
     roots = []
@@ -439,18 +413,17 @@ def test_document_before_sidebar_and_failed_navigation(tmp_path, monkeypatch):
     win = WikiHelpWindow()
     try:
         assert not roots
-        for index in (1, 0):
-            task, success, _ = jobs.pop(index)
-            success(task())
+        queue.run_next(1)
+        queue.run_next(0)
         assert win.title_widget.get_title() == "Start here"
         assert win.topic_list.get_selected_row().topic.page_id == "Home"
-        assert not jobs
+        assert not queue
         win.load_topic_by_filename("Other.md")
-        _, _, error = jobs.pop()
-        error(PermissionError("denied"))
+        job = queue.jobs.pop()
+        assert job.on_error is not None
+        job.on_error(PermissionError("denied"))
         win.refresh_language()
-        task, success, _ = jobs.pop()
-        success(task())
+        queue.jobs.pop().run()
         assert win.current_resolved_page.page_id == "Home"
     finally:
         win.destroy()

@@ -59,6 +59,8 @@ def test_make_plain_action_row() -> None:
     """Verify make_plain_action_row disables markup without GMarkupError."""
     from gi.repository import Gtk
 
+    from tests.async_helpers import find_widgets
+
     row = make_plain_action_row(
         title="Mod: Dungeons & Dragons <v2.0>",
         subtitle="/home/user/Games & Mods/<weird>/dir",
@@ -68,17 +70,7 @@ def test_make_plain_action_row() -> None:
     assert row.get_title() == "Mod: Dungeons & Dragons <v2.0>"
     assert row.get_subtitle() == "/home/user/Games & Mods/<weird>/dir"
 
-    def _find_images(widget: Gtk.Widget) -> list[Gtk.Image]:
-        found: list[Gtk.Image] = []
-        child = widget.get_first_child()
-        while child is not None:
-            if isinstance(child, Gtk.Image):
-                found.append(child)
-            found.extend(_find_images(child))
-            child = child.get_next_sibling()
-        return found
-
-    assert any(img.get_icon_name() == "folder-symbolic" for img in _find_images(row))
+    assert any(img.get_icon_name() == "folder-symbolic" for img in find_widgets(row, Gtk.Image))
 
 
 def test_configure_action_row_overflow_with_plain_markup() -> None:

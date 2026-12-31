@@ -33,9 +33,10 @@ def test_sticky_banner_show_and_hide() -> None:
     banner.show_session("Stage: Bisection & Validation")
     assert banner.get_revealed() is True
     title = banner.get_title()
-    assert title is not None
-    assert "Troubleshooting Active:" in title
-    assert "Stage: Bisection &amp; Validation" in title  # Escaped Pango markup
+    assert title == translate(
+        "ui.troubleshooting.sticky_banner.title",
+        summary="Stage: Bisection &amp; Validation",
+    )
 
     banner.hide_session()
     assert banner.get_revealed() is False

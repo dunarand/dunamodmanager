@@ -14,6 +14,7 @@ from dunamodmanager.gui.mod_details import ModDetailsPane
 from dunamodmanager.gui.mod_details.configuration_section import ModConfigurationSection
 from dunamodmanager.gui.mod_details.staging_watcher import StagingWatcher
 from dunamodmanager.gui.models import ModItem
+from tests.async_helpers import BackgroundTaskQueue, find_widgets
 from tests.integration.identity_helpers import local_mod_identity
 
 gi.require_version("Gtk", "4.0")
@@ -22,28 +23,23 @@ from gi.repository import GLib, Gtk  # noqa: E402
 
 @pytest.fixture
 def queued_inspections(monkeypatch):
-    pending = []
-
-    def dispatch(task, on_success=None, on_error=None):
-        pending.append((task, on_success, on_error))
-
+    queue = BackgroundTaskQueue()
     for module in ("pane", "configuration_section", "staging_watcher"):
-        monkeypatch.setattr(f"dunamodmanager.gui.mod_details.{module}.run_in_background", dispatch)
-    return pending
+        monkeypatch.setattr(f"dunamodmanager.gui.mod_details.{module}.run_in_background", queue)
+    return queue
 
 
 def complete(job):
-    task, success, failure = job
     with ThreadPoolExecutor(max_workers=1) as executor:
         try:
-            result = executor.submit(task).result(timeout=10)
+            result = executor.submit(job.task, *job.args, **job.kwargs).result(timeout=10)
         except Exception as error:
-            if failure is None:
+            if job.on_error is None:
                 raise
-            failure(error)
+            job.on_error(error)
         else:
-            if success:
-                success(result)
+            if job.on_success:
+                job.on_success(result)
 
 
 def staged_item():
@@ -83,7 +79,7 @@ def test_details_show_source_and_follow_dependency_tier(
         while context.pending():
             context.iteration(False)
         while queued_inspections:
-            complete(queued_inspections.pop(0))
+            complete(queued_inspections.jobs.pop(0))
 
     try:
         pane.bind_item(item)
@@ -142,10 +138,10 @@ def test_details_tier_discards_previous_selection_and_handles_read_failure(
     pane = ModDetailsPane(manager=manager, is_popup=True)
     try:
         pane.bind_item(first)
-        old_jobs = queued_inspections[:]
-        queued_inspections.clear()
+        old_jobs = queued_inspections.jobs[:]
+        queued_inspections.jobs.clear()
         pane.bind_item(second)
-        for job in queued_inspections:
+        for job in queued_inspections.jobs:
             complete(job)
         assert pane._lbl_tier.get_text() == "Unknown"
         for job in old_jobs:
@@ -183,7 +179,7 @@ def test_file_inspection_runs_off_main_thread_and_reuses_valid_cache(
     try:
         pane.update_status_and_sizes(item)
         assert item.cached_staged_entries is None
-        complete(queued_inspections.pop(0))
+        complete(queued_inspections.jobs.pop(0))
         assert item.cached_staged_entries == ["test.txt"]
         assert item.cached_staged_size == len("payload")
         assert pane._row_staged.get_activatable()
@@ -191,9 +187,9 @@ def test_file_inspection_runs_off_main_thread_and_reuses_valid_cache(
         # A status-only transition preserves the inspected files and visible tree.
         widget = pane._file_widget
         item.update_file_status("test.zip", ModStatus.ENABLED)
-        queued_inspections.clear()
+        queued_inspections.jobs.clear()
         pane.update_status_and_sizes(item)
-        complete(queued_inspections.pop(0))
+        complete(queued_inspections.jobs.pop(0))
         assert item.active_status == ModStatus.ENABLED
         assert scans == [directory]
         assert pane._file_widget is widget
@@ -216,7 +212,7 @@ def test_file_inspection_discards_stale_results(tmp_path, monkeypatch, queued_in
     pane.current_item = item
     try:
         pane.update_status_and_sizes(item)
-        job = queued_inspections.pop(0)
+        job = queued_inspections.jobs.pop(0)
         if discard == "clear":
             pane.bind_item(None)
         elif discard == "version":
@@ -242,7 +238,7 @@ def test_file_inspection_permission_failure_disables_file_actions(monkeypatch, q
     pane.current_item = item
     try:
         pane.update_status_and_sizes(item)
-        complete(queued_inspections.pop(0))
+        complete(queued_inspections.jobs.pop(0))
         assert not pane._row_staged.get_activatable()
         assert not pane._row_archived.get_activatable()
         assert item.cached_staged_entries is None
@@ -258,7 +254,7 @@ def test_configuration_discards_old_selection_and_handles_failure(queued_inspect
     item = staged_item()
     section = ModConfigurationSection(manager, lambda: item, lambda: None)
     section.bind_item(item, "test_game")
-    job = queued_inspections.pop(0)
+    job = queued_inspections.jobs.pop(0)
     section.bind_item(None, "test_game")
     complete(job)
     assert not section.get_visible()
@@ -266,7 +262,7 @@ def test_configuration_discards_old_selection_and_handles_failure(queued_inspect
 
     manager.resolve_staging_recipe.side_effect = PermissionError("recipe unavailable")
     section.bind_item(item, "test_game")
-    complete(queued_inspections.pop(0))
+    complete(queued_inspections.jobs.pop(0))
     assert not section.get_visible()
     assert item.cached_issues is None
 
@@ -279,7 +275,7 @@ def test_watcher_does_not_attach_after_stop(tmp_path: Path, queued_inspections, 
     monkeypatch.setattr(Gio.File, "new_for_path", monitor_file)
     watcher = StagingWatcher(lambda *_: None)
     watcher.start_watching(tmp_path, "test_mod")
-    job = queued_inspections.pop(0)
+    job = queued_inspections.jobs.pop(0)
     watcher.stop_watching()
     complete(job)
     monitor_file.assert_not_called()
@@ -310,7 +306,7 @@ def test_archive_listing_is_deferred_to_worker(tmp_path, monkeypatch, queued_ins
     try:
         pane.update_status_and_sizes(item)
         assert item.cached_archive_entries is None
-        complete(queued_inspections.pop(0))
+        complete(queued_inspections.jobs.pop(0))
         assert item.cached_archive_entries == ["folder/test.txt"]
         assert pane._row_archived.get_activatable()
         assert not pane._row_staged.get_activatable()
@@ -343,7 +339,7 @@ def test_configuration_database_inspection_runs_in_worker(queued_inspections):
     try:
         section.bind_item(item, "test_game")
         manager.get_active_profile.assert_not_called()
-        complete(queued_inspections.pop(0))
+        complete(queued_inspections.jobs.pop(0))
         assert section.get_sensitive()
         assert len(loaded_events) == 1
         assert loaded_events[0][0] is item
@@ -382,7 +378,7 @@ def test_bind_item_renders_file_tree_once_and_defers_until_files_tab(
         pane.update_status_and_sizes(item)
         # Loading phase must not trigger a premature empty _render_file_tree call.
         assert render_calls == []
-        complete(queued_inspections.pop(0))
+        complete(queued_inspections.jobs.pop(0))
         assert len(render_calls) == 1
         assert item.cached_staged_entries is not None
         assert len(item.cached_staged_entries) >= 150
@@ -395,24 +391,14 @@ def test_bind_item_renders_file_tree_once_and_defers_until_files_tab(
         pane.view_stack.set_visible_child_name("files")
         assert isinstance(pane._file_widget, FileStructureWidget)
 
-        def _find_buttons(w):
-            found = []
-            if isinstance(w, Gtk.Button):
-                found.append(w)
-            ch = w.get_first_child()
-            while ch is not None:
-                found.extend(_find_buttons(ch))
-                ch = ch.get_next_sibling()
-            return found
-
-        more_buttons = _find_buttons(pane._file_widget)
+        more_buttons = find_widgets(pane._file_widget, Gtk.Button)
         assert len(more_buttons) == 1
 
         # Re-binding the now-cached item also calls _render_file_tree at most once.
         render_calls.clear()
-        queued_inspections.clear()
+        queued_inspections.jobs.clear()
         pane.update_status_and_sizes(item)
-        complete(queued_inspections.pop(0))
+        complete(queued_inspections.jobs.pop(0))
         assert len(render_calls) <= 1
     finally:
         pane.cleanup()
@@ -444,7 +430,7 @@ def test_bind_item_none_clears_state_and_cover_paintable_when_collapsed(queued_i
         pane.bind_item(item, force_rebuild=True)
         # Drain configuration inspection job while simulating a loaded cover texture.
         while queued_inspections:
-            complete(queued_inspections.pop(0))
+            complete(queued_inspections.jobs.pop(0))
         tex = Gdk.MemoryTexture.new(
             2, 2, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(b"\xff" * 16), 8
         )
@@ -526,7 +512,7 @@ def test_files_tab_replacement_reclaims_old_tree_and_preserves_config_switches(
         pane.current_item = item_a
         pane.update_status_and_sizes(item_a)
         while queued_inspections:
-            complete(queued_inspections.pop(0))
+            complete(queued_inspections.jobs.pop(0))
 
         # Switch to Files tab -> materializes 150-file capped tree.
         pane.view_stack.set_visible_child_name("files")
@@ -538,7 +524,7 @@ def test_files_tab_replacement_reclaims_old_tree_and_preserves_config_switches(
         pane.current_item = item_b
         pane.update_status_and_sizes(item_b)
         while queued_inspections:
-            complete(queued_inspections.pop(0))
+            complete(queued_inspections.jobs.pop(0))
 
         reclaim_weakrefs(first_widget_ref)
         assert first_widget_ref() is None

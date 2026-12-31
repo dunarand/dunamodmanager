@@ -16,6 +16,7 @@ from dunamodmanager.core.image_cache import (  # noqa: E402
 )
 from dunamodmanager.gui.mod_details import ModDetailsPane  # noqa: E402
 from dunamodmanager.gui.models import ModItem  # noqa: E402
+from tests.async_helpers import find_widgets, run_in_background_sync  # noqa: E402
 
 
 def test_image_cache_hit_and_miss(tmp_path: Path):
@@ -241,41 +242,16 @@ def test_file_structure_widget_expand_collapse():
     widget = FileStructureWidget(paths)
 
     # Verify all nested folders are expanded by default
-    expanders = []
-
-    def _collect(w):
-        if isinstance(w, Gtk.Expander):
-            expanders.append(w)
-        child = w.get_first_child()
-        while child:
-            _collect(child)
-            child = child.get_next_sibling()
-
-    _collect(widget)
+    expanders = find_widgets(widget, Gtk.Expander)
     assert len(expanders) == 3  # folder1, folder1/subfolder, folder2
     assert all(exp.get_expanded() for exp in expanders)
 
     widget.collapse_all()
     assert not any(exp.get_expanded() for exp in expanders)
 
-    labels = []
-
-    def _collect_labels(w):
-        if isinstance(w, Gtk.Label):
-            labels.append(w.get_text())
-        if isinstance(w, Gtk.Expander):
-            lbl = w.get_label_widget()
-            if lbl:
-                _collect_labels(lbl)
-            ch = w.get_child()
-            if ch:
-                _collect_labels(ch)
-        child = w.get_first_child()
-        while child:
-            _collect_labels(child)
-            child = child.get_next_sibling()
-
-    _collect_labels(widget)
+    labels = [
+        lbl.get_text() for lbl in find_widgets(widget, Gtk.Label, include_expander_parts=True)
+    ]
     # Check that widget tree retains files
     assert any("file1.txt" in txt for txt in labels)
 
@@ -400,7 +376,7 @@ def test_game_texture_decode_survives_cover_reset(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "image_cache_dir", tmp_path / "cache")
     monkeypatch.setattr("dunamodmanager.core.plugins.registry.plugin_registry", MagicMock())
     monkeypatch.setattr(assets, "find_steam_app_artwork", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(module, "run_in_background", lambda task, done, fail: done(task()))
+    monkeypatch.setattr(module, "run_in_background", run_in_background_sync)
     source = tmp_path / "source.png"
     pix = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 800, 400)
     pix.fill(0x336699FF)
@@ -432,13 +408,7 @@ def test_game_texture_read_failure_reports_absence(monkeypatch):
 
     module = import_module("dunamodmanager.gui.cache.texture_cache")
 
-    def dispatch(task, done, fail):
-        try:
-            done(task())
-        except PermissionError as error:
-            fail(error)
-
-    monkeypatch.setattr(module, "run_in_background", dispatch)
+    monkeypatch.setattr(module, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         module, "get_game_cover_bytes", MagicMock(side_effect=PermissionError("denied"))
     )
@@ -467,7 +437,7 @@ def test_steam_header_fills_the_game_card(monkeypatch):
     saved, data = header.save_to_bufferv("png", [], [])
     assert saved
     monkeypatch.setattr(module, "get_steam_card_artwork", lambda _plugin: data)
-    monkeypatch.setattr(module, "run_in_background", lambda task, done, fail: done(task()))
+    monkeypatch.setattr(module, "run_in_background", run_in_background_sync)
     plugin = BaseGamePlugin(game_id="test_game", domain_name="test_game", display_name="Test Game")
     cache = module.TextureCache()
     results = []

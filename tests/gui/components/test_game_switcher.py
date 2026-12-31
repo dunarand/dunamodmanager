@@ -9,6 +9,7 @@ from gi.repository import GLib, Gtk  # type: ignore
 
 from dunamodmanager.core.config import AppConfig
 from dunamodmanager.core.db.manager import DatabaseManager
+from dunamodmanager.core.i18n import translate, translate_plural
 from dunamodmanager.core.state import StateManager
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.cache.texture_cache import create_scaled_texture_from_bytes
@@ -16,7 +17,12 @@ from dunamodmanager.gui.game_switcher.pane import GameCard, GameSwitcherPane
 from dunamodmanager.gui.library_pane.games_section import GamesSection
 from dunamodmanager.gui.library_pane.management_section import ManagementSection
 from dunamodmanager.gui.library_pane.tools_section import ToolsSection
-from tests.async_helpers import find_widgets, run_in_background_sync, wait_until
+from tests.async_helpers import (
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+)
 from tests.gui.identity_data import uid as fixture_uid
 
 
@@ -36,7 +42,7 @@ def test_game_card_active_state_and_selection(tmp_path: Path) -> None:
             card_active = GameCard(pane=mock_pane, game_id="test_game", display_name="Test Game")
             assert card_active._is_active_game() is True
             assert card_active.active_badge.get_visible() is True
-            assert card_active.btn_content.get_label() == "Manage Mods"
+            assert card_active.btn_content.get_label() == translate("ui.game_switcher.manage_mods")
 
             # Inactive game card
             card_inactive = GameCard(
@@ -44,7 +50,9 @@ def test_game_card_active_state_and_selection(tmp_path: Path) -> None:
             )
             assert card_inactive._is_active_game() is False
             assert card_inactive.active_badge.get_visible() is False
-            assert card_inactive.btn_content.get_label() == "Switch to Game"
+            assert card_inactive.btn_content.get_label() == translate(
+                "ui.game_switcher.switch_game"
+            )
 
             # Click action button
             card_inactive._on_action_clicked(card_inactive.action_btn)
@@ -70,19 +78,15 @@ def test_game_switcher_pane_reload_and_filtering(tmp_path: Path) -> None:
             pane = GameSwitcherPane(window=mock_window)
 
             # Synchronously invoke reload callback
-            def fake_run_in_background(task, success, error=None):
-                res = task()
-                success(res)
-
             with patch(
                 "dunamodmanager.gui.game_switcher.pane.run_in_background",
-                side_effect=fake_run_in_background,
+                side_effect=run_in_background_sync,
             ):
                 pane.reload()
 
             assert len(pane._cards) == 3
             assert pane.view_stack.get_visible_child_name() == "grid"
-            assert pane.title_widget.get_title() == "Managed Games"
+            assert pane.title_widget.get_title() == translate("ui.game_switcher.title")
             # Search matching "other"
             pane.search_entry.set_text("other")
             wait_until(
@@ -120,13 +124,8 @@ def test_reopening_managed_games_keeps_cover_and_refreshes_stats(test_plugin, mo
     assert texture is not None
     cover_requests = []
 
-    def dispatch(task, done=None, _error=None):
-        result = task()
-        if done is not None:
-            done(result)
-
     monkeypatch.setattr(switcher.config, "get_active_game_id", lambda: game)
-    monkeypatch.setattr(switcher, "run_in_background", dispatch)
+    monkeypatch.setattr(switcher, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         switcher.texture_cache,
         "load_game_cover_async",
@@ -190,8 +189,8 @@ def test_games_section_two_row_redesign(tmp_path: Path) -> None:
         # Check Row 0 label is "Managed Games"
         box0 = row0.get_child()
         assert box0 is not None
-        lbls = [c.get_label() for c in box0 if isinstance(c, Gtk.Label)]
-        assert "Managed Games" in lbls
+        lbls = [c.get_label() for c in find_widgets(box0, Gtk.Label)]
+        assert translate("ui.navigation.sidebar.managed_games") in lbls
 
         # Row 1 must be the active game card
         row1 = nav_list.get_row_at_index(1)
@@ -266,7 +265,7 @@ def test_management_section_activity_feed_badge_reactive_updates(monkeypatch) ->
 
     monkeypatch.setattr(
         "dunamodmanager.gui.library_pane.management_section.run_in_background",
-        lambda task, done: done(task()),
+        run_in_background_sync,
     )
     mock_manager = MagicMock()
     mock_manager.nexus_fetch_queue = None
@@ -349,7 +348,7 @@ def test_game_switcher_add_game_action() -> None:
     assert hasattr(pane, "empty_add_btn")
 
     # Header bar contains add_game_btn
-    assert pane.add_game_btn.get_tooltip_text() == "Add a new game to manage"
+    assert pane.add_game_btn.get_tooltip_text() == translate("ui.game_switcher.add_game_tooltip")
 
     # Empty state displays empty_add_btn
     assert pane.view_stack.get_visible_child_name() == "empty"
@@ -389,14 +388,11 @@ def test_add_game_view_lifecycle(tmp_path: Path) -> None:
         },
     ]
 
-    def fake_run_in_background(task, success, error=None):
-        success(task())
-
     mock_window = MagicMock()
     with (
         patch(
             "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
-            side_effect=fake_run_in_background,
+            side_effect=run_in_background_sync,
         ),
         patch(
             "dunamodmanager.gui.game_switcher.add_game_view.get_discoverable_games",
@@ -466,10 +462,10 @@ def test_add_game_view_lifecycle(tmp_path: Path) -> None:
 def test_add_game_manual_folder_available_without_discovered_games(monkeypatch, scan_fails):
     from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
-        lambda task, success, error=None: jobs.append((success, error)),
+        queue,
     )
     manual_folder = MagicMock()
     monkeypatch.setattr(AddGameView, "_on_manual_folder_clicked", manual_folder)
@@ -481,11 +477,13 @@ def test_add_game_manual_folder_available_without_discovered_games(monkeypatch, 
         dialog.btn_manual_folder.emit("clicked")
         manual_folder.assert_called_once()
         manual_folder.reset_mock()
-        success, error = jobs.pop()
+        job = queue.jobs.pop()
         if scan_fails:
-            error(OSError("Discovery unavailable"))
+            assert job.on_error is not None
+            job.on_error(OSError("Discovery unavailable"))
         else:
-            success([])
+            assert job.on_success is not None
+            job.on_success([])
         assert dialog.stack.get_visible_child_name() == "no_results"
         assert dialog.btn_manual_folder.get_sensitive()
         assert dialog.btn_manual_folder.get_visible()
@@ -552,7 +550,10 @@ def test_games_section_reactive_stats_updates() -> None:
         _drain_glib()
 
         assert section._stats_lbl is not None
-        assert "2 mods (1 active)" in section._stats_lbl.get_label()
+        assert (
+            translate("ui.navigation.sidebar.mods_installed_with_active", total=2, staged=1)
+            in section._stats_lbl.get_label()
+        )
 
         # 1. ModStatusChanged updates active count to 2
         mock_db.get_installed_mod_summaries.return_value = [
@@ -570,7 +571,10 @@ def test_games_section_reactive_stats_updates() -> None:
         _drain_glib()
         section.refresh_stats()
         _drain_glib()
-        assert "2 mods (2 active)" in section._stats_lbl.get_label()
+        assert (
+            translate("ui.navigation.sidebar.mods_installed_with_active", total=2, staged=2)
+            in section._stats_lbl.get_label()
+        )
 
         # 2. ModListUpdated updates total to 3
         mock_db.get_installed_mod_summaries.return_value = [
@@ -582,7 +586,10 @@ def test_games_section_reactive_stats_updates() -> None:
         _drain_glib()
         section.refresh_stats()
         _drain_glib()
-        assert "3 mods (2 active)" in section._stats_lbl.get_label()
+        assert (
+            translate("ui.navigation.sidebar.mods_installed_with_active", total=3, staged=2)
+            in section._stats_lbl.get_label()
+        )
 
         # 3. ProfileActivated alters active count to 1
         mock_db.get_installed_mod_summaries.return_value = [
@@ -594,7 +601,10 @@ def test_games_section_reactive_stats_updates() -> None:
         _drain_glib()
         section.refresh_stats()
         _drain_glib()
-        assert "3 mods (1 active)" in section._stats_lbl.get_label()
+        assert (
+            translate("ui.navigation.sidebar.mods_installed_with_active", total=3, staged=1)
+            in section._stats_lbl.get_label()
+        )
 
         # 4. Event for unrelated game is ignored
         mock_db.get_installed_mod_summaries.return_value = [
@@ -603,7 +613,10 @@ def test_games_section_reactive_stats_updates() -> None:
         event_bus.publish(ModListUpdated(game_id="other_game"))
         _drain_glib()
         assert section._stats_debounce._source_id is None
-        assert "3 mods (1 active)" in section._stats_lbl.get_label()
+        assert (
+            translate("ui.navigation.sidebar.mods_installed_with_active", total=3, staged=1)
+            in section._stats_lbl.get_label()
+        )
 
         # 5. ModListUpdated when all mods are removed -> 0 mods installed
         mock_db.get_installed_mod_summaries.return_value = []
@@ -611,7 +624,10 @@ def test_games_section_reactive_stats_updates() -> None:
         _drain_glib()
         section.refresh_stats()
         _drain_glib()
-        assert "0 mods installed" in section._stats_lbl.get_label()
+        assert (
+            translate_plural("ui.navigation.sidebar.mods_installed_count", 0)
+            in section._stats_lbl.get_label()
+        )
 
         section.cleanup()
 
@@ -994,20 +1010,21 @@ pytestmark = pytest.mark.usefixtures("test_plugin")
 
 
 def test_management_badge_discards_stale_and_destroyed_results(monkeypatch):
-    pending = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.library_pane.management_section.run_in_background",
-        lambda task, done: pending.append((task, done)),
+        queue,
     )
     window = MagicMock()
     window.manager.get_activity_unread_count.return_value = 7
     with patch("dunamodmanager.core.config.config.get_active_game_id", return_value="test_game"):
         section = ManagementSection(window)
         section._refresh_badge()
-        task, done = pending.pop()
-        count = task()
+        job = queue.jobs.pop()
+        count = job.task()
         section.cleanup()
-        done(count)
+        assert job.on_success is not None
+        job.on_success(count)
         assert not section.activity_badge.get_visible()
 
 
@@ -1057,35 +1074,37 @@ def test_add_game_filter_preserves_card_size(monkeypatch, width, columns):
 def test_add_game_search_reuses_rows_and_thumbnail_requests(monkeypatch):
     from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
-        lambda task, success, error=None: jobs.append((task, success)),
+        queue,
     )
     dialog = AddGameView(
         window=MagicMock(), manager=MagicMock(), on_close=MagicMock(), on_game_added=MagicMock()
     )
     candidate = {"name": "Test Game", "appid": "42", "path": "/test"}
-    jobs.pop(0)[1]([candidate])
+    job = queue.jobs.pop(0)
+    assert job.on_success is not None
+    job.on_success([candidate])
     row = dialog.results_grid.get_first_child()
     assert row is not None
-    assert len(jobs) == 1
+    assert len(queue) == 1
     dialog.search_entry.set_text("missing")
     dialog._render_candidates()
     dialog.search_entry.set_text("")
     dialog._render_candidates()
     assert dialog.results_grid.get_first_child() is row
-    assert len(jobs) == 1
+    assert len(queue) == 1
     dialog.dispose()
 
 
 def test_add_game_page_back_preserves_managed_games_and_discards_late_scan(
     monkeypatch, test_plugin
 ):
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
-        lambda task, success, error=None: jobs.append((task, success, error)),
+        queue,
     )
     monkeypatch.setattr("dunamodmanager.gui.game_switcher.pane.run_in_background", MagicMock())
     monkeypatch.setattr(
@@ -1101,11 +1120,12 @@ def test_add_game_page_back_preserves_managed_games_and_discards_late_scan(
         pane.add_game_btn.emit("clicked")
         assert pane.main_stack.get_visible_child_name() == "add_game"
         page = pane.main_stack.get_visible_child()
-        _, scan_success, _ = jobs.pop()
+        scan_job = queue.jobs.pop()
         page.back_button.emit("clicked")
         assert pane.main_stack.get_visible_child_name() == "grid"
         assert pane.search_entry.get_text() == "test search"
-        scan_success([{"name": "Late Game", "appid": "42"}])
+        assert scan_job.on_success is not None
+        scan_job.on_success([{"name": "Late Game", "appid": "42"}])
         assert page.results_grid.get_first_child() is None
         assert pane.main_stack.get_visible_child_name() == "grid"
 
@@ -1119,9 +1139,13 @@ def test_add_game_page_back_preserves_managed_games_and_discards_late_scan(
         monkeypatch.setattr(pane, "reload", reload)
         pane.add_game_btn.emit("clicked")
         page = pane.main_stack.get_visible_child()
-        jobs.pop()[1]([{"name": test_plugin.display_name, "plugin": test_plugin}])
+        list_job = queue.jobs.pop()
+        assert list_job.on_success is not None
+        list_job.on_success([{"name": test_plugin.display_name, "plugin": test_plugin}])
         page.results_grid.get_first_child().add_button.emit("clicked")
-        jobs.pop()[1](test_plugin)
+        add_job = queue.jobs.pop()
+        assert add_job.on_success is not None
+        add_job.on_success(test_plugin)
         assert pane.main_stack.get_visible_child_name() == "grid"
         wait_until(lambda: reload.called)
     finally:
@@ -1134,10 +1158,10 @@ def test_add_game_can_retry_failed_save(monkeypatch, test_plugin, failure):
     from dunamodmanager.core.events import GamePluginsChanged, GameSelected
     from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
-        lambda task, success, error=None: jobs.append((task, success, error)),
+        queue,
     )
     save = MagicMock(side_effect=[failure, None])
     monkeypatch.setattr(
@@ -1157,16 +1181,19 @@ def test_add_game_can_retry_failed_save(monkeypatch, test_plugin, failure):
     page = AddGameView(window, window.manager, on_close, on_added)
     try:
         candidate = {"name": test_plugin.display_name, "plugin": test_plugin}
-        jobs.pop()[1]([candidate])
+        list_job = queue.jobs.pop()
+        assert list_job.on_success is not None
+        list_job.on_success([candidate])
         card = page.results_grid.get_first_child()
         card.add_button.emit("clicked")
         page.back_button.emit("clicked")
         page.close()
         on_close.assert_not_called()
-        task, success, error = jobs.pop()
+        job = queue.jobs.pop()
         with pytest.raises(type(failure)):
-            task()
-        error(failure)
+            job.task()
+        assert job.on_error is not None
+        job.on_error(failure)
         on_added.assert_not_called()
         save_settings.assert_not_called()
         publish.assert_not_called()
@@ -1175,8 +1202,7 @@ def test_add_game_can_retry_failed_save(monkeypatch, test_plugin, failure):
         assert window.show_toast.call_count == 1
 
         card.add_button.emit("clicked")
-        task, success, _ = jobs.pop()
-        success(task())
+        queue.run_next()
         on_added.assert_called_once_with(test_plugin.display_name or test_plugin.game_id)
         save_settings.assert_called_once()
         assert save.call_count == 2
@@ -1191,18 +1217,21 @@ def test_add_game_can_retry_failed_save(monkeypatch, test_plugin, failure):
 def test_add_game_disposal_ignores_pending_artwork(monkeypatch):
     from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
-        lambda task, success, error=None: jobs.append((task, success, error)),
+        queue,
     )
     page = AddGameView(MagicMock(), MagicMock(), MagicMock(), MagicMock())
-    jobs.pop()[1]([{"name": "Test Game", "appid": "42"}])
+    list_job = queue.jobs.pop()
+    assert list_job.on_success is not None
+    list_job.on_success([{"name": "Test Game", "appid": "42"}])
     card = page.results_grid.get_first_child()
-    _, loaded, failed = jobs.pop()
+    art_job = queue.jobs.pop()
     page.dispose()
-    loaded(b"invalid image")
-    failed(OSError("network unavailable"))
+    assert art_job.on_success is not None and art_job.on_error is not None
+    art_job.on_success(b"invalid image")
+    art_job.on_error(OSError("network unavailable"))
     assert card.artwork.picture.get_paintable() is None
     assert card.artwork.stack.get_visible_child_name() == "placeholder"
 
@@ -1213,10 +1242,10 @@ def test_add_game_unmatched_candidate_opens_game_config_create_mode(
     from dunamodmanager.core.plugins.base import BaseGamePlugin
     from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.add_game_view.run_in_background",
-        lambda task, success, error=None: jobs.append((task, success, error)),
+        queue,
     )
     game_dir = tmp_path / "unmatched_game"
     game_dir.mkdir()
@@ -1238,7 +1267,9 @@ def test_add_game_unmatched_candidate_opens_game_config_create_mode(
         on_open_new_game=lambda path, name: opened.append((path, name)),
     )
     try:
-        jobs.pop(0)[1]([candidate])
+        list_job = queue.jobs.pop(0)
+        assert list_job.on_success is not None
+        list_job.on_success([candidate])
         card = page.results_grid.get_first_child()
         card.add_button.emit("clicked")
         assert opened == [(game_dir, "Synthetic Unmatched Game")]
@@ -1278,25 +1309,22 @@ def test_game_switcher_manage_mods_and_switch_game_navigate_to_modlist(
         sample_mod if has_mods and domain in active_ids else []
     )
 
-    def _sync_bg(task, on_success=None, on_error=None, **_kwargs):
-        try:
-            res = task()
-        except Exception as err:
-            if on_error:
-                on_error(err)
-            return
-        if on_success:
-            on_success(res)
-
     monkeypatch.setattr(
         main_window, "ModManager", lambda *, defer_nexus_download_info=False: manager
     )
-    monkeypatch.setattr(main_window, "run_in_background", _sync_bg)
-    monkeypatch.setattr("dunamodmanager.gui.controllers.mod_sync.run_in_background", _sync_bg)
-    monkeypatch.setattr("dunamodmanager.gui.game_switcher.pane.run_in_background", _sync_bg)
-    monkeypatch.setattr("dunamodmanager.gui.library_pane.games_section.run_in_background", _sync_bg)
+    monkeypatch.setattr(main_window, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(
-        "dunamodmanager.gui.library_pane.management_section.run_in_background", _sync_bg
+        "dunamodmanager.gui.controllers.mod_sync.run_in_background", run_in_background_sync
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.gui.game_switcher.pane.run_in_background", run_in_background_sync
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.gui.library_pane.games_section.run_in_background", run_in_background_sync
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.gui.library_pane.management_section.run_in_background",
+        run_in_background_sync,
     )
     monkeypatch.setattr(config, "save_settings", lambda: None)
 
@@ -1359,7 +1387,7 @@ def test_reload_falls_back_when_active_bundled_game_is_unmanaged(
 
     monkeypatch.setattr(
         "dunamodmanager.gui.game_switcher.pane.run_in_background",
-        lambda task, on_success, _on_error=None: on_success(task()),
+        run_in_background_sync,
     )
 
     mock_window = MagicMock()

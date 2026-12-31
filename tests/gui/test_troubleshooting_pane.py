@@ -5,13 +5,13 @@ from unittest.mock import MagicMock, patch
 import gi
 import pytest
 
-from tests.async_helpers import run_in_background_sync
+from tests.async_helpers import BackgroundTaskQueue, find_widgets, run_in_background_sync
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk  # noqa: E402  # type: ignore
 
-from dunamodmanager.core.i18n import translate  # noqa: E402
+from dunamodmanager.core.i18n import translate, translate_plural  # noqa: E402
 from dunamodmanager.core.troubleshooting.bisector import (  # noqa: E402
     BisectorStage,
     BisectorStepInfo,
@@ -209,7 +209,9 @@ def test_preflight_step_view() -> None:
 
     # Verify badge formatting (singular vs plural)
     assert view._row_badges["runtimes"].get_label() == ""
-    assert view._row_badges["plugins"].get_label() == "1 issue"
+    assert view._row_badges["plugins"].get_label() == translate_plural(
+        "ui.troubleshooting.preflight.issues_found", 1
+    )
 
     view._handle_continue()
     on_continue.assert_called_once()
@@ -227,7 +229,9 @@ def test_preflight_step_view() -> None:
             "message": "Multiple conflicts",
         }
     )
-    assert view._row_badges["plugins"].get_label() == "3 issues"
+    assert view._row_badges["plugins"].get_label() == translate_plural(
+        "ui.troubleshooting.preflight.issues_found", 3
+    )
     assert "(s)" not in view._row_badges["plugins"].get_label()
 
     # Test result update
@@ -278,7 +282,7 @@ def test_bisector_step_view() -> None:
     assert len(step_info.deployed_mod_entries) == 2
     # Not yet deployed: feedback buttons must be disabled;
     # action button is sensitive to apply loadout
-    assert view.action_label.get_label() == "Apply Loadout to Game"
+    assert view.action_label.get_label() == translate("ui.troubleshooting.bisector.apply_loadout")
     assert view.btn_action.get_sensitive() is True
     assert view.btn_clean.get_sensitive() is False
     assert view.btn_crash.get_sensitive() is False
@@ -363,28 +367,28 @@ def test_resolution_step_view_culprit_mod_details() -> None:
     """Test ResolutionStepView explicitly displays culprit mod name and details."""
     action = ResolutionAction(
         type="disable_mod",
-        label="Disable Culprit Mod: CyberVehicleFramework",
-        description="Disable CyberVehicleFramework (mod_123) to prevent crashes",
+        label="Disable Culprit Mod: SampleVehicleFramework",
+        description="Disable SampleVehicleFramework (mod_123) to prevent crashes",
         target="mod_123",
     )
     view = ResolutionStepView(
-        title="Faulting Mod Detected: CyberVehicleFramework",
+        title="Faulting Mod Detected: SampleVehicleFramework",
         severity=TroubleshootSeverity.ERROR,
         description=(
-            "Log inspection identified 'CyberVehicleFramework' "
+            "Log inspection identified 'SampleVehicleFramework' "
             "(ID: mod_123) as the crashing module."
         ),
         actions=[action],
         on_action_execute=MagicMock(),
     )
 
-    assert "CyberVehicleFramework" in view.title_label.get_text()
+    assert "SampleVehicleFramework" in view.title_label.get_text()
     assert view.desc_label is not None
     assert "mod_123" in view.desc_label.get_text()
     assert view.desc_label.has_css_class("dim-label")
     assert not view.desc_label.get_use_markup()
     assert len(view.action_rows) == 1
-    assert "CyberVehicleFramework" in view.action_rows[0].get_title()
+    assert "SampleVehicleFramework" in view.action_rows[0].get_title()
     assert "mod_123" in view.action_rows[0].get_subtitle()
 
 
@@ -544,33 +548,63 @@ def test_tool_verify_deployments_uses_manager():
 
     res = engine._tool_verify_deployments(ctx, {})
     assert res["status"] == "error"
-    assert "Found 1 deployment issue(s)" in res["message"]
+    assert (
+        translate("ui.troubleshooting.messages.deployment_issues", broken_count=1) in res["message"]
+    )
     assert any("Test Script Extender" in f for f in res["findings"])
 
 
-def test_troubleshooting_pane_loads_game_with_base_plugin(mock_window: MagicMock) -> None:
-    """Verify load_for_active_game uses display_name instead of non-existent plugin.name."""
+def test_troubleshooting_pane_loads_game_with_base_plugin(
+    mock_window: MagicMock, sample_config: TroubleshootConfig
+) -> None:
+    """Verify load_for_active_game initializes session state and handles load errors."""
     from dunamodmanager.core.plugins.base import BaseGamePlugin
 
     mock_mgr = MagicMock()
+    mock_window.toast_overlay = MagicMock()
     pane = TroubleshootingPane(mock_window, mock_mgr)
 
     mock_plugin = BaseGamePlugin.generic(game_id="Test Game", domain_name="testgame")
     mock_plugin.display_name = "Test Game"
 
-    with patch("dunamodmanager.gui.views.troubleshooting_pane.plugin_registry") as mock_reg:
-        mock_reg.find_plugin.return_value = mock_plugin
-        mock_reg.get_plugin.return_value = mock_plugin
+    try:
+        with (
+            patch("dunamodmanager.gui.views.troubleshooting_pane.plugin_registry") as mock_reg,
+            patch(
+                "dunamodmanager.gui.views.troubleshooting_pane.has_saved_troubleshooting_session",
+                return_value=False,
+            ),
+            patch(
+                "dunamodmanager.gui.views.troubleshooting_pane.find_proton_prefix",
+                return_value=None,
+            ),
+            patch.object(pane.engine, "load_config", return_value=sample_config) as mock_load,
+            patch(
+                "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
+                side_effect=run_in_background_sync,
+            ),
+        ):
+            mock_reg.find_plugin.return_value = mock_plugin
+            mock_reg.get_plugin.return_value = mock_plugin
 
-        with patch(
-            "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-            side_effect=run_in_background_sync,
-        ) as mock_bg:
             pane.load_for_active_game("Test Game")
+            mock_load.assert_called_once_with("Test Game")
             assert pane.active_game_id == "Test Game"
-            mock_bg.assert_called_once()
+            assert pane.config is sample_config
+            assert pane.context is not None
+            assert pane.context.game_id == "Test Game"
+            assert pane.stack.get_visible_child_name() == "step"
+            assert isinstance(pane.step_container.get_first_child(), PreflightStepView)
+            assert not pane._is_initializing
 
-    pane.cleanup()
+            # Error path: load failure surfaces toast and returns to empty page
+            mock_load.side_effect = RuntimeError("missing config")
+            pane.load_for_active_game("Test Game", force=True)
+            assert pane.stack.get_visible_child_name() == "empty"
+            assert not pane._is_initializing
+            mock_window.toast_overlay.add_toast.assert_called_once()
+    finally:
+        pane.cleanup()
 
 
 def test_troubleshooting_pane_return_refreshes_mods(mock_window: MagicMock) -> None:
@@ -638,9 +672,7 @@ def test_troubleshooting_pane_resume_saved_session(mock_window: MagicMock, tmp_p
         # Resume saved session
         with patch(
             "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, **_kw: (
-                on_success(task()) if on_success else task()
-            ),
+            side_effect=run_in_background_sync,
         ):
             success = pane.resume_saved_session()
         assert success is True
@@ -723,9 +755,7 @@ def test_main_window_check_interrupted_troubleshooting_session(tmp_path) -> None
         with (
             patch(
                 "dunamodmanager.gui.main_window.run_in_background",
-                side_effect=lambda task, on_success=None, on_error=None, **_kw: (
-                    on_success(task()) if on_success else task()
-                ),
+                side_effect=run_in_background_sync,
             ),
             patch("gi.repository.Adw.AlertDialog.present") as mock_present,
         ):
@@ -765,7 +795,7 @@ def test_troubleshooting_pane_back_to_preflights(
     # Click back: should return to preflight prompt and disable back button
     with patch(
         "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-        side_effect=lambda task, on_success, on_error: on_success(task()),
+        side_effect=run_in_background_sync,
     ):
         pane._on_back_clicked()
     assert pane.session_manager.get_current_step() == "__preflight__"
@@ -827,24 +857,14 @@ def test_troubleshooting_pane_back_from_automated_branches_no_loop(mock_window: 
         },
     )
 
-    def _sync_bg(task, on_success=None, on_error=None):
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-            else:
-                raise
-
     def _immediate_timeout(ms, cb):
         cb()
         return 0
 
     with (
         patch(
-            "dunamodmanager.gui.views.troubleshooting_pane.run_in_background", side_effect=_sync_bg
+            "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
+            side_effect=run_in_background_sync,
         ),
         patch(
             "dunamodmanager.gui.views.troubleshooting_pane.GLib.timeout_add",
@@ -931,23 +951,12 @@ def test_troubleshooting_pane_auto_restore_on_terminal_resolution(mock_window: M
         session=session,
     )
 
-    def _sync_bg(task, on_success=None, on_error=None):
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-            else:
-                raise
-
     from dunamodmanager.core.troubleshooting.session import RestoreResult
 
     with (
         patch(
             "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-            side_effect=_sync_bg,
+            side_effect=run_in_background_sync,
         ),
         patch.object(session, "restore_snapshot", return_value=RestoreResult(1, 0)) as mock_restore,
         patch("dunamodmanager.core.troubleshooting.persistence.save_troubleshooting_session"),
@@ -1062,8 +1071,8 @@ def test_bisector_step_view_outcome_actions() -> None:
         on_outcome=on_outcome,
     )
 
-    assert view.btn_crash.get_label() == "Issue Occurred"
-    assert view.btn_clean.get_label() == "Issue Resolved"
+    assert view.btn_crash.get_label() == translate("ui.troubleshooting.bisector.issue_occurred")
+    assert view.btn_clean.get_label() == translate("ui.troubleshooting.bisector.issue_resolved")
 
     view.btn_crash.emit("clicked")
     on_outcome.assert_called_with(True)
@@ -1101,7 +1110,7 @@ def test_preflight_gamelogs_parser_redirect_and_in_place_updates() -> None:
     )
 
     # Initially, both are pending; continue button says "Skip to Symptom Selection ->"
-    assert view.btn_continue.get_label() == "Skip to Symptom Selection"
+    assert view.btn_continue.get_label() == translate("ui.troubleshooting.preflight.skip_symptom")
     assert "flat" in view.btn_continue.get_css_classes()
 
     # Click gamelogs_parser when pending -> runs single check
@@ -1136,7 +1145,7 @@ def test_preflight_gamelogs_parser_redirect_and_in_place_updates() -> None:
     on_logs.assert_called_once()
 
     # Other check is still pending, so still skip button
-    assert view.btn_continue.get_label() == "Skip to Symptom Selection"
+    assert view.btn_continue.get_label() == translate("ui.troubleshooting.preflight.skip_symptom")
 
     # Update second check so all are completed
     view.update_check_result(
@@ -1149,9 +1158,11 @@ def test_preflight_gamelogs_parser_redirect_and_in_place_updates() -> None:
     )
 
     # Button transitions to "Continue with Diagnosis ->" with suggested-action
-    assert view.btn_continue.get_label() == "Continue with Diagnosis"
+    assert view.btn_continue.get_label() == translate(
+        "ui.troubleshooting.preflight.continue_diagnosis"
+    )
     assert "suggested-action" in view.btn_continue.get_css_classes()
-    assert view.btn_run_all.get_label() == "Re-run All Checks"
+    assert view.btn_run_all.get_label() == translate("ui.troubleshooting.preflight.rerun_all")
 
     # Update all results in-place
     view.update_all_results(
@@ -1165,7 +1176,9 @@ def test_preflight_gamelogs_parser_redirect_and_in_place_updates() -> None:
             },
         ]
     )
-    assert view.btn_continue.get_label() == "Continue with Diagnosis"
+    assert view.btn_continue.get_label() == translate(
+        "ui.troubleshooting.preflight.continue_diagnosis"
+    )
 
 
 def test_bisector_step_view_deployment_gating() -> None:
@@ -1284,7 +1297,10 @@ def test_pre_bisection_view_actions() -> None:
     assert hasattr(view, "btn_skip")
     assert hasattr(view, "switch_conflict_check")
     assert view.switch_conflict_check.get_active() is True
-    assert "42 enabled mods to test" in view.candidate_info.get_label()
+    assert (
+        translate_plural("ui.troubleshooting.pre_bisection.candidate_count", 42)
+        in view.candidate_info.get_label()
+    )
 
     view._handle_start_full()
     on_start_full.assert_called_once_with(True)
@@ -1328,7 +1344,9 @@ def test_pre_bisection_view_expandable_scope_preview() -> None:
     )
     assert hasattr(view_empty, "scope_expander")
     assert isinstance(view_empty.scope_expander, Adw.ExpanderRow)
-    assert "0 Pinned, 0 Excluded" in view_empty.scope_expander.get_title()
+    assert view_empty.scope_expander.get_title() == translate(
+        "ui.troubleshooting.pre_bisection.pinned_excluded_title", pinned=0, excluded=0
+    )
 
     # Case 2: Populated pinned and excluded
     view_populated = PreBisectionView(
@@ -1336,10 +1354,12 @@ def test_pre_bisection_view_expandable_scope_preview() -> None:
         on_configure_scope=on_scope,
         on_skip_to_bisection=on_skip,
         candidate_count=8,
-        pinned_mods=[("cyber_engine_tweaks", "Test Script Extender")],
+        pinned_mods=[("sample_script_extender", "Test Script Extender")],
         excluded_mods=[("test_script", "TestScript")],
     )
-    assert "1 Pinned, 1 Excluded" in view_populated.scope_expander.get_title()
+    assert view_populated.scope_expander.get_title() == translate(
+        "ui.troubleshooting.pre_bisection.pinned_excluded_title", pinned=1, excluded=1
+    )
 
 
 def test_troubleshooting_pane_present_pre_bisection_filtered_candidates(monkeypatch) -> None:
@@ -1419,7 +1439,7 @@ def test_bisector_step_view_alternating_action_button() -> None:
     )
 
     # 1. When not deployed: Action button says "Apply Loadout to Game"
-    assert view.action_label.get_label() == "Apply Loadout to Game"
+    assert view.action_label.get_label() == translate("ui.troubleshooting.bisector.apply_loadout")
     assert "suggested-action" in view.btn_action.get_css_classes()
     assert view.btn_action.get_sensitive() is True
     assert view.btn_crash.get_sensitive() is False
@@ -1447,7 +1467,9 @@ def test_bisector_step_view_alternating_action_button() -> None:
         on_apply_deployment=on_apply,
     )
 
-    assert view_deployed.action_label.get_label() == "Launch Game for Testing"
+    assert view_deployed.action_label.get_label() == translate(
+        "ui.troubleshooting.bisector.launch_game"
+    )
     assert view_deployed.btn_action.get_sensitive() is True
     assert view_deployed.btn_crash.get_sensitive() is True
     assert view_deployed.btn_clean.get_sensitive() is True
@@ -1477,19 +1499,9 @@ def test_bisector_step_view_header_formatting() -> None:
     )
 
     # Verify rendered stage badge and stripped prompt title
-    labels: list[str] = []
-
-    def _collect_labels(widget: Gtk.Widget) -> None:
-        if isinstance(widget, Gtk.Label):
-            labels.append(widget.get_text() or widget.get_label() or "")
-        child = widget.get_first_child()
-        while child:
-            _collect_labels(child)
-            child = child.get_next_sibling()
-
-    _collect_labels(view)
+    labels = [lbl.get_text() or lbl.get_label() or "" for lbl in find_widgets(view, Gtk.Label)]
     assert any("Stage 1" in text for text in labels)
-    assert "Step 2 of ~12" in labels
+    assert translate("ui.troubleshooting.bisector.step_progress", step=2, total=12) in labels
     assert any("Test Core Engine Frameworks" in text for text in labels)
     assert not any("Stage 1: Test Core Engine Frameworks" in text for text in labels)
 
@@ -1514,7 +1526,10 @@ def test_troubleshooting_pane_start_bisection_shows_pre_bisection(
 
     current_view = pane.step_container.get_first_child()
     assert isinstance(current_view, PreBisectionView)
-    assert "3 enabled mods to test" in current_view.candidate_info.get_label()
+    assert (
+        translate_plural("ui.troubleshooting.pre_bisection.candidate_count", 3)
+        in current_view.candidate_info.get_label()
+    )
     # BisectorEngine must NOT be started or created yet (avoiding false positive session alerts)
     assert pane.bisector_engine is None
 
@@ -1586,21 +1601,10 @@ def test_troubleshooting_pane_pre_bisection_conflict_check_toggle(
     # Initial state is True
     assert pane._initial_conflict_check is True
 
-    def _sync_bg(task, on_success=None, on_error=None):
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-            else:
-                raise
-
     with (
         patch(
             "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-            side_effect=_sync_bg,
+            side_effect=run_in_background_sync,
         ),
         patch("dunamodmanager.core.troubleshooting.persistence.save_troubleshooting_session"),
     ):
@@ -1664,7 +1668,7 @@ def test_troubleshooting_pane_execute_resolution_action_focuses_mod(
 
     with patch(
         "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-        side_effect=lambda fn, on_success, on_error: on_success(fn()),
+        side_effect=run_in_background_sync,
     ):
         pane._execute_resolution_action(action)
 
@@ -1699,7 +1703,7 @@ def test_troubleshooting_pane_run_preflights_updates_results_without_skipping(
 
     with patch(
         "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-        side_effect=lambda fn, on_success, on_error: on_success(fn()),
+        side_effect=run_in_background_sync,
     ):
         pane._run_preflights()
 
@@ -1783,21 +1787,10 @@ def test_troubleshooting_pane_terminal_step_preserves_session_until_action(
         resolution_actions=[ResolutionAction.restore_snapshot(label="Restore Initial Mod Loadout")],
     )
 
-    def _sync_bg(task, on_success=None, on_error=None):
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-            else:
-                raise
-
     with (
         patch(
             "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-            side_effect=_sync_bg,
+            side_effect=run_in_background_sync,
         ),
         patch(
             "dunamodmanager.core.troubleshooting.persistence.clear_troubleshooting_session"
@@ -1886,16 +1879,6 @@ def test_troubleshooting_views_use_semantic_styles_and_unescaped_tooltips(
         ScopeConfigStepView,
     )
 
-    def _collect_labels(root: Gtk.Widget) -> list[Gtk.Label]:
-        labels: list[Gtk.Label] = []
-        child = root.get_first_child()
-        while child is not None:
-            if isinstance(child, Gtk.Label):
-                labels.append(child)
-            labels.extend(_collect_labels(child))
-            child = child.get_next_sibling()
-        return labels
-
     # 1. ScopeConfigStepView candidate stat card uses "card" rather than "accent"
     step_info = BisectorStepInfo(
         stage=BisectorStage.STAGE_2_BISECTION,
@@ -1914,15 +1897,7 @@ def test_troubleshooting_views_use_semantic_styles_and_unescaped_tooltips(
         on_proceed_bisection=lambda _chk: None,
     )
 
-    def _walk_widgets(root: Gtk.Widget) -> list[Gtk.Widget]:
-        out: list[Gtk.Widget] = [root]
-        child = root.get_first_child()
-        while child is not None:
-            out.extend(_walk_widgets(child))
-            child = child.get_next_sibling()
-        return out
-
-    scope_widgets = _walk_widgets(scope_view)
+    scope_widgets = find_widgets(scope_view, Gtk.Widget)
     card_widgets = [w for w in scope_widgets if w.has_css_class("card")]
     accent_widgets = [w for w in scope_widgets if w.has_css_class("accent")]
     assert len(card_widgets) >= 3
@@ -1953,7 +1928,7 @@ def test_troubleshooting_views_use_semantic_styles_and_unescaped_tooltips(
     )
 
     for view in (bisector_view, pre_view, q_view, preflight_view):
-        labels = _collect_labels(view)
+        labels = find_widgets(view, Gtk.Label)
         assert labels
         for lbl in labels:
             assert "<span color='gray'>" not in lbl.get_label()
@@ -1984,10 +1959,10 @@ def test_language_refresh_keeps_active_question_and_rejects_late_display(
     (tmp_path / "de-DE.json").write_text('{"question":"Welche?"}')
     monkeypatch.setattr(i18n, "_default_manager", i18n.I18nManager(tmp_path))
     pane = TroubleshootingPane(mock_window, MagicMock())
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-        lambda task, success, error: jobs.append((task(), success)),
+        queue,
     )
     try:
         pane.config = TroubleshootConfig.from_dict(
@@ -2009,8 +1984,10 @@ def test_language_refresh_keeps_active_question_and_rejects_late_display(
         pane.refresh_language()
         i18n.set_locale("de-DE")
         pane.refresh_language()
-        for result, success in reversed(jobs):
-            success(result)
+        for job in reversed(queue.jobs):
+            assert job.on_success is not None
+            job.on_success(job.task())
+        queue.jobs.clear()
         view = pane.step_container.get_first_child()
         assert isinstance(view, QuestionStepView)
         assert view.step.title == "Welche?"
@@ -2023,10 +2000,10 @@ def test_language_refresh_keeps_active_question_and_rejects_late_display(
 
 @pytest.mark.parametrize("mode", ["single", "all", "error", "diagnostic"])
 def test_language_refresh_during_pending_work(mock_window, monkeypatch, mode):
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.views.troubleshooting_pane.run_in_background",
-        lambda task, on_success, on_error: jobs.append((task, on_success, on_error)),
+        queue,
     )
     pane = TroubleshootingPane(mock_window, MagicMock())
     pane.active_game_id = "test_game"
@@ -2048,10 +2025,9 @@ def test_language_refresh_during_pending_work(mock_window, monkeypatch, mode):
             else:
                 pane._run_single_preflight("check", pane.step_container.get_first_child())
         original = pane.step_container.get_first_child()
-        _, complete, fail = jobs.pop(0)
+        work_job = queue.jobs.pop(0)
         pane.refresh_language()
-        refresh, display, _ = jobs.pop(0)
-        display(refresh())
+        queue.run_next(0)
         assert pane.step_container.get_first_child() is original
         if mode == "diagnostic":
             from dunamodmanager.core.troubleshooting.models import StepResult
@@ -2060,18 +2036,20 @@ def test_language_refresh_during_pending_work(mock_window, monkeypatch, mode):
             monkeypatch.setattr(
                 pane, "_schedule_source", lambda fn, cb, **kwargs: transitions.append(cb) or 0
             )
-            complete(StepResult.next_step("done"))
+            assert work_job.on_success is not None
+            work_job.on_success(StepResult.next_step("done"))
             for callback in transitions:
                 callback()
             assert pane.session_manager.get_current_step() == "done"
             return
         result = {"id": "check", "status": "pass", "message": "Checked"}
         if mode == "error":
-            fail(OSError("offline"))
+            assert work_job.on_error is not None
+            work_job.on_error(OSError("offline"))
         else:
-            complete([result] if mode == "all" else result)
-        for job, success, _ in jobs:
-            success(job())
+            assert work_job.on_success is not None
+            work_job.on_success([result] if mode == "all" else result)
+        queue.drain()
         current = pane.step_container.get_first_child()
         assert current.checks_results[0]["status"] == ("error" if mode == "error" else "pass")
         if mode == "all":

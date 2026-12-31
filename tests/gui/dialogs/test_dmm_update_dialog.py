@@ -8,7 +8,12 @@ from gi.repository import GLib, Gtk, Pango  # type: ignore
 from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo, DmmUpdateResult
 from dunamodmanager.gui import dmm_update_dialog
 from dunamodmanager.gui.dmm_update_dialog import DmmUpdateDialog
-from tests.async_helpers import find_widgets, wait_until
+from tests.async_helpers import (
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+)
 
 
 @pytest.mark.parametrize("indicator", ["APPIMAGE", "APPDIR", "DMM_APPIMAGE"])
@@ -137,10 +142,7 @@ def test_dmm_update_dialog_failure_flow(monkeypatch) -> None:
         parent=None, release=release, manager=manager, on_updated_callback=callback
     )
 
-    def dispatch(worker, *, on_success, on_error):
-        on_success(worker())
-
-    monkeypatch.setattr(dmm_update_dialog, "run_in_background", dispatch)
+    monkeypatch.setattr(dmm_update_dialog, "run_in_background", run_in_background_sync)
     try:
         dialog.btn_update.emit("clicked")
         assert manager.apply_dmm_update.call_args.args == (release,)
@@ -183,10 +185,7 @@ def test_dmm_update_dialog_rollback_failure_shows_recovery_action_without_restar
     )
     dialog = DmmUpdateDialog(parent=None, release=release, manager=manager)
 
-    def dispatch(worker, *, on_success, on_error):
-        on_success(worker())
-
-    monkeypatch.setattr(dmm_update_dialog, "run_in_background", dispatch)
+    monkeypatch.setattr(dmm_update_dialog, "run_in_background", run_in_background_sync)
     try:
         dialog.btn_update.emit("clicked")
         assert dialog.btn_restart.get_visible() is False
@@ -279,18 +278,6 @@ def test_dmm_update_dialog_exception_flow() -> None:
     assert "Network connection reset" in dialog.banner.get_title()
 
 
-def _find_first_label_matching(root: Gtk.Widget, substring: str) -> Gtk.Label | None:
-    if isinstance(root, Gtk.Label) and substring in root.get_text():
-        return root
-    child = root.get_first_child()
-    while child is not None:
-        match = _find_first_label_matching(child, substring)
-        if match is not None:
-            return match
-        child = child.get_next_sibling()
-    return None
-
-
 def test_dmm_update_dialog_header_avoids_double_escaping() -> None:
     """Release version with XML punctuation renders cleanly without double-escaped entities."""
     release = DmmReleaseInfo(
@@ -302,7 +289,16 @@ def test_dmm_update_dialog_header_avoids_double_escaping() -> None:
     )
     dialog = DmmUpdateDialog(parent=None, release=release)
     try:
-        header_lbl = _find_first_label_matching(dialog.get_content(), "1.2.3")
+        header_lbl = next(
+            iter(
+                find_widgets(
+                    dialog.get_content(),
+                    Gtk.Label,
+                    predicate=lambda lbl: "1.2.3" in lbl.get_text(),
+                )
+            ),
+            None,
+        )
         assert header_lbl is not None
         assert "1.2.3 & 'rc1'" in header_lbl.get_text()
         assert "&amp;" not in header_lbl.get_text()
@@ -323,12 +319,7 @@ def test_dmm_update_dialog_blocks_close_during_active_update_and_guards_late_cal
         changelog_markdown="Notes",
         is_newer=True,
     )
-    captured: dict[str, object] = {}
-
-    def queued_bg(worker, *, on_success, on_error):
-        captured["worker"] = worker
-        captured["on_success"] = on_success
-        captured["on_error"] = on_error
+    queue = BackgroundTaskQueue()
 
     progress_refs: list = []
     manager = MagicMock()
@@ -340,7 +331,7 @@ def test_dmm_update_dialog_blocks_close_during_active_update_and_guards_late_cal
     manager.apply_dmm_update.side_effect = fake_apply
     callback = MagicMock()
 
-    monkeypatch.setattr(dmm_update_dialog, "run_in_background", queued_bg)
+    monkeypatch.setattr(dmm_update_dialog, "run_in_background", queue)
     dialog = DmmUpdateDialog(
         parent=None, release=release, manager=manager, on_updated_callback=callback
     )
@@ -354,8 +345,8 @@ def test_dmm_update_dialog_blocks_close_during_active_update_and_guards_late_cal
         assert dialog._closed is False
 
         # Progress callback updates status while dialog is open
-        worker = captured["worker"]
-        result = worker()  # type: ignore[operator]
+        job = queue.jobs.pop()
+        result = job.task()
         progress_cb = progress_refs[0]
         progress_cb("Downloading package...", 0.5)
         ctx = GLib.MainContext.default()
@@ -364,8 +355,8 @@ def test_dmm_update_dialog_blocks_close_during_active_update_and_guards_late_cal
         assert dialog.status_label.get_text() == "Downloading package..."
 
         # Completion re-enables closing
-        on_success = captured["on_success"]
-        on_success(result)  # type: ignore[operator]
+        assert job.on_success is not None
+        job.on_success(result)
         assert dialog._updating is False
         assert dialog._on_close_request(dialog) is False
         dialog.close()
@@ -377,7 +368,7 @@ def test_dmm_update_dialog_blocks_close_during_active_update_and_guards_late_cal
             ctx.iteration(False)
         assert dialog.status_label.get_text() != "Stale late progress"
 
-        on_success(DmmUpdateResult(success=True, message="Late", needs_restart=True))  # type: ignore[operator]
+        job.on_success(DmmUpdateResult(success=True, message="Late", needs_restart=True))
         callback.assert_called_once()
     finally:
         dialog.destroy()
@@ -391,18 +382,14 @@ def test_dmm_update_dialog_reuses_manager_service_and_guards_duplicate_clicks(
     service = DmmUpdateService(current_version="1.0.0", repo="example/custom-repo")
     manager = MagicMock(dmm_update_service=service)
     release = DmmReleaseInfo("2.0.0", "v2.0.0", "", "", is_newer=True)
-    dispatched = []
-    monkeypatch.setattr(
-        dmm_update_dialog,
-        "run_in_background",
-        lambda worker, *, on_success, on_error: dispatched.append(worker),
-    )
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr(dmm_update_dialog, "run_in_background", queue)
     dialog = DmmUpdateDialog(parent=None, release=release, manager=manager)
     try:
         assert dialog._update_service is service
         dialog.btn_update.emit("clicked")
         dialog.btn_update.emit("clicked")
-        assert len(dispatched) == 1
+        assert len(queue) == 1
     finally:
         dialog.destroy()
 
@@ -417,11 +404,7 @@ def test_replace_appimage_reachable_with_long_notes_requires_confirmation(
     image = tmp_path / "Personal & portable"
     monkeypatch.setenv("DMM_APPIMAGE", "1")
     monkeypatch.setattr(dmm_update_dialog, "eligible_image", lambda: image)
-    monkeypatch.setattr(
-        dmm_update_dialog,
-        "run_in_background",
-        lambda worker, *, on_success, on_error: on_success(worker()),
-    )
+    monkeypatch.setattr(dmm_update_dialog, "run_in_background", run_in_background_sync)
     confirmations = []
     monkeypatch.setattr(
         dmm_update_dialog.Adw.AlertDialog,

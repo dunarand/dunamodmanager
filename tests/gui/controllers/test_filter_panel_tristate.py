@@ -640,18 +640,15 @@ def test_filter_panel_localizes_status_values_and_show_more_button(filter_panel,
     )
     filter_panel.build_filter_panel_content(refresh_metadata=False)
 
+    from tests.async_helpers import find_widgets
+
     expanders = list(filter_panel._filter_expanders)
     status_exp = next(e for e in expanders if e.get_label() == "T:ui.library.filter.groups.status")
-    status_labels = []
-    child = status_exp.get_child().get_first_child()
-    while child is not None:
-        row = child.get_first_child()
-        while row is not None:
-            chk = row.get_first_child()
-            if isinstance(chk, Gtk.CheckButton) and isinstance(chk.get_child(), Gtk.Label):
-                status_labels.append(chk.get_child().get_text())
-            row = row.get_next_sibling()
-        child = child.get_next_sibling()
+    status_labels = [
+        lbl.get_text()
+        for chk in find_widgets(status_exp.get_child(), Gtk.CheckButton)
+        if isinstance(lbl := chk.get_child(), Gtk.Label)
+    ]
 
     assert status_labels == [
         "T:ui.common.mod_status.enabled",
@@ -662,12 +659,7 @@ def test_filter_panel_localizes_status_values_and_show_more_button(filter_panel,
 
     cat_exp = next(e for e in expanders if e.get_label() == "T:ui.library.filter.groups.categories")
     cat_exp.set_expanded(True)
-    buttons = []
-    c = cat_exp.get_child().get_first_child()
-    while c is not None:
-        if isinstance(c, Gtk.Button):
-            buttons.append(c)
-        c = c.get_next_sibling()
+    buttons = find_widgets(cat_exp.get_child(), Gtk.Button)
     assert any(b.get_visible() and b.get_label() == "Mostrar más" for b in buttons)
 
 

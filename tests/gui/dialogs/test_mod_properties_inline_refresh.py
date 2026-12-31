@@ -15,7 +15,12 @@ from dunamodmanager.core.events import DependenciesUpdated  # noqa: E402
 from dunamodmanager.gui.mod_details.pane import ModDetailsPane  # noqa: E402
 from dunamodmanager.gui.mod_details.properties_window import ModPropertiesWindow  # noqa: E402
 from dunamodmanager.gui.models import ModItem  # noqa: E402
-from tests.async_helpers import wait_until  # noqa: E402
+from tests.async_helpers import (  # noqa: E402
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -116,27 +121,13 @@ def test_override_toggle_inline_refresh():
 
         # Find segmented ToggleButtons inside the flattened ActionRow:
         # [Required, Optional, Ignored]
-        toggles: list[Gtk.ToggleButton] = []
-
-        def _find_toggles(widget):
-            if isinstance(widget, Gtk.ToggleButton):
-                toggles.append(widget)
-            child = widget.get_first_child()
-            while child:
-                _find_toggles(child)
-                child = child.get_next_sibling()
-
-        _find_toggles(req_row)
+        toggles = find_widgets(req_row, Gtk.ToggleButton)
         assert len(toggles) == 3
         btn_req, btn_opt, btn_ign = toggles[0], toggles[1], toggles[2]
         assert btn_req.get_active() is True
 
         # Verify classification_group is demoted to the bottom of deps_content
-        children = []
-        c = win.deps_content.get_first_child()
-        while c:
-            children.append(c)
-            c = c.get_next_sibling()
+        children = list(win.deps_content)
         assert len(children) >= 4
         assert children[-1] is win.classification_group
         child_count_before = len(children)
@@ -155,12 +146,7 @@ def test_override_toggle_inline_refresh():
         assert "Ignored" in (req_row.get_subtitle() or "")
 
         # Check deps_content was not wiped or replaced by a spinner
-        child_count_after = 0
-        c = win.deps_content.get_first_child()
-        while c:
-            child_count_after += 1
-            c = c.get_next_sibling()
-        assert child_count_after == child_count_before
+        assert len(list(win.deps_content)) == child_count_before
 
         # Toggle Optional
         btn_opt.set_active(True)
@@ -171,12 +157,10 @@ def test_override_toggle_inline_refresh():
 
 def test_async_load_does_not_insert_spinner_when_already_loaded(monkeypatch):
     """A refresh preserves rendered content while the next worker is pending."""
-    from tests.async_helpers import run_in_background_sync, wait_until
-
-    pending = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.mod_details.properties_window.run_in_background",
-        lambda *args, **kwargs: pending.append((args, kwargs)),
+        queue,
     )
     item = ModItem(
         mod_uid="e56099db-5733-51ff-a2b5-5608400bdddb",
@@ -202,25 +186,22 @@ def test_async_load_does_not_insert_spinner_when_already_loaded(monkeypatch):
     ):
         win = ModPropertiesWindow(item=item, default_tab="dependencies")
         try:
-            pending.clear()
+            queue.jobs.clear()
             win._load_dependencies_page_async()
             assert not win._deps_page_loaded
             assert win.deps_content.get_first_child() is None
             wait_until(lambda: win.deps_content.get_first_child() is not None)
-            spinner_box = win.deps_content.get_first_child()
-            spinner = spinner_box.get_first_child()
+            spinner = next(iter(find_widgets(win.deps_content, Gtk.Spinner)), None)
             assert isinstance(spinner, Gtk.Spinner)
             assert spinner.get_spinning()
-            args, kwargs = pending.pop()
-            run_in_background_sync(*args, **kwargs)
+            queue.jobs.pop().run()
             assert win._deps_page_loaded
             content = win.deps_content.get_first_child()
             assert content is not None
 
             win._load_dependencies_page_async()
             assert win.deps_content.get_first_child() == content
-            args, kwargs = pending.pop()
-            run_in_background_sync(*args, **kwargs)
+            queue.jobs.pop().run()
             assert win._deps_page_loaded
             assert win.deps_content.get_first_child() is not None
         finally:
@@ -386,40 +367,20 @@ def test_mod_properties_aliases_add_and_remove():
 
         alias_group = win.aliases_group
 
-        action_rows: list[Adw.ActionRow] = []
-        expander_rows: list[Adw.ExpanderRow] = []
-
-        def _collect(w):
-            if isinstance(w, Adw.ExpanderRow):
-                expander_rows.append(w)
-                return
-            elif isinstance(w, Adw.ActionRow):
-                action_rows.append(w)
-            c = w.get_first_child()
-            while c:
-                _collect(c)
-                c = c.get_next_sibling()
-
-        _collect(alias_group)
+        expander_rows = find_widgets(alias_group, Adw.ExpanderRow)
+        action_rows = find_widgets(
+            alias_group,
+            Adw.ActionRow,
+            predicate=lambda row: not isinstance(row, Adw.ExpanderRow),
+            prune=lambda node: isinstance(node, Adw.ExpanderRow),
+        )
         assert len(action_rows) == 2
         assert len(expander_rows) == 1
 
         assert "Installed Legacy Mod" in action_rows[0].get_title()
         assert "External Helper" in action_rows[1].get_title()
 
-        del_btn = None
-
-        def _find_btn(w):
-            nonlocal del_btn
-            if isinstance(w, Gtk.Button):
-                del_btn = w
-                return
-            ch = w.get_first_child()
-            while ch and not del_btn:
-                _find_btn(ch)
-                ch = ch.get_next_sibling()
-
-        _find_btn(action_rows[0])
+        del_btn = next(iter(find_widgets(action_rows[0], Gtk.Button)), None)
         assert del_btn is not None
         del_btn.emit("clicked")
 
@@ -430,21 +391,20 @@ def test_mod_properties_aliases_add_and_remove():
         assert del_kwargs["target_mod_uid"] == "f31e9c3a-e732-5da5-acd6-c36ca53cf33c"
 
         add_exp = expander_rows[0]
-        entry_rows: list[Adw.EntryRow] = []
-        add_btn = None
-
-        def _find_inputs(w):
-            nonlocal add_btn
-            if isinstance(w, Adw.EntryRow):
-                entry_rows.append(w)
-            elif isinstance(w, Gtk.Button) and w.has_css_class("suggested-action"):
-                add_btn = w
-            ch = w.get_first_child()
-            while ch:
-                _find_inputs(ch)
-                ch = ch.get_next_sibling()
-
-        _find_inputs(add_exp)
+        entry_rows = find_widgets(add_exp, Adw.EntryRow)
+        add_btn = next(
+            iter(
+                find_widgets(
+                    add_exp,
+                    Gtk.Button,
+                    predicate=lambda btn: (
+                        btn.has_css_class("suggested-action")
+                        and not btn.has_css_class("apply-button")
+                    ),
+                )
+            ),
+            None,
+        )
         assert len(entry_rows) >= 2
         assert add_btn is not None
 
@@ -536,52 +496,29 @@ def test_properties_window_clamps_long_requirement_rows_and_runs_mutations_off_m
         assert long_req_name.strip() in (req_row.get_tooltip_text() or "")
 
         # Queue background calls instead of executing synchronously on click
-        queued = []
-        monkeypatch.setattr(
-            properties_window,
-            "run_in_background",
-            lambda task, succ=None, err=None: queued.append((task, succ, err)),
-        )
+        queue = BackgroundTaskQueue()
+        monkeypatch.setattr(properties_window, "run_in_background", queue)
 
         # Find Delete button on req_row
-        buttons: list[Gtk.Button] = []
-
-        def _find_buttons(w):
-            if isinstance(w, Gtk.Button):
-                buttons.append(w)
-            ch = w.get_first_child()
-            while ch:
-                _find_buttons(ch)
-                ch = ch.get_next_sibling()
-
-        _find_buttons(req_row)
-        del_req_btn = next(b for b in buttons if b.has_css_class("destructive-action"))
+        del_req_btn = next(
+            b for b in find_widgets(req_row, Gtk.Button) if b.has_css_class("destructive-action")
+        )
         del_req_btn.emit("clicked")
         mock_manager.delete_mod_requirement.assert_not_called()
-        assert len(queued) == 1
-        task, succ, _err = queued.pop()
-        task()
+        assert len(queue) == 1
+        queue.jobs.pop().task()
         mock_manager.delete_mod_requirement.assert_called_once()
 
         # Toggle segmented override button -> queued via run_in_background
-        toggles: list[Gtk.ToggleButton] = []
-
-        def _find_toggles(w):
-            if isinstance(w, Gtk.ToggleButton):
-                toggles.append(w)
-            ch = w.get_first_child()
-            while ch:
-                _find_toggles(ch)
-                ch = ch.get_next_sibling()
-
-        _find_toggles(req_row)
+        toggles = find_widgets(req_row, Gtk.ToggleButton)
         toggles[1].set_active(True)
         mock_manager.set_requirement_override.assert_not_called()
-        assert len(queued) == 1
-        task, succ, _err = queued.pop()
-        task()
+        assert len(queue) == 1
+        job = queue.jobs.pop()
+        job.task()
         mock_manager.set_requirement_override.assert_called_once()
-        succ(None)
+        assert job.on_success is not None
+        job.on_success(None)
 
         win.close()
 
@@ -590,16 +527,4 @@ def test_properties_window_clamps_long_requirement_rows_and_runs_mutations_off_m
 def metadata_workers(monkeypatch):
     from dunamodmanager.gui.mod_details import properties_window
 
-    def run(task, on_success=None, on_error=None):
-        try:
-            result = task()
-        except Exception as error:
-            if on_error:
-                on_error(error)
-            else:
-                raise
-        else:
-            if on_success:
-                on_success(result)
-
-    monkeypatch.setattr(properties_window, "run_in_background", run)
+    monkeypatch.setattr(properties_window, "run_in_background", run_in_background_sync)

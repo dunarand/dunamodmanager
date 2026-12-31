@@ -49,6 +49,7 @@ from dunamodmanager.gui.profiles_dialog import (  # noqa: E402
 from dunamodmanager.gui.recipe_editor_dialog import RecipeEditorDialog  # noqa: E402
 from dunamodmanager.gui.tags_dialog import TagsDialog  # noqa: E402
 from dunamodmanager.gui.variant_dialog import VariantSelectorDialog  # noqa: E402
+from tests.async_helpers import find_widgets  # noqa: E402
 
 
 def _trigger_escape(window: Gtk.Widget) -> bool:
@@ -64,15 +65,7 @@ def _trigger_escape(window: Gtk.Widget) -> bool:
 
 def _find_header_bar(root: Gtk.Widget) -> Adw.HeaderBar | None:
     """Walks the widget hierarchy to find an Adw.HeaderBar."""
-    if isinstance(root, Adw.HeaderBar):
-        return root
-    child = root.get_first_child()
-    while child:
-        res = _find_header_bar(child)
-        if res:
-            return res
-        child = child.get_next_sibling()
-    return None
+    return next(iter(find_widgets(root, Adw.HeaderBar)), None)
 
 
 @pytest.fixture

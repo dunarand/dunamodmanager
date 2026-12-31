@@ -9,7 +9,7 @@ from gi.repository import Adw, Gtk
 from dunamodmanager.core.config import config
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.gui.preferences import PreferencesWindow
-from tests.async_helpers import find_widgets
+from tests.async_helpers import BackgroundTaskQueue, find_widgets, run_in_background_sync
 from tests.preferences_helpers import select_preferences_tab
 
 
@@ -260,7 +260,10 @@ def test_preferences_mod_cache_confirmations(responses, expected_resets, monkeyp
     from gi.repository import Adw
 
     from dunamodmanager.core.manager import ModManager
-    from tests.async_helpers import find_widgets, wait_until
+    from tests.async_helpers import (
+        find_widgets,
+        wait_until,
+    )
 
     manager = ModManager()
     manager.db.save_categories("test_game", [{"category_id": 1, "name": "Sample"}])
@@ -355,8 +358,24 @@ def complete_staging_job(monkeypatch):
     assert not jobs
 
 
-def test_check_and_prompt_secondary_staging_default_response(
-    tmp_path: Path, complete_staging_job
+@pytest.mark.parametrize(
+    ("response", "target_subdir", "existing_file", "expect_attached", "expect_dismissed"),
+    [
+        ("default", "mock_staging_root", None, True, False),
+        ("skip", "mock_staging_root", None, False, True),
+        ("adopt", "existing_staging_root", "some_mod/keep.txt", True, False),
+        ("clean", "existing_staging_root", "old_mod.txt", True, False),
+    ],
+    ids=["default", "skip", "adopt-existing", "clean-slate"],
+)
+def test_check_and_prompt_secondary_staging_dialog_response(
+    tmp_path: Path,
+    complete_staging_job,
+    response: str,
+    target_subdir: str,
+    existing_file: str | None,
+    expect_attached: bool,
+    expect_dismissed: bool,
 ) -> None:
     from dunamodmanager.core.plugins.base import BaseGamePlugin, DeploymentRule
     from dunamodmanager.gui.utils.secondary_staging import check_and_prompt_secondary_staging
@@ -378,129 +397,14 @@ def test_check_and_prompt_secondary_staging_default_response(
         captured_cb = callback
 
     mock_dialog.choose.side_effect = _mock_choose
-    mock_dialog.choose_finish.return_value = "default"
+    mock_dialog.choose_finish.return_value = response
 
-    staging_target = tmp_path / "mock_staging_root"
-    on_complete_called = False
-
-    def _on_complete() -> None:
-        nonlocal on_complete_called
-        on_complete_called = True
-
-    with (
-        patch("gi.repository.Adw.AlertDialog.new", return_value=mock_dialog),
-        patch("dunamodmanager.gui.utils.secondary_staging.config") as mock_cfg,
-        patch(
-            "dunamodmanager.core.utils.fs.get_default_secondary_staging_dir",
-            return_value=staging_target,
-        ),
-        patch("dunamodmanager.core.plugins.registry.plugin_registry.save_plugin") as mock_save,
-    ):
-        mock_cfg.staging_root = Path("/different_device/staging")
-        check_and_prompt_secondary_staging(
-            parent_window=MagicMock(),
-            plugin=plugin,
-            game_path=game_dir,
-            on_complete=_on_complete,
-        )
-        complete_staging_job()
-
-        assert captured_cb is not None
-        mock_async_res = MagicMock()
-        captured_cb(mock_dialog, mock_async_res)
-        complete_staging_job()
-
-        mock_dialog.choose_finish.assert_called_once_with(mock_async_res)
-        assert plugin.staging_root == staging_target
-        assert staging_target.exists()
-        mock_save.assert_called_once_with(plugin)
-        assert on_complete_called is True
-
-
-def test_check_and_prompt_secondary_staging_skip_response(
-    tmp_path: Path, complete_staging_job
-) -> None:
-    from dunamodmanager.core.plugins.base import BaseGamePlugin, DeploymentRule
-    from dunamodmanager.gui.utils.secondary_staging import check_and_prompt_secondary_staging
-
-    game_dir = tmp_path / "game_deployment"
-    game_dir.mkdir()
-    plugin = BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_rules=[DeploymentRule(pattern="*", strategy="hardlink")],
-    )
-
-    captured_cb = None
-    mock_dialog = MagicMock()
-
-    def _mock_choose(_parent: Any, _cancel: Any, callback: Any) -> None:
-        nonlocal captured_cb
-        captured_cb = callback
-
-    mock_dialog.choose.side_effect = _mock_choose
-    mock_dialog.choose_finish.return_value = "skip"
-
-    on_complete_called = False
-
-    def _on_complete() -> None:
-        nonlocal on_complete_called
-        on_complete_called = True
-
-    with (
-        patch("gi.repository.Adw.AlertDialog.new", return_value=mock_dialog),
-        patch("dunamodmanager.gui.utils.secondary_staging.config") as mock_cfg,
-        patch("dunamodmanager.core.plugins.registry.plugin_registry.save_plugin") as mock_save,
-    ):
-        mock_cfg.staging_root = Path("/different_device/staging")
-        check_and_prompt_secondary_staging(
-            parent_window=MagicMock(),
-            plugin=plugin,
-            game_path=game_dir,
-            on_complete=_on_complete,
-        )
-        complete_staging_job()
-
-        assert captured_cb is not None
-        mock_async_res = MagicMock()
-        captured_cb(mock_dialog, mock_async_res)
-        complete_staging_job()
-
-        assert plugin.staging_root is None
-        assert plugin.dismissed_secondary_staging is True
-        mock_save.assert_called_once_with(plugin)
-        assert on_complete_called is True
-
-
-def test_check_and_prompt_secondary_staging_target_already_exists(
-    tmp_path: Path, complete_staging_job
-) -> None:
-    from dunamodmanager.core.plugins.base import BaseGamePlugin, DeploymentRule
-    from dunamodmanager.gui.utils.secondary_staging import check_and_prompt_secondary_staging
-
-    game_dir = tmp_path / "game_deployment"
-    game_dir.mkdir()
-    plugin = BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_rules=[DeploymentRule(pattern="*", strategy="hardlink")],
-    )
-
-    captured_cb = None
-    mock_dialog = MagicMock()
-
-    def _mock_choose(_parent: Any, _cancel: Any, callback: Any) -> None:
-        nonlocal captured_cb
-        captured_cb = callback
-
-    mock_dialog.choose.side_effect = _mock_choose
-    mock_dialog.choose_finish.return_value = "adopt"
-
-    staging_target = tmp_path / "existing_staging_root"
-    staging_target.mkdir()
-    (staging_target / "some_mod").mkdir()
+    staging_target = tmp_path / target_subdir
+    existing_path = None
+    if existing_file is not None:
+        existing_path = staging_target / existing_file
+        existing_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_path.write_text("old content")
 
     on_complete_called = False
 
@@ -532,8 +436,11 @@ def test_check_and_prompt_secondary_staging_target_already_exists(
         complete_staging_job()
 
         mock_dialog.choose_finish.assert_called_once_with(mock_async_res)
-        assert plugin.staging_root == staging_target
-        assert (staging_target / "some_mod").exists()
+        assert plugin.staging_root == (staging_target if expect_attached else None)
+        assert plugin.dismissed_secondary_staging is expect_dismissed
+        assert staging_target.exists() is expect_attached
+        if existing_path is not None:
+            assert existing_path.exists() is (response == "adopt")
         mock_save.assert_called_once_with(plugin)
         assert on_complete_called is True
 
@@ -584,73 +491,6 @@ def test_check_and_prompt_secondary_staging_empty_auto_attaches(
         # Should auto-attach without prompting
         mock_dialog_new.assert_not_called()
         assert plugin.staging_root == staging_target
-        mock_save.assert_called_once_with(plugin)
-        assert on_complete_called is True
-
-
-def test_check_and_prompt_secondary_staging_existing_clean_slate(
-    tmp_path: Path, complete_staging_job
-) -> None:
-    from dunamodmanager.core.plugins.base import BaseGamePlugin, DeploymentRule
-    from dunamodmanager.gui.utils.secondary_staging import check_and_prompt_secondary_staging
-
-    game_dir = tmp_path / "game_deployment"
-    game_dir.mkdir()
-    plugin = BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_rules=[DeploymentRule(pattern="*", strategy="hardlink")],
-    )
-
-    captured_cb = None
-    mock_dialog = MagicMock()
-
-    def _mock_choose(_parent: Any, _cancel: Any, callback: Any) -> None:
-        nonlocal captured_cb
-        captured_cb = callback
-
-    mock_dialog.choose.side_effect = _mock_choose
-    mock_dialog.choose_finish.return_value = "clean"
-
-    staging_target = tmp_path / "existing_staging_root"
-    staging_target.mkdir()
-    test_file = staging_target / "old_mod.txt"
-    test_file.write_text("old content")
-
-    on_complete_called = False
-
-    def _on_complete() -> None:
-        nonlocal on_complete_called
-        on_complete_called = True
-
-    with (
-        patch("gi.repository.Adw.AlertDialog.new", return_value=mock_dialog),
-        patch("dunamodmanager.gui.utils.secondary_staging.config") as mock_cfg,
-        patch(
-            "dunamodmanager.core.utils.fs.get_default_secondary_staging_dir",
-            return_value=staging_target,
-        ),
-        patch("dunamodmanager.core.plugins.registry.plugin_registry.save_plugin") as mock_save,
-    ):
-        mock_cfg.staging_root = Path("/different_device/staging")
-        check_and_prompt_secondary_staging(
-            parent_window=MagicMock(),
-            plugin=plugin,
-            game_path=game_dir,
-            on_complete=_on_complete,
-        )
-        complete_staging_job()
-
-        assert captured_cb is not None
-        mock_async_res = MagicMock()
-        captured_cb(mock_dialog, mock_async_res)
-        complete_staging_job()
-
-        mock_dialog.choose_finish.assert_called_once_with(mock_async_res)
-        assert plugin.staging_root == staging_target
-        # Original file was cleaned (trashed)
-        assert not test_file.exists()
         mock_save.assert_called_once_with(plugin)
         assert on_complete_called is True
 
@@ -793,17 +633,7 @@ def test_secondary_staging_surfaces_background_save_errors(tmp_path: Path, monke
     parent_win._unsub_plugins = lambda: None
     parent_win.show_toast.side_effect = lambda msg: toasts.append(msg)
 
-    def _run_sync(task: Any, on_success: Any, on_error: Any) -> None:
-        try:
-            res = task()
-        except Exception as err:
-            if on_error:
-                on_error(err)
-            return
-        if on_success:
-            on_success(res)
-
-    monkeypatch.setattr(secondary_staging, "run_in_background", _run_sync)
+    monkeypatch.setattr(secondary_staging, "run_in_background", run_in_background_sync)
     with patch(
         "dunamodmanager.core.plugins.registry.plugin_registry.save_plugin",
         side_effect=OSError("disk full"),
@@ -875,7 +705,9 @@ def test_nexus_disconnect_requires_confirmation_and_runs_off_main_thread(monkeyp
 
 
 @pytest.mark.parametrize("pending_edit", [False, True], ids=["loading-key", "debounced-edit"])
-def test_nexus_disconnect_leaves_credentials_deleted(monkeypatch, pending_edit) -> None:
+def test_nexus_disconnect_leaves_credentials_deleted(
+    queued_background, monkeypatch, pending_edit
+) -> None:
     from gi.repository import Adw, GLib
 
     from dunamodmanager.gui.preferences import general_page
@@ -884,23 +716,22 @@ def test_nexus_disconnect_leaves_credentials_deleted(monkeypatch, pending_edit) 
     manager.get_api_key.return_value = "saved_key"
     manager.get_github_token.return_value = None
     manager.delete_api_key.side_effect = lambda: setattr(manager.get_api_key, "return_value", None)
-    jobs = []
-    monkeypatch.setattr(
-        general_page, "run_in_background", lambda *callbacks: jobs.append(callbacks)
-    )
+    queue = queued_background(general_page)
     dialogs = []
     monkeypatch.setattr(Adw.AlertDialog, "present", lambda dialog, _win: dialogs.append(dialog))
 
     win = PreferencesWindow(manager=manager)
     try:
-        load, on_loaded, _ = next(
-            callbacks for callbacks in jobs if callbacks[0].__name__ == "_load_saved_credentials"
-        )
-        saved_credentials = load()
-        jobs.clear()
+        # First job queued during PreferencesWindow init loads saved credentials.
+        load_job = queue.jobs.pop(0)
+        manager.get_api_key.assert_not_called()
+        saved_credentials = load_job.task()
+        manager.get_api_key.assert_called_once_with()
+        assert load_job.on_success is not None
+        queue.jobs.clear()
 
         if pending_edit:
-            on_loaded(saved_credentials)
+            load_job.on_success(saved_credentials)
             win.api_row.set_text("edited_key")
             timer_id = win._api_key_debounce_id
             context = GLib.MainContext.default()
@@ -908,16 +739,16 @@ def test_nexus_disconnect_leaves_credentials_deleted(monkeypatch, pending_edit) 
 
         win.disconnect_account_btn.emit("clicked")
         dialogs.pop().emit("response", "disconnect")
-        disconnect, on_disconnected, _ = jobs.pop()
+        disconnect_job = queue.jobs.pop()
 
         if pending_edit:
             assert context.find_source_by_id(timer_id) is None
             win._on_preferences_close(win)
-            assert jobs == []
-            disconnect()
+            assert len(queue) == 0
+            disconnect_job.task()
         else:
-            on_disconnected(disconnect())
-            on_loaded(saved_credentials)
+            disconnect_job.run()
+            load_job.on_success(saved_credentials)
             assert win.api_row.get_text() == ""
 
         manager.delete_api_key.assert_called_once_with()
@@ -940,18 +771,16 @@ def test_preferences_close_flushes_debounce_and_guards_steam_scan(monkeypatch) -
     mock_manager.get_github_token.return_value = None
     mock_manager.save_api_key.side_effect = lambda k: saved_keys.append(k)
 
-    pending_steam_callbacks: list[Any] = []
-    real_run_in_bg = general_page.run_in_background
-
-    def _intercept_bg(task: Any, on_success: Any, on_error: Any = None) -> None:
-        if task.__name__ == "_task" and on_success is not None and on_success.__name__ == "_apply":
-            pending_steam_callbacks.append(lambda: on_success([Path("/fake/steam/lib")]))
-            return
-        real_run_in_bg(task, on_success, on_error)
-
-    monkeypatch.setattr(general_page, "run_in_background", _intercept_bg)
-    win = PreferencesWindow(manager=mock_manager)
+    init_queue = BackgroundTaskQueue()
+    with monkeypatch.context() as init_patch:
+        init_patch.setattr(general_page, "run_in_background", init_queue)
+        win = PreferencesWindow(manager=mock_manager)
     try:
+        # Init queues saved-credentials load followed by the Steam library scan.
+        assert len(init_queue) == 2
+        steam_scan_job = init_queue.jobs[1]
+        assert steam_scan_job.on_success is not None
+
         win.api_row.set_text("new_api_key_value")
         assert getattr(win, "_api_key_debounce_id", None) is not None
 
@@ -961,9 +790,8 @@ def test_preferences_close_flushes_debounce_and_guards_steam_scan(monkeypatch) -
         wait_until(lambda: saved_keys == ["new_api_key_value"])
 
         # Late Steam library scan callback after close must not add rows
-        assert len(pending_steam_callbacks) >= 1
         rows_before = len(win._steam_lib_rows)
-        pending_steam_callbacks[0]()
+        steam_scan_job.on_success([Path("/fake/steam/lib")])
         assert len(win._steam_lib_rows) == rows_before
     finally:
         win.destroy()
@@ -983,19 +811,12 @@ def test_preferences_column_move_buttons_reorder_columns() -> None:
         select_preferences_tab(win, "appearance")
         initial_order = list(config.ui_state.get("columns_order", win._default_col_order))
 
-        def _find_buttons(root: Gtk.Widget) -> list[Gtk.Button]:
-            found: list[Gtk.Button] = []
-            child = root.get_first_child()
-            while child:
-                if isinstance(child, Gtk.Button):
-                    found.append(child)
-                found.extend(_find_buttons(child))
-                child = child.get_next_sibling()
-            return found
-
-        first_row_btns = [
-            b for b in _find_buttons(win._col_rows[0]) if not isinstance(b, Gtk.CheckButton)
-        ]
+        first_row_btns = find_widgets(
+            win._col_rows[0],
+            Gtk.Button,
+            predicate=lambda b: not isinstance(b, Gtk.CheckButton),
+            include_root=False,
+        )
         assert len(first_row_btns) == 2
         up_btn, down_btn = first_row_btns
         assert up_btn.get_sensitive() is False

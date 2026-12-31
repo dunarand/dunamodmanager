@@ -18,25 +18,16 @@ from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.main_window import MainWindow
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.recipe_editor_dialog import RecipeEditorDialog
-from tests.async_helpers import find_widgets
+from tests.async_helpers import BackgroundTaskQueue, find_widgets, run_in_background_sync
 
 
 @pytest.fixture(autouse=True)
 def sync_bg_run():
     """Ensure run_in_background runs synchronously by default in controller tests."""
-
-    def _sync(task, on_success=None, on_error=None):
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-            else:
-                raise
-
-    with patch("dunamodmanager.gui.recipe_editor_dialog.run_in_background", side_effect=_sync):
+    with patch(
+        "dunamodmanager.gui.recipe_editor_dialog.run_in_background",
+        side_effect=run_in_background_sync,
+    ):
         yield
 
 
@@ -171,7 +162,7 @@ def test_recipe_editor_dialog_categories_and_custom_mapping(tmp_path: Path) -> N
             # Apply and Deploy
             with patch(
                 "dunamodmanager.gui.recipe_editor_dialog.run_in_background",
-                side_effect=lambda task, on_success, on_error: on_success(task()),
+                side_effect=run_in_background_sync,
             ):
                 dlg._on_apply(deploy=True)
 
@@ -198,7 +189,7 @@ def test_mod_configuration_section_component_grouped_selection(tmp_path: Path, m
 
     monkeypatch.setattr(
         "dunamodmanager.gui.mod_details.configuration_section.run_in_background",
-        lambda task, on_success, on_error: on_success(task()),
+        run_in_background_sync,
     )
     mock_manager = MagicMock()
     mock_manager.get_active_profile.return_value = {"profile_id": "p1", "name": "Default"}
@@ -308,9 +299,7 @@ def test_non_deployable_dialog_offers_edit_recipe() -> None:
         ),
         patch(
             "dunamodmanager.gui.controllers.mod_actions.lifecycle.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, **_kw: (
-                on_success(task()) if on_success else task()
-            ),
+            side_effect=run_in_background_sync,
         ),
     ):
         mock_dlg = MagicMock()
@@ -406,7 +395,7 @@ def test_recipe_editor_dialog_root_variant_selection(tmp_path: Path) -> None:
             # Apply and Save
             with patch(
                 "dunamodmanager.gui.recipe_editor_dialog.run_in_background",
-                side_effect=lambda task, on_success, on_error: on_success(task()),
+                side_effect=run_in_background_sync,
             ):
                 dlg._on_apply(deploy=False)
 
@@ -444,7 +433,7 @@ def test_recipe_editor_dialog_custom_variant_mappings_and_clean_unselected(tmp_p
         mod_uid="953c4996-aa56-5fa5-83a5-73bd5d04797e",
         source="nexus",
         provider_mod_id="8827",
-        title="Audi R8 Liberty Walk",
+        title="Sample Vehicle Kit",
         active_file_name="r8.zip",
     )
     parent_win = Gtk.Window()
@@ -486,7 +475,7 @@ def test_recipe_editor_dialog_custom_variant_mappings_and_clean_unselected(tmp_p
             # Apply recipe
             with patch(
                 "dunamodmanager.gui.recipe_editor_dialog.run_in_background",
-                side_effect=lambda task, on_success, on_error: on_success(task()),
+                side_effect=run_in_background_sync,
             ):
                 dlg._on_apply(deploy=True)
 
@@ -536,7 +525,7 @@ def test_recipe_editor_save_recipe_only_does_not_resume_enablement() -> None:
         try:
             with patch(
                 "dunamodmanager.gui.recipe_editor_dialog.run_in_background",
-                side_effect=lambda task, on_success, on_error: on_success(task()),
+                side_effect=run_in_background_sync,
             ):
                 dlg._on_apply(deploy=False)
 
@@ -545,7 +534,7 @@ def test_recipe_editor_save_recipe_only_does_not_resume_enablement() -> None:
 
             with patch(
                 "dunamodmanager.gui.recipe_editor_dialog.run_in_background",
-                side_effect=lambda task, on_success, on_error: on_success(task()),
+                side_effect=run_in_background_sync,
             ):
                 dlg._on_apply(deploy=True)
 
@@ -596,7 +585,7 @@ def test_recipe_editor_save_promotes_auto_transformed_recipe_to_explicit_user_re
         try:
             with patch(
                 "dunamodmanager.gui.recipe_editor_dialog.run_in_background",
-                side_effect=lambda task, on_success, on_error: on_success(task()),
+                side_effect=run_in_background_sync,
             ):
                 dlg._on_apply(deploy=True)
 
@@ -702,19 +691,12 @@ def test_recipe_editor_dialog_async_loading_and_responsive_cancel(tmp_path: Path
     parent_win = Gtk.Window()
     cancel_called = []
 
-    scan_task_holder = []
-    scan_success_holder = []
-
-    def _manual_bg(task, on_success=None, on_error=None):
-        scan_task_holder.append(task)
-        scan_success_holder.append(on_success)
+    queue = BackgroundTaskQueue()
 
     with patch(
         "dunamodmanager.gui.recipe_editor_dialog.get_mod_staging_dir", return_value=staging_dir
     ):
-        with patch(
-            "dunamodmanager.gui.recipe_editor_dialog.run_in_background", side_effect=_manual_bg
-        ):
+        with patch("dunamodmanager.gui.recipe_editor_dialog.run_in_background", queue):
             dlg = RecipeEditorDialog(
                 parent=parent_win,
                 manager=mock_manager,
@@ -735,8 +717,7 @@ def test_recipe_editor_dialog_async_loading_and_responsive_cancel(tmp_path: Path
                 assert dlg._is_destroyed is True
 
                 # 3. Teardown protection: delayed result arrival does not mutate destroyed widgets
-                result = scan_task_holder[0]()
-                scan_success_holder[0](result)
+                queue.run_next(0)
                 # Still destroyed, no crash
                 assert dlg._is_destroyed is True
             finally:

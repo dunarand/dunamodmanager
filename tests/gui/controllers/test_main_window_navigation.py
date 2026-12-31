@@ -24,7 +24,7 @@ from dunamodmanager.gui import main_window  # noqa: E402
 from dunamodmanager.gui import symbolic_icons as icons  # noqa: E402
 from dunamodmanager.gui.main_window import MainWindow, ModItem  # noqa: E402
 from dunamodmanager.gui.utils import secondary_staging  # noqa: E402
-from tests.async_helpers import run_in_background_sync, wait_until  # noqa: E402
+from tests.async_helpers import BackgroundTaskQueue, run_in_background_sync, wait_until  # noqa: E402
 
 
 @pytest.mark.parametrize("has_mods", [True, False])
@@ -1037,27 +1037,31 @@ def test_on_game_selected_runs_summary_check_and_settings_save_off_main() -> Non
             assert config.active_game_id == "Third Game"
             assert win._game_selection_seq > seq_second
 
-            # Run captured background tasks cleanly off-main simulation
+            # Run captured background tasks cleanly off-main simulation (FIFO: save, then summary)
             win.stack.set_visible_child_name("list")
-            save_jobs = [job for job in pending_jobs if job[0].__name__ == "_save_task"]
-            summary_jobs = [job for job in pending_jobs if job[0].__name__ == "_fetch_summaries"]
+            assert len(pending_jobs) >= 4
+            save_jobs: list[tuple] = []
+            summary_jobs: list[tuple] = []
+            for job in pending_jobs:
+                saves_before = mock_save_settings.call_count
+                summaries_before = mock_manager.db.get_installed_mod_summaries.call_count
+                result = job[0]()
+                if mock_save_settings.call_count > saves_before:
+                    save_jobs.append((job, result))
+                elif mock_manager.db.get_installed_mod_summaries.call_count > summaries_before:
+                    summary_jobs.append((job, result))
             assert len(save_jobs) >= 2
             assert len(summary_jobs) >= 2
-
-            for task, _ok, _err in save_jobs:
-                task()
             mock_save_settings.assert_called()
 
-            first_task, first_ok, _ = summary_jobs[0]
-            stale_res = first_task()
-            for task, on_success, _ in summary_jobs[1:]:
-                res = task()
-                if on_success is not None:
-                    on_success(res)
+            (first_job, stale_res) = summary_jobs[0]
+            for job, result in summary_jobs[1:]:
+                if job[1] is not None:
+                    job[1](result)
 
             # Replay stale summary result from "Second Game" after switching to "Third Game"
-            assert first_ok is not None
-            first_ok(stale_res)
+            assert first_job[1] is not None
+            first_job[1](stale_res)
             assert config.active_game_id == "Third Game"
 
             # Verify summary error clears pending state gracefully
@@ -1065,15 +1069,12 @@ def test_on_game_selected_runs_summary_check_and_settings_save_off_main() -> Non
             mock_manager.db.get_installed_mod_summaries.side_effect = RuntimeError("db read failed")
             try:
                 win.on_game_selected("Test Game")
-                err_summary_jobs = [
-                    job for job in pending_jobs if job[0].__name__ == "_fetch_summaries"
-                ]
-                assert len(err_summary_jobs) == 1
-                err_task, _err_ok, err_cb = err_summary_jobs[0]
+                assert len(pending_jobs) >= 2
+                err_job = pending_jobs[1]
                 with pytest.raises(RuntimeError):
-                    err_task()
-                if err_cb is not None:
-                    err_cb(RuntimeError("db read failed"))
+                    err_job[0]()
+                if err_job[2] is not None:
+                    err_job[2](RuntimeError("db read failed"))
                 assert win._pending_summary_game is None
             finally:
                 mock_manager.db.get_installed_mod_summaries.side_effect = None
@@ -1097,14 +1098,11 @@ def test_main_window_startup_and_switch_avoid_sync_known_games(test_plugin) -> N
     mock_manager.get_known_games.side_effect = _tracked_known_games
     mock_manager.get_local_mods.return_value = []
 
-    pending_bg: list[tuple] = []
-
-    def _capture_bg(task, on_success=None, on_error=None):
-        pending_bg.append((task, on_success, on_error))
+    queue = BackgroundTaskQueue()
 
     with (
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
-        patch("dunamodmanager.gui.main_window.run_in_background", side_effect=_capture_bg),
+        patch("dunamodmanager.gui.main_window.run_in_background", side_effect=queue),
     ):
         win = MainWindow()
         try:
@@ -1112,17 +1110,15 @@ def test_main_window_startup_and_switch_avoid_sync_known_games(test_plugin) -> N
             assert main_thread_known_game_calls == 0
             assert win.mod_sync._load_debounce_source_id == 0
 
-            # Run captured background known_games job and ensure sidebar updates cleanly
-            kg_jobs = [
-                job
-                for job in pending_bg
-                if "MainWindow._refresh_game_list" in getattr(job[0], "__qualname__", "")
-            ]
-            assert len(kg_jobs) == 1
+            # Execute captured startup jobs on a worker thread and confirm known_games ran off-main
+            assert len(queue) >= 1
             with ThreadPoolExecutor(max_workers=1) as worker:
-                res = worker.submit(kg_jobs[0][0]).result(timeout=5)
-            if kg_jobs[0][1] is not None:
-                kg_jobs[0][1](res)
+                while queue.jobs:
+                    job = queue.jobs.pop(0)
+                    res = worker.submit(job.task).result(timeout=5)
+                    if job.on_success is not None:
+                        job.on_success(res)
+            assert mock_manager.get_known_games.call_count == 1
             assert main_thread_known_game_calls == 0
 
             win._is_initializing_games = False

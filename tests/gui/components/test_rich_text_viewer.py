@@ -10,15 +10,13 @@ from dunamodmanager.gui.components.rich_text_viewer import (
     RichTextParser,
     RichTextView,
 )
-from tests.async_helpers import reclaim_weakrefs
-
-
-def _descendants(widget):
-    child = widget.get_first_child()
-    while child is not None:
-        yield child
-        yield from _descendants(child)
-        child = child.get_next_sibling()
+from tests.async_helpers import (
+    BackgroundTaskQueue,
+    find_widgets,
+    iter_widgets,
+    reclaim_weakrefs,
+    run_in_background_sync,
+)
 
 
 @pytest.mark.parametrize(
@@ -80,15 +78,7 @@ def test_embedded_links_use_web_only_fallback(tmp_path: Path, kind: str, url: st
         table = next(span.table_data for span in spans if span.table_data is not None)
         widget = TableBlockWidget(table, on_link_clicked=handler)
 
-        def labels(parent):
-            child = parent.get_first_child()
-            while child is not None:
-                if isinstance(child, Gtk.Label) and child.get_text() == "Docs":
-                    yield child
-                yield from labels(child)
-                child = child.get_next_sibling()
-
-        targets = list(labels(widget))
+        targets = find_widgets(widget, Gtk.Label, predicate=lambda lbl: lbl.get_text() == "Docs")
         assert len(targets) == 1
 
         def activate():
@@ -280,17 +270,7 @@ def test_rich_text_view_load_markdown_file_async(tmp_path: Path, monkeypatch):
     """Verify loading local markdown documentation files asynchronously."""
     from dunamodmanager.gui.components import rich_text_viewer
 
-    def _run_sync(task, on_success=None, on_error=None):
-        try:
-            res = task()
-        except Exception as exc:
-            if on_error:
-                on_error(exc)
-        else:
-            if on_success:
-                on_success(res)
-
-    monkeypatch.setattr(rich_text_viewer, "run_in_background", _run_sync)
+    monkeypatch.setattr(rich_text_viewer, "run_in_background", run_in_background_sync)
 
     viewer = RichTextView()
     assert not hasattr(viewer, "load_markdown_file")
@@ -428,7 +408,7 @@ def test_extract_description_summary():
     raw = (
         "[heading]Street Location System API[/heading]\n\n"
         "This API allows mod developers to look up street names and neighborhood districts "
-        "across Night City with high precision.\n\n"
+        "across Sample City with high precision.\n\n"
         "Requires Test Script Extender and NativeDB."
     )
     # Without max_chars: full first pure paragraph (headings stripped)
@@ -455,12 +435,12 @@ def test_extract_description_summary():
     # Skipping short heading/label like "- Introduction -"
     raw_with_intro_header = (
         "[color=#e06666][size=6][b]- Introduction -[/b][/size][/color]\n\n"
-        "Night City is full of people with eyes, ears, and opinions and vanilla doesn't care.\n\n"
+        "Sample City is full of people with eyes, ears, and opinions and vanilla doesn't care.\n\n"
         "Second paragraph details."
     )
     summary_intro = extract_description_summary(raw_with_intro_header)
     assert "- Introduction -" not in summary_intro
-    assert summary_intro.startswith("Night City is full of people")
+    assert summary_intro.startswith("Sample City is full of people")
 
     # GitHub repository "About" description (short tagline without terminal punctuation)
     github_about_raw = (
@@ -598,7 +578,7 @@ def test_rich_text_container_link_destination_preview():
     destination = "https://example.org/" + "long-path/" * 30 + "?first=1&second=<value>"
     try:
         container.set_rich_text(f"[url={destination}]Link[/url]")
-        view = next(w for w in _descendants(container.content_box) if isinstance(w, RichTextView))
+        view = next(iter(find_widgets(container.content_box, RichTextView)))
         label = container._url_label
         assert label.get_text() == ""
         assert not label.get_visible()
@@ -642,9 +622,9 @@ def test_spoiler_links_preview_and_activate_in_container(reader):
     try:
         container.set_rich_text(f"[spoiler=Details][url={destination}]Docs[/url][/spoiler]")
         root = container.reader_view if reader else container.content_box
-        spoiler = next(w for w in _descendants(root) if isinstance(w, SpoilerBlockWidget))
+        spoiler = next(iter(find_widgets(root, SpoilerBlockWidget)))
         spoiler.set_expanded(True)
-        view = next(w for w in _descendants(spoiler) if isinstance(w, RichTextView))
+        view = next(iter(find_widgets(spoiler, RichTextView, include_expander_parts=True)))
         with patch.object(view, "_get_url_at_coords", return_value=destination):
             view._on_motion(None, 0.0, 0.0)
             assert container._url_label.get_visible()
@@ -680,8 +660,8 @@ def test_table_links_preview_headers_cells_and_clear_on_leave(reader):
             f"| [Header]({first}) |\n| --- |\n| [First]({first}) and [Second]({second}) |"
         )
         root = container.reader_view if reader else container.content_box
-        table = next(w for w in _descendants(root) if isinstance(w, TableBlockWidget))
-        cells = [w for w in _descendants(table) if isinstance(w, Gtk.Label)]
+        table = next(iter(find_widgets(root, TableBlockWidget)))
+        cells = find_widgets(table, Gtk.Label)
         assert len(cells) == 2
         motions = []
         for cell in cells:
@@ -800,7 +780,7 @@ def test_rich_text_no_unescaped_formatting_tags():
         "[center][size=6][b]FLUSHING ETIQUETTE[/b][/size][/center]\n"
         "<br />[center][i]Eat, Kill, Shit, Shower, Repeat.[/i][/center]\n<br />\n<br />"
         "[line]\n<br />\n<br />[u][b]OVERVIEW[/b][/u]\n<br />\n<br />"
-        "Either food in Night City creates zero waste, "
+        "Either food in Sample City creates zero waste, "
         "or V is sporting some kind of chromed-up intestine.\n"
         "<br />[b]Why even this mod?[/b] [i](from the original author)[/i]\n"
         "<br />[b][u]\nSit at toilet - Extras[/u][/b]\n"
@@ -849,12 +829,7 @@ def test_rich_text_horizontal_rule_rendering():
     container = RichTextContainer()
     container.set_rich_text(doc)
 
-    separators = []
-    child = container.content_box.get_first_child()
-    while child:
-        if isinstance(child, Gtk.Separator):
-            separators.append(child)
-        child = child.get_next_sibling()
+    separators = find_widgets(container.content_box, Gtk.Separator)
     assert len(separators) == 2
 
 
@@ -1178,14 +1153,8 @@ def test_alert_code_block_preserves_code_and_scrolls_only_when_needed(
     container = RichTextContainer()
     try:
         container.set_rich_text(doc)
-        alert = next(
-            widget
-            for widget in _descendants(container.content_box)
-            if isinstance(widget, AlertBlockWidget)
-        )
-        block = next(
-            widget for widget in _descendants(alert) if isinstance(widget, CodeBlockWidget)
-        )
+        alert = next(iter(find_widgets(container.content_box, AlertBlockWidget)))
+        block = next(iter(find_widgets(alert, CodeBlockWidget)))
         scroller = block.get_child()
         assert isinstance(scroller, Gtk.ScrolledWindow)
         text_view = scroller.get_child()
@@ -1229,11 +1198,7 @@ def test_rich_text_document_keeps_links_active(in_alert):
         doc = f"> [!NOTE]\n> {doc}"
     try:
         container.set_rich_text(doc)
-        view = next(
-            widget
-            for widget in _descendants(container.content_box)
-            if isinstance(widget, RichTextView)
-        )
+        view = next(iter(find_widgets(container.content_box, RichTextView)))
         buf = view.get_buffer()
         buf.place_cursor(buf.get_start_iter())
         controllers = view.observe_controllers()
@@ -1367,11 +1332,7 @@ def test_rich_text_viewer_and_container_integration():
     # 2. RichTextContainer
     container = RichTextContainer()
     container.set_rich_text(doc)
-    children = []
-    child = container.content_box.get_first_child()
-    while child:
-        children.append(child)
-        child = child.get_next_sibling()
+    children = list(container.content_box)
 
     assert any(isinstance(c, AlertBlockWidget) for c in children)
     assert any(isinstance(c, TableBlockWidget) for c in children)
@@ -1473,17 +1434,7 @@ def test_rich_text_container_with_local_images_and_links(tmp_path: Path, monkeyp
     from dunamodmanager.gui.components import rich_text_viewer
     from dunamodmanager.gui.components.rich_text_viewer import ImageBlockWidget, RichTextContainer
 
-    def _run_sync(task, on_success=None, on_error=None):
-        try:
-            res = task()
-        except Exception as exc:
-            if on_error:
-                on_error(exc)
-        else:
-            if on_success:
-                on_success(res)
-
-    monkeypatch.setattr(rich_text_viewer, "run_in_background", _run_sync)
+    monkeypatch.setattr(rich_text_viewer, "run_in_background", run_in_background_sync)
 
     img_file = tmp_path / "screenshot.png"
     img_file.write_bytes(b"\x89PNG\r\n\x1a\n...")
@@ -1509,11 +1460,7 @@ def test_rich_text_container_with_local_images_and_links(tmp_path: Path, monkeyp
     container.load_markdown_file_async(doc_file)
 
     # Check child widgets in content_box
-    children = []
-    child = container.content_box.get_first_child()
-    while child:
-        children.append(child)
-        child = child.get_next_sibling()
+    children = list(container.content_box)
 
     assert any(isinstance(c, ImageBlockWidget) for c in children)
     container.cleanup()
@@ -1631,10 +1578,12 @@ def test_rich_text_view_and_container_reclaimed_after_cleanup():
     viewer = RichTextView()
     viewer.set_rich_text(rich_doc)
     host.append(viewer)
-    spoiler = next(widget for widget in _descendants(viewer) if isinstance(widget, Gtk.Expander))
+    spoiler = next(iter(find_widgets(viewer, Gtk.Expander)))
     spoiler.set_expanded(True)
     nested_refs = [
-        weakref.ref(child) for child in _descendants(viewer) if isinstance(child, RichTextView)
+        weakref.ref(child)
+        for child in iter_widgets(viewer, include_root=False, include_expander_parts=True)
+        if isinstance(child, RichTextView)
     ]
     assert len(nested_refs) == 2
     viewer_ref = weakref.ref(viewer)
@@ -1679,8 +1628,9 @@ def test_rich_text_widgets_are_collected_after_window_destruction():
             container = RichTextContainer()
             window.set_child(container)
             container.set_rich_text("A paragraph.\n\n```python\nvalue = 1\n```")
-            code_block = container.content_box.get_last_child()
-            assert isinstance(code_block, CodeBlockWidget)
+            code_blocks = find_widgets(container.content_box, CodeBlockWidget)
+            assert len(code_blocks) == 1
+            code_block = code_blocks[0]
             return (
                 weakref.ref(container.reader_view),
                 weakref.ref(code_block),
@@ -1847,30 +1797,25 @@ def test_rich_text_async_file_load_and_stale_generation_guard(tmp_path: Path, mo
     doc_path = tmp_path / "doc.md"
     doc_path.write_text("# Async Heading\n\nLoaded off main thread.", encoding="utf-8")
 
-    pending = []
-    monkeypatch.setattr(
-        rich_text_viewer,
-        "run_in_background",
-        lambda task, succ=None, err=None: pending.append((task, succ, err)),
-    )
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr(rich_text_viewer, "run_in_background", queue)
 
     loaded_callbacks = []
     viewer = RichTextView()
     viewer.load_markdown_file_async(doc_path, on_loaded=lambda: loaded_callbacks.append(True))
-    assert len(pending) == 1
-    task, succ, _err = pending.pop()
-    res = task()
-    succ(res)
+    assert len(queue) == 1
+    queue.run_next(0)
     buf = viewer.get_buffer()
     assert "Async Heading" in buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
     assert loaded_callbacks == [True]
 
     # Stale async load after set_rich_text is ignored
     viewer.load_markdown_file_async(doc_path)
-    task, succ, _err = pending.pop()
-    stale_res = task()
+    job = queue.jobs.pop()
+    stale_res = job.task()
     viewer.set_rich_text("Newer Content")
-    succ(stale_res)
+    assert job.on_success is not None
+    job.on_success(stale_res)
     assert "Newer Content" in buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
     assert "Async Heading" not in buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
     viewer.cleanup()
@@ -1878,9 +1823,7 @@ def test_rich_text_async_file_load_and_stale_generation_guard(tmp_path: Path, mo
     # Container async load
     container = RichTextContainer()
     container.load_markdown_file_async(doc_path)
-    task, succ, _err = pending.pop()
-    c_res = task()
-    succ(c_res)
+    queue.run_next(0)
     assert "Async Heading" in container._raw_text
     container.cleanup()
 
@@ -2262,9 +2205,7 @@ def test_image_block_widgets_reclaimed_after_cleanup_and_window_destroy(tmp_path
                 "![Unlinked](gc_test.png)\n\n[![Linked](gc_test.png)](https://example.org/doc)",
                 markdown=True,
             )
-            blocks = [
-                w for w in _descendants(container.content_box) if isinstance(w, ImageBlockWidget)
-            ]
+            blocks = find_widgets(container.content_box, ImageBlockWidget)
             assert len(blocks) == 2
             return tuple(weakref.ref(b) for b in blocks) + (weakref.ref(container),)
         finally:

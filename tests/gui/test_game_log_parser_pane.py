@@ -15,6 +15,7 @@ from dunamodmanager.core.models.game_logs import (
 )
 from dunamodmanager.gui.library_pane.tools_section import ToolsSection
 from dunamodmanager.gui.views.game_log_parser_pane import GameLogParserPane
+from tests.async_helpers import BackgroundTaskQueue, find_widgets
 from tests.logging_helpers import select_log_levels
 
 
@@ -146,26 +147,11 @@ def test_game_log_parser_pane_render_report_with_errors_and_alert(
     assert pane.alert_banner_box.get_visible() is True
 
     # Verify banner content is properly rendered (not empty or broken markup)
-    card = pane.alert_banner_box.get_first_child()
-    assert card is not None
-    rows = []
-    child = card.get_first_child()
-    while child is not None:
-        rows.append(child)
-        child = child.get_next_sibling()
-    assert len(rows) == 2
+    from gi.repository import Gtk
 
-    # Check crash row label
-    crash_lbl = rows[0].get_last_child()
-    assert crash_lbl is not None
-    assert "Crash Detected" in crash_lbl.get_text()
-    assert "Test Engine Extender.dll" in crash_lbl.get_text()
-
-    # Check suspect mod row label
-    suspect_lbl = rows[1].get_last_child()
-    assert suspect_lbl is not None
-    assert "Suspect Mod" in suspect_lbl.get_text()
-    assert "Test Engine Extender" in suspect_lbl.get_text()
+    labels = [lbl.get_text() for lbl in find_widgets(pane.alert_banner_box, Gtk.Label)]
+    assert any("Crash Detected" in text and "Test Engine Extender.dll" in text for text in labels)
+    assert any("Suspect Mod" in text and "Test Engine Extender" in text for text in labels)
 
     pane.cleanup()
 
@@ -392,12 +378,8 @@ def test_late_log_results_cannot_replace_newer_context(monkeypatch, sample_entry
     from dunamodmanager.core.plugins.registry import plugin_registry
     from dunamodmanager.gui.views import game_log_parser_pane as module
 
-    jobs = []
-    monkeypatch.setattr(
-        module,
-        "run_in_background",
-        lambda task, on_success=None, on_error=None: jobs.append((task, on_success, on_error)),
-    )
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr(module, "run_in_background", queue)
     monkeypatch.setattr(
         plugin_registry,
         "find_plugin",
@@ -408,7 +390,7 @@ def test_late_log_results_cannot_replace_newer_context(monkeypatch, sample_entry
     report = DiagnosticSessionReport(game_id="test_game", entries=[sample_entry], critical_count=1)
     try:
         pane.load_logs(force_refresh=True)
-        assert len(jobs) == 1
+        assert len(queue) == 1
         if boundary == "cleanup":
             pane.cleanup()
         elif boundary == "switch":
@@ -416,8 +398,10 @@ def test_late_log_results_cannot_replace_newer_context(monkeypatch, sample_entry
         else:
             monkeypatch.setattr(plugin_registry, "find_plugin", lambda _: None)
             pane.load_logs()
-        jobs[0][1](report)
-        jobs[0][2](PermissionError("old request denied"))
+        job = queue.jobs[0]
+        assert job.on_success is not None and job.on_error is not None
+        job.on_success(report)
+        job.on_error(PermissionError("old request denied"))
         assert pane.current_report is None
         assert pane.text_view.get_buffer().get_char_count() == 0
         if boundary == "unsupported":
@@ -434,14 +418,9 @@ def test_game_log_parser_pane_error_state_and_retry(monkeypatch) -> None:
 
     from dunamodmanager.core.plugins.registry import plugin_registry
     from dunamodmanager.gui.views import game_log_parser_pane as module
-    from tests.async_helpers import find_widgets
 
-    jobs = []
-    monkeypatch.setattr(
-        module,
-        "run_in_background",
-        lambda task, on_success=None, on_error=None: jobs.append((task, on_success, on_error)),
-    )
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr(module, "run_in_background", queue)
     monkeypatch.setattr(
         plugin_registry,
         "find_plugin",
@@ -450,8 +429,9 @@ def test_game_log_parser_pane_error_state_and_retry(monkeypatch) -> None:
     pane = GameLogParserPane(MagicMock(), MagicMock())
     try:
         pane.load_logs(force_refresh=True)
-        assert len(jobs) == 1
-        jobs[0][2](RuntimeError("Logs & Crash <parser> failure"))
+        assert len(queue) == 1
+        assert queue.jobs[0].on_error is not None
+        queue.jobs[0].on_error(RuntimeError("Logs & Crash <parser> failure"))
         assert pane.stack.get_visible_child_name() == "error"
         assert pane.btn_refresh.get_sensitive() is True
         desc = pane.error_status.get_description() or ""
@@ -462,7 +442,7 @@ def test_game_log_parser_pane_error_state_and_retry(monkeypatch) -> None:
         retry_btn = pane.error_status.get_child()
         assert retry_btn is not None
         retry_btn.emit("clicked")
-        assert len(jobs) == 2
+        assert len(queue) == 2
         assert pane.stack.get_visible_child_name() == "loading"
     finally:
         pane.cleanup()
@@ -535,14 +515,9 @@ def test_log_folder_resolution_runs_off_main_and_rejects_late_delivery(monkeypat
     from pathlib import Path
 
     from dunamodmanager.gui.views import game_log_parser_pane as module
-    from tests.async_helpers import find_widgets
 
-    jobs = []
-    monkeypatch.setattr(
-        module,
-        "run_in_background",
-        lambda task, on_success=None, on_error=None: jobs.append((task, on_success, on_error)),
-    )
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr(module, "run_in_background", queue)
     pane = GameLogParserPane(MagicMock(), MagicMock())
     original = Path.is_dir
     main_thread = threading.get_ident()
@@ -555,8 +530,9 @@ def test_log_folder_resolution_runs_off_main_and_rejects_late_delivery(monkeypat
     try:
         pane._update_folder_popover([{"path": tmp_path, "category": "test"}])
         with ThreadPoolExecutor(max_workers=1) as pool:
-            entries = pool.submit(jobs[0][0]).result(timeout=5)
-        jobs[0][1](entries)
+            entries = pool.submit(queue.jobs[0].task).result(timeout=5)
+        assert queue.jobs[0].on_success is not None
+        queue.jobs[0].on_success(entries)
         buttons = find_widgets(pane._folder_popover.get_child(), module.Gtk.Button)
         assert len(buttons) == 1
         opened = []
@@ -565,7 +541,7 @@ def test_log_folder_resolution_runs_off_main_and_rejects_late_delivery(monkeypat
         assert opened == [tmp_path]
         pane.reset_view_state()
         child = pane._folder_popover.get_child()
-        jobs[0][1]([])
+        queue.jobs[0].on_success([])
         assert pane._folder_popover.get_child() is child
     finally:
         pane.cleanup()
