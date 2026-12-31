@@ -943,6 +943,48 @@ def test_saving_custom_game_preserves_ignore_rule_precedence(
         view.dispose()
 
 
+def test_saving_game_keeps_catch_all_ignore_rule_after_deployment_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catch-all ignore rules stay after deployment rules so matching files still deploy."""
+    from dunamodmanager.core.plugins.strategies import IgnoreStrategy
+
+    plugin = BaseGamePlugin(
+        game_id="sample_allowlist",
+        domain_name="sample_allowlist",
+        display_name="Sample Allowlist",
+        deployment_root=tmp_path / "game",
+        deployment_rules=[
+            DeploymentRule(pattern="Content/Scripts/**", strategy="hardlink", fallback="copy"),
+            DeploymentRule(pattern="manifest.json", strategy="ignore"),
+            DeploymentRule(pattern="*.md", strategy="ignore"),
+            DeploymentRule(pattern="**", strategy="ignore"),
+        ],
+    )
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(
+        game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
+    )
+
+    view = GameConfigView(window=MagicMock(), manager=MagicMock())
+    try:
+        view.setup_game(plugin)
+        collected = view._collect_plugin(plugin)
+        assert not isinstance(
+            collected.get_deployment_strategy(Path("Content/Scripts/Sample.lua")), IgnoreStrategy
+        )
+        assert isinstance(collected.get_deployment_strategy(Path("manifest.json")), IgnoreStrategy)
+        assert isinstance(collected.get_deployment_strategy(Path("README.md")), IgnoreStrategy)
+        assert isinstance(
+            collected.get_deployment_strategy(Path("Other/extra.bin")), IgnoreStrategy
+        )
+        assert collected.deployment_rules[-1].pattern == "**"
+        assert collected.deployment_rules[-1].strategy == "ignore"
+    finally:
+        view.dispose()
+
+
 def test_open_yaml_reveals_corrupt_overlay_without_saving_and_keeps_banner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

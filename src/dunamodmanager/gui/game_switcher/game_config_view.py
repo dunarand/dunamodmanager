@@ -2063,11 +2063,19 @@ class GameConfigView(Gtk.Box):
             custom_cover_path = None
 
         rules: list[DeploymentRule] = []
-        # Emit ignore/skip rules before deployment rules because rule matching is first-match-wins.
+        catch_all_skips: list[DeploymentRule] = []
+        # Emit specific ignore/skip rules before deployment rules because rule matching is
+        # first-match-wins, while keeping catch-all ignore rules (e.g. '**') at the end so they
+        # do not shadow deployment rules.
         for skip_pat in self._working_skips:
             cleaned = skip_pat.strip()
-            if cleaned:
-                rules.append(DeploymentRule(pattern=cleaned, strategy="ignore"))
+            if not cleaned:
+                continue
+            rule = DeploymentRule(pattern=cleaned, strategy="ignore")
+            if cleaned.replace("\\", "/").strip("/") in {"**", "**/*"}:
+                catch_all_skips.append(rule)
+            else:
+                rules.append(rule)
         for item in self._working_rules:
             pat = str(item.get("pattern") or "").strip()
             if not pat:
@@ -2083,6 +2091,7 @@ class GameConfigView(Gtk.Box):
                     target_root=target_root,
                 )
             )
+        rules.extend(catch_all_skips)
 
         deployment_changed = previous.deployment_root != self._draft_deployment_root
         dismissed_secondary = False if deployment_changed else previous.dismissed_secondary_staging
