@@ -89,6 +89,7 @@ jobs:
           docker run --rm --init \
             --network none \
             --user "$(id -u):$(id -g)" \
+            -e HOME=/home/dev \
             -e DMM_DEV_CONTAINER=1 \
             -e DMM_DEV_PLAINTEXT_KEYRING=1 \
             -e PYTHONPYCACHEPREFIX=/tmp/pycache \
@@ -97,8 +98,9 @@ jobs:
             --tmpfs /mnt/secondary_drive:exec,mode=1777,size=512M \
             --mount "type=bind,source=$PWD,target=/workspace/dunamodmanager,readonly" \
             --mount "type=bind,source=$PWD/compat-out,target=/output" \
+            --entrypoint /opt/venv/bin/python \
             dmm-compat-dev \
-            python docker/scenarios/verify_game_configs.py "${args[@]}"
+            docker/scenarios/verify_game_configs.py "${args[@]}"
 
       - name: Check Docker compatibility output
         id: check_output

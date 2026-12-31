@@ -905,6 +905,16 @@ def test_compat_matrix_workflow_is_manual_only_and_pins_actions() -> None:
             if uses:
                 assert sha_pin_re.match(uses), f"Action must be pinned to a full SHA: {uses}"
 
+    # Verify headless container invocation bypasses dmm-entrypoint.sh / dbus-run-session
+    # so arbitrary host UIDs (e.g. GitHub Actions runner UID 1001) succeed without /etc/passwd entry.
+    docker_step = next(
+        step
+        for step in wf["jobs"]["verify"]["steps"]
+        if step.get("name") == "Execute offline game-config compatibility suite"
+    )
+    assert "--entrypoint /opt/venv/bin/python" in docker_step["run"]
+    assert "-e HOME=/home/dev" in docker_step["run"]
+
 
 def test_markdown_escaping_blocks_link_image_and_backtick_injection() -> None:
     plugins = [BundledPluginInfo("alpha_game", "Alpha Game")]
