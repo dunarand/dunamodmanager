@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import gi
 import pytest
 
-from tests.async_helpers import find_widgets, run_in_background_sync
+from tests.async_helpers import find_widgets, run_in_background_sync, widget_markup_label
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -76,17 +76,373 @@ class DiagnosticTimers:
             assert callback() == GLib.SOURCE_REMOVE
 
 
+_SYNTHETIC_WORKFLOW_YAML = """\
+schema_version: 1
+game_id: "test_game"
+
+preflight_checks:
+  - id: "staging_integrity"
+    tool: "verify_deployments"
+    label: "Deployment Check"
+    description: "Verify staged links"
+
+entry_point: "select_symptom"
+
+steps:
+  select_symptom:
+    type: "question"
+    title: "Select a symptom"
+    options:
+      - id: "startup"
+        label: "Startup & Launch Failure"
+        next: "startup_error"
+      - id: "load_save"
+        label: "Save Loading Crash"
+        next: "save_test"
+      - id: "gameplay"
+        label: "Gameplay Crash"
+        next: "gameplay_test"
+      - id: "mods_broken"
+        label: "Mods Not Working"
+        next: "mod_symptom"
+
+  startup_error:
+    type: "question"
+    title: "What happens at startup?"
+    options:
+      - id: "script_error"
+        label: "Script compiler error"
+        next: "script_triage"
+      - id: "missing_scripts"
+        label: "Missing base scripts"
+        next: "verify_game"
+      - id: "missing_archives"
+        label: "Missing package archives"
+        next: "archive_triage"
+      - id: "extender_incompatible"
+        label: "Incompatible script extender"
+        next: "extender_help"
+      - id: "startup_other"
+        label: "Other startup failure"
+        next: "analyze_startup_logs"
+
+  analyze_startup_logs:
+    type: "action"
+    title: "Scanning startup logs"
+    tool: "parse_game_logs"
+    params:
+      force_refresh: true
+    next: "evaluate_startup_logs"
+    default_next: "check_proton_loaders"
+
+  evaluate_startup_logs:
+    type: "branch"
+    conditions:
+      - check: "has_crash_signature"
+        signature: "script_compilation_failure"
+        next: "script_triage"
+      - check: "has_crash_signature"
+        signature: "loader_initialization_error"
+        next: "loader_help"
+    default_next: "check_proton_loaders"
+
+  check_proton_loaders:
+    type: "custom_python"
+    function: "check_proton_loaders"
+    fallback_next: "startup_baseline"
+
+  startup_baseline:
+    type: "question"
+    title: "Does clean baseline launch?"
+    description: "Verify the game starts without mods."
+    options:
+      - id: "baseline_pass"
+        label: "Baseline launches"
+        next: "start_bisection"
+      - id: "baseline_fail"
+        label: "Baseline still crashes"
+        next: "clean_launch"
+
+  script_triage:
+    type: "question"
+    title: "Script compilation triage"
+    description: "Inspect or bisect script mods."
+    options:
+      - id: "review_scripts"
+        label: "Review script logs"
+        next: "script_help"
+      - id: "bisect_scripts"
+        label: "Bisect script mods"
+        next: "bisect_scripts"
+
+  script_help:
+    type: "resolution"
+    title: "Review script compilation logs"
+    severity: "warning"
+    description: "Inspect script compiler log output."
+    actions:
+      - type: "navigate_view"
+        label: "Open Logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "Script Guide"
+        url: "https://example.invalid/guides/scripts"
+
+  verify_game:
+    type: "resolution"
+    title: "Verify game installation"
+    severity: "warning"
+    description: "Verify base game files."
+    actions:
+      - type: "open_url"
+        label: "Verify Guide"
+        url: "https://example.invalid/guides/verify"
+
+  archive_triage:
+    type: "question"
+    title: "Archive package triage"
+    description: "Check whether vanilla archives start."
+    options:
+      - id: "baseline_pass"
+        label: "Vanilla archives start"
+        next: "bisect_archives"
+      - id: "baseline_fail"
+        label: "Vanilla archives fail"
+        next: "verify_game"
+
+  extender_help:
+    type: "resolution"
+    title: "Update script extender"
+    severity: "warning"
+    description: "Match extender version to game build."
+    actions:
+      - type: "navigate_view"
+        label: "Open Logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "Update Guide"
+        url: "https://example.invalid/guides/extender"
+
+  clean_launch:
+    type: "resolution"
+    title: "Clean launch guidance"
+    severity: "info"
+    description: "Troubleshoot unmodded launch."
+    actions:
+      - type: "navigate_view"
+        label: "Open Logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "Clean Guide"
+        url: "https://example.invalid/guides/clean"
+
+  save_test:
+    type: "question"
+    title: "Does a new save load?"
+    description: "Compare existing save against a fresh save."
+    options:
+      - id: "new_game_starts"
+        label: "New save loads fine"
+        next: "save_specific"
+      - id: "new_game_crashes"
+        label: "New save also crashes"
+        next: "save_general"
+
+  save_specific:
+    type: "resolution"
+    title: "Save-specific issue"
+    severity: "info"
+    description: "The issue is specific to that save file."
+    actions:
+      - type: "navigate_view"
+        label: "Open Logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "Save Guide"
+        url: "https://example.invalid/guides/save"
+
+  save_general:
+    type: "question"
+    title: "Is the save crash reproducible?"
+    description: "Determine whether bisection applies."
+    options:
+      - id: "save_bisect"
+        label: "Reproducible crash"
+        next: "start_bisection"
+      - id: "intermittent"
+        label: "Intermittent crash"
+        next: "collect_logs"
+
+  gameplay_test:
+    type: "question"
+    title: "Is the gameplay crash reproducible?"
+    description: "Confirm crash repeatability."
+    options:
+      - id: "reproducible"
+        label: "Reproducible"
+        next: "start_bisection"
+      - id: "intermittent"
+        label: "Intermittent"
+        next: "collect_logs"
+
+  collect_logs:
+    type: "resolution"
+    title: "Collect diagnostic logs"
+    severity: "info"
+    description: "Gather logs for intermittent failures."
+    actions:
+      - type: "navigate_view"
+        label: "Open Logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "Log Guide"
+        url: "https://example.invalid/guides/logs"
+
+  mod_symptom:
+    type: "question"
+    title: "How are mods failing?"
+    options:
+      - id: "loader_missing"
+        label: "Overlay loader missing"
+        next: "loader_help"
+      - id: "packager_missing"
+        label: "Packager tool missing"
+        next: "packager_help"
+      - id: "content_missing"
+        label: "Mod content missing"
+        next: "deployment_help"
+      - id: "mod_interaction"
+        label: "Two mods conflict"
+        next: "start_conflict_bisection"
+      - id: "mod_glitch"
+        label: "Single mod glitch"
+        next: "start_bisection"
+
+  loader_help:
+    type: "resolution"
+    title: "Configure overlay loader"
+    severity: "info"
+    description: "Verify loader installation and overrides."
+    actions:
+      - type: "navigate_view"
+        label: "Open Logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "Loader Docs"
+        url: "https://example.invalid/guides/loader"
+
+  packager_help:
+    type: "resolution"
+    title: "Enable packager tool"
+    severity: "info"
+    description: "Verify packager configuration."
+    actions:
+      - type: "open_url"
+        label: "Packager Docs"
+        url: "https://example.invalid/guides/packager"
+
+  deployment_help:
+    type: "resolution"
+    title: "Check deployment health"
+    severity: "info"
+    description: "Review staged links and conflicts."
+    actions:
+      - type: "navigate_view"
+        label: "Open Deployment Health"
+        target: "deployment_health"
+      - type: "open_url"
+        label: "Deployment Guide"
+        url: "https://example.invalid/guides/deployment"
+
+  bisect_scripts:
+    type: "bisector"
+    mode: "culprit"
+    initial_conflict_check: false
+    exclude_tiers: ["core_engine"]
+    path_patterns: ["*.scr"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  bisect_archives:
+    type: "bisector"
+    mode: "culprit"
+    initial_conflict_check: false
+    exclude_tiers: ["core_engine"]
+    path_patterns: ["*.pak"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  start_bisection:
+    type: "bisector"
+    mode: "culprit"
+    initial_conflict_check: true
+    exclude_tiers: ["core_engine"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  start_conflict_bisection:
+    type: "bisector"
+    mode: "conflict"
+    initial_conflict_check: false
+    exclude_tiers: ["core_engine"]
+    preserve_dependencies: true
+    on_complete: "show_bisection_resolution"
+
+  show_bisection_resolution:
+    type: "resolution"
+    title: "Bisection complete"
+    severity: "info"
+    description: "Review the bisection findings."
+    actions:
+      - type: "navigate_view"
+        label: "Open Logs"
+        target: "game_logs"
+      - type: "open_url"
+        label: "Reporting Guide"
+        url: "https://example.invalid/guides/reporting"
+"""
+
+_SYNTHETIC_HOOKS_PY = """\
+from dunamodmanager.core.models.enums import OverrideStatus
+from dunamodmanager.core.troubleshooting.models import (
+    ResolutionAction,
+    StepResult,
+    TroubleshootSeverity,
+)
+
+
+def check_proton_loaders(context):
+    missing = [
+        f"• {result.rule.name} ({result.target_dll}={result.rule.override_type})"
+        for result in context.system.evaluate_game_overrides()
+        if result.rule.id in {"loader_a", "loader_b"} and result.status == OverrideStatus.MISSING
+    ]
+    if not missing:
+        return StepResult.next_step("startup_baseline")
+
+    return StepResult.resolution(
+        title="Missing Proton Overrides",
+        severity=TroubleshootSeverity.WARNING,
+        description="Configure overrides:\\n" + "\\n".join(missing),
+        actions=[
+            ResolutionAction(type="navigate_view", target="game_logs", label="Open Logs"),
+            ResolutionAction.open_url(
+                url="https://example.invalid/guides/proton",
+                label="Proton Docs",
+            ),
+        ],
+    )
+"""
+
+
 @pytest.fixture(scope="module")
 def framework_workflow(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
-    engine = TroubleshootingEngine(user_dir=tmp_path_factory.mktemp("workflow-overrides"))
-    base = engine.bundled_dir
-    workflows = [
-        (base, path.parent.name)
-        for path in base.glob("*/troubleshoot.yaml")
-        if "redscript_triage" in engine.load_config(path.parent.name).steps
-    ]
-    (workflow,) = workflows
-    return workflow
+    bundle = tmp_path_factory.mktemp("synthetic-workflow-bundle")
+    game_dir = bundle / "test_game"
+    game_dir.mkdir(parents=True)
+    (game_dir / "troubleshoot.yaml").write_text(_SYNTHETIC_WORKFLOW_YAML, encoding="utf-8")
+    (game_dir / "troubleshoot_hooks.py").write_text(_SYNTHETIC_HOOKS_PY, encoding="utf-8")
+    return bundle, "test_game"
 
 
 @pytest.fixture
@@ -165,7 +521,7 @@ def question(pane, step_id: str) -> QuestionStepView:
     assert view.step.title in texts
     if view.step.description:
         assert view.step.description in texts
-    assert {row.get_title() for row in find_widgets(view, Adw.ActionRow)} == {
+    assert {widget_markup_label(row, "title") for row in find_widgets(view, Adw.ActionRow)} == {
         safe_markup_escape(option.label) for option in view.step.options
     }
     return view
@@ -177,7 +533,7 @@ def answer(pane, step_id: str, option_id: str) -> None:
     (row,) = (
         row
         for row in find_widgets(view, Adw.ActionRow)
-        if row.get_title() == safe_markup_escape(option.label)
+        if widget_markup_label(row, "title") == safe_markup_escape(option.label)
     )
     row.activate()
 
@@ -209,10 +565,10 @@ def exercise_actions(wizard, view: ResolutionStepView, targets: tuple[str, ...])
     ("answers", "result", "targets"),
     [
         ((("startup_error", "missing_scripts"),), "verify_game", ("open_url",)),
-        ((("startup_error", "red4ext_incompatible"),), "red4ext_help", ("game_logs", "open_url")),
+        ((("startup_error", "extender_incompatible"),), "extender_help", ("game_logs", "open_url")),
         (
-            (("startup_error", "redscript_error"), ("redscript_triage", "review_redscript")),
-            "redscript_help",
+            (("startup_error", "script_error"), ("script_triage", "review_scripts")),
+            "script_help",
             ("game_logs", "open_url"),
         ),
         (
@@ -227,8 +583,8 @@ def exercise_actions(wizard, view: ResolutionStepView, targets: tuple[str, ...])
             ("game_logs", "open_url"),
         ),
         ((("gameplay_test", "intermittent"),), "collect_logs", ("game_logs", "open_url")),
-        ((("mod_symptom", "cet_missing"),), "cet_help", ("game_logs", "open_url")),
-        ((("mod_symptom", "redmod_missing"),), "redmod_help", ("open_url",)),
+        ((("mod_symptom", "loader_missing"),), "loader_help", ("game_logs", "open_url")),
+        ((("mod_symptom", "packager_missing"),), "packager_help", ("open_url",)),
         (
             (("mod_symptom", "content_missing"),),
             "deployment_help",
@@ -270,7 +626,7 @@ def test_symptom_answers_reach_actionable_guidance(wizard, answers, result, targ
     [
         (
             "startup",
-            (("startup_error", "redscript_error"), ("redscript_triage", "bisect_redscript")),
+            (("startup_error", "script_error"), ("script_triage", "bisect_scripts")),
             "bisect_scripts",
             False,
             "culprit",
@@ -331,10 +687,10 @@ def setup_loadout(manager) -> set[str]:
         }
         for index, (path, tier) in enumerate(
             [
-                ("nested/a.reds", "standard"),
-                ("nested/b.reds", "standard"),
-                ("nested/c.archive", "standard"),
-                ("nested/framework.archive", "core_engine"),
+                ("nested/a.scr", "standard"),
+                ("nested/b.scr", "standard"),
+                ("nested/c.pak", "standard"),
+                ("nested/framework.pak", "core_engine"),
             ],
             1,
         )
@@ -472,8 +828,8 @@ def test_bisection_deploy_failure_allows_retry_and_gates_followup(
 @pytest.mark.parametrize(
     ("signature", "outcome"),
     [
-        ("REDscript Compilation Failure", "redscript_triage"),
-        ("Cyber Engine Tweaks Initialization Error", "cet_help"),
+        ("Script Compilation Failure", "script_triage"),
+        ("Loader Initialization Error", "loader_help"),
         ("Access Violation (0xC0000005)", "startup_baseline"),
         (None, "startup_baseline"),
     ],
@@ -490,7 +846,7 @@ def test_startup_log_signatures_route_to_guidance(wizard, signature, outcome) ->
         game_name=wizard.log_report.game_id,
         force_refresh=True,
     )
-    if outcome == "cet_help":
+    if outcome == "loader_help":
         view = current_view(wizard.pane, ResolutionStepView)
         assert wizard.pane.session_manager.get_current_step() == outcome
         exercise_actions(wizard, view, ("game_logs", "open_url"))
@@ -519,12 +875,12 @@ def test_startup_diagnostic_failure_falls_back_to_baseline(wizard, monkeypatch, 
             return execute(config, step_id, context, **kwargs)
 
         wizard.log_report.crash_signature = CrashSignature(
-            "REDscript Compilation Failure", "preceding fixture match", "test.log"
+            "Script Compilation Failure", "preceding fixture match", "test.log"
         )
         answer(pane, "select_symptom", "startup")
         answer(pane, "startup_error", "startup_other")
         wizard.timers.finish()
-        question(pane, "redscript_triage")
+        question(pane, "script_triage")
         back(pane)
         back(pane)
         monkeypatch.setattr(pane.engine, "execute_step", execute_with_failed_scan)
@@ -545,7 +901,7 @@ def test_startup_diagnostic_failure_falls_back_to_baseline(wizard, monkeypatch, 
     current_view(pane, PreBisectionView)
 
 
-@pytest.mark.parametrize("loader_id", ["cet", "red4ext"])
+@pytest.mark.parametrize("loader_id", ["loader_a", "loader_b"])
 def test_missing_active_proton_override_reaches_loader_guidance(wizard, loader_id) -> None:
     pane = wizard.pane
     wizard.overrides.return_value = [
@@ -613,7 +969,7 @@ def test_late_cancelled_scan_cannot_change_a_new_scan(wizard, monkeypatch) -> No
 
     answer(pane, "startup_error", "startup_other")
     wizard.log_report.crash_signature = CrashSignature(
-        "REDscript Compilation Failure", "late fixture match", "test.log"
+        "Script Compilation Failure", "late fixture match", "test.log"
     )
     ((task, callbacks),) = pending_tasks
     run_in_background_sync(task, **callbacks)

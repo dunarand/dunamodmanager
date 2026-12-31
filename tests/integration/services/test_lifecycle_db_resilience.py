@@ -12,9 +12,6 @@ from dunamodmanager.core.models.tool import Tool
 from dunamodmanager.core.services.local_mod_scanner import LocalModScanner
 from dunamodmanager.core.services.profile_service import ProfileService
 from dunamodmanager.core.staging import get_mod_staging_dir
-from tests.integration.services.test_batch_disable_providers_and_events import (
-    batch_manager_env as batch_manager_env,
-)
 
 
 def _write_zip(path: Path, files: dict[str, bytes]) -> None:

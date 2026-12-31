@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.unit.core.test_cli_inspection import (
+from tests.unit.core.cli_helpers import (
     UID_A,
     baseline_database,
     configured_game,

@@ -696,6 +696,7 @@ def test_malformed_filename_and_invalid_utf8_marker_are_isolated_per_entry(scan_
     assert not any(str(marker) == issue["path"] for issue in scanner.last_scan_issues)
 
 
+@pytest.mark.gui
 def test_global_library_root_guard_blocks_changes_with_active_deployments_and_rebinds_watcher(
     scan_env, monkeypatch: pytest.MonkeyPatch
 ):
@@ -741,6 +742,7 @@ def test_global_library_root_guard_blocks_changes_with_active_deployments_and_re
     assert restarted == [True]
 
 
+@pytest.mark.gui
 def test_global_library_root_guard_detects_active_db_records_without_manifests(scan_env):
     from dunamodmanager.gui.preferences.general_page import _has_active_deployments_for_global_roots
 
@@ -784,6 +786,7 @@ def test_global_library_root_guard_detects_active_db_records_without_manifests(s
     )
 
 
+@pytest.mark.gui
 def test_global_library_root_guard_fails_closed_on_db_and_manifest_errors(
     scan_env, monkeypatch: pytest.MonkeyPatch
 ):

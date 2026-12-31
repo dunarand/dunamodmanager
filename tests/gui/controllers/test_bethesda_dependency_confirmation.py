@@ -22,9 +22,12 @@ from dunamodmanager.gui.utils.bethesda_confirmation import (  # noqa: E402
     BethesdaDependencyConfirmation,
     BethesdaDependencyConfirmationError,
 )
-from tests.integration.services.test_batch_disable_providers_and_events import (  # noqa: E402
-    batch_manager_env as batch_manager_env,
-)
+from tests.integration.services.batch_helpers import build_batch_manager_env  # noqa: E402
+
+
+@pytest.fixture
+def batch_manager_env(tmp_path, monkeypatch, request):
+    return build_batch_manager_env(tmp_path, monkeypatch, request)
 
 
 def _report():

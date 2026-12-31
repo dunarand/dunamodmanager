@@ -1321,9 +1321,11 @@ def test_recipe_editor_hides_clean_switch_when_no_variants_and_truncates_large_p
             # Parent dir shown as subtitle (not repeating filename)
             assert dlg._preview_rows[0].get_subtitle() == "mods"
 
+            from tests.async_helpers import widget_markup_label
+
             def preview_by_name():
                 return {
-                    Pango.parse_markup(row.get_title(), -1, "\0")[2]: row
+                    Pango.parse_markup(widget_markup_label(row, "title"), -1, "\0")[2]: row
                     for row in dlg._preview_rows
                 }
 

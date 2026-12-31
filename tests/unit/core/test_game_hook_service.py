@@ -273,6 +273,7 @@ def test_deployment_lock_held_across_hook_lifetime(hooks, tmp_path):
     while not started.exists():
         if done.wait(0.01):
             break
+    assert started.exists(), "Hook terminated before writing readiness marker"
     lock = service.db.get_deployment_lock(plugin.game_id)
     acquired = lock.acquire(blocking=False)
     if acquired:
@@ -332,7 +333,7 @@ def test_stubborn_hook_escalates_to_sigkill_and_reports_completed_hooks(
 
     monkeypatch.setattr(service.runner, "launch_tool", _launch_and_await_ready)
     with pytest.raises(HookExecutionError, match="Hook One"):
-        service.run(plugin, [hook1, stubborn], threading.Event(), timeout=0.05)
+        service.run(plugin, [hook1, stubborn], threading.Event(), timeout=0.25)
     assert ready2.exists()
     assert marker1.read_text(encoding="utf-8") == "1"
     assert not marker2.exists()

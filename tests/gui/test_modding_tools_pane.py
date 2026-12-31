@@ -769,7 +769,7 @@ def test_load_error_renders_single_escaped_description_and_plain_banner(tools, m
     pane.load_tools()
     queue.drain()
     assert pane.stack.get_visible_child_name() == "error"
-    description = pane.error_status.get_description()
+    description = widget_markup_label(pane.error_status, "description")
     assert description == "a &amp; b &lt; c"
     assert "&amp;amp;" not in description
     assert "&amp;lt;" not in description

@@ -850,8 +850,11 @@ def test_nexus_disconnect_requires_confirmation_and_runs_off_main_thread(monkeyp
         wait_until(lambda: win.api_row.get_text() == "secret_key")
         wait_until(lambda: "Alice" in (win.account_row.get_title() or ""))
         # Verify translate_markup did not double-escape ampersand/apostrophe
-        assert "&amp;amp;" not in win.account_row.get_title()
-        assert "&amp;apos;" not in win.account_row.get_title()
+        from tests.async_helpers import widget_markup_label
+
+        account_title = widget_markup_label(win.account_row, "title")
+        assert "&amp;amp;" not in account_title
+        assert "&amp;apos;" not in account_title
 
         win.disconnect_account_btn.emit("clicked")
         assert len(dialogs) == 1

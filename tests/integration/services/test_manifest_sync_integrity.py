@@ -942,6 +942,7 @@ def test_post_write_readback_io_error_reports_unverified_without_false_external_
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.gui
 def test_deploy_order_view_sync_toast_accuracy_and_transient_eacces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

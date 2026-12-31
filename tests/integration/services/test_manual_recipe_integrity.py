@@ -41,6 +41,8 @@ from dunamodmanager.gui.mod_details.configuration_section import (
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.recipe_editor_dialog import RecipeEditorDialog
 
+pytestmark = pytest.mark.gui
+
 TEST_GAME = "test_game"
 TEST_UID = "11111111-2222-3333-4444-555555555555"
 SAMPLE_ARCHIVE = "sample.zip"

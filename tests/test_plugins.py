@@ -3539,3 +3539,54 @@ def test_slaythespire_jar_routing_idempotency_and_multi_variant_protection(tmp_p
     assert "mods/Relic.jar" in mac_plan.resulting_files
 
     assert reached == {r.id for r in sts.archive_transforms}
+
+
+def test_bundled_troubleshooting_workflows_route_all_steps_and_options(tmp_path: Path) -> None:
+    """Every bundled troubleshoot.yaml parses cleanly and targets valid steps/actions."""
+    from dunamodmanager.core.troubleshooting.engine import TroubleshootingEngine
+
+    engine = TroubleshootingEngine(user_dir=tmp_path)
+    bundled_workflows = sorted(engine.bundled_dir.glob("*/troubleshoot.yaml"))
+    assert bundled_workflows, "Expected at least one bundled troubleshooting workflow"
+
+    for workflow_path in bundled_workflows:
+        domain = workflow_path.parent.name
+        cfg = engine.load_config(domain)
+        assert cfg.entry_point in cfg.steps, f"{domain}: entry_point {cfg.entry_point!r} missing"
+        for step_id, step in cfg.steps.items():
+            for opt in step.options:
+                assert opt.next in cfg.steps, (
+                    f"{domain}:{step_id} option {opt.id!r} targets unknown step {opt.next!r}"
+                )
+            for cond in step.conditions:
+                next_target = (
+                    cond.get("next") if isinstance(cond, dict) else getattr(cond, "next", None)
+                )
+                if next_target:
+                    assert next_target in cfg.steps, (
+                        f"{domain}:{step_id} condition targets unknown step {next_target!r}"
+                    )
+            for attr in ("next", "default_next", "fallback_next", "on_complete"):
+                target = getattr(step, attr, None)
+                if target:
+                    assert target in cfg.steps, (
+                        f"{domain}:{step_id}.{attr} targets unknown step {target!r}"
+                    )
+            if step.type == "resolution":
+                assert step.actions, f"{domain}:{step_id} resolution has no actions"
+                for action in step.actions:
+                    if action.url:
+                        assert action.url.startswith("https://")
+                    else:
+                        assert action.target in {
+                            "list",
+                            "game_logs",
+                            "deployment_health",
+                            "deploy_order",
+                            "dependency_analyzer",
+                            "downloads",
+                            "modding_tools",
+                            "analytics",
+                            "activity_feed",
+                            "logs",
+                        }

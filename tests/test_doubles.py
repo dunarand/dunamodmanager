@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitie
 from dunamodmanager.core.models.enums import ModSourceType
 from dunamodmanager.core.models.mod_identity import ProviderModReference
 from dunamodmanager.core.plugins.base import BaseGamePlugin
-from dunamodmanager.core.plugins.models import DeployOrderConfig, LaunchTarget
+from dunamodmanager.core.plugins.models import DeploymentRule, DeployOrderConfig, LaunchTarget
 
 
 class DummyHTTPResponse:
@@ -34,6 +35,16 @@ class DummyHTTPResponse:
 
     def json(self) -> Any:
         return self._payload
+
+
+def mod_identity(database: Any, game_domain: str, provider_id: str) -> str:
+    """Allocate a Nexus mod identity through the real registry and return its mod_uid."""
+    connection = getattr(database, "conn_mgr", database)
+    return (
+        ModIdentitiesRepository(connection)
+        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, str(provider_id)))
+        .mod_uid
+    )
 
 
 def create_bethesda_mod_uid(database: Any, domain: str, provider_key: int | str) -> str:
@@ -62,6 +73,7 @@ def create_synthetic_bethesda_plugin(
     prefix_active_asterisk: bool = True,
     sync_file_timestamps: bool = False,
     hardcoded_masters: list[str] | None = None,
+    ccc_file_path: str | None = None,
     backup_retention: int = 5,
     light_plugins_supported: bool = True,
     medium_plugins_supported: bool = False,
@@ -115,6 +127,7 @@ def create_synthetic_bethesda_plugin(
             hardcoded_masters=hardcoded_masters
             if hardcoded_masters is not None
             else ["BaseMaster.esm"],
+            ccc_file_path=ccc_file_path,
             light_plugins_supported=light_plugins_supported,
             medium_plugins_supported=medium_plugins_supported,
             full_plugin_limit=full_plugin_limit,
@@ -123,3 +136,149 @@ def create_synthetic_bethesda_plugin(
             step_size=step_size,
         ),
     )
+
+
+def create_test_plugin(
+    deployment_root: Path | None = None,
+    *,
+    game_id: str = "test_game",
+    domain_name: str | None = None,
+    display_name: str = "Test Game",
+    strategy: str = "symlink",
+    deployment_rules: list[DeploymentRule] | None = None,
+    deploy_order: DeployOrderConfig | None = None,
+    **overrides: Any,
+) -> BaseGamePlugin:
+    """Create a generic synthetic game plugin with sensible defaults."""
+    resolved_domain = domain_name or game_id
+    rules = (
+        deployment_rules
+        if deployment_rules is not None
+        else [DeploymentRule(pattern="**", strategy=strategy)]
+    )
+    return BaseGamePlugin(
+        game_id=game_id,
+        domain_name=resolved_domain,
+        display_name=display_name,
+        deployment_root=deployment_root,
+        deployment_rules=rules,
+        deploy_order=deploy_order,
+        **overrides,
+    )
+
+
+def create_prefix_order_plugin(
+    deployment_root: Path,
+    *,
+    game_id: str = "test_game",
+    domain_name: str | None = None,
+    display_name: str = "Test Game",
+    rule: str = "last_wins",
+    target_patterns: tuple[str, ...] | list[str] = ("archive/pc/mod/*.archive",),
+    prefix_format: str = "{index:04d}_",
+    tail_prefix_format: str = "~{index:04d}_",
+    step_size: int = 10,
+    conflicting_order_files: list[str] | None = None,
+    deployment_rules: list[DeploymentRule] | None = None,
+    **overrides: Any,
+) -> BaseGamePlugin:
+    """Create a synthetic prefix-rename deploy-order game plugin."""
+    return create_test_plugin(
+        deployment_root,
+        game_id=game_id,
+        domain_name=domain_name,
+        display_name=display_name,
+        deployment_rules=deployment_rules,
+        deploy_order=DeployOrderConfig(
+            enabled=True,
+            strategy="prefix_rename",
+            rule=rule,
+            target_patterns=list(target_patterns),
+            prefix_format=prefix_format,
+            tail_prefix_format=tail_prefix_format,
+            step_size=step_size,
+            conflicting_order_files=list(conflicting_order_files or []),
+        ),
+        **overrides,
+    )
+
+
+def create_manifest_plugin(
+    deployment_root: Path | None = None,
+    *,
+    game_id: str = "test_game",
+    domain_name: str | None = None,
+    display_name: str = "Test Game",
+    strategy: str = "text_lines",
+    output_file: str = "loadorder.txt",
+    entry_mapping: dict[str, Any] | None = None,
+    hardcoded_masters: list[str] | None = None,
+    backup_retention: int = 3,
+    deployment_rules: list[DeploymentRule] | None = None,
+    **overrides: Any,
+) -> BaseGamePlugin:
+    """Create a synthetic manifest/text-lines deploy-order game plugin."""
+    order_kwargs: dict[str, Any] = {
+        "enabled": True,
+        "strategy": strategy,
+        "output_file": output_file,
+        "backup_retention": backup_retention,
+    }
+    if entry_mapping is not None:
+        order_kwargs["entry_mapping"] = entry_mapping
+    if hardcoded_masters is not None:
+        order_kwargs["hardcoded_masters"] = hardcoded_masters
+    return create_test_plugin(
+        deployment_root,
+        game_id=game_id,
+        domain_name=domain_name,
+        display_name=display_name,
+        deployment_rules=deployment_rules,
+        deploy_order=DeployOrderConfig(**order_kwargs),
+        **overrides,
+    )
+
+
+def build_tes4_record(
+    flags: int = 0,
+    masters: list[str] | None = None,
+    author: str = "",
+    description: str = "",
+    is_oblivion: bool = False,
+) -> bytes:
+    """Build a synthetic TES4 plugin header record in memory."""
+    subrecords = bytearray()
+
+    hedr_payload = b"\x00" * 12
+    subrecords.extend(b"HEDR")
+    subrecords.extend(struct.pack("<H", len(hedr_payload)))
+    subrecords.extend(hedr_payload)
+
+    if author:
+        cnam_payload = author.encode("utf-8") + b"\x00"
+        subrecords.extend(b"CNAM")
+        subrecords.extend(struct.pack("<H", len(cnam_payload)))
+        subrecords.extend(cnam_payload)
+
+    if description:
+        snam_payload = description.encode("utf-8") + b"\x00"
+        subrecords.extend(b"SNAM")
+        subrecords.extend(struct.pack("<H", len(snam_payload)))
+        subrecords.extend(snam_payload)
+
+    if masters:
+        for master in masters:
+            master_payload = master.encode("utf-8") + b"\x00"
+            subrecords.extend(b"MAST")
+            subrecords.extend(struct.pack("<H", len(master_payload)))
+            subrecords.extend(master_payload)
+            subrecords.extend(b"DATA")
+            subrecords.extend(struct.pack("<H", 8))
+            subrecords.extend(b"\x00" * 8)
+
+    rec = bytearray()
+    rec.extend(b"TES4")
+    rec.extend(struct.pack("<II", len(subrecords), flags))
+    rec.extend(b"\x00" * (8 if is_oblivion else 12))
+    rec.extend(subrecords)
+    return bytes(rec)

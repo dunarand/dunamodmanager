@@ -27,3 +27,36 @@ def _warmup_gtk_display() -> None:
         wait_until(lambda: window.get_mapped() and label.get_width() > 0, timeout=15.0)
     finally:
         window.destroy()
+
+
+@pytest.fixture
+def sync_background(monkeypatch: pytest.MonkeyPatch):
+    """Patch one or more module/object run_in_background targets to execute inline."""
+    from tests.async_helpers import run_in_background_sync
+
+    def _install(*targets: object) -> object:
+        for target in targets:
+            if isinstance(target, str):
+                monkeypatch.setattr(target, run_in_background_sync)
+            else:
+                monkeypatch.setattr(target, "run_in_background", run_in_background_sync)
+        return run_in_background_sync
+
+    return _install
+
+
+@pytest.fixture
+def queued_background(monkeypatch: pytest.MonkeyPatch):
+    """Patch one or more run_in_background targets with a deterministic FIFO queue."""
+    from tests.async_helpers import BackgroundTaskQueue
+
+    def _install(*targets: object, predicate=None) -> BackgroundTaskQueue:
+        queue = BackgroundTaskQueue(predicate=predicate)
+        for target in targets:
+            if isinstance(target, str):
+                monkeypatch.setattr(target, queue)
+            else:
+                monkeypatch.setattr(target, "run_in_background", queue)
+        return queue
+
+    return _install

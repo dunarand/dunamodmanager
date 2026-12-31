@@ -16,7 +16,7 @@ from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.services.dependency import DependencyService
 from dunamodmanager.core.services.nexus_download_fetch import NexusDownloadFetchQueue
 from dunamodmanager.core.state import StateManager
-from tests.unit.core.api.test_mod_metadata_batch import rest_metadata
+from tests.nexus_payloads import rest_metadata
 
 
 class Clock:

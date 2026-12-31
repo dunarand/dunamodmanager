@@ -921,7 +921,8 @@ def test_mod_details_multi_select_summary_adapts_to_theme(monkeypatch):
 
     from dunamodmanager.gui.mod_details import ModDetailsPane
     from dunamodmanager.gui.models import ModItem
-    from tests.gui.test_theme_contrast import _hex_to_rgb, _wcag_contrast
+    from tests.gui.theme_helpers import hex_to_rgb as _hex_to_rgb
+    from tests.gui.theme_helpers import wcag_contrast as _wcag_contrast
 
     Adw.init()
     sm = Adw.StyleManager.get_default()

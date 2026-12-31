@@ -474,7 +474,8 @@ def test_game_log_parser_pane_warning_tag_adapts_to_style_manager(
     """Warning and log tags meet WCAG AA contrast in Light, Dark, and High-Contrast schemes."""
     from gi.repository import Adw, Gdk
 
-    from tests.gui.test_theme_contrast import _hex_to_rgb, _wcag_contrast
+    from tests.gui.theme_helpers import hex_to_rgb as _hex_to_rgb
+    from tests.gui.theme_helpers import wcag_contrast as _wcag_contrast
 
     Adw.init()
     sm = Adw.StyleManager.get_default()
