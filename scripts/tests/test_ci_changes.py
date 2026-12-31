@@ -80,11 +80,24 @@ def git_repo(tmp_path: Path):
         ),
         (
             [
-                ".github/workflows/markdown.yml",
-                ".github/workflows/wiki-sync.yml",
-                ".github/workflows/qa-tools.yml",
+                "Justfile",
+                ".github/workflows/codeql-actions.yml",
+                ".github/workflows/codeql-python.yml",
+                ".github/workflows/compat-matrix.yml",
                 ".github/workflows/docker.yml",
+                ".github/workflows/i18n-dashboard.yml",
+                ".github/workflows/i18n-pr-comment.yml",
+                ".github/workflows/i18n-pr-impact.yml",
+                ".github/workflows/i18n-review.yml",
+                ".github/workflows/i18n-sync.yml",
+                ".github/workflows/issue-template.yml",
+                ".github/workflows/markdown.yml",
+                ".github/workflows/pr-template.yml",
+                ".github/workflows/pr-template-report.yml",
+                ".github/workflows/qa-tools.yml",
                 ".github/workflows/release.yml",
+                ".github/workflows/security-audit.yml",
+                ".github/workflows/wiki-sync.yml",
                 "packaging/appimage/build.sh",
                 "packaging/appimage/README.md",
                 "docker/Dockerfile",
@@ -403,7 +416,34 @@ def test_cli_writes_github_output_and_json(tmp_path: Path):
     assert output_lines["full"] == "false"
     assert output_lines["run_scoped"] == "true"
     assert output_lines["i18n_base_ref"] == "HEAD"
+    assert json.loads(output_lines["python_matrix"]) == [
+        {"python-version": "3.14", "qa-profile": "tests", "run-coverage": True},
+    ]
     assert "\n" not in output_lines["reason"]
+
+
+def test_python_matrix_runs_py315_only_outside_pull_requests():
+    pr_plan = compute_plan("pull_request", explicit_paths=["src/dunamodmanager/app.py"])
+    assert json.loads(pr_plan.python_matrix) == [
+        {"python-version": "3.14", "qa-profile": "tests", "run-coverage": True},
+    ]
+
+    for event in ("push", "workflow_call", "workflow_dispatch"):
+        plan = compute_plan(event, explicit_paths=["src/dunamodmanager/app.py"])
+        assert json.loads(plan.python_matrix) == [
+            {"python-version": "3.14", "qa-profile": "tests", "run-coverage": True},
+            {"python-version": "3.15", "qa-profile": "tests", "run-coverage": False},
+        ]
+
+
+def test_tag_push_fails_closed_with_full_python_matrix(git_repo):
+    root, _, head = git_repo
+    plan = compute_plan("push", before=ZERO_SHA, head=head, ref="refs/tags/v1.0.0", cwd=root)
+    assert plan.full is True
+    assert json.loads(plan.python_matrix) == [
+        {"python-version": "3.14", "qa-profile": "tests", "run-coverage": True},
+        {"python-version": "3.15", "qa-profile": "tests", "run-coverage": False},
+    ]
 
 
 def test_i18n_base_ref_resolves_only_reachable_non_tag_commits(git_repo):

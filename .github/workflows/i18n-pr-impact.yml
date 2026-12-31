@@ -5,11 +5,7 @@ on:
     paths:
       - "src/dunamodmanager/translations/**"
       - "src/dunamodmanager/configs/plugins/**/translations/**"
-      - "docs/terminology.yaml"
-      - "docs/terminology/**"
-      - "docs/wiki/**"
-      - "**/*.yaml"
-      - "**/*.py"
+      - "src/dunamodmanager/configs/plugins/**/*.yaml"
 
 permissions:
   contents: read

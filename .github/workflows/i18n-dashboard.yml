@@ -4,8 +4,6 @@ on:
   workflow_run:
     workflows: ["Translation Catalog Synchronization"]
     types: [completed]
-  schedule:
-    - cron: "30 4 * * *"
   workflow_dispatch:
 
 permissions:

@@ -10,11 +10,12 @@ permissions:
 
 concurrency:
   group: issue-template-${{ github.event.issue.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   validate:
     name: Validate issue template
+    if: github.event.action != 'edited' || contains(github.event.issue.labels.*.name, 'needs-info')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -25,7 +26,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - run: python -m pip install 'PyYAML==6.0.5'
       - name: Validate fields and update feedback
         env:
           GH_TOKEN: ${{ github.token }}

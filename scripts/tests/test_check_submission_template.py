@@ -327,8 +327,15 @@ def test_workflows_run_only_trusted_code_with_feedback_permissions(name, trigger
         assert "${{ github.event" not in step.get("run", "")
     if name == "issue-template":
         assert workflow["permissions"]["issues"] == "write"
+        assert workflow["concurrency"]["cancel-in-progress"] == "false"
+        assert (
+            workflow["jobs"]["validate"]["if"]
+            == "github.event.action != 'edited' || contains(github.event.issue.labels.*.name, 'needs-info')"
+        )
+        assert not any("PyYAML" in step.get("run", "") for step in steps)
         assert "--report-github" in steps[-1]["run"]
     else:
+        assert "synchronize" in workflow["on"][trigger]["types"]
         assert workflow["permissions"] == {"contents": "read"}
         assert "pull_request_target" not in workflow["on"]
         assert "--report-github" not in steps[-1]["run"]

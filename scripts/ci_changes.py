@@ -38,14 +38,10 @@ NO_CI_EXACT_PATHS: frozenset[str] = frozenset(
         "docs/README.md",
         "docs/game_launch_hooks.md",
         "docs/assets/dunamodmanager.png",
+        "Justfile",
         ".github/CODEOWNERS",
         ".github/dependabot.yml",
         ".github/pull_request_template.md",
-        ".github/workflows/docker.yml",
-        ".github/workflows/markdown.yml",
-        ".github/workflows/qa-tools.yml",
-        ".github/workflows/release.yml",
-        ".github/workflows/wiki-sync.yml",
     }
 )
 
@@ -93,6 +89,17 @@ class ChangePlan:
     reason: str
     changed_count: int = 0
     i18n_base_ref: str = ""
+    include_py315: bool = True
+
+    @property
+    def python_matrix(self) -> str:
+        """Return compact JSON for the CI quality Python test matrix."""
+        entries: list[dict[str, str | bool]] = [
+            {"python-version": "3.14", "qa-profile": "tests", "run-coverage": True},
+        ]
+        if self.include_py315:
+            entries.append({"python-version": "3.15", "qa-profile": "tests", "run-coverage": False})
+        return json.dumps(entries, separators=(",", ":"))
 
     @property
     def run_i18n(self) -> bool:
@@ -129,6 +136,7 @@ class ChangePlan:
             "reason": self.reason,
             "changed_count": str(self.changed_count),
             "i18n_base_ref": self.i18n_base_ref,
+            "python_matrix": self.python_matrix,
         }
 
 
@@ -144,6 +152,12 @@ def _classify_single_path(path: str) -> str:
     if not path:
         return "full"
     if path in NO_CI_EXACT_PATHS:
+        return "none"
+    if (
+        path.startswith(".github/workflows/")
+        and path.endswith((".yml", ".yaml"))
+        and path != ".github/workflows/ci.yml"
+    ):
         return "none"
     if any(path.startswith(prefix) for prefix in NO_CI_PREFIXES):
         return "none"
@@ -325,6 +339,7 @@ def compute_plan(
     i18n_base_ref = resolve_i18n_base_ref(
         event, base=base, before=before, head=head, ref=ref, cwd=cwd
     )
+    include_py315 = event != "pull_request"
     if event in {"workflow_call", "workflow_dispatch"}:
         return ChangePlan(
             full=True,
@@ -336,6 +351,7 @@ def compute_plan(
             reason=f"event {event!r} always requires full CI",
             changed_count=0,
             i18n_base_ref=i18n_base_ref,
+            include_py315=include_py315,
         )
 
     if explicit_paths is not None:
@@ -350,6 +366,7 @@ def compute_plan(
             reason=plan.reason,
             changed_count=plan.changed_count,
             i18n_base_ref=i18n_base_ref,
+            include_py315=include_py315,
         )
 
     paths, fallback_reason = git_changed_paths(event, base=base, before=before, head=head, cwd=cwd)
@@ -364,6 +381,7 @@ def compute_plan(
             reason=fallback_reason or "git diff unavailable; failing closed to full CI",
             changed_count=0,
             i18n_base_ref=i18n_base_ref,
+            include_py315=include_py315,
         )
     plan = classify_paths(paths)
     return ChangePlan(
@@ -376,6 +394,7 @@ def compute_plan(
         reason=plan.reason,
         changed_count=plan.changed_count,
         i18n_base_ref=i18n_base_ref,
+        include_py315=include_py315,
     )
 
 

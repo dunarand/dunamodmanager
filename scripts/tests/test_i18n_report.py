@@ -278,6 +278,14 @@ def test_fork_pr_and_dashboard_workflows_isolate_privileged_jobs() -> None:
     impact_events = pr_impact.get("on", pr_impact.get(True))
     assert "pull_request" in impact_events
     assert "pull_request_target" not in impact_events
+    impact_paths = set(impact_events["pull_request"]["paths"])
+    assert "**/*.py" not in impact_paths
+    assert "**/*.yaml" not in impact_paths
+    assert {
+        "src/dunamodmanager/translations/**",
+        "src/dunamodmanager/configs/plugins/**/translations/**",
+        "src/dunamodmanager/configs/plugins/**/*.yaml",
+    } <= impact_paths
     for job in pr_impact["jobs"].values():
         assert "permissions" not in job
         for step in job["steps"]:
@@ -301,7 +309,8 @@ def test_fork_pr_and_dashboard_workflows_isolate_privileged_jobs() -> None:
 
     # 3. Dashboard job has NO contents:write (zero tracked report churn) and never runs on PRs.
     dash_events = dashboard.get("on", dashboard.get(True))
-    assert {"workflow_run", "schedule", "workflow_dispatch"} <= set(dash_events)
+    assert {"workflow_run", "workflow_dispatch"} <= set(dash_events)
+    assert "schedule" not in dash_events
     assert "pull_request" not in dash_events
     assert "pull_request_target" not in dash_events
     assert dashboard["permissions"] == {

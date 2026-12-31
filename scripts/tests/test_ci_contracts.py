@@ -174,7 +174,26 @@ def test_tooling_workflow_is_scoped_and_not_called_by_regular_ci():
             "docs/assets/dunamodmanager.png",
             ".github/dependabot.yml",
             "src/dunamodmanager/core/services/dmm_update_service.py",
+            ".github/workflows/ci.yml",
+            ".github/workflows/codeql-actions.yml",
+            ".github/workflows/codeql-python.yml",
+            ".github/workflows/compat-matrix.yml",
+            ".github/workflows/docker.yml",
+            ".github/workflows/i18n-dashboard.yml",
+            ".github/workflows/i18n-pr-comment.yml",
+            ".github/workflows/i18n-pr-impact.yml",
+            ".github/workflows/i18n-review.yml",
+            ".github/workflows/i18n-sync.yml",
+            ".github/workflows/issue-template.yml",
+            ".github/workflows/pr-template.yml",
+            ".github/workflows/pr-template-report.yml",
+            ".github/workflows/qa-tools.yml",
+            ".github/workflows/release.yml",
+            ".github/workflows/wiki-sync.yml",
         } <= set(patterns)
+        assert ".github/workflows/**" not in patterns
+        assert ".github/workflows/markdown.yml" not in patterns
+        assert ".github/workflows/security-audit.yml" not in patterns
         for contract in (
             "core/plugins/models.py",
             "core/models/tool_config.py",
@@ -640,7 +659,7 @@ def test_appimage_bundles_dconf_and_preserves_host_desktop_gsettings_schemas():
     )
 
 
-def test_docker_workflow_routes_smoke_and_full_suites_and_keeps_tag_images_unfiltered():
+def test_docker_workflow_scopes_triggers_to_docker_and_dev_harness_and_runs_full_suite():
     workflow = yaml.safe_load((ROOT / ".github/workflows/docker.yml").read_text())
     events = workflow.get("on", workflow.get(True))
     assert {
@@ -657,52 +676,26 @@ def test_docker_workflow_routes_smoke_and_full_suites_and_keeps_tag_images_unfil
     assert push_paths == pr_paths
     assert "tests/docker/**" in pr_paths
     assert ".dockerignore" in pr_paths
-    assert "src/dunamodmanager/**" in pr_paths
-    # Negated exclusions must follow src/dunamodmanager/** so game plugin/translation
-    # commits do not trigger Docker QA while runtime code still does.
-    assert pr_paths.index("src/dunamodmanager/**") < pr_paths.index(
-        "!src/dunamodmanager/configs/plugins/**"
-    )
-    assert pr_paths.index("src/dunamodmanager/**") < pr_paths.index(
-        "!src/dunamodmanager/translations/**"
-    )
+    assert "src/dunamodmanager/core/dev/**" in pr_paths
+    assert "src/dunamodmanager/cli/commands/dev.py" in pr_paths
+    assert "src/dunamodmanager/cli/desktop.py" in pr_paths
+    assert "src/dunamodmanager/**" not in pr_paths
     jobs = workflow["jobs"]
-    assert jobs["environment"]["if"] == "needs.changes.outputs.image_suite == 'full'"
-    assert jobs["images"]["if"] == "needs.changes.outputs.image_suite != 'none'"
-    assert jobs["environment"]["needs"] == jobs["images"]["needs"] == "changes"
-    changes = jobs["changes"]
-    checkout = changes["steps"][0]
-    assert checkout["with"]["fetch-depth"] == 0
-    classify = next(step for step in changes["steps"] if step.get("id") == "classify")
-    assert "python -m scripts.ci_docker_changes" in classify["run"]
-    assert all(flag in classify["run"] for flag in ("--ref", "--base", "--before", "--head"))
-    assert changes["outputs"]["image_suite"] == "${{ steps.classify.outputs.image_suite }}"
+    assert set(jobs) == {"environment", "images"}
+    assert "needs" not in jobs["environment"]
+    assert "needs" not in jobs["images"]
+    assert "if" not in jobs["environment"]
+    assert "if" not in jobs["images"]
     full = next(
         step
         for step in jobs["images"]["steps"]
         if step.get("name", "").startswith("Required real-image")
     )
-    assert full["if"] == "needs.changes.outputs.image_suite == 'full'"
+    assert "if" not in full
     assert " -- " not in full["run"]
-    smoke = next(
-        step
-        for step in jobs["images"]["steps"]
-        if step.get("name") == "Application image smoke tests"
+    assert not any(
+        step.get("name") == "Application image smoke tests" for step in jobs["images"]["steps"]
     )
-    assert smoke["if"] == "needs.changes.outputs.image_suite == 'smoke'"
-    smoke_args = shlex.split(smoke["run"])
-    selectors = smoke_args[smoke_args.index("--") + 1 :]
-    assert len(selectors) == 3
-    # Resolve every selected test without requiring Docker setup or executing containers.
-    collected = subprocess.run(
-        [sys.executable, "-m", "pytest", "-o", "addopts=", "--collect-only", "-q", *selectors],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert collected.returncode == 0, collected.stdout + collected.stderr
-    assert "3 tests collected" in collected.stdout
     # Image setup can spend 32 minutes in bounded commands and image QA another 15.
     assert jobs["images"]["timeout-minutes"] > 32 + 15
     for job in jobs.values():
@@ -748,6 +741,9 @@ def test_ci_workflows_use_full_qa_output_and_consistent_flat_artifact_layout():
 
 def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_in_parallel():
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    events = ci.get("on", ci.get(True))
+    assert events["pull_request"]["types"] == ["opened", "reopened", "synchronize"]
+
     static_job = ci["jobs"]["static"]
     assert static_job["needs"] == "changes"
     assert static_job["if"] == "needs.changes.outputs.full == 'true'"
@@ -758,11 +754,14 @@ def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_in_parallel
     assert "--profile packaging" in static_qa_step["run"]
 
     job = ci["jobs"]["quality"]
-    matrix_entries = job["strategy"]["matrix"]["include"]
-    assert matrix_entries == [
-        {"python-version": "3.14", "qa-profile": "tests", "run-coverage": True},
-        {"python-version": "3.15", "qa-profile": "tests", "run-coverage": False},
-    ]
+    assert (
+        ci["jobs"]["changes"]["outputs"]["python_matrix"]
+        == "${{ steps.classify.outputs.python_matrix }}"
+    )
+    assert (
+        job["strategy"]["matrix"]["include"]
+        == "${{ fromJSON(needs.changes.outputs.python_matrix) }}"
+    )
 
     steps = job["steps"]
     apparmor_step = next(
@@ -788,6 +787,7 @@ def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_in_parallel
     } <= apt_install_packages(steps[:qa_index])
 
     changes_steps = ci["jobs"]["changes"]["steps"]
+    assert not any(step.get("name") == "PR template guard" for step in changes_steps)
     guard_step = next(step for step in changes_steps if step.get("name") == "Protected files guard")
     assert guard_step["if"] == "github.event_name == 'pull_request'"
     classify_step = next(step for step in changes_steps if step.get("id") == "classify")
@@ -795,6 +795,62 @@ def test_ci_workflow_enables_bwrap_apparmor_and_splits_static_checks_in_parallel
     assert changes_steps.index(guard_step) < changes_steps.index(classify_step)
     assert job["needs"] == "changes"
     assert job["if"] == "needs.changes.outputs.full == 'true'"
+
+
+@pytest.mark.parametrize(
+    "filename,language,expected_paths",
+    [
+        (
+            "codeql-python.yml",
+            "python",
+            {
+                "src/**/*.py",
+                "scripts/**/*.py",
+                "pyproject.toml",
+                "uv.lock",
+                ".github/workflows/codeql-python.yml",
+            },
+        ),
+        (
+            "codeql-actions.yml",
+            "actions",
+            {".github/workflows/**"},
+        ),
+    ],
+)
+def test_codeql_workflows_are_isolated_path_filtered_and_sha_pinned(
+    filename, language, expected_paths
+):
+    codeql = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+    events = codeql.get("on", codeql.get(True))
+    assert {"push", "pull_request", "schedule", "workflow_dispatch"} <= set(events)
+    assert set(events["push"]["paths"]) == expected_paths
+    assert set(events["pull_request"]["paths"]) == expected_paths
+    assert codeql["permissions"] == {"contents": "read"}
+    analyze = codeql["jobs"]["analyze"]
+    assert analyze["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "security-events": "write",
+    }
+    steps = analyze["steps"]
+    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert checkout["with"]["persist-credentials"] is False
+    init = next(
+        step for step in steps if step.get("uses", "").startswith("github/codeql-action/init@")
+    )
+    assert init["with"]["languages"] == language
+    assert init["with"]["build-mode"] == "none"
+    run_analyze = next(
+        step for step in steps if step.get("uses", "").startswith("github/codeql-action/analyze@")
+    )
+    assert run_analyze["with"]["category"] == f"/language:{language}"
+    for step in steps:
+        if uses := step.get("uses"):
+            sha = uses.split("@", 1)[1]
+            assert re.fullmatch(r"[0-9a-f]{40}", sha), f"Action must be SHA-pinned: {step}"
+        assert "run" not in step
 
 
 def test_docker_workflow_parallelizes_environment_tests_and_scopes_pr_workflows():

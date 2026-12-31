@@ -5,7 +5,7 @@ on:
     branches: ["master", "main"]
   pull_request:
     branches: ["master", "main"]
-    types: [opened, edited, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize]
   workflow_call:
 
 permissions:
@@ -32,6 +32,7 @@ jobs:
       run_scoped: ${{ steps.classify.outputs.run_scoped }}
       run_wiki: ${{ steps.classify.outputs.run_wiki }}
       i18n_base_ref: ${{ steps.classify.outputs.i18n_base_ref }}
+      python_matrix: ${{ steps.classify.outputs.python_matrix }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
       - name: Checkout exact event revision with comparison history
@@ -44,10 +45,6 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-
-      - name: PR template guard
-        if: github.event_name == 'pull_request'
-        run: python scripts/check_submission_template.py --kind pr --event "$GITHUB_EVENT_PATH"
 
       - name: Protected files guard
         if: github.event_name == 'pull_request'
@@ -291,13 +288,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - python-version: "3.14"
-            qa-profile: "tests"
-            run-coverage: true
-          - python-version: "3.15"
-            qa-profile: "tests"
-            run-coverage: false
+        include: ${{ fromJSON(needs.changes.outputs.python_matrix) }}
     steps:
       - name: Checkout exact event revision with comparison history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
