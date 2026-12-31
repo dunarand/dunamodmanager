@@ -4,12 +4,11 @@ and baseline snapshots.
 
 from __future__ import annotations
 
-import ast
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -411,10 +410,11 @@ def test_deployer_tolerance_and_retained_recovery_on_rollback_failure() -> None:
 
 
 def test_startup_restore_sets_game_id_and_restores_loadout(tmp_path: Path) -> None:
-    """Startup _bg_restore must reconstruct game_id, read current mods, restore snapshot,
-
-    and only clear saved session on success.
+    """Startup restore must reconstruct game_id, read current mods, restore snapshot,
+    end matching live session, and only clear saved session on success.
     """
+    from dunamodmanager.core.troubleshooting.session import restore_saved_troubleshooting_session
+
     uid = "00000000-0000-4000-8000-000000000001"
     mgr = StatefulManagerDouble([uid])
     mgr.actual_enabled = set()  # Mod is currently disabled in game
@@ -432,29 +432,9 @@ def test_startup_restore_sets_game_id_and_restores_loadout(tmp_path: Path) -> No
         },
     )
 
-    source = Path("src/dunamodmanager/gui/main_window.py")
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    function = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_bg_restore"
-    )
-    module = ast.Module(body=[function], type_ignores=[])
-    ast.fix_missing_locations(module)
-
     cleared: list[str] = []
     saved: list[bool] = []
-    namespace = {
-        "Any": Any,
-        "bisector_data": {},
-        "snap_data": snap.to_dict(),
-        "gid": "test_game",
-        "session_data": {"game_id": "test_game", "snapshot": snap.to_dict()},
-        "live_session": None,
-        "self": SimpleNamespace(manager=mgr),
-    }
-
-    exec(compile(module, str(source), "exec"), namespace)
+    live_session = MagicMock()
     with (
         patch(
             "dunamodmanager.core.troubleshooting.persistence.save_troubleshooting_session",
@@ -467,7 +447,13 @@ def test_startup_restore_sets_game_id_and_restores_loadout(tmp_path: Path) -> No
             side_effect=lambda gid, **_kw: cleared.append(gid),
         ),
     ):
-        result = namespace["_bg_restore"]()
+        result = restore_saved_troubleshooting_session(
+            {"game_id": "test_game", "snapshot": snap.to_dict()},
+            {},
+            "test_game",
+            mgr,
+            live_session=live_session,
+        )
 
     # Must have persisted restore_pending, restored mod to enabled, and retired recovery file
     assert saved == [True]
@@ -475,10 +461,13 @@ def test_startup_restore_sets_game_id_and_restores_loadout(tmp_path: Path) -> No
     assert uid in mgr.actual_enabled
     assert result.error_count == 0
     assert cleared == ["test_game"]
+    live_session.end_session.assert_called_once_with(restore=False)
 
 
 def test_startup_restore_preserves_recovery_on_error() -> None:
     """If startup restoration encounters errors, recovery file must NOT be cleared."""
+    from dunamodmanager.core.troubleshooting.session import restore_saved_troubleshooting_session
+
     uid = "00000000-0000-4000-8000-000000000001"
     mgr = StatefulManagerDouble([uid])
     mgr.actual_enabled = set()
@@ -497,29 +486,9 @@ def test_startup_restore_preserves_recovery_on_error() -> None:
         },
     )
 
-    source = Path("src/dunamodmanager/gui/main_window.py")
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    function = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_bg_restore"
-    )
-    module = ast.Module(body=[function], type_ignores=[])
-    ast.fix_missing_locations(module)
-
     cleared: list[str] = []
     saved: list[bool] = []
-    namespace = {
-        "Any": Any,
-        "bisector_data": {},
-        "snap_data": snap.to_dict(),
-        "gid": "test_game",
-        "session_data": {"game_id": "test_game", "snapshot": snap.to_dict()},
-        "live_session": None,
-        "self": SimpleNamespace(manager=mgr),
-    }
-
-    exec(compile(module, str(source), "exec"), namespace)
+    live_session = MagicMock()
     with (
         patch(
             "dunamodmanager.core.troubleshooting.persistence.save_troubleshooting_session",
@@ -532,12 +501,19 @@ def test_startup_restore_preserves_recovery_on_error() -> None:
             side_effect=lambda gid, **_kw: cleared.append(gid),
         ),
     ):
-        result = namespace["_bg_restore"]()
+        result = restore_saved_troubleshooting_session(
+            {"game_id": "test_game", "snapshot": snap.to_dict()},
+            {},
+            "test_game",
+            mgr,
+            live_session=live_session,
+        )
 
     assert result.error_count > 0
     # Pre-restore and post-error states must persist restore_pending; file must NOT be cleared!
     assert saved == [True, True]
     assert cleared == []
+    live_session.end_session.assert_not_called()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
