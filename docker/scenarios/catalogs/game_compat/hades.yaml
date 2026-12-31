@@ -18,6 +18,44 @@ cases:
       "Content/Mods/SampleMod/modfile.txt": "copy"
       "Content/Mods/SampleMod/SampleMod.lua": "copy"
 
+  - id: "hades_content_script_override"
+    description: "Direct Content/Scripts Lua override mod deploys cleanly with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Content/Scripts/RoomData.lua"
+      - "README.md"
+    expected_deployed:
+      - "Content/Scripts/RoomData.lua"
+    expected_fallback_strategies:
+      "Content/Scripts/RoomData.lua": "copy"
+
+  - id: "hades_content_asset_overrides"
+    description: "Direct Content/ data, audio, package, movie, subtitle, and map overrides deploy with appropriate fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Content/Game/Weapons/PlayerWeapons.sjson"
+      - "Content/Subtitles/en/Dialogue.csv"
+      - "Content/Audio/Desktop/Voice.bank"
+      - "Content/Packages/GUI.pkg"
+      - "Content/Movies/Intro.bk2"
+      - "Content/Maps/F_Story01.map_text"
+    expected_deployed:
+      - "Content/Game/Weapons/PlayerWeapons.sjson"
+      - "Content/Subtitles/en/Dialogue.csv"
+      - "Content/Audio/Desktop/Voice.bank"
+      - "Content/Packages/GUI.pkg"
+      - "Content/Movies/Intro.bk2"
+      - "Content/Maps/F_Story01.map_text"
+    expected_fallback_strategies:
+      "Content/Game/Weapons/PlayerWeapons.sjson": "copy"
+      "Content/Subtitles/en/Dialogue.csv": "copy"
+      "Content/Audio/Desktop/Voice.bank": "symlink"
+      "Content/Packages/GUI.pkg": "symlink"
+      "Content/Movies/Intro.bk2": "symlink"
+      "Content/Maps/F_Story01.map_text": "symlink"
+
   - id: "hades_mods_directory_transform"
     description: "Top-level Mods/<Mod>/modfile.txt routes into Content/Mods/<Mod>/"
     kind: "deploy"

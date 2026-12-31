@@ -89,15 +89,52 @@ cases:
       - "Ship/ReturnOfModding/plugins/Author-CoolMod/main.lua"
       - "Ship/ReturnOfModding/plugins/Author-CoolMod/README.md"
 
+  - id: "h2_content_script_override"
+    description: "Direct Content/Scripts Lua override mod deploys cleanly with copy fallback"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Content/Scripts/UpgradeChoiceLogic.lua"
+      - "README.md"
+    expected_deployed:
+      - "Content/Scripts/UpgradeChoiceLogic.lua"
+    expected_fallback_strategies:
+      "Content/Scripts/UpgradeChoiceLogic.lua": "copy"
+
+  - id: "h2_content_asset_overrides"
+    description: "Direct Content/ data, audio, package, movie, subtitle, and map overrides deploy with appropriate fallbacks"
+    kind: "deploy"
+    expected_rule_id: null
+    files:
+      - "Content/Game/Weapons/PlayerWeapons.sjson"
+      - "Content/Subtitles/en/Dialogue.csv"
+      - "Content/Audio/Desktop/Voice.bank"
+      - "Content/Packages/GUI.pkg"
+      - "Content/Movies/Intro.bk2"
+      - "Content/Maps/F_Story01.map_text"
+    expected_deployed:
+      - "Content/Game/Weapons/PlayerWeapons.sjson"
+      - "Content/Subtitles/en/Dialogue.csv"
+      - "Content/Audio/Desktop/Voice.bank"
+      - "Content/Packages/GUI.pkg"
+      - "Content/Movies/Intro.bk2"
+      - "Content/Maps/F_Story01.map_text"
+    expected_fallback_strategies:
+      "Content/Game/Weapons/PlayerWeapons.sjson": "copy"
+      "Content/Subtitles/en/Dialogue.csv": "copy"
+      "Content/Audio/Desktop/Voice.bank": "symlink"
+      "Content/Packages/GUI.pkg": "symlink"
+      "Content/Movies/Intro.bk2": "symlink"
+      "Content/Maps/F_Story01.map_text": "symlink"
+
   # --- Negative / Guard Clauses ---
   - id: "h2_guard_legacy_hades1_content_layout_rejected"
-    description: "Legacy Hades 1 Content/ mod layout with manifest.json must NOT be transformed into Ship/ReturnOfModding/"
+    description: "Legacy Hades 1 Content/Mods/ mod layout with manifest.json must NOT be transformed into Ship/ReturnOfModding/"
     kind: "guard_no_deploy"
     archive_name: "Author-OldHades1Mod-1.0.0.zip"
     expected_rule_id: null
     files:
       - "Content/Mods/OldMod/modfile.txt"
-      - "Content/Game/Weapons/PlayerWeapons.sjson"
       - "manifest.json"
     expected_deployed: []
     expected_issues:

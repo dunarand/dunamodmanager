@@ -1497,7 +1497,11 @@ def test_all_bundled_non_generic_plugins_follow_packaging_invariants() -> None:
         (
             "hades",
             ["Mods/Sample/modfile.txt", "Mods/Sample/main.lua", "Content/Scripts/base.lua"],
-            {"Content/Mods/Sample/modfile.txt", "Content/Mods/Sample/main.lua"},
+            {
+                "Content/Mods/Sample/modfile.txt",
+                "Content/Mods/Sample/main.lua",
+                "Content/Scripts/base.lua",
+            },
         ),
         (
             "hades",
@@ -2967,6 +2971,38 @@ def test_riskofrain2_archive_transform_rules_are_all_reachable(tmp_path):
         matched_rule_ids.add(recipe.auto_transform_id)
 
     assert matched_rule_ids == expected_rule_ids
+
+
+@pytest.mark.parametrize(
+    ("domain", "mods_expected_strategy"),
+    [
+        ("hades", "copy"),
+        ("hades2", "ignore"),
+    ],
+)
+def test_hades_direct_content_overrides_deploy_cleanly(
+    domain: str, mods_expected_strategy: str
+) -> None:
+    plugin = plugin_registry.get_plugin(domain)
+    assert plugin is not None
+
+    for rel_path, expected_fallback in (
+        ("Content/Scripts/UpgradeChoiceLogic.lua", "copy"),
+        ("Content/Game/Weapons/PlayerWeapons.sjson", "copy"),
+        ("Content/Subtitles/en/Dialogue.csv", "copy"),
+        ("Content/Audio/Desktop/Voice.bank", "symlink"),
+        ("Content/Packages/GUI.pkg", "symlink"),
+        ("Content/Movies/Intro.bk2", "symlink"),
+        ("Content/Maps/F_Story01.map_text", "symlink"),
+    ):
+        rule = plugin.get_deployment_rule(Path(rel_path))
+        assert rule is not None, rel_path
+        assert rule.strategy == "hardlink", rel_path
+        assert rule.fallback == expected_fallback, rel_path
+
+    mods_rule = plugin.get_deployment_rule(Path("Content/Mods/Sample/modfile.txt"))
+    assert mods_rule is not None
+    assert mods_rule.strategy == mods_expected_strategy
 
 
 def test_hades2_dual_format_thunderstore_package_is_not_a_legacy_only_mod(tmp_path):
