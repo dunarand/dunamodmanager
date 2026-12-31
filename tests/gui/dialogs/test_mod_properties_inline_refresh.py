@@ -12,6 +12,7 @@ from gi.repository import Adw, Gtk  # noqa: E402
 
 from dunamodmanager.core.config import config  # noqa: E402
 from dunamodmanager.core.events import DependenciesUpdated  # noqa: E402
+from dunamodmanager.core.i18n import translate  # noqa: E402
 from dunamodmanager.gui.mod_details.pane import ModDetailsPane  # noqa: E402
 from dunamodmanager.gui.mod_details.properties_window import ModPropertiesWindow  # noqa: E402
 from dunamodmanager.gui.models import ModItem  # noqa: E402
@@ -398,9 +399,11 @@ def test_mod_properties_aliases_add_and_remove():
                     add_exp,
                     Gtk.Button,
                     predicate=lambda btn: (
-                        btn.has_css_class("suggested-action")
-                        and not btn.has_css_class("apply-button")
+                        isinstance(content := btn.get_child(), Adw.ButtonContent)
+                        and content.get_label()
+                        == translate("ui.mod_details.properties_window.add_alias_button")
                     ),
+                    prune=lambda node: isinstance(node, Adw.EntryRow),
                 )
             ),
             None,

@@ -18,7 +18,7 @@ def _send_key(
     keyval: int,
     state: Gdk.ModifierType = Gdk.ModifierType(0),
     *,
-    phase: Gtk.PropagationPhase | None = None,
+    phase: Gtk.PropagationPhase = Gtk.PropagationPhase.BUBBLE,
 ) -> bool:
     """Emit key-pressed on the widget's real registered Gtk.EventControllerKey."""
     controllers = widget.observe_controllers()
@@ -26,10 +26,11 @@ def _send_key(
         ctrl
         for i in range(controllers.get_n_items())
         if isinstance((ctrl := controllers.get_item(i)), Gtk.EventControllerKey)
-        and ctrl.get_name() != "gtk-window-visible-focus"
-        and (phase is None or ctrl.get_propagation_phase() == phase)
+        and ctrl.get_propagation_phase() == phase
     ]
-    assert len(matches) == 1, f"Expected 1 Gtk.EventControllerKey on {type(widget).__name__}"
+    assert len(matches) == 1, (
+        f"Expected 1 {phase.value_nick}-phase Gtk.EventControllerKey on {type(widget).__name__}"
+    )
     return bool(matches[0].emit("key-pressed", keyval, 0, state))
 
 
