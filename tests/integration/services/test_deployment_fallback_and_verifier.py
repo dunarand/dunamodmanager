@@ -195,14 +195,16 @@ def test_repair_rechecks_destination_identity_for_each_file(fallback_env, monkey
     # When the first file is replaced after scan-time inspection, repair preserves it
     # and reports an unresolved result while still honoring the dominant winner on the second file.
     assert not _repair(env, subordinate)
+    assert len(results) == 2
+    untouched_rel, replaced_rel = list(results)
     assert list(results.values()) == [dominant, None]
     manifest = DeploymentManifest.load(sub_dir / ".dmm_manifest.json")
     assert manifest is not None and len(manifest.deployed_files) == 2
-    first_dest = env["game_dir"] / "assets/first.bin"
-    assert first_dest.read_text() == "replacement after ancestry capture"
-    second_dest = env["game_dir"] / "assets/second.bin"
-    assert second_dest.resolve() == dom_dir / "assets/second.bin"
-    assert second_dest.read_text() == "dominant"
+    replaced_dest = env["game_dir"] / replaced_rel
+    assert replaced_dest.read_text() == "replacement after ancestry capture"
+    untouched_dest = env["game_dir"] / untouched_rel
+    assert untouched_dest.resolve() == dom_dir / untouched_rel
+    assert untouched_dest.read_text() == "dominant"
 
 
 def test_repair_uses_one_rule_snapshot_during_concurrent_commit(fallback_env, monkeypatch):
