@@ -20,21 +20,33 @@ RUN_SCRIPT = REPO_ROOT / "docker" / "run.sh"
 ENTRYPOINT = REPO_ROOT / "docker" / "entrypoint.sh"
 
 
-def _run_compose_config() -> subprocess.CompletedProcess[str]:
+_COMPOSE_AVAILABLE: bool | None = None
+
+
+def _ensure_compose_available() -> None:
+    """Skip only when the docker CLI or compose plugin is unavailable (cached per module)."""
+    global _COMPOSE_AVAILABLE
+    if _COMPOSE_AVAILABLE is None:
+        if shutil.which("docker") is None:
+            _COMPOSE_AVAILABLE = False
+        else:
+            probe = subprocess.run(
+                ["docker", "compose", "version"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            _COMPOSE_AVAILABLE = probe.returncode == 0
+    if not _COMPOSE_AVAILABLE:
+        pytest.skip("docker compose CLI or plugin is unavailable on host")
+
+
+def _run_compose_config(*extra_args: str) -> subprocess.CompletedProcess[str]:
     """Run ``docker compose config``, skipping only when the CLI or plugin is unavailable."""
-    if shutil.which("docker") is None:
-        pytest.skip("docker CLI is unavailable on host")
-    probe = subprocess.run(
-        ["docker", "compose", "version"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    if probe.returncode != 0:
-        pytest.skip("docker compose plugin is unavailable on host")
+    _ensure_compose_available()
     res = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), "config"],
+        ["docker", "compose", "-f", str(COMPOSE_FILE), "config", *extra_args],
         capture_output=True,
         text=True,
         check=False,
@@ -127,9 +139,11 @@ def test_entrypoint_reconciles_cache_defaults_when_unset(tmp_path: Path) -> None
     dmm_mock.chmod(0o755)
 
     env = os.environ.copy()
+    env["TMPDIR"] = str(tmp_path)
     env["PATH"] = f"{test_bin}:{env.get('PATH', '')}"
     env["WORKSPACE_DIR"] = str(tmp_path / "ws")
     env["VENV_DIR"] = str(tmp_path / "venv")
+    env.pop("GDK_BACKEND", None)
     (tmp_path / "ws").mkdir()
     (tmp_path / "venv").mkdir()
 
@@ -251,13 +265,7 @@ def test_compose_forwards_explicit_webkit_workaround(monkeypatch, value) -> None
         monkeypatch.delenv("DMM_DISABLE_WEBKIT_SANDBOX", raising=False)
     else:
         monkeypatch.setenv("DMM_DISABLE_WEBKIT_SANDBOX", value)
-    result = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), "config", "--format", "json"],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=15,
-    )
+    result = _run_compose_config("--format", "json")
     services = json.loads(result.stdout)["services"]
     for name in ("dmm-broadway", "dmm-native"):
         assert services[name]["environment"].get("DMM_DISABLE_WEBKIT_SANDBOX") == value
@@ -295,9 +303,11 @@ def test_entrypoint_sanitizes_empty_gdk_backend(tmp_path: Path) -> None:
     dmm_mock.chmod(0o755)
 
     env = os.environ.copy()
+    env["TMPDIR"] = str(tmp_path)
     env["PATH"] = f"{test_bin}:{env.get('PATH', '')}"
     env["WORKSPACE_DIR"] = str(tmp_path / "ws")
     env["VENV_DIR"] = str(tmp_path / "venv")
+    env.pop("GDK_BACKEND", None)
     (tmp_path / "ws").mkdir()
     (tmp_path / "venv").mkdir()
 
@@ -498,9 +508,11 @@ def test_entrypoint_sanitizes_empty_xauthority(tmp_path: Path) -> None:
     dmm_mock.chmod(0o755)
 
     env = os.environ.copy()
+    env["TMPDIR"] = str(tmp_path)
     env["PATH"] = f"{test_bin}:{env.get('PATH', '')}"
     env["WORKSPACE_DIR"] = str(tmp_path / "ws")
     env["VENV_DIR"] = str(tmp_path / "venv")
+    env.pop("GDK_BACKEND", None)
     (tmp_path / "ws").mkdir()
     (tmp_path / "venv").mkdir()
 
