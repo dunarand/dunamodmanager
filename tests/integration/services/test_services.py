@@ -13,6 +13,7 @@ from dunamodmanager.core.services.mod_service import ModService
 from dunamodmanager.core.services.nexus_service import NexusService
 from dunamodmanager.core.services.profile_service import ProfileService
 from dunamodmanager.core.services.update_service import UpdateService
+from tests.test_doubles import mod_identity as _mod_identity
 
 
 def test_dependency_service_framework_scoring(tmp_path, request):
@@ -25,7 +26,7 @@ def test_dependency_service_framework_scoring(tmp_path, request):
     game_id = "testgame"
 
     # Test keyword matching for Core / Framework
-    score_cet = dep_svc.calculate_framework_score(
+    score_framework = dep_svc.calculate_framework_score(
         game_name=game_id,
         mod_uid=parent_1,
         title="Core Script Extender",
@@ -33,7 +34,7 @@ def test_dependency_service_framework_scoring(tmp_path, request):
         in_degree=5,
         out_degree=0,
     )
-    assert score_cet > 50.0
+    assert score_framework > 50.0
 
     score_regular = dep_svc.calculate_framework_score(
         game_name=game_id,
@@ -259,17 +260,3 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )

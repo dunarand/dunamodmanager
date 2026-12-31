@@ -16,9 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from dunamodmanager.core.db.manager import DatabaseManager
-from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-from dunamodmanager.core.models.enums import ModSourceType, ModStatus
-from dunamodmanager.core.models.mod_identity import ProviderModReference
+from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
     DeploymentManifest,
@@ -47,14 +45,7 @@ from dunamodmanager.core.services.manifest import base as manifest_base
 from dunamodmanager.core.services.manifest.lsx_writer import GUSTAV_X_UUID
 from dunamodmanager.core.utils import fs as fs_utils
 from dunamodmanager.core.utils.fs import exchange_paths, rename_without_replacing
-
-
-def _make_uid(db: DatabaseManager, domain: str, provider_id: str) -> str:
-    return (
-        ModIdentitiesRepository(db.conn_mgr)
-        .get_or_create(ProviderModReference(domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )
+from tests.test_doubles import mod_identity as _make_uid
 
 
 def _setup_manifest_env(

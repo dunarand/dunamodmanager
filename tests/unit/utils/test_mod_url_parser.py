@@ -122,9 +122,9 @@ def test_parse_game_filtering():
     assert len(cp_links) == 2
     assert [item.provider_mod_id for item in cp_links] == ["107", "108"]
 
-    skyrim_links = parse_mod_links(text, filter_game="other_game")
-    assert len(skyrim_links) == 1
-    assert skyrim_links[0].provider_mod_id == "200"
+    other_game_links = parse_mod_links(text, filter_game="other_game")
+    assert len(other_game_links) == 1
+    assert other_game_links[0].provider_mod_id == "200"
 
 
 def test_parse_ror2mm_and_thunderstore_in_mod_links():

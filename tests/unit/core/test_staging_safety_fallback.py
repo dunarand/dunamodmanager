@@ -10,13 +10,11 @@ from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import DeploymentManifest, DeploymentRecord, DeploymentRule
 from dunamodmanager.core.plugins.strategies import HardlinkStrategy, SymlinkStrategy
 from dunamodmanager.core.staging import stage_mod
+from tests.test_doubles import create_test_plugin
 
 
 def _plugin() -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
+    return create_test_plugin(
         deployment_rules=[DeploymentRule(pattern="**", strategy="hardlink", fallback="copy")],
     )
 

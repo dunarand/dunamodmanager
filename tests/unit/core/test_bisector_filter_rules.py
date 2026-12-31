@@ -204,15 +204,15 @@ def test_bisection_scope_filtering_combined():
     dep_svc = dependency_service_mock()
     dep_svc.get_core_mod_uids.return_value = set()
 
-    # m1 depends on CET ("cet_id") and has r6/scripts
-    # m2 has r6/scripts but has no CET dependency
-    # m3 depends on CET but only has .archive
+    # m1 depends on framework ("framework_id") and has r6/scripts
+    # m2 has r6/scripts but has no framework dependency
+    # m3 depends on framework but only has .archive
     def _mock_reqs(game_name: str, mod_uid: str):
         if str(mod_uid) in (
             "aa28c91d-6eaa-5f16-9034-419d9585236d",
             "6ae1a438-b5b3-527a-8400-328f64e81c07",
         ):
-            return [{"effective_req_uid": "cet_id", "req_mod_name": "Core Framework"}]
+            return [{"effective_req_uid": "framework_id", "req_mod_name": "Core Framework"}]
         return []
 
     dep_svc.get_dependency_status.side_effect = _mock_reqs
@@ -221,13 +221,13 @@ def test_bisection_scope_filtering_combined():
         manager=mgr,
         dependency_service=dep_svc,
         filter_rules={
-            "depends_on": ["cet_id"],
+            "depends_on": ["framework_id"],
             "path_patterns": ["r6/scripts/*"],
         },
     )
     step_info = engine.start_bisection("test_game")
 
-    # Only m1 satisfies BOTH depends_on=cet_id AND path_patterns=r6/scripts/*
+    # Only m1 satisfies BOTH depends_on=framework_id AND path_patterns=r6/scripts/*
     assert engine.candidates == ["aa28c91d-6eaa-5f16-9034-419d9585236d"]
     assert step_info.candidate_pool_size == 1
 

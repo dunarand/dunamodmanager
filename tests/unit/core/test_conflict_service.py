@@ -242,9 +242,9 @@ def test_collision_classification_physical(temp_env, monkeypatch):
         file_name="mod_a.zip",
         deployed_files=[
             DeploymentRecord(
-                rel_path="r6/scripts/EquipmentEx/EquipmentEx.reds",
+                rel_path="mods/scripts/SampleFramework/SampleFramework.script",
                 strategy="symlink",
-                source_rel_path="r6/scripts/EquipmentEx/EquipmentEx.reds",
+                source_rel_path="mods/scripts/SampleFramework/SampleFramework.script",
                 sha256="hash_a",
             )
         ],
@@ -258,9 +258,9 @@ def test_collision_classification_physical(temp_env, monkeypatch):
         file_name="mod_b.zip",
         deployed_files=[
             DeploymentRecord(
-                rel_path="r6/scripts/EquipmentEx/EquipmentEx.reds",
+                rel_path="mods/scripts/SampleFramework/SampleFramework.script",
                 strategy="symlink",
-                source_rel_path="r6/scripts/EquipmentEx/EquipmentEx.reds",
+                source_rel_path="mods/scripts/SampleFramework/SampleFramework.script",
                 sha256="hash_b",
             )
         ],
@@ -298,7 +298,7 @@ def test_collision_classification_physical(temp_env, monkeypatch):
 
     col = report.physical_collisions[0]
     assert col.collision_type == CollisionType.PHYSICAL
-    assert col.rel_path == "r6/scripts/EquipmentEx/EquipmentEx.reds"
+    assert col.rel_path == "mods/scripts/SampleFramework/SampleFramework.script"
     assert set(col.competing_selectors) == {
         "2df141d1-4517-5148-8259-ba73a581f972",
         "c2408a40-9ab7-5be3-a727-eee836d96fe0",

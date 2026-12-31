@@ -21,11 +21,9 @@ import pytest
 from dunamodmanager.core.cleanup import run_deferred_cleanup_pipeline
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
-from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
 from dunamodmanager.core.events import DeployOrderUpdated, ProfileActivated, event_bus
 from dunamodmanager.core.manager import ModManager
-from dunamodmanager.core.models.enums import DeployOrderTier, ModSourceType, ModStatus
-from dunamodmanager.core.models.mod_identity import ProviderModReference
+from dunamodmanager.core.models.enums import DeployOrderTier, ModStatus
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
     DeploymentManifest,
@@ -43,18 +41,12 @@ from dunamodmanager.core.services.deploy_order_service import DeployOrderService
 from dunamodmanager.core.services.game_launcher_service import LaunchResult
 from dunamodmanager.core.staging import stage_mod
 from dunamodmanager.core.verifier import compute_file_sha256
+from tests.test_doubles import create_prefix_order_plugin, create_test_plugin
+from tests.test_doubles import mod_identity as _allocate_mod_uid
 
 
 class _SimulatedProcessKill(BaseException):
     """Simulates abrupt process termination outside `except Exception` handlers."""
-
-
-def _allocate_mod_uid(db: DatabaseManager, game_domain: str, provider_id: str) -> str:
-    return (
-        ModIdentitiesRepository(db.conn_mgr)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )
 
 
 def _make_prefix_plugin(
@@ -65,35 +57,27 @@ def _make_prefix_plugin(
     rule: str = "last_wins",
     launch_targets: list[LaunchTarget] | None = None,
 ) -> BaseGamePlugin:
+    rules = [DeploymentRule(pattern="**", strategy=strategy)]  # type: ignore[arg-type]
     if order_strategy == "sequential_index":
-        order_cfg = DeployOrderConfig(
-            enabled=True,
-            strategy="sequential_index",
-            rule=rule,
-            target_patterns=["archive/pc/mod/*.archive"],
-            sequence_format="data{index}.archive",
-            auto_detect_base_index=False,
-            default_start_index=0,
-            step_size=10,
+        return create_test_plugin(
+            game_dir,
+            deployment_rules=rules,
+            deploy_order=DeployOrderConfig(
+                enabled=True,
+                strategy="sequential_index",
+                rule=rule,
+                target_patterns=["archive/pc/mod/*.archive"],
+                sequence_format="data{index}.archive",
+                auto_detect_base_index=False,
+                default_start_index=0,
+                step_size=10,
+            ),
+            launch_targets=launch_targets or [],
         )
-    else:
-        order_cfg = DeployOrderConfig(
-            enabled=True,
-            strategy="prefix_rename",
-            rule=rule,
-            target_patterns=["archive/pc/mod/*.archive"],
-            prefix_format="{index:04d}_",
-            tail_prefix_format="~{index:04d}_",
-            step_size=10,
-        )
-
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=game_dir,
-        deployment_rules=[DeploymentRule(pattern="**", strategy=strategy)],  # type: ignore[arg-type]
-        deploy_order=order_cfg,
+    return create_prefix_order_plugin(
+        game_dir,
+        rule=rule,
+        deployment_rules=rules,
         launch_targets=launch_targets or [],
     )
 

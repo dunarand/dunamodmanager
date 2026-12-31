@@ -16,10 +16,8 @@ import pytest
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
-from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
 from dunamodmanager.core.deployment_lock import hold_deployment_lock
-from dunamodmanager.core.models.enums import DeployOrderTier, ModSourceType, ModStatus
-from dunamodmanager.core.models.mod_identity import ProviderModReference
+from dunamodmanager.core.models.enums import DeployOrderTier, ModStatus
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
     DeploymentManifest,
@@ -42,6 +40,7 @@ from dunamodmanager.core.troubleshooting.persistence import (
 from dunamodmanager.core.troubleshooting.session import TroubleshootingSessionManager
 from dunamodmanager.core.utils.atomic_io import pending_backup_journal_path
 from tests.test_doubles import create_synthetic_bethesda_plugin
+from tests.test_doubles import mod_identity as _allocate_mod_uid
 
 
 def _isolated_env(tmp_path: Path) -> dict[str, str]:
@@ -81,14 +80,6 @@ def _run_python(
         text=True,
         timeout=timeout,
         check=False,
-    )
-
-
-def _allocate_mod_uid(db: DatabaseManager, game_domain: str, provider_id: str) -> str:
-    return (
-        ModIdentitiesRepository(db.conn_mgr)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
     )
 
 

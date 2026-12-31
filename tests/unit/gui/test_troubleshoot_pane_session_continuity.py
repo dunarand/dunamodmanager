@@ -7,7 +7,6 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from tests.bisector_helpers import bisector_manager_mock
 
 from dunamodmanager.core.config import config as app_config
 from dunamodmanager.core.troubleshooting.bisector import (
@@ -25,6 +24,7 @@ from dunamodmanager.core.troubleshooting.session import (
     TroubleshootingSessionManager,
 )
 from tests.async_helpers import BackgroundTaskQueue
+from tests.bisector_helpers import bisector_manager_mock
 
 pytestmark = pytest.mark.gui
 

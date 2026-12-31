@@ -165,7 +165,7 @@ def test_update_local_files_status_batch(tmp_db: DatabaseManager) -> None:
 def test_delete_local_file_removes_db_record(
     tmp_db: DatabaseManager,
 ) -> None:
-    """After deletion, the status query returns the default sentinel value."""
+    """After deletion, status falls back to default and the row is absent from SQLite."""
     parent_1 = _mod_identity(tmp_db, "other_game", "100")
     tmp_db.save_local_file("other_game", parent_1, "del_me.zip", "Enabled")
     # First confirm the record exists with a non-default status
@@ -175,19 +175,10 @@ def test_delete_local_file_removes_db_record(
     # After deletion the default sentinel is returned, not the old value
     assert tmp_db.get_local_file_status("other_game", "del_me.zip") == "Downloaded"
 
-
-def test_delete_local_file_row_gone_in_raw_query(
-    tmp_db: DatabaseManager,
-) -> None:
-    """After deletion the row is physically absent from the table."""
-    parent_1 = _mod_identity(tmp_db, "other_game", "100")
-    tmp_db.save_local_file("other_game", parent_1, "gone.zip", "Disabled")
-    tmp_db.delete_local_file("other_game", "gone.zip")
-
     with tmp_db.get_connection() as conn:
         cur = conn.execute(
             "SELECT 1 FROM local_files WHERE game_id=? AND file_name=?",
-            ("other_game", "gone.zip"),
+            ("other_game", "del_me.zip"),
         )
         assert cur.fetchone() is None
 

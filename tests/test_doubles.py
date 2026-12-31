@@ -162,7 +162,7 @@ def create_test_plugin(
         display_name=display_name,
         deployment_root=deployment_root,
         deployment_rules=rules,
-        deploy_order=deploy_order,
+        deploy_order=deploy_order if deploy_order is not None else DeployOrderConfig(),
         **overrides,
     )
 

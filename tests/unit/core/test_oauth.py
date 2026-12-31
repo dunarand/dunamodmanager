@@ -213,8 +213,21 @@ def test_oauth_keyring_storage() -> None:
         delete.assert_called()
 
 
-def test_transport_bearer_token_precedence() -> None:
-    """TransportHandler prioritizes OAuth Bearer token over API key."""
+@pytest.mark.parametrize(
+    ("oauth_tokens", "api_key", "expected_header", "absent_header"),
+    [
+        ({"access_token": "token_abc"}, "key_xyz", ("Authorization", "Bearer token_abc"), "apikey"),
+        (None, "key_xyz", ("apikey", "key_xyz"), "Authorization"),
+    ],
+    ids=["bearer-precedence", "api-key-fallback"],
+)
+def test_transport_auth_header_precedence(
+    oauth_tokens: dict[str, str] | None,
+    api_key: str,
+    expected_header: tuple[str, str],
+    absent_header: str,
+) -> None:
+    """TransportHandler prioritizes OAuth Bearer token and falls back to API key."""
     handler = TransportHandler()
     mock_resp = MagicMock()
     mock_resp.status_code = 200
@@ -222,36 +235,15 @@ def test_transport_bearer_token_precedence() -> None:
     mock_resp.content = b'{"status": "ok"}'
 
     with (
-        patch(
-            "dunamodmanager.core.api.get_oauth_tokens",
-            return_value={"access_token": "token_abc"},
-        ),
-        patch("dunamodmanager.core.api.get_api_key", return_value="key_xyz"),
+        patch("dunamodmanager.core.api.get_oauth_tokens", return_value=oauth_tokens),
+        patch("dunamodmanager.core.api.get_api_key", return_value=api_key),
         patch.object(handler.session, "request", return_value=mock_resp) as mock_req,
     ):
         handler._request_with_backoff("GET", "/test/path")
-        call_kwargs = mock_req.call_args[1]
-        assert call_kwargs["headers"].get("Authorization") == "Bearer token_abc"
-        assert "apikey" not in call_kwargs["headers"]
-
-
-def test_transport_api_key_fallback() -> None:
-    """TransportHandler uses API key when OAuth token is absent."""
-    handler = TransportHandler()
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.headers = {"X-RL-Daily-Limit": "10000", "X-RL-Hourly-Limit": "100"}
-    mock_resp.content = b'{"status": "ok"}'
-
-    with (
-        patch("dunamodmanager.core.api.get_oauth_tokens", return_value=None),
-        patch("dunamodmanager.core.api.get_api_key", return_value="key_xyz"),
-        patch.object(handler.session, "request", return_value=mock_resp) as mock_req,
-    ):
-        handler._request_with_backoff("GET", "/test/path")
-        call_kwargs = mock_req.call_args[1]
-        assert call_kwargs["headers"].get("apikey") == "key_xyz"
-        assert "Authorization" not in call_kwargs["headers"]
+        headers = mock_req.call_args[1]["headers"]
+        header_name, header_value = expected_header
+        assert headers.get(header_name) == header_value
+        assert absent_header not in headers
 
 
 @pytest.mark.parametrize(

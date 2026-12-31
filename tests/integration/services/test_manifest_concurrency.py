@@ -27,7 +27,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from dunamodmanager.core.plugins.base import BaseGamePlugin
-from dunamodmanager.core.plugins.models import DeployOrderConfig
 from dunamodmanager.core.services.manifest import (
     ManifestEntry,
     ManifestStaleOperationError,
@@ -37,6 +36,7 @@ from dunamodmanager.core.services.manifest import (
 )
 from dunamodmanager.core.services.manifest import base as manifest_base
 from dunamodmanager.core.services.manifest.sync_service import ManifestSyncService
+from tests.test_doubles import create_manifest_plugin
 
 
 @pytest.fixture(autouse=True)
@@ -47,16 +47,9 @@ def _isolate_manifest_locks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _create_mock_plugin(target_file: str = "mod_order.txt") -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
+    return create_manifest_plugin(
         domain_name="test_domain",
-        display_name="Test Game",
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="text_lines",
-            output_file=target_file,
-            backup_retention=3,
-        ),
+        output_file=target_file,
     )
 
 
@@ -527,16 +520,10 @@ def test_manifest_sync_service_restore_manifest_backup(tmp_path: Path) -> None:
     backup.write_text("Restored_Mod\n", encoding="utf-8")
     target.write_text("Current_Mod\n", encoding="utf-8")
 
-    plugin = BaseGamePlugin(
-        game_id="test_game",
+    plugin = create_manifest_plugin(
+        game_dir,
         domain_name="test_domain",
-        display_name="Test Game",
-        deployment_root=game_dir,
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="text_lines",
-            output_file="order.txt",
-        ),
+        output_file="order.txt",
     )
 
     mock_db = MagicMock()

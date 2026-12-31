@@ -83,7 +83,7 @@ def test_deploy_order_is_orderable_path() -> None:
     assert config.is_orderable_path("archive/pc/mod/textures.archive") is True
     assert config.is_orderable_path(Path("archive/pc/mod/tweaks.xl")) is True
     assert config.is_orderable_path("archive/pc/mod/items.archive.xl") is True
-    assert config.is_orderable_path("bin/x64/plugins/cyber_engine_tweaks.dll") is False
+    assert config.is_orderable_path("bin/x64/plugins/script_loader.dll") is False
     assert config.is_orderable_path("r6/scripts/fix.reds") is False
     assert config.is_orderable_path("archive/pc/mod/nested/deep.archive") is False
 

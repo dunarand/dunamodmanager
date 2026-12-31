@@ -9,7 +9,6 @@ from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
     DeploymentManifest,
     DeploymentRecord,
-    DeployOrderConfig,
 )
 from dunamodmanager.core.services.bethesda.header_parser import (
     FLAG_LIGHT,
@@ -18,32 +17,22 @@ from dunamodmanager.core.services.bethesda.header_parser import (
 )
 from dunamodmanager.core.services.bethesda.models import LoadOrderValidationError
 from dunamodmanager.core.services.bethesda.plugins_txt_service import PluginsTxtSyncService
-from tests.unit.core.test_bethesda_header_parser import _build_tes4_record
+from tests.test_doubles import build_tes4_record as _build_tes4_record
+from tests.test_doubles import create_synthetic_bethesda_plugin
 
 
 def _create_bethesda_plugin(game_dir: Path, staging_dir: Path) -> BaseGamePlugin:
     """Create a synthetic Bethesda game plugin."""
-    return BaseGamePlugin(
+    return create_synthetic_bethesda_plugin(
+        game_dir,
+        staging_dir,
         game_id="test_other_game",
         domain_name="test_other_game",
         display_name="Test Game",
-        deployment_root=game_dir,
-        staging_root=staging_dir,
         exe_names=["SampleGame.exe"],
-        launch_method="direct",
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="plugins_txt",
-            plugins_txt_path=str(game_dir / "plugins.txt"),
-            loadorder_txt_path=str(game_dir / "loadorder.txt"),
-            ccc_file_path=str(game_dir / "BaseGame.ccc"),
-            data_subdir="Data",
-            prefix_active_asterisk=True,
-            sync_file_timestamps=True,
-            light_plugins_supported=True,
-            hardcoded_masters=["BaseGame.esm", "Update.esm"],
-            step_size=10,
-        ),
+        ccc_file_path=str(game_dir / "BaseGame.ccc"),
+        sync_file_timestamps=True,
+        hardcoded_masters=["BaseGame.esm", "Update.esm"],
     )
 
 
@@ -458,17 +447,3 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )

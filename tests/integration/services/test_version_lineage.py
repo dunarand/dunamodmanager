@@ -129,12 +129,12 @@ def test_multi_main_modular_components(tmp_path: Path, request) -> None:
         manager.db.save_mod_metadata(
             game_domain,
             mod_uid,
-            {"name": "Audi R8", "version": "1.4", "author": "Author"},
+            {"name": "Sample Vehicle", "version": "1.4", "author": "Author"},
         )
         files_data = [
             {
                 "file_id": "201",
-                "name": "Audi R8 Base Car",
+                "name": "Sample Vehicle Base Car",
                 "version": "1.0",
                 "category_id": 4,
                 "category_name": "OLD_VERSION",
@@ -142,7 +142,7 @@ def test_multi_main_modular_components(tmp_path: Path, request) -> None:
             },
             {
                 "file_id": "202",
-                "name": "Audi R8 Base Car",
+                "name": "Sample Vehicle Base Car",
                 "version": "1.4",
                 "category_id": 1,
                 "category_name": "MAIN",
@@ -150,7 +150,7 @@ def test_multi_main_modular_components(tmp_path: Path, request) -> None:
             },
             {
                 "file_id": "203",
-                "name": "Audi R8 Liberty Walk Body Kit",
+                "name": "Sample Vehicle Body Kit",
                 "version": "1.0",
                 "category_id": 1,
                 "category_name": "MAIN",
@@ -995,17 +995,3 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )

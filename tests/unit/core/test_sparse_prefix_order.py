@@ -20,50 +20,23 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from dunamodmanager.core.config import config
-from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.models.enums import DeployOrderTier, ModStatus
 from dunamodmanager.core.plugins.base import BaseGamePlugin
-from dunamodmanager.core.plugins.models import (
-    DeploymentRule,
-    DeployOrderConfig,
-)
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.conflict_service import CollisionType, ConflictService
 from dunamodmanager.core.services.deploy_order_service import DeployOrderService
 from dunamodmanager.core.staging import stage_mod
+from tests.test_doubles import create_prefix_order_plugin
+from tests.test_doubles import mod_identity as _allocate_mod_uid
 
 
 def _create_sparse_plugin(deployment_root: Path, game_domain: str = "sparsetest") -> BaseGamePlugin:
-    return BaseGamePlugin(
+    return create_prefix_order_plugin(
+        deployment_root,
         game_id="SparseTest",
         domain_name=game_domain,
         display_name="Sparse Test Game",
-        deployment_root=deployment_root,
-        deployment_rules=[
-            DeploymentRule(pattern="**", strategy="symlink"),
-        ],
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="prefix_rename",
-            rule="first_wins",
-            target_patterns=["archive/pc/mod/*.archive"],
-            prefix_format="{index:04d}_",
-            tail_prefix_format="~{index:04d}_",
-            step_size=10,
-        ),
-    )
-
-
-def _allocate_mod_uid(db: DatabaseManager, game_domain: str, provider_id: str) -> str:
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    conn = getattr(db, "conn_mgr", db)
-    return (
-        ModIdentitiesRepository(conn)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
+        rule="first_wins",
     )
 
 

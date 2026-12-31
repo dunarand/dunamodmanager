@@ -249,9 +249,9 @@ def test_execute_branch_step():
 @pytest.mark.parametrize(
     ("signature", "expected_step"),
     [
-        ("redscript_compilation_failure", "matched"),
-        ("REDscript Compilation Failure", "matched"),
-        (" REDSCRIPT--compilation___failure! ", "matched"),
+        ("script_compilation_failure", "matched"),
+        ("Script Compilation Failure", "matched"),
+        (" SCRIPT--compilation___failure! ", "matched"),
         ("different_error", "fallback"),
     ],
 )
@@ -278,7 +278,7 @@ def test_parsed_crash_signature_drives_branch(signature: str, expected_step: str
     logs.analyze_session.return_value = DiagnosticSessionReport(
         game_id="test_game",
         crash_signature=CrashSignature(
-            pattern_name="REDscript Compilation Failure",
+            pattern_name="Script Compilation Failure",
             matched_text="Compilation failed",
             source_file="script.log",
         ),
@@ -287,7 +287,7 @@ def test_parsed_crash_signature_drives_branch(signature: str, expected_step: str
 
     parsed = engine.execute_step(config_obj, "parse", context)
     assert parsed.next_step_id == "branch"
-    assert context.get_state("crash_signature") == "redscript_compilation_failure"
+    assert context.get_state("crash_signature") == "script_compilation_failure"
     assert engine.execute_step(config_obj, "branch", context).next_step_id == expected_step
 
     logs.analyze_session.return_value = DiagnosticSessionReport(game_id="test_game")
@@ -389,21 +389,21 @@ def test_execute_resolution_step_culprit_mod_identification():
     config_obj = TroubleshootConfig(steps={"show_faulting_mod_resolution": step})
     ctx = TroubleshootingContext(game_id="test_game")
     ctx.set_state("faulting_mod_uid", "mod_123")
-    ctx.set_state("faulting_mod_name", "CyberVehicleFramework")
+    ctx.set_state("faulting_mod_name", "SampleVehicleFramework")
     ctx.set_state("faulting_file", "vehicle_speed.reds")
 
     res = engine.execute_step(config_obj, "show_faulting_mod_resolution", ctx)
     assert res.is_resolution is True
-    assert res.resolution_title == "Faulting Mod Detected: CyberVehicleFramework"
-    assert "CyberVehicleFramework" in (res.resolution_description or "")
+    assert res.resolution_title == "Faulting Mod Detected: SampleVehicleFramework"
+    assert "SampleVehicleFramework" in (res.resolution_description or "")
     assert "mod_123" in (res.resolution_description or "")
 
     dis_act = res.resolution_actions[0]
-    assert dis_act.label == "Disable Culprit Mod: CyberVehicleFramework"
+    assert dis_act.label == "Disable Culprit Mod: SampleVehicleFramework"
     assert dis_act.target == "mod_123"
 
     reinstall_act = res.resolution_actions[1]
-    assert reinstall_act.label == "Clean Reinstall Mod: CyberVehicleFramework"
+    assert reinstall_act.label == "Clean Reinstall Mod: SampleVehicleFramework"
     assert reinstall_act.target == "mod_123"
 
 

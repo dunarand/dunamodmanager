@@ -45,11 +45,11 @@ def test_extract_mod_info_legacy_hyphenated_numbers():
     assert res["raw_version"] == "1.0"
     assert res["timestamp"] == 1700000000
 
-    # Test file with dependency versions in the title (e.g. for TET 1.31.0)
-    filename2 = "Sample-Future-for-CET-1-31-0-16300-2-0-3-1725547466.zip"
+    # Test file with dependency versions in the title (e.g. for Framework 1.31.0)
+    filename2 = "Sample-Future-for-Framework-1-31-0-16300-2-0-3-1725547466.zip"
     res2 = extract_mod_info(filename2)
     assert res2 is not None
-    assert res2["name"] == "Sample-Future-for-CET-1-31-0"
+    assert res2["name"] == "Sample-Future-for-Framework-1-31-0"
     assert res2["provider_mod_id"] == "16300"
     assert res2["raw_version"] == "2.0.3"
     assert res2["timestamp"] == 1725547466
@@ -219,7 +219,7 @@ def test_version_comparison_edge_cases():
     # 2. Vanguard auto: 20.7 vs 20.0
     assert not is_version_strictly_newer("20.0", "20.7")
 
-    # 3. Axellysse virtual atelier: 11 vs 4
+    # 3. Sample shop mod: 11 vs 4
     assert not is_version_strictly_newer("4", "11")
 
     # 4. SDH0's vehicle resources: 1.0.9 vs 1.x
@@ -228,7 +228,7 @@ def test_version_comparison_edge_cases():
     # 5. Beautiful IRIS III: 1.0 vs 1.0 (exact same)
     assert not is_version_strictly_newer("1.0", "1.0")
 
-    # 6. Night City traffic overhaul: 2.32 vs 2.01
+    # 6. Sample traffic overhaul: 2.32 vs 2.01
     assert not is_version_strictly_newer("2.01", "2.32")
 
     # 7. Subleader X Veegee: 1.01 vs 1.1 (1.1 > 1.01 in decimal/mod versioning)
@@ -238,7 +238,7 @@ def test_version_comparison_edge_cases():
     # 8. Makeup Enhancer: 1 vs 1 (exact same integer version)
     assert not is_version_strictly_newer("1", "1")
 
-    # 9. Kiroshi optics: 3.0.0 vs 3.0.1 (real upgrade)
+    # 9. Sample optics mod: 3.0.0 vs 3.0.1 (real upgrade)
     assert is_version_strictly_newer("3.0.1", "3.0.0")
 
     # 10. Native Interactions Framework: 1.05b vs 1.1.1
@@ -253,7 +253,7 @@ def test_version_comparison_edge_cases():
     assert is_version_strictly_newer("1.0.0", "1.0.0-alpha")
     assert not is_version_strictly_newer("1.0.0-alpha", "1.0.0")
 
-    # 12. Lizzie's Braindances (11077) and DigitalVixenCore (28390) edge cases
+    # 12. Sample media and core framework edge cases
     assert is_version_strictly_newer("3.16", "3.15")
     assert not is_version_strictly_newer("3.15", "3.16")
     assert is_version_strictly_newer("3.16", "3.14-Math.PI")

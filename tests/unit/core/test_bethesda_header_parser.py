@@ -11,66 +11,7 @@ from dunamodmanager.core.services.bethesda.header_parser import (
     STARFIELD_HEADER_FORMAT,
     BethesdaHeaderParser,
 )
-
-
-def _build_tes4_record(
-    flags: int = 0,
-    masters: list[str] | None = None,
-    author: str = "",
-    description: str = "",
-    is_oblivion: bool = False,
-) -> bytes:
-    """Build a synthetic TES4 record header in memory."""
-    subrecords = bytearray()
-
-    # HEDR subrecord (12 bytes)
-    hedr_payload = b"\x00" * 12
-    subrecords.extend(b"HEDR")
-    subrecords.extend(struct.pack("<H", len(hedr_payload)))
-    subrecords.extend(hedr_payload)
-
-    # CNAM author
-    if author:
-        cnam_payload = author.encode("utf-8") + b"\x00"
-        subrecords.extend(b"CNAM")
-        subrecords.extend(struct.pack("<H", len(cnam_payload)))
-        subrecords.extend(cnam_payload)
-
-    # SNAM description
-    if description:
-        snam_payload = description.encode("utf-8") + b"\x00"
-        subrecords.extend(b"SNAM")
-        subrecords.extend(struct.pack("<H", len(snam_payload)))
-        subrecords.extend(snam_payload)
-
-    # MAST subrecords
-    if masters:
-        for m in masters:
-            m_payload = m.encode("utf-8") + b"\x00"
-            subrecords.extend(b"MAST")
-            subrecords.extend(struct.pack("<H", len(m_payload)))
-            subrecords.extend(m_payload)
-            # Typically followed by DATA subrecord (8 bytes uint64 file size)
-            subrecords.extend(b"DATA")
-            subrecords.extend(struct.pack("<H", 8))
-            subrecords.extend(b"\x00" * 8)
-
-    data_size = len(subrecords)
-
-    # Main record header
-    rec = bytearray()
-    rec.extend(b"TES4")
-    rec.extend(struct.pack("<II", data_size, flags))
-
-    if is_oblivion:
-        # Oblivion has 8 bytes after flags (FormID + Flags)
-        rec.extend(b"\x00" * 8)
-    else:
-        # Skyrim/FO4/FNV has 12 bytes after flags
-        rec.extend(b"\x00" * 12)
-
-    rec.extend(subrecords)
-    return bytes(rec)
+from tests.test_doubles import build_tes4_record as _build_tes4_record
 
 
 def test_parse_standard_24byte_esp(tmp_path: Path) -> None:

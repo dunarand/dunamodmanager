@@ -9,8 +9,8 @@ from dunamodmanager.core.services.bethesda.header_parser import (
     BethesdaHeaderParser,
 )
 from dunamodmanager.core.services.bethesda.plugins_txt_service import PluginsTxtSyncService
+from tests.test_doubles import build_tes4_record as _build_tes4_record
 from tests.test_doubles import create_synthetic_bethesda_plugin
-from tests.unit.core.test_bethesda_header_parser import _build_tes4_record
 
 
 def _create_synthetic_bethesda_plugin(game_dir: Path, staging_dir: Path) -> BaseGamePlugin:

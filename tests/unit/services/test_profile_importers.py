@@ -47,7 +47,7 @@ def test_dmm_profile_importer():
 
 def test_vortex_profile_importer():
     profile_data = {
-        "id": "vortex-cp2077-1",
+        "id": "vortex-testgame-1",
         "name": "Vortex Heavy Build",
         "modState": {
             "107": {"enabled": True},

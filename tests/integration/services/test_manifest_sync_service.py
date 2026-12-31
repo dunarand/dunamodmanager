@@ -4,28 +4,21 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from dunamodmanager.core.plugins.base import BaseGamePlugin
-from dunamodmanager.core.plugins.models import DeployOrderConfig
 from dunamodmanager.core.services.game_launcher_service import GameLauncherService
 from dunamodmanager.core.services.manifest.sync_service import (
     ManifestSyncService,
     ManifestSyncStatus,
 )
+from tests.test_doubles import create_manifest_plugin
 
 
 def _setup_test_plugin(game_dir: Path, out_filename: str = "mod_order.txt") -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
+    return create_manifest_plugin(
+        game_dir,
         domain_name="test_domain",
-        display_name="Test Game",
-        deployment_root=game_dir,
         exe_names=["game"],
         launch_method="direct",
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="text_lines",
-            output_file=out_filename,
-            backup_retention=3,
-        ),
+        output_file=out_filename,
     )
 
 
@@ -116,17 +109,3 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )

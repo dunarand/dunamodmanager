@@ -26,6 +26,7 @@ from dunamodmanager.core.plugins.strategies import CopyStrategy
 from dunamodmanager.core.services.mod_service import ModService
 from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
 from dunamodmanager.core.staging import stage_mod
+from tests.test_doubles import create_test_plugin
 
 
 @pytest.fixture
@@ -35,11 +36,8 @@ def temp_env(isolated_db, tmp_path: Path):
 
 
 def _deployment_plugin(game_dir: Path, strategy: str) -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=game_dir,
+    return create_test_plugin(
+        game_dir,
         deployment_rules=[DeploymentRule(pattern="*", strategy=strategy)],
     )
 

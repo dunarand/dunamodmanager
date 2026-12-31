@@ -41,8 +41,28 @@ from dunamodmanager.core.troubleshooting.session import ModSnapshot
 class TestReinstallAndUpdateContracts:
     """Verify reinstall and update actions execute truthfully or fail truthfully."""
 
-    def test_reinstall_mod_executes_via_manager(self) -> None:
-        """Supported reinstall_mod delegates to manager.reinstall_mod and succeeds."""
+    @pytest.mark.parametrize(
+        ("action", "expected_method"),
+        [
+            (
+                ResolutionAction.reinstall_mod("mod_a", label="Clean Reinstall Mod Alpha"),
+                "reinstall_mod",
+            ),
+            (
+                ResolutionAction(
+                    type=ResolutionActionType.UPDATE_MOD,
+                    target="mod_a",
+                    label="Update Mod Alpha",
+                ),
+                "update_mod",
+            ),
+        ],
+        ids=["reinstall", "update"],
+    )
+    def test_reinstall_and_update_execute_via_manager(
+        self, action: ResolutionAction, expected_method: str
+    ) -> None:
+        """Supported reinstall/update actions delegate to the matching manager method."""
         mock_mgr = MagicMock()
         mock_mgr.get_local_mods.return_value = [{"mod_uid": "mod_a", "title": "Mod Alpha"}]
         context = TroubleshootingContext(
@@ -52,37 +72,28 @@ class TestReinstallAndUpdateContracts:
         )
         engine = TroubleshootingEngine()
 
-        action = ResolutionAction.reinstall_mod("mod_a", label="Clean Reinstall Mod Alpha")
         res = engine.execute_resolution_action(action, context)
 
         assert res["success"] is True
-        assert res.get("action") == "reinstall_mod"
-        mock_mgr.reinstall_mod.assert_called_once_with("test_game", "mod_a")
+        assert res.get("action") == expected_method
+        getattr(mock_mgr, expected_method).assert_called_once_with("test_game", "mod_a")
 
-    def test_update_mod_executes_via_manager(self) -> None:
-        """Supported update_mod delegates to manager.update_mod and succeeds."""
-        mock_mgr = MagicMock()
-        mock_mgr.get_local_mods.return_value = [{"mod_uid": "mod_a", "title": "Mod Alpha"}]
-        context = TroubleshootingContext(
-            game_id="test_game",
-            manager=mock_mgr,
-            session=SimpleNamespace(snapshot=ModSnapshot("test_game")),
-        )
-        engine = TroubleshootingEngine()
-
-        action = ResolutionAction(
-            type=ResolutionActionType.UPDATE_MOD,
-            target="mod_a",
-            label="Update Mod Alpha",
-        )
-        res = engine.execute_resolution_action(action, context)
-
-        assert res["success"] is True
-        assert res.get("action") == "update_mod"
-        mock_mgr.update_mod.assert_called_once_with("test_game", "mod_a")
-
-    def test_reinstall_mod_returns_truthful_failure_when_unsupported(self) -> None:
-        """If manager lacks reinstall_mod, return a truthful failure."""
+    @pytest.mark.parametrize(
+        "action",
+        [
+            ResolutionAction.reinstall_mod("mod_a", label="Clean Reinstall Mod Alpha"),
+            ResolutionAction(
+                type=ResolutionActionType.UPDATE_MOD,
+                target="mod_a",
+                label="Update Mod Alpha",
+            ),
+        ],
+        ids=["reinstall", "update"],
+    )
+    def test_reinstall_and_update_return_truthful_failure_when_unsupported(
+        self, action: ResolutionAction
+    ) -> None:
+        """If manager lacks the requested method, return a truthful failure."""
         mgr = SimpleNamespace(get_local_mods=MagicMock(return_value=[]))
         context = TroubleshootingContext(
             game_id="test_game",
@@ -91,27 +102,6 @@ class TestReinstallAndUpdateContracts:
         )
         engine = TroubleshootingEngine()
 
-        action = ResolutionAction.reinstall_mod("mod_a", label="Clean Reinstall Mod Alpha")
-        res = engine.execute_resolution_action(action, context)
-
-        assert res["success"] is False
-        assert "not supported" in res["error"].lower()
-
-    def test_update_mod_returns_truthful_failure_when_unsupported(self) -> None:
-        """If manager lacks update_mod, return a truthful failure."""
-        mgr = SimpleNamespace(get_local_mods=MagicMock(return_value=[]))
-        context = TroubleshootingContext(
-            game_id="test_game",
-            manager=mgr,
-            session=SimpleNamespace(snapshot=ModSnapshot("test_game")),
-        )
-        engine = TroubleshootingEngine()
-
-        action = ResolutionAction(
-            type=ResolutionActionType.UPDATE_MOD,
-            target="mod_a",
-            label="Update Mod Alpha",
-        )
         res = engine.execute_resolution_action(action, context)
 
         assert res["success"] is False

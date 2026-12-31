@@ -21,28 +21,16 @@ from dunamodmanager.core.services import relink_transaction
 from dunamodmanager.core.services.deploy_order_service import DeployOrderService
 from dunamodmanager.core.services.profile_service import ProfileService
 from dunamodmanager.core.staging import disable_mod, stage_mod
+from tests.test_doubles import create_prefix_order_plugin
+from tests.test_doubles import mod_identity as _mod_identity
 
 
 def _create_prefix_test_plugin(deployment_root: Path) -> BaseGamePlugin:
-    return BaseGamePlugin(
+    return create_prefix_order_plugin(
+        deployment_root,
         game_id="Test Game",
         domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=deployment_root,
-        deployment_rules=[
-            DeploymentRule(pattern="**", strategy="symlink"),
-        ],
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="prefix_rename",
-            rule="last_wins",
-            target_patterns=[
-                "archive/pc/mod/*.archive",
-                "archive/pc/mod/*.xl",
-            ],
-            prefix_format="{index:04d}_",
-            step_size=10,
-        ),
+        target_patterns=("archive/pc/mod/*.archive", "archive/pc/mod/*.xl"),
     )
 
 
@@ -408,7 +396,7 @@ def test_deploy_order_service_filters_non_orderable_mods(
     (mod_a_dir / "archive" / "pc" / "mod" / "a.archive").write_text("archive data")
     (mod_a_dir / ".dmm_staged").write_text("ModA.zip")
 
-    # 2. Mod B: enabled with pure script / CET file (NOT orderable)
+    # 2. Mod B: enabled with pure script mod file (NOT orderable)
     mod_b_dir = staging_root / f"ModB_{parent_2}"
     (mod_b_dir / "bin" / "x64" / "plugins" / "test_script_framework" / "mods" / "b").mkdir(
         parents=True
@@ -470,7 +458,7 @@ def test_deploy_order_service_pruning_and_contiguous_compaction(
         lambda _: staging_root,
     )
 
-    # Mod 1: Non-orderable (e.g. CET)
+    # Mod 1: Non-orderable (e.g. script framework)
     mod1_dir = staging_root / f"Mod1_{parent_1}"
     (mod1_dir / "bin" / "x64" / "plugins" / "test_script_framework").mkdir(parents=True)
     (mod1_dir / "bin" / "x64" / "plugins" / "test_script_framework" / "init.lua").write_text("lua")
@@ -501,7 +489,7 @@ def test_deploy_order_service_pruning_and_contiguous_compaction(
     (mod6_dir / ".dmm_staged").write_text("mod6.zip")
 
     # Pre-populate DB with gap-ridden orders:
-    # 1: Mod 1 (CET)
+    # 1: Mod 1 (script framework)
     # 2: Mod 2 (TestVehicle 1)
     # 3: Mod 3 (TestVehicle 2)
     # 4: Mod 4 (TestScript)
@@ -1250,7 +1238,7 @@ def test_enable_mod_persists_body_order_in_linear_mode(
 
     mod_dir = staging_root / f"LinearMod_{parent_1}"
     (mod_dir / "Data").mkdir(parents=True)
-    from tests.unit.core.test_bethesda_header_parser import _build_tes4_record
+    from tests.test_doubles import build_tes4_record as _build_tes4_record
 
     (mod_dir / "Data" / "plugin.esp").write_bytes(_build_tes4_record())
     (mod_dir / ".dmm_staged").write_text("mod201.zip")
@@ -2920,20 +2908,6 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )
 
 
 def test_recovery_scans_each_parent_once_and_restores_sibling_journals(
