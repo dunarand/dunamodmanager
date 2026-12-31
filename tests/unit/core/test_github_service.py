@@ -20,6 +20,7 @@ from dunamodmanager.core.api.auth import (
 )
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
+from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.github_service import GitHubModService, GitHubRateLimitError
 from dunamodmanager.core.services.local_mod_scanner import LocalModScanner
 from dunamodmanager.core.services.mod_metadata_sync import (
@@ -29,6 +30,7 @@ from dunamodmanager.core.services.mod_metadata_sync import (
     parse_and_fetch_mods,
 )
 from tests.test_doubles import DummyHTTPResponse as _DummyResponse
+from tests.test_doubles import create_test_plugin
 
 
 @pytest.fixture(autouse=True)
@@ -697,24 +699,23 @@ def test_scanner_and_parser_github_update_detection_and_activity_feed(
     dl_dir = tmp_path / "downloads" / "testgame"
     dl_dir.mkdir(parents=True, exist_ok=True)
 
+    game_dir = tmp_path / "game_testgame"
+    game_dir.mkdir(parents=True, exist_ok=True)
+    plugin_registry.register(
+        create_test_plugin(
+            game_dir,
+            game_id="testgame",
+            domain_name="testgame",
+            display_name="Test Game",
+        )
+    )
+
     from dunamodmanager.core import config as config_mod
 
     monkeypatch.setattr(config_mod.config, "db_path", db_path)
     monkeypatch.setattr(config_mod.config, "get_game_download_dir", lambda _g: dl_dir)
     monkeypatch.setattr(config_mod.config, "smart_update_enabled", False)
     monkeypatch.setattr(config_mod.config, "smart_update_skip_unstaged", False)
-    monkeypatch.setattr(
-        "dunamodmanager.core.services.mod_metadata_sync.get_game_domain", lambda _g: "testgame"
-    )
-    monkeypatch.setattr(
-        "dunamodmanager.core.services.local_mod_scanner.get_game_domain", lambda _g: "testgame"
-    )
-    monkeypatch.setattr(
-        "dunamodmanager.core.services.github_service.get_game_domain", lambda _g: "testgame"
-    )
-    monkeypatch.setattr(
-        "dunamodmanager.core.services.activity_service.get_game_domain", lambda _g: "testgame"
-    )
 
     dummy_mgr = MagicMock()
     dummy_mgr.config = config_mod.config
@@ -915,18 +916,22 @@ def test_github_sync_distinguishes_failed_releases_from_empty_releases(
     db = isolated_db
     dl_dir = tmp_path / "downloads" / "testgame"
     dl_dir.mkdir(parents=True, exist_ok=True)
+    game_dir = tmp_path / "game_testgame"
+    game_dir.mkdir(parents=True, exist_ok=True)
+    plugin_registry.register(
+        create_test_plugin(
+            game_dir,
+            game_id="testgame",
+            domain_name="testgame",
+            display_name="Test Game",
+        )
+    )
     from dunamodmanager.core import config as config_mod
 
     monkeypatch.setattr(config_mod.config, "db_path", db.db_path)
     monkeypatch.setattr(config_mod.config, "get_game_download_dir", lambda _g: dl_dir)
     monkeypatch.setattr(config_mod.config, "smart_update_enabled", False)
     monkeypatch.setattr(config_mod.config, "smart_update_skip_unstaged", False)
-    monkeypatch.setattr(
-        "dunamodmanager.core.services.mod_metadata_sync.get_game_domain", lambda _g: "testgame"
-    )
-    monkeypatch.setattr(
-        "dunamodmanager.core.services.github_service.get_game_domain", lambda _g: "testgame"
-    )
 
     mod_uid = db.identities.get_or_create(
         ProviderModReference("testgame", ModSourceType.GITHUB, "sample-org/sample-mod")

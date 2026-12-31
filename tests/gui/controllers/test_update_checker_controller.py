@@ -8,8 +8,11 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("GLib", "2.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import GLib, Gtk  # type: ignore # noqa: E402
+from gi.repository import Adw, GLib, Gtk  # type: ignore # noqa: E402
 
+from dunamodmanager.core.config import config  # noqa: E402
+from dunamodmanager.core.i18n import translate, translate_plural  # noqa: E402
+from dunamodmanager.gui.controllers import update_checker  # noqa: E402
 from dunamodmanager.gui.controllers.update_checker import UpdateCheckController  # noqa: E402
 from dunamodmanager.gui.library_pane.batch_progress import BatchProgressWidget  # noqa: E402
 from dunamodmanager.gui.models import ModItem  # noqa: E402
@@ -28,407 +31,356 @@ def _create_mock_window(selected_mods=None, mod_item=None):
     )
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("manual", [False, True])
-def test_application_update_preference_preserves_manual_checks(enabled, manual):
-    from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
+@pytest.fixture
+def update_checker_env(monkeypatch, sync_background):
+    """Configure an isolated UpdateCheckController harness using real config and inline jobs."""
+    prev_game_id = config.active_game_id
+    config.active_game_id = "test_game"
+    sync_background(update_checker)
+
+    parse_mock = MagicMock(return_value={})
+    log_limits_mock = MagicMock()
+    monkeypatch.setattr(update_checker, "parse_and_fetch_mods", parse_mock)
+    monkeypatch.setattr("dunamodmanager.core.api.nexus_client.log_api_limits", log_limits_mock)
+
+    presented_dialogs: list[Adw.MessageDialog] = []
+    created_dialogs: list[Adw.MessageDialog] = []
+    real_message_dialog = Adw.MessageDialog
+
+    def _create_dialog(*args, transient_for=None, **kwargs):
+        real_parent = transient_for if isinstance(transient_for, Gtk.Window) else None
+        dialog = real_message_dialog(*args, transient_for=real_parent, **kwargs)
+        created_dialogs.append(dialog)
+        return dialog
+
+    monkeypatch.setattr(
+        update_checker,
+        "Adw",
+        SimpleNamespace(
+            MessageDialog=_create_dialog,
+            ResponseAppearance=Adw.ResponseAppearance,
+        ),
+    )
+    monkeypatch.setattr(
+        real_message_dialog,
+        "present",
+        lambda self: presented_dialogs.append(self),
+    )
 
     win = _create_mock_window()
-    controller = UpdateCheckController(win)
-    cfg = SimpleNamespace(auto_check_app_updates=enabled)
+    controller = UpdateCheckController(window=win)
+    try:
+        yield SimpleNamespace(
+            cfg=config,
+            win=win,
+            controller=controller,
+            parse_and_fetch_mods=parse_mock,
+            log_api_limits=log_limits_mock,
+            presented_dialogs=presented_dialogs,
+        )
+    finally:
+        for dialog in created_dialogs:
+            dialog.destroy()
+        config.active_game_id = prev_game_id
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("manual", [False, True])
+def test_application_update_preference_preserves_manual_checks(
+    enabled, manual, update_checker_env, monkeypatch
+):
+    from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
+
+    env = update_checker_env
+    env.cfg.auto_check_app_updates = enabled
     release = DmmReleaseInfo("99.0.0", "v99.0.0", "", "", is_newer=True)
-    win.manager.check_for_dmm_updates.return_value = release
+    env.win.manager.check_for_dmm_updates.return_value = release
 
-    def dispatch(task, on_success, on_error):
-        on_success(task())
+    dialog = MagicMock()
+    monkeypatch.setattr("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog", dialog)
+    _check_application_updates(env.controller, manual=manual)
 
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
-        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
-        patch("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog") as dialog,
-    ):
-        _check_application_updates(controller, manual=manual)
-        if manual:
-            win.manager.check_for_dmm_updates.assert_called_once_with(force=True)
-            dialog.return_value.present.assert_called_once()
-        elif enabled:
-            win.manager.check_for_dmm_updates.assert_called_once_with(force=False)
-            win.toast_overlay.add_toast.assert_called_once()
-        else:
-            win.manager.check_for_dmm_updates.assert_not_called()
-            win.toast_overlay.add_toast.assert_not_called()
-            dialog.assert_not_called()
+    if manual:
+        env.win.manager.check_for_dmm_updates.assert_called_once_with(force=True)
+        dialog.return_value.present.assert_called_once()
+    elif enabled:
+        env.win.manager.check_for_dmm_updates.assert_called_once_with(force=False)
+        env.win.toast_overlay.add_toast.assert_called_once()
+    else:
+        env.win.manager.check_for_dmm_updates.assert_not_called()
+        env.win.toast_overlay.add_toast.assert_not_called()
+        dialog.assert_not_called()
 
 
 @pytest.mark.parametrize("simulated", [False, True])
-def test_application_update_result_after_disable_is_suppressed(simulated):
+def test_application_update_result_after_disable_is_suppressed(
+    simulated, update_checker_env, queued_background, monkeypatch
+):
     from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
 
-    win = _create_mock_window()
-    controller = UpdateCheckController(win)
-    cfg = SimpleNamespace(auto_check_app_updates=True)
+    env = update_checker_env
+    env.cfg.auto_check_app_updates = True
     release = DmmReleaseInfo("99.0.0", "v99.0.0", "", "", is_newer=True, is_simulated=simulated)
-    win.manager.check_for_dmm_updates.return_value = release
-    pending = []
+    env.win.manager.check_for_dmm_updates.return_value = release
+    queue = queued_background(update_checker)
 
-    def dispatch(task, on_success, on_error):
-        pending.append((task(), on_success))
+    dialog = MagicMock()
+    monkeypatch.setattr("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog", dialog)
 
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
-        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
-        patch("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog") as dialog,
-    ):
-        _check_application_updates(controller)
-        cfg.auto_check_app_updates = False
-        result, complete = pending.pop()
-        complete(result)
-        win.toast_overlay.add_toast.assert_not_called()
-        dialog.assert_not_called()
-        cfg.auto_check_app_updates = True
-        _check_application_updates(controller)
-        result, complete = pending.pop()
-        complete(result)
-        assert win.manager.check_for_dmm_updates.call_count == 2
-        if simulated:
-            dialog.return_value.present.assert_called_once()
-        else:
-            win.toast_overlay.add_toast.assert_called_once()
+    _check_application_updates(env.controller)
+    job = queue.jobs.pop()
+    result = job.task()
+    env.cfg.auto_check_app_updates = False
+    job.on_success(result)
+    env.win.toast_overlay.add_toast.assert_not_called()
+    dialog.assert_not_called()
+
+    env.cfg.auto_check_app_updates = True
+    _check_application_updates(env.controller)
+    queue.run_next()
+    assert env.win.manager.check_for_dmm_updates.call_count == 2
+    if simulated:
+        dialog.return_value.present.assert_called_once()
+    else:
+        env.win.toast_overlay.add_toast.assert_called_once()
 
 
 @pytest.mark.parametrize("manual", [False, True])
-def test_application_update_network_failure(manual):
-    win = _create_mock_window()
-    controller = UpdateCheckController(win)
-    cfg = SimpleNamespace(auto_check_app_updates=not manual)
-    win.manager.check_for_dmm_updates.side_effect = OSError("connection dropped")
+def test_application_update_network_failure(manual, update_checker_env):
+    env = update_checker_env
+    env.cfg.auto_check_app_updates = not manual
+    env.win.manager.check_for_dmm_updates.side_effect = OSError("connection dropped")
 
-    def dispatch(task, on_success, on_error):
-        try:
-            result = task()
-        except OSError as err:
-            on_error(err)
-        else:
-            on_success(result)
-
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
-        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
-    ):
-        _check_application_updates(controller, manual=manual)
-    win.manager.check_for_dmm_updates.assert_called_once_with(force=manual)
-    assert win.show_toast.call_count == int(manual)
-    win.toast_overlay.add_toast.assert_not_called()
+    _check_application_updates(env.controller, manual=manual)
+    env.win.manager.check_for_dmm_updates.assert_called_once_with(force=manual)
+    assert env.win.show_toast.call_count == int(manual)
+    env.win.toast_overlay.add_toast.assert_not_called()
 
 
-def test_manual_application_update_distinguishes_check_failure_from_up_to_date():
+def test_manual_application_update_distinguishes_check_failure_from_up_to_date(update_checker_env):
     from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
 
-    win = _create_mock_window()
-    controller = UpdateCheckController(win)
-    cfg = SimpleNamespace(auto_check_app_updates=False)
+    env = update_checker_env
+    env.cfg.auto_check_app_updates = False
 
-    def dispatch(task, on_success, on_error):
-        on_success(task())
-
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
-        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
-    ):
-        win.manager.check_for_dmm_updates.return_value = None
-        _check_application_updates(controller, manual=True)
-        win.show_toast.assert_called_once()
-        assert "failed" in win.show_toast.call_args.args[0].lower()
-        win.toast_overlay.add_toast.assert_not_called()
-
-        win.reset_mock()
-        win.manager.check_for_dmm_updates.return_value = DmmReleaseInfo(
-            "1.0.0", "v1.0.0", "", "", is_newer=False
+    env.win.manager.check_for_dmm_updates.return_value = None
+    _check_application_updates(env.controller, manual=True)
+    env.win.show_toast.assert_called_once_with(
+        translate(
+            "ui.dmm_update.toast_check_failed",
+            error=translate("cli.update.check_failed"),
         )
-        _check_application_updates(controller, manual=True)
-        win.show_toast.assert_not_called()
-        win.toast_overlay.add_toast.assert_called_once()
+    )
+    env.win.toast_overlay.add_toast.assert_not_called()
+
+    env.win.reset_mock()
+    env.win.manager.check_for_dmm_updates.return_value = DmmReleaseInfo(
+        "1.0.0", "v1.0.0", "", "", is_newer=False
+    )
+    _check_application_updates(env.controller, manual=True)
+    env.win.show_toast.assert_not_called()
+    env.win.toast_overlay.add_toast.assert_called_once()
 
 
-def test_application_update_check_deduplicates_overlapping_requests_and_dialogs():
+def test_application_update_check_deduplicates_overlapping_requests_and_dialogs(
+    update_checker_env, queued_background, monkeypatch
+):
     from dunamodmanager.core.services.dmm_update_service import DmmReleaseInfo
 
-    win = _create_mock_window()
-    controller = UpdateCheckController(win)
-    cfg = SimpleNamespace(auto_check_app_updates=True)
+    env = update_checker_env
+    env.cfg.auto_check_app_updates = True
     release = DmmReleaseInfo("99.0.0", "v99.0.0", "", "", is_newer=True)
-    win.manager.check_for_dmm_updates.return_value = release
-    pending = []
+    env.win.manager.check_for_dmm_updates.return_value = release
+    queue = queued_background(update_checker)
 
-    def dispatch(task, on_success, on_error):
-        pending.append((task, on_success))
+    dialog_cls = MagicMock()
+    dialog_instance = dialog_cls.return_value
+    dialog_instance._closed = False
+    monkeypatch.setattr("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog", dialog_cls)
 
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
-        patch("dunamodmanager.gui.controllers.update_checker.run_in_background", dispatch),
-        patch("dunamodmanager.gui.dmm_update_dialog.DmmUpdateDialog") as dialog_cls,
-    ):
-        dialog_instance = dialog_cls.return_value
-        dialog_instance._closed = False
+    _check_application_updates(env.controller, manual=True)
+    _check_application_updates(env.controller, manual=True)
+    assert len(queue) == 1
 
-        _check_application_updates(controller, manual=True)
-        _check_application_updates(controller, manual=True)
-        assert len(pending) == 1
+    queue.run_next()
+    dialog_cls.assert_called_once()
+    dialog_instance.present.assert_called_once()
 
-        task, on_success = pending.pop()
-        on_success(task())
-        dialog_cls.assert_called_once()
-        dialog_instance.present.assert_called_once()
-
-        _check_application_updates(controller, manual=True)
-        assert len(pending) == 0
-        assert dialog_instance.present.call_count == 2
+    _check_application_updates(env.controller, manual=True)
+    assert len(queue) == 0
+    assert dialog_instance.present.call_count == 2
 
 
-def test_cleanup_removes_source():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
+def test_cleanup_removes_source(update_checker_env, monkeypatch):
+    controller = update_checker_env.controller
     controller._scheduled_update_source_id = 42
 
-    with patch("dunamodmanager.gui.controllers.update_checker.GLib.source_remove") as mock_remove:
-        controller.cleanup()
-        mock_remove.assert_called_once_with(42)
-        assert controller._scheduled_update_source_id is None
+    mock_remove = MagicMock()
+    monkeypatch.setattr(update_checker.GLib, "source_remove", mock_remove)
+    controller.cleanup()
+    mock_remove.assert_called_once_with(42)
+    assert controller._scheduled_update_source_id is None
 
     # Calling again when None is safe no-op
-    with patch("dunamodmanager.gui.controllers.update_checker.GLib.source_remove") as mock_remove:
-        controller.cleanup()
-        mock_remove.assert_not_called()
+    mock_remove.reset_mock()
+    controller.cleanup()
+    mock_remove.assert_not_called()
 
 
-def test_setup_scheduled_updates_disabled():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
-    controller._scheduled_update_source_id = 99
+def test_setup_scheduled_updates_disabled(update_checker_env, monkeypatch):
+    env = update_checker_env
+    env.controller._scheduled_update_source_id = 99
+    env.cfg.smart_update_scheduled_enabled = False
 
-    mock_cfg = MagicMock()
-    mock_cfg.smart_update_scheduled_enabled = False
-
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch("dunamodmanager.gui.controllers.update_checker.GLib.source_remove") as mock_remove,
-    ):
-        controller._setup_scheduled_updates()
-        mock_remove.assert_called_once_with(99)
-        assert controller._scheduled_update_source_id is None
+    mock_remove = MagicMock()
+    monkeypatch.setattr(update_checker.GLib, "source_remove", mock_remove)
+    env.controller._setup_scheduled_updates()
+    mock_remove.assert_called_once_with(99)
+    assert env.controller._scheduled_update_source_id is None
 
 
-def test_setup_scheduled_updates_enabled():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
+def test_setup_scheduled_updates_enabled(update_checker_env, monkeypatch):
+    env = update_checker_env
+    env.cfg.smart_update_scheduled_enabled = True
+    env.cfg.smart_update_schedule_interval_hours = 6
+    env.cfg.last_update_check_timestamp = 0
 
-    mock_cfg = MagicMock()
-    mock_cfg.smart_update_scheduled_enabled = True
-    mock_cfg.smart_update_schedule_interval_hours = 6
-    mock_cfg.last_update_check_timestamp = 0
-
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.GLib.timeout_add_seconds",
-            return_value=123,
-        ) as mock_timeout,
-    ):
-        controller._setup_scheduled_updates()
-        mock_timeout.assert_called_once()
-        assert controller._scheduled_update_source_id == 123
+    mock_timeout = MagicMock(return_value=123)
+    monkeypatch.setattr(update_checker.GLib, "timeout_add_seconds", mock_timeout)
+    env.controller._setup_scheduled_updates()
+    mock_timeout.assert_called_once()
+    assert env.controller._scheduled_update_source_id == 123
 
 
-def test_check_for_updates_async_manual_success_counts():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
-
-    mock_cfg = MagicMock()
-    mock_cfg.active_game_id = "test_game"
+def test_check_for_updates_async_manual_success_counts(update_checker_env):
+    env = update_checker_env
 
     # Test 0 updates
-    win.manager.get_local_mods.return_value = [{"is_outdated": False}]
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.check_for_updates_async(is_scheduled=False)
-        win.begin_busy.assert_not_called()
-        win.end_busy.assert_not_called()
-        win.show_toast.assert_any_call("Update check completed: No updates available.")
-        win.finish_batch_task.assert_called_once_with("updates", "All mods up to date")
+    env.win.manager.get_local_mods.return_value = [{"is_outdated": False}]
+    env.controller.check_for_updates_async(is_scheduled=False)
+    env.win.begin_busy.assert_not_called()
+    env.win.end_busy.assert_not_called()
+    env.win.show_toast.assert_any_call(
+        translate("ui.controllers.update_checker.completed_no_updates")
+    )
+    env.win.finish_batch_task.assert_called_once_with(
+        "updates", translate("ui.controllers.update_checker.all_mods_up_to_date")
+    )
 
     # Test 1 update
-    win.reset_mock()
-    win.manager.get_local_mods.return_value = [{"is_outdated": True}]
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.check_for_updates_async(is_scheduled=False)
-        win.show_toast.assert_any_call("Update check completed: 1 update available.")
-        win.finish_batch_task.assert_called_once_with("updates", "1 update available")
+    env.win.reset_mock()
+    env.win.manager.get_local_mods.return_value = [{"is_outdated": True}]
+    env.controller.check_for_updates_async(is_scheduled=False)
+    env.win.show_toast.assert_any_call(
+        translate_plural("ui.controllers.update_checker.completed_updates_available", 1)
+    )
+    env.win.finish_batch_task.assert_called_once_with(
+        "updates",
+        translate_plural("ui.controllers.update_checker.updates_available_summary", 1),
+    )
 
     # Test N updates
-    win.reset_mock()
-    win.manager.get_local_mods.return_value = [{"is_outdated": True}, {"is_outdated": True}]
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.check_for_updates_async(is_scheduled=False)
-        win.show_toast.assert_any_call("Update check completed: 2 updates available.")
-        win.finish_batch_task.assert_called_once_with("updates", "2 updates available")
+    env.win.reset_mock()
+    env.win.manager.get_local_mods.return_value = [{"is_outdated": True}, {"is_outdated": True}]
+    env.controller.check_for_updates_async(is_scheduled=False)
+    env.win.show_toast.assert_any_call(
+        translate_plural("ui.controllers.update_checker.completed_updates_available", 2)
+    )
+    env.win.finish_batch_task.assert_called_once_with(
+        "updates",
+        translate_plural("ui.controllers.update_checker.updates_available_summary", 2),
+    )
 
 
-def test_check_for_updates_async_scheduled_and_error():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
-
-    mock_cfg = MagicMock()
-    mock_cfg.active_game_id = "test_game"
+def test_check_for_updates_async_scheduled_and_error(update_checker_env):
+    env = update_checker_env
 
     # Scheduled doesn't start or stop spinner
-    win.manager.get_local_mods.return_value = []
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.check_for_updates_async(is_scheduled=True)
-        win.begin_busy.assert_not_called()
-        win.end_busy.assert_not_called()
-        win.show_toast.assert_called_once_with("Scheduled update check: No updates available.")
+    env.win.manager.get_local_mods.return_value = []
+    env.controller.check_for_updates_async(is_scheduled=True)
+    env.win.begin_busy.assert_not_called()
+    env.win.end_busy.assert_not_called()
+    env.win.show_toast.assert_called_once_with(
+        translate("ui.controllers.update_checker.scheduled_no_updates")
+    )
 
     # Error case
-    win.reset_mock()
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: on_error(
-                RuntimeError("network down")
-            ),
-        ),
-    ):
-        controller.check_for_updates_async(is_scheduled=False)
-        win.finish_batch_task.assert_called_once_with("updates", "Update check failed")
-        win.on_fetch_error.assert_called_once()
+    env.win.reset_mock()
+    env.parse_and_fetch_mods.side_effect = RuntimeError("network down")
+    env.controller.check_for_updates_async(is_scheduled=False)
+    env.win.finish_batch_task.assert_called_once_with(
+        "updates", translate("ui.controllers.update_checker.update_failed")
+    )
+    env.win.on_fetch_error.assert_called_once()
 
 
-def test_on_check_updates_clicked():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
-
-    controller.on_check_updates_clicked(MagicMock())
-    win.check_for_updates_async.assert_called_once_with(is_scheduled=False, is_manual_button=True)
+def test_on_check_updates_clicked(update_checker_env):
+    update_checker_env.controller.on_check_updates_clicked(MagicMock())
+    update_checker_env.win.check_for_updates_async.assert_called_once_with(
+        is_scheduled=False, is_manual_button=True
+    )
 
 
 @pytest.mark.parametrize("target_is_active", [True, False], ids=["active", "inactive"])
-def test_on_check_game_updates_target(target_is_active):
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
-
-    mock_cfg = MagicMock()
-    mock_cfg.active_game_id = "other_game" if target_is_active else "test_game"
-    win.manager.get_local_mods.return_value = [{"is_outdated": True}]
-    win.manager.get_known_activity_keys.return_value = set()
-    activity = {"mod_uid": "test-mod", "file_id": "17", "category_name": "FILE_DEMOTED"}
-    win.manager.get_activity_feed.return_value = [activity]
-    win.manager.get_activity_unread_count.return_value = 1
+def test_on_check_game_updates_target(target_is_active, update_checker_env):
+    env = update_checker_env
+    env.cfg.active_game_id = "other_game" if target_is_active else "test_game"
+    env.win.manager.get_local_mods.return_value = [{"is_outdated": True}]
+    env.win.manager.get_known_activity_keys.return_value = set()
+    activity = {
+        "mod_uid": "test-mod",
+        "file_id": "17",
+        "mod_title": "Test Mod",
+        "category_name": "FILE_DEMOTED",
+        "file_name": "demoted.zip",
+    }
+    env.win.manager.get_activity_feed.return_value = [activity]
+    env.win.manager.get_activity_unread_count.return_value = 1
 
     param = GLib.Variant.new_string("other_game")
-
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-        patch.object(controller, "_show_activity_alert_dialog") as alert,
-    ):
-        controller.on_check_game_updates_target(None, param)
-        win.end_busy.assert_not_called()
-        win.manager.get_local_mods.assert_called_once_with("other_game")
-        if target_is_active:
-            win.load_mods_from_db.assert_called_once_with(immediate=True)
-            alert.assert_called_once_with([activity])
-        else:
-            win.load_mods_from_db.assert_not_called()
-            alert.assert_not_called()
-        win.show_toast.assert_any_call("Update check completed for other_game: 1 update available.")
-        win.finish_batch_task.assert_called_once_with("updates", "1 update available")
+    env.controller.on_check_game_updates_target(None, param)
+    env.win.end_busy.assert_not_called()
+    env.win.manager.get_local_mods.assert_called_once_with("other_game")
+    if target_is_active:
+        env.win.load_mods_from_db.assert_called_once_with(immediate=True)
+        assert len(env.presented_dialogs) == 1
+        assert "demoted.zip" in env.presented_dialogs[0].get_property("body")
+    else:
+        env.win.load_mods_from_db.assert_not_called()
+        assert env.presented_dialogs == []
+    env.win.show_toast.assert_any_call(
+        translate_plural(
+            "ui.controllers.update_checker.completed_game_updates_available",
+            1,
+            game="other_game",
+        )
+    )
+    env.win.finish_batch_task.assert_called_once_with(
+        "updates",
+        translate_plural("ui.controllers.update_checker.updates_available_summary", 1),
+    )
 
     # Error path
-    win.reset_mock()
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: on_error(
-                RuntimeError("API error")
-            ),
-        ),
-    ):
-        controller.on_check_game_updates_target(None, param)
-        win.end_busy.assert_not_called()
-        win.finish_batch_task.assert_called_once_with("updates", "Update check failed")
-        win.show_toast.assert_any_call("Failed to check updates for other_game: API error")
-        win.load_mods_from_db.assert_not_called()
+    env.win.reset_mock()
+    env.presented_dialogs.clear()
+    env.parse_and_fetch_mods.side_effect = RuntimeError("API error")
+    env.controller.on_check_game_updates_target(None, param)
+    env.win.end_busy.assert_not_called()
+    env.win.finish_batch_task.assert_called_once_with(
+        "updates", translate("ui.controllers.update_checker.update_failed")
+    )
+    env.win.show_toast.assert_any_call(
+        translate(
+            "ui.controllers.update_checker.check_failed_for_game",
+            game="other_game",
+            error="API error",
+        )
+    )
+    env.win.load_mods_from_db.assert_not_called()
 
 
-def test_on_check_update_mod_single_and_batch():
+def test_on_check_update_mod_single_and_batch(update_checker_env):
+    env = update_checker_env
     item1 = ModItem(
         mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
         source="nexus",
@@ -460,28 +412,13 @@ def test_on_check_update_mod_single_and_batch():
         }
     ]
     param_single = GLib.Variant.new_string("08a14791-9e48-57c1-98f4-efb2b6df2c25")
-
-    with (
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.on_check_update_mod(None, param_single)
-        win.begin_busy.assert_not_called()
-        win.end_busy.assert_not_called()
-        win.manager.get_local_mods.assert_called_once_with(
-            "test_game", mod_uids=["08a14791-9e48-57c1-98f4-efb2b6df2c25"]
-        )
-        win.show_toast.assert_any_call("Update check completed: No updates available.")
+    controller.on_check_update_mod(None, param_single)
+    win.begin_busy.assert_not_called()
+    win.end_busy.assert_not_called()
+    win.manager.get_local_mods.assert_called_once_with(
+        "test_game", mod_uids=["08a14791-9e48-57c1-98f4-efb2b6df2c25"]
+    )
+    win.show_toast.assert_any_call(translate("ui.controllers.update_checker.completed_no_updates"))
 
     # Batch check
     win.reset_mock()
@@ -498,56 +435,33 @@ def test_on_check_update_mod_single_and_batch():
         },
     ]
     param_batch = GLib.Variant.new_string("BATCH")
-
-    with (
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.on_check_update_mod(None, param_batch)
-        win.manager.get_local_mods.assert_called_once_with(
-            "test_game",
-            mod_uids=[
-                "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-            ],
-        )
-        win.show_toast.assert_any_call("Update check completed: 2 updates available.")
+    controller.on_check_update_mod(None, param_batch)
+    win.manager.get_local_mods.assert_called_once_with(
+        "test_game",
+        mod_uids=[
+            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
+            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
+        ],
+    )
+    win.show_toast.assert_any_call(
+        translate_plural("ui.controllers.update_checker.completed_updates_available", 2)
+    )
 
     # Error path
     win.reset_mock()
-    with (
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: on_error(
-                RuntimeError("mod fetch failed")
-            ),
-        ),
-    ):
-        controller.on_check_update_mod(None, param_single)
-        win.end_busy.assert_not_called()
-        win.on_fetch_error.assert_called_once()
+    env.parse_and_fetch_mods.side_effect = RuntimeError("mod fetch failed")
+    controller.on_check_update_mod(None, param_single)
+    win.end_busy.assert_not_called()
+    win.on_fetch_error.assert_called_once()
 
 
 @pytest.mark.parametrize("close_before_refetch", [False, True])
 def test_single_mod_update_refreshes_item_and_queues_cancellable_requirements(
-    monkeypatch, close_before_refetch
+    close_before_refetch, update_checker_env, queued_background
 ):
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
+    env = update_checker_env
+    env.cfg.refetch_requirements_on_update = True
+    queue = queued_background(update_checker)
 
     item1 = ModItem(
         mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
@@ -557,13 +471,13 @@ def test_single_mod_update_refreshes_item_and_queues_cancellable_requirements(
         active_file_name="mod.zip",
         files=[{"file_name": "mod.zip", "is_outdated": False}],
     )
-    win._get_mod_item_by_id.return_value = item1
-    win._get_selected_mods.return_value = [item1]
+    env.win._get_mod_item_by_id.return_value = item1
+    env.win._get_selected_mods.return_value = [item1]
 
     sorter = MagicMock()
-    win.column_view.get_sorter.return_value = sorter
+    env.win.column_view.get_sorter.return_value = sorter
 
-    mock_db_mods = [
+    env.win.manager.get_local_mods.return_value = [
         {
             "mod_uid": "08a14791-9e48-57c1-98f4-efb2b6df2c25",
             "title": "Mod 101",
@@ -580,42 +494,27 @@ def test_single_mod_update_refreshes_item_and_queues_cancellable_requirements(
             "latest_version": "2.0",
         }
     ]
-    win.manager.get_local_mods.return_value = mock_db_mods
 
-    mock_cfg = MagicMock()
-    mock_cfg.refetch_requirements_on_update = True
-
-    from dunamodmanager.gui.controllers import update_checker
-
-    dispatch = MagicMock()
-    monkeypatch.setattr(update_checker, "get_config", lambda: mock_cfg)
-    monkeypatch.setattr(update_checker, "get_active_game_id", lambda: "test_game")
-    monkeypatch.setattr(update_checker, "parse_and_fetch_mods", MagicMock(return_value={}))
-    monkeypatch.setattr("dunamodmanager.core.api.nexus_client.log_api_limits", MagicMock())
-    monkeypatch.setattr(update_checker, "run_in_background", dispatch)
-
-    controller.on_check_update_mod(None, GLib.Variant.new_string(item1.mod_uid))
-    job = dispatch.call_args.kwargs
-    job["on_success"](job["task"]())
+    env.controller.on_check_update_mod(None, GLib.Variant.new_string(item1.mod_uid))
+    queue.run_next()
     assert item1.is_outdated is True
     assert item1.active_upstream_version == "2.0"
     sorter.changed.assert_called_once()
-    win.details_pane.update_metadata.assert_called_once_with(item1)
+    env.win.details_pane.update_metadata.assert_called_once_with(item1)
 
-    fetch_requirements = win.manager.fetch_and_store_mod_requirements
+    fetch_requirements = env.win.manager.fetch_and_store_mod_requirements
     fetch_requirements.assert_not_called()
     if close_before_refetch:
-        controller.cleanup()
-    dispatch.call_args.args[0]()
+        env.controller.cleanup()
+    queue.run_next()
     if close_before_refetch:
         fetch_requirements.assert_not_called()
     else:
         fetch_requirements.assert_called_once_with("test_game", item1.mod_uid)
 
 
-def test_on_update_mod_single_and_batch():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
+def test_on_update_mod_single_and_batch(update_checker_env):
+    env = update_checker_env
 
     # No outdated items guard
     item_not_outdated = ModItem(
@@ -625,13 +524,15 @@ def test_on_update_mod_single_and_batch():
         active_file_name="mod.zip",
         files=[{"file_name": "mod.zip", "is_outdated": False}],
     )
-    win._get_mod_item_by_id.return_value = item_not_outdated
+    env.win._get_mod_item_by_id.return_value = item_not_outdated
     param = GLib.Variant.new_string("08a14791-9e48-57c1-98f4-efb2b6df2c25")
-    controller.on_update_mod(None, param)
-    win.show_toast.assert_called_once_with("No updates available for selected mod(s).")
+    env.controller.on_update_mod(None, param)
+    env.win.show_toast.assert_called_once_with(
+        translate("ui.controllers.update_checker.no_updates_available")
+    )
 
     # Single outdated item
-    win.reset_mock()
+    env.win.reset_mock()
     item_outdated = ModItem(
         mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
         source="nexus",
@@ -639,12 +540,12 @@ def test_on_update_mod_single_and_batch():
         active_file_name="mod.zip",
         files=[{"file_name": "mod.zip", "is_outdated": True, "update_file_id": "123"}],
     )
-    win._get_mod_item_by_id.return_value = item_outdated
-    controller.on_update_mod(None, param)
-    win._open_update_urls.assert_called_once_with([item_outdated])
+    env.win._get_mod_item_by_id.return_value = item_outdated
+    env.controller.on_update_mod(None, param)
+    env.win._open_update_urls.assert_called_once_with([item_outdated])
 
     # Batch outdated items opens dialog
-    win.reset_mock()
+    env.win.reset_mock()
     item2_outdated = ModItem(
         mod_uid="7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
         source="nexus",
@@ -652,34 +553,19 @@ def test_on_update_mod_single_and_batch():
         active_file_name="mod2.zip",
         files=[{"file_name": "mod2.zip", "is_outdated": True, "update_file_id": "456"}],
     )
-    win._get_selected_mods.return_value = [item_outdated, item2_outdated]
+    env.win._get_selected_mods.return_value = [item_outdated, item2_outdated]
     param_batch = GLib.Variant.new_string("BATCH")
 
-    dialog_instances = []
-
-    def mock_dialog_init(*args, **kwargs):
-        dlg = MagicMock()
-        dialog_instances.append(dlg)
-        return dlg
-
-    with patch(
-        "dunamodmanager.gui.controllers.update_checker.Adw.MessageDialog",
-        side_effect=mock_dialog_init,
-    ):
-        controller.on_update_mod(None, param_batch)
-        assert len(dialog_instances) == 1
-        dlg = dialog_instances[0]
-        dlg.present.assert_called_once()
-
-        # Simulate clicking continue
-        _, callback = dlg.connect.call_args[0]
-        callback(dlg, "continue")
-        win._open_update_urls.assert_called_once_with([item_outdated, item2_outdated])
+    env.controller.on_update_mod(None, param_batch)
+    assert len(env.presented_dialogs) == 1
+    dlg = env.presented_dialogs[0]
+    dlg.emit("response", "continue")
+    env.win._open_update_urls.assert_called_once_with([item_outdated, item2_outdated])
 
 
-def test_open_update_urls():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
+def test_open_update_urls(update_checker_env, monkeypatch):
+    env = update_checker_env
+    env.cfg.open_nexus_updates_in_browser = True
 
     item = ModItem(
         mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
@@ -691,26 +577,18 @@ def test_open_update_urls():
         files=[{"file_name": "mod.zip", "is_outdated": True, "update_file_id": "999"}],
     )
 
-    win.manager.get_mod_browser_url.return_value = "https://nexusmods.com/test_game/mods/101"
-    win.manager.db.get_mod_files_all.return_value = []
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.open_url") as mock_open,
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, success=None, error=None, *, heavy=False: (
-                success(task()) if success else task()
-            ),
-        ),
-    ):
-        controller.open_update_urls([item])
-        mock_open.assert_called_once_with(
-            "https://nexusmods.com/test_game/mods/101?tab=files&file_id=999&nmm=1"
-        )
+    env.win.manager.get_mod_browser_url.return_value = "https://nexusmods.com/test_game/mods/101"
+    env.win.manager.db.get_mod_files_all.return_value = []
+    mock_open = MagicMock()
+    monkeypatch.setattr(update_checker, "open_url", mock_open)
+    env.controller.open_update_urls([item])
+    mock_open.assert_called_once_with(
+        "https://nexusmods.com/test_game/mods/101?tab=files&file_id=999&nmm=1"
+    )
 
 
-def test_on_toggle_ignore_updates_mod_single_and_batch():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
+def test_on_toggle_ignore_updates_mod_single_and_batch(update_checker_env):
+    env = update_checker_env
 
     item = ModItem(
         mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
@@ -719,33 +597,22 @@ def test_on_toggle_ignore_updates_mod_single_and_batch():
         title="Mod 101",
         update_ignored=False,
     )
-    win._get_mod_item_by_id.return_value = item
-    win.manager.toggle_mod_update_ignored.return_value = True
+    env.win._get_mod_item_by_id.return_value = item
+    env.win.manager.toggle_mod_update_ignored.return_value = True
 
     param = GLib.Variant.new_string("08a14791-9e48-57c1-98f4-efb2b6df2c25")
-
-    with (
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.on_toggle_ignore_updates_mod(None, param)
-        win.manager.toggle_mod_update_ignored.assert_called_once_with(
-            "test_game", "08a14791-9e48-57c1-98f4-efb2b6df2c25"
-        )
-        assert item.update_ignored is True
-        win.show_toast.assert_called_once_with("Ignored updates for 'Mod 101'")
-        win.filter.changed.assert_called_once()
+    env.controller.on_toggle_ignore_updates_mod(None, param)
+    env.win.manager.toggle_mod_update_ignored.assert_called_once_with(
+        "test_game", "08a14791-9e48-57c1-98f4-efb2b6df2c25"
+    )
+    assert item.update_ignored is True
+    env.win.show_toast.assert_called_once_with(
+        translate("ui.controllers.update_checker.ignored_updates_single", name="Mod 101")
+    )
+    env.win.filter.changed.assert_called_once()
 
     # Batch toggle
-    win.reset_mock()
+    env.win.reset_mock()
     item1 = ModItem(
         mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
         source="nexus",
@@ -760,43 +627,26 @@ def test_on_toggle_ignore_updates_mod_single_and_batch():
         title="Mod 102",
         update_ignored=False,
     )
-    win._get_selected_mods.return_value = [item1, item2]
+    env.win._get_selected_mods.return_value = [item1, item2]
     param_batch = GLib.Variant.new_string("BATCH")
-
-    with (
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.on_toggle_ignore_updates_mod(None, param_batch)
-        assert win.manager.set_mod_update_ignored.call_count == 2
-        assert item1.update_ignored is True
-        assert item2.update_ignored is True
-        win.show_toast.assert_called_once_with("Ignored updates for 2 mods")
+    env.controller.on_toggle_ignore_updates_mod(None, param_batch)
+    assert env.win.manager.set_mod_update_ignored.call_count == 2
+    assert item1.update_ignored is True
+    assert item2.update_ignored is True
+    env.win.show_toast.assert_called_once_with(
+        translate_plural("ui.controllers.update_checker.ignored_updates_mods", 2)
+    )
 
 
-def test_check_for_updates_shows_activity_alert_dialog_and_history_aware():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
+def test_check_for_updates_shows_activity_alert_dialog_and_history_aware(update_checker_env):
+    env = update_checker_env
+    env.cfg.auto_filter_updates_on_check = False
 
-    mock_cfg = MagicMock()
-    mock_cfg.active_game_id = "test_game"
-    mock_cfg.auto_filter_updates_on_check = False
-
-    win.manager.get_local_mods.return_value = [{"is_outdated": False}]
-    # Initially no known activity IDs in history
-    win.manager.get_known_activity_keys.return_value = {
+    env.win.manager.get_local_mods.return_value = [{"is_outdated": False}]
+    env.win.manager.get_known_activity_keys.return_value = {
         ("455d63da-cae3-4521-8060-773263288c42", "old_fid_1")
     }
 
-    # Online check yields a demoted file and a new main branch
     new_activities = [
         {
             "mod_uid": "455d63da-cae3-4521-8060-773263288c42",
@@ -820,63 +670,31 @@ def test_check_for_updates_shows_activity_alert_dialog_and_history_aware():
             "file_name": "minimap_test_script.zip",
         },
     ]
-    win.manager.get_activity_feed.return_value = new_activities
+    env.win.manager.get_activity_feed.return_value = new_activities
 
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-        patch.object(controller, "_show_activity_alert_dialog") as mock_show_dlg,
-    ):
-        controller.check_for_updates_async(is_scheduled=False)
-        # Should be called with ONLY newly detected activities not in known_activity_ids
-        mock_show_dlg.assert_called_once()
-        called_activities = mock_show_dlg.call_args[0][0]
-        assert len(called_activities) == 2
-        fids = {a["file_id"] for a in called_activities}
-        assert fids == {"demoted_999", "branch_1000"}
+    env.controller.check_for_updates_async(is_scheduled=False)
+    assert len(env.presented_dialogs) == 1
+    body = env.presented_dialogs[0].get_property("body")
+    assert "Minimap Mod" in body
+    assert "sample_framework.zip" in body
+    assert "minimap_test_script.zip" in body
+    assert "Old Mod" not in body
+    assert "old.zip" not in body
 
-    # Subsequent check when activities are now in history: MUST NOT PROMPT
-    win.reset_mock()
-    mock_show_dlg.reset_mock()
-    win.manager.get_known_activity_keys.return_value = {
+    # Subsequent check when activities are now in history: must not present dialog
+    env.win.reset_mock()
+    env.presented_dialogs.clear()
+    env.win.manager.get_known_activity_keys.return_value = {
         ("455d63da-cae3-4521-8060-773263288c42", "old_fid_1"),
         ("699ce921-a247-40f9-a6cd-e2c0a357d094", "demoted_999"),
         ("699ce921-a247-40f9-a6cd-e2c0a357d094", "branch_1000"),
     }
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-        patch.object(controller, "_show_activity_alert_dialog") as mock_show_dlg_2,
-    ):
-        controller.check_for_updates_async(is_scheduled=False)
-        mock_show_dlg_2.assert_not_called()
+    env.controller.check_for_updates_async(is_scheduled=False)
+    assert env.presented_dialogs == []
 
 
-def test_activity_alert_dialog_navigation():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
+def test_activity_alert_dialog_navigation(update_checker_env):
+    env = update_checker_env
 
     activities = [
         {
@@ -886,117 +704,50 @@ def test_activity_alert_dialog_navigation():
             "file_name": "sample.zip",
         }
     ]
+    env.controller._show_activity_alert_dialog(activities)
+    assert len(env.presented_dialogs) == 1
+    env.presented_dialogs[0].emit("response", "view")
+    env.win.navigation.switch_to_activity_feed.assert_called_once_with(
+        filter_category="FILE_DEMOTED"
+    )
 
-    mock_dialog = MagicMock()
-    with patch(
-        "dunamodmanager.gui.controllers.update_checker.Adw.MessageDialog",
-        return_value=mock_dialog,
-    ):
-        controller._show_activity_alert_dialog(activities)
-        mock_dialog.present.assert_called_once()
-        # Find response handler and simulate clicking 'view'
-        handler = next(
-            call[0][1] for call in mock_dialog.connect.call_args_list if call[0][0] == "response"
-        )
-        handler(mock_dialog, "view")
-        win.navigation.switch_to_activity_feed.assert_called_once_with(
-            filter_category="FILE_DEMOTED"
-        )
-
-        win.navigation.switch_to_activity_feed.reset_mock()
-        mock_dialog_branch = MagicMock()
-        branch_activities = [
-            {
-                "file_id": "branch_123",
-                "mod_title": "Sample Mod",
-                "category_name": "NEW_MAIN_BRANCH",
-                "file_name": "branch.zip",
-            }
-        ]
-        with patch(
-            "dunamodmanager.gui.controllers.update_checker.Adw.MessageDialog",
-            return_value=mock_dialog_branch,
-        ):
-            controller._show_activity_alert_dialog(branch_activities)
-            handler_branch = next(
-                call[0][1]
-                for call in mock_dialog_branch.connect.call_args_list
-                if call[0][0] == "response"
-            )
-            handler_branch(mock_dialog_branch, "view")
-            win.navigation.switch_to_activity_feed.assert_called_once_with(
-                filter_category="NEW_MAIN_BRANCH"
-            )
+    env.win.navigation.switch_to_activity_feed.reset_mock()
+    env.presented_dialogs.clear()
+    branch_activities = [
+        {
+            "file_id": "branch_123",
+            "mod_title": "Sample Mod",
+            "category_name": "NEW_MAIN_BRANCH",
+            "file_name": "branch.zip",
+        }
+    ]
+    env.controller._show_activity_alert_dialog(branch_activities)
+    assert len(env.presented_dialogs) == 1
+    env.presented_dialogs[0].emit("response", "view")
+    env.win.navigation.switch_to_activity_feed.assert_called_once_with(
+        filter_category="NEW_MAIN_BRANCH"
+    )
 
 
-def test_check_for_updates_auto_filter_updates_preference():
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
-
-    mock_cfg = MagicMock()
-    mock_cfg.active_game_id = "test_game"
-    mock_cfg.auto_filter_updates_on_check = True
+def test_check_for_updates_auto_filter_updates_preference(update_checker_env):
+    env = update_checker_env
+    env.cfg.auto_filter_updates_on_check = True
 
     # 1. Manual middle island button with updates > 0 and setting enabled: applies filter
-    win.manager.get_local_mods.return_value = [{"is_outdated": True}]
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.check_for_updates_async(is_scheduled=False, is_manual_button=True)
-        win.filter_panel.apply_updates_available_filter.assert_called_once()
+    env.win.manager.get_local_mods.return_value = [{"is_outdated": True}]
+    env.controller.check_for_updates_async(is_scheduled=False, is_manual_button=True)
+    env.win.filter_panel.apply_updates_available_filter.assert_called_once()
 
     # 2. RMB / scheduled check (is_manual_button=False): does NOT apply filter
-    win.reset_mock()
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.check_for_updates_async(is_scheduled=False, is_manual_button=False)
-        win.filter_panel.apply_updates_available_filter.assert_not_called()
+    env.win.reset_mock()
+    env.controller.check_for_updates_async(is_scheduled=False, is_manual_button=False)
+    env.win.filter_panel.apply_updates_available_filter.assert_not_called()
 
     # 3. Setting disabled: does NOT apply filter
-    win.reset_mock()
-    mock_cfg.auto_filter_updates_on_check = False
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods"),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
-        controller.check_for_updates_async(is_scheduled=False, is_manual_button=True)
-        win.filter_panel.apply_updates_available_filter.assert_not_called()
+    env.win.reset_mock()
+    env.cfg.auto_filter_updates_on_check = False
+    env.controller.check_for_updates_async(is_scheduled=False, is_manual_button=True)
+    env.win.filter_panel.apply_updates_available_filter.assert_not_called()
 
 
 @pytest.fixture
@@ -1012,8 +763,13 @@ def batch_progress():
 @pytest.mark.parametrize("check_kind", ["manual", "scheduled", "single_mod"])
 @pytest.mark.parametrize("failed", [False, True], ids=["success", "failure"])
 def test_cross_game_update_check_clears_progress_and_discards_stale_results(
-    check_kind, failed, batch_progress
+    check_kind, failed, batch_progress, update_checker_env, queued_background
 ) -> None:
+    env = update_checker_env
+    env.cfg.active_game_id = "game_alpha"
+    env.cfg.auto_filter_updates_on_check = True
+    queue = queued_background(update_checker)
+
     item = ModItem(mod_uid="uid-1", source="nexus", provider_mod_id="1", title="Alpha Mod")
     win = _create_mock_window(mod_item=item)
     win._subscriptions_cleaned = False
@@ -1024,21 +780,14 @@ def test_cross_game_update_check_clears_progress_and_discards_stale_results(
     win.remove_batch_task.side_effect = batch_progress.remove_task
     controller = UpdateCheckController(window=win)
 
-    mock_cfg = MagicMock()
-    mock_cfg.active_game_id = "game_alpha"
-    mock_cfg.auto_filter_updates_on_check = True
-
-    deferred: list[tuple] = []
     progress_callbacks: list = []
-
-    def _capture_bg(task, on_success=None, on_error=None, *, heavy=False):
-        deferred.append((task, on_success, on_error))
 
     def _fake_parse(game_name, *, progress_callback=None, **_kwargs):
         if progress_callback:
             progress_callbacks.append(progress_callback)
         return {}
 
+    env.parse_and_fetch_mods.side_effect = _fake_parse
     win.manager.get_local_mods.return_value = [{"is_outdated": True}]
     win.manager.get_known_activity_keys.return_value = set()
     win.manager.get_activity_feed.return_value = [
@@ -1052,24 +801,7 @@ def test_cross_game_update_check_clears_progress_and_discards_stale_results(
     ]
     win.manager.get_activity_unread_count.return_value = 1
 
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=mock_cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.get_active_game_id",
-            side_effect=lambda: mock_cfg.active_game_id,
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.parse_and_fetch_mods",
-            side_effect=_fake_parse,
-        ),
-        patch("dunamodmanager.core.api.nexus_client.log_api_limits"),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=_capture_bg,
-        ),
-        patch.object(controller, "_show_activity_alert_dialog") as mock_alert,
-        patch.object(controller, "_apply_mods_snapshot") as apply_snapshot,
-    ):
+    with patch.object(controller, "_apply_mods_snapshot") as apply_snapshot:
         if check_kind == "single_mod":
             controller.on_check_update_mod(None, GLib.Variant.new_string(item.mod_uid))
         else:
@@ -1080,11 +812,11 @@ def test_cross_game_update_check_clears_progress_and_discards_stale_results(
         wait_until(batch_progress.get_reveal_child)
         assert not win.spinner.get_spinning()
 
-        task, on_success, on_error = deferred.pop()
-        result = task()
+        job = queue.jobs.pop()
+        result = job.task()
 
         # Switch active game before completion and progress callbacks fire
-        mock_cfg.active_game_id = "game_beta"
+        env.cfg.active_game_id = "game_beta"
 
         assert progress_callbacks
         progress_callbacks[0](1, 2, "Alpha Mod")
@@ -1094,79 +826,71 @@ def test_cross_game_update_check_clears_progress_and_discards_stale_results(
         win.update_batch_task.assert_not_called()
 
         if failed:
-            on_error(RuntimeError("late stale error"))
+            job.on_error(RuntimeError("late stale error"))
         else:
-            on_success(result)
+            job.on_success(result)
 
         win.show_toast.assert_not_called()
         assert not win.spinner.get_spinning()
         assert not batch_progress.get_reveal_child()
         win.load_mods_from_db.assert_not_called()
         win.on_fetch_error.assert_not_called()
-        mock_alert.assert_not_called()
+        assert env.presented_dialogs == []
         apply_snapshot.assert_not_called()
 
 
-def test_stale_update_check_keeps_new_games_progress(monkeypatch) -> None:
-    from dunamodmanager.gui.controllers import update_checker
+def test_stale_update_check_keeps_new_games_progress(update_checker_env, queued_background) -> None:
+    env = update_checker_env
+    env.cfg.active_game_id = "game_alpha"
+    queue = queued_background(update_checker)
 
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
-    config = MagicMock(active_game_id="game_alpha")
-    monkeypatch.setattr(update_checker, "get_config", lambda: config)
-    monkeypatch.setattr(update_checker, "get_active_game_id", lambda: config.active_game_id)
-    dispatch = MagicMock()
-    monkeypatch.setattr(update_checker, "run_in_background", dispatch)
-
-    controller.check_for_updates_async()
-    old_completion = dispatch.call_args.kwargs["on_success"]
-    old_token = win.start_batch_task.call_args.kwargs["cancel_token"]
-    config.active_game_id = "game_beta"
-    controller.check_for_updates_async()
-    new_completion = dispatch.call_args.kwargs["on_success"]
+    env.controller.check_for_updates_async()
+    old_job = queue.jobs[-1]
+    old_token = env.win.start_batch_task.call_args.kwargs["cancel_token"]
+    env.cfg.active_game_id = "game_beta"
+    env.controller.check_for_updates_async()
+    new_job = queue.jobs[-1]
     assert old_token.is_set()
 
-    old_completion(({}, [], [], 0))
-    win.end_busy.assert_not_called()
-    win.remove_batch_task.assert_not_called()
-    win.finish_batch_task.assert_not_called()
+    old_job.on_success(({}, [], [], 0))
+    env.win.end_busy.assert_not_called()
+    env.win.remove_batch_task.assert_not_called()
+    env.win.finish_batch_task.assert_not_called()
 
-    new_completion(({}, [], [], 0))
-    win.end_busy.assert_not_called()
-    win.finish_batch_task.assert_called_once()
+    new_job.on_success(({}, [], [], 0))
+    env.win.end_busy.assert_not_called()
+    env.win.finish_batch_task.assert_called_once()
 
 
-def test_cleanup_cancels_update_worker_before_it_starts(monkeypatch) -> None:
-    from dunamodmanager.gui.controllers import update_checker
+def test_cleanup_cancels_update_worker_before_it_starts(
+    update_checker_env, queued_background
+) -> None:
+    env = update_checker_env
+    queue = queued_background(update_checker)
 
-    win = _create_mock_window()
-    controller = UpdateCheckController(win)
-    dispatch = MagicMock()
-    monkeypatch.setattr(update_checker, "run_in_background", dispatch)
-
-    controller.check_for_updates_async()
-    token = win.start_batch_task.call_args.kwargs["cancel_token"]
-    controller.cleanup()
-    job = dispatch.call_args.kwargs
-    job["on_success"](job["task"]())
+    env.controller.check_for_updates_async()
+    token = env.win.start_batch_task.call_args.kwargs["cancel_token"]
+    env.controller.cleanup()
+    queue.run_next()
 
     assert token.is_set()
-    win.end_busy.assert_not_called()
-    win.manager.get_known_activity_keys.assert_not_called()
-    win.finish_batch_task.assert_not_called()
+    env.win.end_busy.assert_not_called()
+    env.win.manager.get_known_activity_keys.assert_not_called()
+    env.win.finish_batch_task.assert_not_called()
 
 
-def test_update_download_toasts_emit_only_after_enqueue_and_report_failures() -> None:
+def test_update_download_toasts_emit_only_after_enqueue_and_report_failures(
+    update_checker_env, queued_background, monkeypatch
+) -> None:
     """GitHub and Thunderstore update downloads toast queued only on success and report failures."""
-    win = _create_mock_window()
-    win._subscriptions_cleaned = False
-    controller = UpdateCheckController(window=win)
-
-    cfg = MagicMock()
-    cfg.active_game_id = "test_game"
-    cfg.open_github_updates_in_browser = False
-    cfg.open_thunderstore_updates_in_browser = False
-    cfg.focus_downloads_on_start = True
+    env = update_checker_env
+    env.win._subscriptions_cleaned = False
+    env.cfg.open_github_updates_in_browser = False
+    env.cfg.open_thunderstore_updates_in_browser = False
+    env.cfg.focus_downloads_on_start = True
+    queue = queued_background(update_checker)
+    mock_open_url = MagicMock()
+    monkeypatch.setattr(update_checker, "open_url", mock_open_url)
 
     gh_item = ModItem(
         mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
@@ -1189,60 +913,44 @@ def test_update_download_toasts_emit_only_after_enqueue_and_report_failures() ->
         ts_item.mod_uid: {"url": "https://thunderstore.io/c/test/p/ns/pkg/", "files": []},
     }
 
-    queued_jobs: list[tuple] = []
+    env.controller._open_update_urls_resolved([gh_item, ts_item], "test_game", provider_data)
 
-    def _defer(task, on_success=None, on_error=None, *, heavy=False):
-        queued_jobs.append((task, on_success, on_error))
+    # Neither toast nor view switch may happen before background enqueue completes
+    env.win.show_toast.assert_not_called()
+    env.win.switch_to_downloads.assert_not_called()
+    assert len(queue) == 2
 
-    with (
-        patch("dunamodmanager.gui.controllers.update_checker.get_config", return_value=cfg),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=_defer,
-        ),
-        patch("dunamodmanager.gui.controllers.update_checker.open_url") as mock_open_url,
-    ):
-        controller._open_update_urls_resolved([gh_item, ts_item], "test_game", provider_data)
+    # GitHub succeeds -> emits queued toast and switches to downloads
+    queue.run_next(0)
+    env.win.show_toast.assert_called_once_with(
+        translate("ui.controllers.update_checker.github_download_queued", name="GH Mod")
+    )
+    env.win.switch_to_downloads.assert_called_once()
 
-        # Neither toast nor view switch may happen before background enqueue completes
-        win.show_toast.assert_not_called()
-        win.switch_to_downloads.assert_not_called()
-        assert len(queued_jobs) == 2
-
-        # GitHub succeeds -> emits queued toast and switches to downloads
-        gh_task, gh_ok, gh_err = queued_jobs[0]
-        gh_ok(gh_task())
-        win.show_toast.assert_called_once()
-        assert "GH Mod" in win.show_toast.call_args.args[0]
-        win.switch_to_downloads.assert_called_once()
-
-        # Thunderstore fails -> emits error toast and opens fallback browser URL
-        win.show_toast.reset_mock()
-        win.switch_to_downloads.reset_mock()
-        _ts_task, _ts_ok, ts_err = queued_jobs[1]
-        ts_err(RuntimeError("rate limited"))
-        win.show_toast.assert_called_once()
-        assert "rate limited" in win.show_toast.call_args.args[0]
-        win.switch_to_downloads.assert_not_called()
-        mock_open_url.assert_called_once_with("https://thunderstore.io/c/test/p/ns/pkg/")
+    # Thunderstore fails -> emits error toast and opens fallback browser URL
+    env.win.show_toast.reset_mock()
+    env.win.switch_to_downloads.reset_mock()
+    ts_job = queue.jobs.pop(0)
+    ts_job.on_error(RuntimeError("rate limited"))
+    env.win.show_toast.assert_called_once_with(
+        translate("ui.dialogs.add_thunderstore_mod.download_failed_toast", error="rate limited")
+    )
+    env.win.switch_to_downloads.assert_not_called()
+    mock_open_url.assert_called_once_with("https://thunderstore.io/c/test/p/ns/pkg/")
 
 
 @pytest.mark.parametrize("provider", ["github", "thunderstore", "nexus"])
-def test_update_download_failure_after_window_close_skips_browser(provider, monkeypatch) -> None:
-    from dunamodmanager.gui.controllers import update_checker
-
-    win = _create_mock_window()
-    controller = UpdateCheckController(window=win)
-    config = MagicMock(
-        open_github_updates_in_browser=False,
-        open_thunderstore_updates_in_browser=False,
-        open_nexus_updates_in_browser=False,
-    )
-    dispatch = MagicMock()
+def test_update_download_failure_after_window_close_skips_browser(
+    provider, update_checker_env, queued_background, monkeypatch
+) -> None:
+    env = update_checker_env
+    env.cfg.open_github_updates_in_browser = False
+    env.cfg.open_thunderstore_updates_in_browser = False
+    env.cfg.open_nexus_updates_in_browser = False
+    queue = queued_background(update_checker)
     open_url = MagicMock()
-    monkeypatch.setattr(update_checker, "get_config", lambda: config)
-    monkeypatch.setattr(update_checker, "run_in_background", dispatch)
     monkeypatch.setattr(update_checker, "open_url", open_url)
+
     item = ModItem(
         mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
         source=provider,
@@ -1250,17 +958,17 @@ def test_update_download_failure_after_window_close_skips_browser(provider, monk
         update_file_id="42",
     )
 
-    controller._open_update_urls_resolved(
+    env.controller._open_update_urls_resolved(
         [item], "test_game", {item.mod_uid: {"url": "https://example.test/mod", "files": []}}
     )
-    dispatch.assert_called_once()
-    _task, _success, on_error = dispatch.call_args.args
+    assert len(queue) == 1
+    job = queue.jobs.pop()
 
-    win._subscriptions_cleaned = True
-    on_error(RuntimeError("download failed"))
+    env.win._subscriptions_cleaned = True
+    job.on_error(RuntimeError("download failed"))
 
     open_url.assert_not_called()
-    win.show_toast.assert_not_called()
+    env.win.show_toast.assert_not_called()
 
 
 pytestmark = pytest.mark.usefixtures("test_plugin")
