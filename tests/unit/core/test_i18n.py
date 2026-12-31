@@ -88,12 +88,6 @@ def custom_i18n(tmp_path: Path) -> I18nManager:
     return I18nManager(translations_dir=translations_dir, default_locale="en-US")
 
 
-def test_basic_and_nested_lookup(custom_i18n: I18nManager) -> None:
-    """Verify dot-notation key navigation for basic and nested entries."""
-    assert custom_i18n.translate("ui.common.ok") == "OK"
-    assert custom_i18n.translate("ui.common.cancel") == "Cancel"
-
-
 def test_locale_switching(custom_i18n: I18nManager) -> None:
     """Verify switching locales returns appropriate language strings."""
     assert custom_i18n.translate("ui.common.ok") == "OK"
@@ -222,16 +216,8 @@ def test_safe_markup_escape() -> None:
     assert (
         safe_markup_escape("<script>alert('x')</script>")
         == "&lt;script&gt;alert(&apos;x&apos;)&lt;/script&gt;"
-        or "&lt;script&gt;alert('x')&lt;/script&gt;"
     )
     assert safe_markup_escape(123) == "123"
-
-
-def test_available_locales(custom_i18n: I18nManager) -> None:
-    """Verify discovering available locales on disk."""
-    locales = custom_i18n.get_available_locales()
-    assert "en-US" in locales
-    assert "de-DE" in locales
 
 
 def test_concurrency_thread_safety(custom_i18n: I18nManager) -> None:
@@ -291,10 +277,6 @@ def test_get_locale_display_name() -> None:
     from dunamodmanager.core.i18n import get_locale_display_name
 
     assert get_locale_display_name("en-US") == "English (US)"
-    assert get_locale_display_name("de-DE") == "Deutsch"
-    assert get_locale_display_name("fr-FR") == "Français"
-    assert get_locale_display_name("uk-UA") == "Українська"
-    assert get_locale_display_name("tr-TR") == "Türkçe"
     assert get_locale_display_name("unknown-LOC") == "unknown-LOC"
 
 

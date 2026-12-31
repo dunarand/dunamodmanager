@@ -2580,19 +2580,27 @@ def test_reset_orders_confirmed_updates_tier_and_preserves_record_identities(
     initial_records_by_uid = {
         r.item["mod_uid"]: r for r in pane.order_model if r.item and "mod_uid" in r.item
     }
+    assert len(initial_records_by_uid) == 6
 
     pane._reset_orders_confirmed()
 
+    assert len(pane._items) == 6
     assert all(it["tier"] == "UNORDERED" for it in pane._items)
+    seen_uids = set()
     for r in pane.order_model:
         if r.item and "mod_uid" in r.item:
             uid = r.item["mod_uid"]
+            seen_uids.add(uid)
             assert r is initial_records_by_uid[uid]
+    assert seen_uids == set(initial_records_by_uid)
 
+    bound_rows = 0
     for row in pane._row_widgets:
         if row._item:
+            bound_rows += 1
             assert not row._remove_button.get_visible()
             assert pane._bound_item(row) is row._item
+    assert bound_rows >= 1
 
     assert pane._is_dirty
 

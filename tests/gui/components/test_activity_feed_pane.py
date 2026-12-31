@@ -441,6 +441,7 @@ def test_bounded_chunked_materialization_and_page_slice_membership(context, monk
         _drain_pending_render(view)
         assert _mounted_uids(view) == [str(rows[i]["activity_uid"]) for i in range(25, 50)]
         assert all(delta <= view.RENDER_CHUNK_CARD_LIMIT for delta in turn_builds)
+        assert len(turn_builds) > 1
 
         # Filtering keeps matching mounted cards in exact order without rebuilding them.
         view._on_page_changed(1)

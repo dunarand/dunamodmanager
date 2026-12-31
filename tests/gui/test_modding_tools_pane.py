@@ -220,7 +220,10 @@ def test_old_game_load_scan_and_form_cannot_publish_after_game_change(tools, mon
     assert pane.current_game == "other_game"
     assert not pane._discovered_rows
     assert pane.main_stack.get_visible_child_name() == "list"
-    assert pane.stack.get_visible_child_name() != "content" or hidden
+    if hidden:
+        assert pane.stack.get_visible_child_name() == "pending"
+    else:
+        assert pane.stack.get_visible_child_name() != "content"
 
 
 def test_destroyed_pane_ignores_queued_completions_and_errors(tools, monkeypatch):
@@ -646,7 +649,9 @@ def test_load_error_escapes_markup(tools, monkeypatch):
     pane.load_tools()
     dispatcher.drain()
     assert pane.stack.get_visible_child_name() == "error"
-    assert "&lt;&gt;&amp;" in pane.error_status.get_description()
+    assert any(
+        "&lt;&gt;&amp;" in (label.get_label() or "") for label in _iter_labels(pane.error_status)
+    )
 
 
 def test_view_tool_log_uses_tool_game_id(tools, tmp_path, monkeypatch):

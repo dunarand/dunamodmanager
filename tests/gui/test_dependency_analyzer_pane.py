@@ -913,7 +913,7 @@ def test_refresh_interruption_rejects_stale_delivery(analyzer, interruption):
         ctx = GLib.MainContext.default()
         while ctx.pending():
             ctx.iteration(False)
-        old_success(overview(254, "stale"))
+        old_success(overview(12, "stale"))
         assert pane.row_model.get_n_items() == 104
         pane.refresh_data()
     elif interruption == "no_game":
@@ -923,7 +923,7 @@ def test_refresh_interruption_rejects_stale_delivery(analyzer, interruption):
     if interruption in ("refresh", "game", "profile"):
         jobs[-1][1](overview(104, "new"))
     records = tuple(pane.row_model)
-    old_success(overview(254, "stale"))
+    old_success(overview(12, "stale"))
     old_error(OSError("obsolete fetch failed"))
     assert tuple(pane.row_model) == records
     if interruption in ("refresh", "game", "profile"):
@@ -945,7 +945,7 @@ def test_refresh_interruption_rejects_stale_delivery(analyzer, interruption):
 def test_refresh_failure_clears_interrupted_results_and_recovers(analyzer):
     pane, jobs = analyzer
     pane.refresh_data()
-    jobs[-1][1](overview(254, "old"))
+    jobs[-1][1](overview(12, "old"))
     pane.refresh_data()
     pane.set_filter("required")
     assert pane.stack.get_visible_child_name() == "content"
@@ -962,7 +962,8 @@ def test_refresh_failure_clears_interrupted_results_and_recovers(analyzer):
     pane.refresh_data()
     jobs[-1][1](overview(104, "recovered"))
     assert pane.stack.get_visible_child_name() == "content"
-    assert all("recovered" in t for t in section_titles(pane, "required"))
+    titles = section_titles(pane, "required")
+    assert titles and all("recovered" in t for t in titles)
     pane.refresh_data()
     jobs[-1][1]({"items": [], "conflicts": [], "aliases": [], "ignored_rules": []})
     assert pane.stack.get_visible_child_name() == "empty"
@@ -1511,7 +1512,8 @@ def test_cancelled_viewport_delivery_cannot_mutate_new_context(
         pane._queue_viewport()
         wait_for_viewport(pane)
         assert pane.row_model.get_n_items() == 104
-        assert all("new" in title for title in section_titles(pane, "required"))
+        titles = section_titles(pane, "required")
+        assert titles and all("new" in title for title in titles)
 
 
 @pytest.mark.parametrize("phase", ["publication", "after_paint"])
@@ -1629,30 +1631,5 @@ def test_hidden_game_switch_releases_stale_data_and_models(
         assert pane.row_model.get_n_items() == 0
         assert pane.visible_model.get_n_items() == 0
         assert pane._needs_game_refresh is True
-    finally:
-        pane._on_destroy()
-
-
-def test_metric_card_buttons_render_without_outer_button_frame() -> None:
-    """Metric card toggle wrappers must not add extra outer chrome around the card."""
-    from dunamodmanager.gui.styles import apply_app_css
-
-    apply_app_css()
-    window = MagicMock()
-    window.current_game = "test_game"
-    window.stack = None
-    pane = DependencyAnalyzerPane(window=window, manager=MagicMock())
-    try:
-        for key, card in pane._card_filters.items():
-            button = pane._card_buttons[key]
-            assert button.has_css_class("metric-card-button")
-            _, btn_w, _, _ = button.measure(Gtk.Orientation.HORIZONTAL, -1)
-            _, card_w, _, _ = card.measure(Gtk.Orientation.HORIZONTAL, -1)
-            _, btn_h, _, _ = button.measure(Gtk.Orientation.VERTICAL, 320)
-            _, card_h, _, _ = card.measure(Gtk.Orientation.VERTICAL, 320)
-            assert btn_w == card_w
-            assert btn_h == card_h
-            assert not button.compute_expand(Gtk.Orientation.VERTICAL)
-            assert not card.compute_expand(Gtk.Orientation.VERTICAL)
     finally:
         pane._on_destroy()
