@@ -71,11 +71,16 @@ class DatabaseManager:
             self._file_identity = (stat.st_dev, stat.st_ino)
             if self._initialized_paths.get(self._resolved_path) != self._file_identity:
                 self._initialized_paths.pop(self._resolved_path, None)
-                self._init_db()
-                current = self._resolved_path.stat()
-                if self._file_identity != (current.st_dev, current.st_ino):
+                try:
+                    self._init_db()
+                    current = self._resolved_path.stat()
+                    if self._file_identity != (current.st_dev, current.st_ino):
+                        raise OSError(
+                            f"Database replaced during initialization: {self._resolved_path}"
+                        )
+                except Exception, KeyboardInterrupt, SystemExit:
                     self.conn_mgr.close_all()
-                    raise OSError(f"Database replaced during initialization: {self._resolved_path}")
+                    raise
                 self._initialized_paths[self._resolved_path] = self._file_identity
 
     def get_deployment_lock(self, game_domain: str) -> threading.RLock:
