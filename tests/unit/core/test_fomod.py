@@ -956,3 +956,30 @@ def test_stage_mod_skips_unconfigured_fomod_and_macos_resource_forks(tmp_path: P
     assert stage_mod(mac_mod, game_root, plugin=plugin) == [game_root / "Pack" / "asset.pkg"]
     assert not (game_root / "__MACOSX").exists()
     assert not (game_root / "Pack" / "._asset.pkg").exists()
+
+
+@pytest.mark.parametrize(
+    "xml_payload",
+    [
+        b"<config><moduleName>Truncated",
+        b"<config><moduleName>Broken</other></config>",
+        (
+            b"<config><moduleName>Bad Priority</moduleName><requiredInstallFiles>"
+            b'<file source="a" destination="b" priority="" /></requiredInstallFiles></config>'
+        ),
+        (
+            b"<config><moduleName>Alpha Priority</moduleName><requiredInstallFiles>"
+            b'<folder source="a" destination="b" priority="high" /></requiredInstallFiles></config>'
+        ),
+    ],
+)
+def test_parse_fomod_rejects_malformed_xml_and_invalid_priority(
+    tmp_path: Path, xml_payload: bytes
+) -> None:
+    """Malformed/truncated XML and non-integer priorities fail closed with ValueError."""
+    fomod_dir = tmp_path / "fomod"
+    fomod_dir.mkdir(parents=True)
+    (fomod_dir / "ModuleConfig.xml").write_bytes(xml_payload)
+
+    with pytest.raises(ValueError):
+        parse_fomod(tmp_path)

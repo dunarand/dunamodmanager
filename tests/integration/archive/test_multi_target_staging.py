@@ -122,6 +122,9 @@ def test_deploy_and_undeploy_multi_target(tmp_path: Path) -> None:
 def test_deploy_multi_target_rollback_on_failure(tmp_path: Path) -> None:
     game_dir = tmp_path / "game_dir"
     game_dir.mkdir()
+    (game_dir / "bin").mkdir()
+    preexisting_dll = game_dir / "bin" / "mod.dll"
+    preexisting_dll.write_text("original preexisting dll", encoding="utf-8")
     docs_dir = tmp_path / "documents_dir"
     docs_dir.mkdir()
 
@@ -134,9 +137,6 @@ def test_deploy_multi_target_rollback_on_failure(tmp_path: Path) -> None:
 
     plugin = _create_multi_target_plugin(game_dir, docs_dir)
     orig_strat_getter = plugin.get_deployment_strategy
-
-    class FailingStrategy(BaseGamePlugin):
-        pass
 
     from dunamodmanager.core.plugins.strategies import CopyStrategy
 
@@ -157,8 +157,8 @@ def test_deploy_multi_target_rollback_on_failure(tmp_path: Path) -> None:
                 plugin=plugin,
             )
 
-    # Assert rollback unlinked/deleted already-deployed files across target roots
-    assert not (game_dir / "bin" / "mod.dll").exists()
+    # Assert rollback restores overwritten files and removes newly deployed files across roots
+    assert preexisting_dll.read_text(encoding="utf-8") == "original preexisting dll"
     assert not (docs_dir / "packages" / "mod.pak").exists()
 
 

@@ -254,6 +254,36 @@ def test_transport_api_key_fallback() -> None:
         assert "Authorization" not in call_kwargs["headers"]
 
 
+@pytest.mark.parametrize(
+    ("json_result", "match"),
+    [
+        (ValueError("Expecting value"), "not valid JSON"),
+        (["not-a-dict"], "access token"),
+        ({"access_token": "   "}, "access token"),
+        ({"access_token": "tok", "refresh_token": 123}, "refresh token"),
+        ({"access_token": "tok", "expires_in": "not-an-int"}, "expiration"),
+        ({"access_token": "tok", "expires_in": 0}, "expiration"),
+        ({"access_token": "tok", "expires_in": -10}, "expiration"),
+    ],
+)
+def test_request_tokens_rejects_malformed_200_payloads(json_result: object, match: str) -> None:
+    """HTTP 200 responses with bad JSON or invalid token fields raise OAuthAuthenticationError."""
+    from dunamodmanager.core.api.oauth import NexusOAuthService, OAuthAuthenticationError
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    if isinstance(json_result, Exception):
+        mock_resp.json.side_effect = json_result
+    else:
+        mock_resp.json.return_value = json_result
+
+    with (
+        patch("dunamodmanager.core.api.oauth.requests.post", return_value=mock_resp),
+        pytest.raises(OAuthAuthenticationError, match=match),
+    ):
+        NexusOAuthService._request_tokens({"grant_type": "authorization_code"}, read_timeout=5.0)
+
+
 def test_transport_validate_user_fields() -> None:
     """TransportHandler.validate_user returns parsed profile and membership fields."""
     handler = TransportHandler()

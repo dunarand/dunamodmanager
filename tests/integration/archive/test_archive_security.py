@@ -1,3 +1,4 @@
+import errno
 import io
 import tarfile
 import zipfile
@@ -385,11 +386,15 @@ def test_extract_rar_archive_mocked(tmp_path: Path) -> None:
     mock_member_file = MagicMock()
     mock_member_file.filename = "rar_folder\\file.txt"
     mock_member_file.isdir.return_value = False
+    mock_member_file.is_symlink.return_value = False
+    mock_member_file.file_redir = None
     mock_member_file.file_size = 10
 
     mock_member_dir = MagicMock()
     mock_member_dir.filename = "rar_folder\\"
     mock_member_dir.isdir.return_value = True
+    mock_member_dir.is_symlink.return_value = False
+    mock_member_dir.file_redir = None
     mock_member_dir.file_size = 0
 
     mock_rf = MagicMock()
@@ -427,6 +432,131 @@ def test_get_archive_file_list_edge_cases(tmp_path: Path) -> None:
     bad = tmp_path / "corrupt.dat"
     bad.write_bytes(b"garbage data")
     assert get_archive_file_list(bad) == []
+
+
+@pytest.mark.parametrize(
+    ("filename", "is_symlink", "file_redir", "match"),
+    [
+        ("../escaped.txt", False, None, "Path traversal"),
+        ("/etc/passwd", False, None, "Path traversal"),
+        ("..\\escaped.txt", False, None, "Path traversal"),
+        ("mods/link.txt", True, None, "unsupported link member"),
+        ("mods/redir.txt", False, (1, 0, "../secret"), "unsupported link member"),
+    ],
+)
+def test_extract_rar_rejects_traversal_and_symlink_members(
+    tmp_path: Path,
+    filename: str,
+    is_symlink: bool,
+    file_redir: tuple[int, int, str] | None,
+    match: str,
+) -> None:
+    """RAR extraction rejects traversal and link members without retrying fallback extractors."""
+    rar_path = tmp_path / "hostile.rar"
+    rar_path.write_bytes(b"Rar!\x1a\x07\x00\x00")
+
+    member = MagicMock()
+    member.filename = filename
+    member.isdir.return_value = False
+    member.is_symlink.return_value = is_symlink
+    member.file_redir = file_redir
+    member.file_size = 4
+
+    mock_rf = MagicMock()
+    mock_rf.__enter__.return_value = mock_rf
+    mock_rf.infolist.return_value = [member]
+    mock_rf.open.return_value.__enter__.return_value = io.BytesIO(b"data")
+
+    out_dir = tmp_path / "rar_out"
+    with (
+        patch("dunamodmanager.core.archive.open_rar", return_value=mock_rf),
+        patch("dunamodmanager.core.archive._extract_zip") as fallback_zip,
+        pytest.raises(ValueError, match=match),
+    ):
+        extract_archive(rar_path, out_dir)
+
+    fallback_zip.assert_not_called()
+    assert not any(out_dir.iterdir())
+    assert not (tmp_path / "escaped.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("fault", "exc_type"),
+    [
+        (OSError(errno.ENOSPC, "No space left on device"), OSError),
+        (PermissionError(errno.EACCES, "Permission denied"), PermissionError),
+        (KeyboardInterrupt(), KeyboardInterrupt),
+    ],
+)
+def test_extract_archive_io_errors_and_interrupt_clean_target_without_fallback(
+    tmp_path: Path, fault: BaseException, exc_type: type[BaseException]
+) -> None:
+    """ENOSPC/EACCES and KeyboardInterrupt clean partial output without retrying fallbacks."""
+    archive_path = tmp_path / "sample.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("a_first.txt", "first")
+        zf.writestr("b_second.txt", "second")
+
+    out_dir = tmp_path / "out"
+    from dunamodmanager.core import archive as archive_mod
+
+    orig_copy = archive_mod._copy_archive_stream
+    calls = 0
+
+    def fail_on_second(read_fn, target, total_size):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise fault
+        return orig_copy(read_fn, target, total_size)
+
+    with (
+        patch("dunamodmanager.core.archive._copy_archive_stream", side_effect=fail_on_second),
+        patch("dunamodmanager.core.archive._extract_7z") as fallback_7z,
+        pytest.raises(exc_type),
+    ):
+        extract_archive(archive_path, out_dir)
+
+    fallback_7z.assert_not_called()
+    assert not any(out_dir.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("fault", "exc_type"),
+    [
+        (OSError(errno.ENOSPC, "No space left on device"), OSError),
+        (KeyboardInterrupt(), KeyboardInterrupt),
+    ],
+)
+def test_extract_mod_to_staging_preserves_prior_tree_on_enospc_and_interrupt(
+    tmp_path: Path, test_plugin, fault: BaseException, exc_type: type[BaseException]
+) -> None:
+    """extract_mod_to_staging preserves existing staged files and cleans temps on fault."""
+    from dunamodmanager.core.config import config
+    from dunamodmanager.core.staging import extract_mod_to_staging, get_mod_staging_dir
+
+    game_id = test_plugin.domain_name
+    staging_root = config.get_game_staging_dir(game_id)
+    mod_uid = "00000000-0000-4000-8000-000000000099"
+    mod_name = "Sample Mod"
+    existing_dir = get_mod_staging_dir(game_id, mod_uid, mod_name)
+    existing_dir.mkdir(parents=True, exist_ok=True)
+    existing_file = existing_dir / "keep.txt"
+    existing_file.write_text("prior staged payload", encoding="utf-8")
+
+    archive_path = tmp_path / "mod.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("new.txt", "new payload")
+
+    with (
+        patch("dunamodmanager.core.staging.extract_archive", side_effect=fault),
+        pytest.raises(exc_type),
+    ):
+        extract_mod_to_staging(archive_path, game_id, mod_uid, mod_name)
+
+    assert existing_file.read_text(encoding="utf-8") == "prior staged payload"
+    assert not list(staging_root.glob(".extract.*"))
+    assert not list(staging_root.glob(".trash.*"))
 
 
 def test_clear_target_dir_contents(tmp_path: Path) -> None:

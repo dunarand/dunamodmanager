@@ -276,3 +276,45 @@ def test_login_missing_authorization_code_raises_error() -> None:
         pytest.raises(OAuthAuthenticationError, match="No authorization code received"),
     ):
         service.login(open_browser_fn=lambda _url: server.callback_event.set(), timeout=0)
+
+
+def test_login_real_loopback_socket_rejects_state_mismatch_then_accepts_valid_callback() -> None:
+    """Real localhost loopback server ignores mismatched state and completes on valid callback."""
+    import threading
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    service = NexusOAuthService(client_id="dunamodmanager_test_client", redirect_port=0)
+    statuses: list[int] = []
+
+    def fake_browser(auth_url: str) -> None:
+        parsed = urllib.parse.urlparse(auth_url)
+        params = urllib.parse.parse_qs(parsed.query)
+        redirect_uri = params["redirect_uri"][0]
+        state = params["state"][0]
+
+        def send_callbacks() -> None:
+            bad_url = f"{redirect_uri}?code=wrong&state=mismatched-state"
+            try:
+                urllib.request.urlopen(bad_url, timeout=5)
+            except urllib.error.HTTPError as err:
+                statuses.append(err.code)
+
+            good_url = f"{redirect_uri}?code=real-auth-code&state={state}"
+            with urllib.request.urlopen(good_url, timeout=5) as resp:
+                statuses.append(resp.status)
+
+        threading.Thread(target=send_callbacks, daemon=True).start()
+
+    with patch.object(
+        service,
+        "exchange_code_for_tokens",
+        return_value={"access_token": "live-tok", "refresh_token": "live-ref"},
+    ) as exchange:
+        tokens = service.login(open_browser_fn=fake_browser, timeout=5)
+
+    assert tokens == {"access_token": "live-tok", "refresh_token": "live-ref"}
+    assert statuses == [400, 200]
+    exchange.assert_called_once()
+    assert exchange.call_args.kwargs["code"] == "real-auth-code"

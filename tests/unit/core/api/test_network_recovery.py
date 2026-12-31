@@ -381,6 +381,48 @@ def test_concurrent_oauth_requests_share_one_refresh(monkeypatch, keyring_store,
         assert after["client_id"] == "test-client"
 
 
+@pytest.mark.parametrize("refresh_result", ["new-token-still-401", "none", "unchanged"])
+def test_transport_401_does_not_loop_refresh_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, keyring_store, refresh_result: str
+) -> None:
+    """401 refreshes at most once and fails closed when refresh returns None/unchanged or 401."""
+    auth.set_oauth_tokens(
+        "old-access", "old-refresh", expires_at=4_000_000_000.0, client_id="test-client"
+    )
+    refresh_calls: list[dict[str, object]] = []
+    request_headers: list[str | None] = []
+
+    def fake_refresh(tokens):
+        refresh_calls.append(dict(tokens))
+        if refresh_result == "none":
+            return None
+        if refresh_result == "unchanged":
+            return dict(tokens)
+        return {**tokens, "access_token": "rotated-access"}
+
+    def fake_request(_method, _url, *, headers, **_kwargs):
+        request_headers.append(headers.get("Authorization"))
+        return response(401)
+
+    monkeypatch.setattr(
+        "dunamodmanager.core.api.transport.refresh_oauth_tokens",
+        fake_refresh,
+    )
+    handler = TransportHandler()
+    monkeypatch.setattr(handler.session, "request", fake_request)
+    try:
+        with pytest.raises(requests.HTTPError):
+            handler._request_with_backoff("GET", "/protected")
+    finally:
+        handler.close()
+
+    assert len(refresh_calls) == 1
+    if refresh_result == "new-token-still-401":
+        assert request_headers == ["Bearer old-access", "Bearer rotated-access"]
+    else:
+        assert request_headers == ["Bearer old-access"]
+
+
 def test_keyring_rolls_back_when_refresh_token_write_fails(monkeypatch, keyring_store):
     auth.set_oauth_tokens("old-access", "old-refresh", expires_at=1.0)
     before = auth.get_oauth_tokens()
