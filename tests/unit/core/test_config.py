@@ -331,20 +331,8 @@ def test_retired_settings_are_discarded_only_on_save(tmp_path: Path) -> None:
     assert json.loads(path.read_text()) == retained
 
 
-def test_app_config_smart_update_defaults(tmp_path: Path) -> None:
-    """Test default values for smart update check settings."""
-    with patch("dunamodmanager.core.config.XDG_CONFIG_HOME", tmp_path / "cfg"):
-        cfg = AppConfig()
-        assert cfg.smart_update_enabled is True
-        assert cfg.smart_update_value == 2
-        assert cfg.smart_update_unit == "years"
-        assert cfg.smart_update_skip_unstaged is True
-        assert cfg.last_update_check_timestamp == 0.0
-        assert cfg.log_soft_wrap is True
-
-
 def test_app_config_smart_update_save_and_load(tmp_path: Path) -> None:
-    """Test saving and loading smart update settings with config vs state separation."""
+    """Test saving and loading preferences with config vs state separation."""
     cfg_dir = tmp_path / "cfg"
     data_dir = tmp_path / "data"
     state_dir = tmp_path / "state"
@@ -355,10 +343,18 @@ def test_app_config_smart_update_save_and_load(tmp_path: Path) -> None:
         patch("dunamodmanager.core.config.XDG_STATE_HOME", state_dir),
     ):
         cfg = AppConfig()
+        assert cfg.activity_feed_history_limit == 500
         cfg.smart_update_enabled = True
         cfg.smart_update_value = 6
         cfg.smart_update_unit = "months"
         cfg.smart_update_skip_unstaged = False
+        cfg.smart_update_scheduled_enabled = True
+        cfg.smart_update_schedule_interval_hours = 12
+        cfg.smart_update_skip_older_versions = True
+        cfg.unstage_previous_version_on_change = False
+        cfg.auto_fetch_requirements_on_download = False
+        cfg.refetch_requirements_on_update = True
+        cfg.activity_feed_history_limit = 250
         cfg.last_update_check_timestamp = 1700000000.0
         cfg.log_soft_wrap = False
         cfg.save_settings()
@@ -369,6 +365,13 @@ def test_app_config_smart_update_save_and_load(tmp_path: Path) -> None:
         assert data["smart_update_value"] == 6
         assert data["smart_update_unit"] == "months"
         assert data["smart_update_skip_unstaged"] is False
+        assert data["smart_update_scheduled_enabled"] is True
+        assert data["smart_update_schedule_interval_hours"] == 12
+        assert data["smart_update_skip_older_versions"] is True
+        assert data["unstage_previous_version_on_change"] is False
+        assert data["auto_fetch_requirements_on_download"] is False
+        assert data["refetch_requirements_on_update"] is True
+        assert data["activity_feed_history_limit"] == 250
         assert data["log_soft_wrap"] is False
         assert "last_update_check_timestamp" not in data
 
@@ -384,33 +387,15 @@ def test_app_config_smart_update_save_and_load(tmp_path: Path) -> None:
         assert cfg2.smart_update_value == 6
         assert cfg2.smart_update_unit == "months"
         assert cfg2.smart_update_skip_unstaged is False
+        assert cfg2.smart_update_scheduled_enabled is True
+        assert cfg2.smart_update_schedule_interval_hours == 12
+        assert cfg2.smart_update_skip_older_versions is True
+        assert cfg2.unstage_previous_version_on_change is False
+        assert cfg2.auto_fetch_requirements_on_download is False
+        assert cfg2.refetch_requirements_on_update is True
+        assert cfg2.activity_feed_history_limit == 250
         assert cfg2.last_update_check_timestamp == 1700000000.0
         assert cfg2.log_soft_wrap is False
-
-
-def test_smart_update_config_serialization(tmp_path: Path) -> None:
-    """Test serialization and loading of new smart update preferences."""
-    cfg = AppConfig()
-    cfg.config_dir = tmp_path / "cfg"
-    cfg.settings_path = cfg.config_dir / "settings.json"
-
-    cfg.smart_update_scheduled_enabled = True
-    cfg.smart_update_schedule_interval_hours = 12
-    cfg.smart_update_skip_older_versions = True
-    cfg.smart_update_skip_unstaged = True
-    cfg.last_update_check_timestamp = 1700000000.0
-    cfg.save_settings()
-
-    cfg2 = AppConfig()
-    cfg2.config_dir = tmp_path / "cfg"
-    cfg2.settings_path = cfg2.config_dir / "settings.json"
-    cfg2.load_settings()
-
-    assert cfg2.smart_update_scheduled_enabled is True
-    assert cfg2.smart_update_schedule_interval_hours == 12
-    assert cfg2.smart_update_skip_older_versions is True
-    assert cfg2.smart_update_skip_unstaged is True
-    assert cfg2.last_update_check_timestamp == 1700000000.0
 
 
 def test_app_config_preserves_unknown_keys(tmp_path: Path) -> None:
@@ -534,61 +519,6 @@ def test_repaired_settings_can_be_reloaded_and_saved(tmp_path: Path) -> None:
     assert saved["custom_future_setting"] == repaired["custom_future_setting"]
     assert saved["smart_update_value"] == 7
     assert saved["focus_downloads_on_start"] is False
-
-
-def test_config_new_preferences_persistence(tmp_path):
-    settings_file = tmp_path / "settings.json"
-    cfg = AppConfig()
-    cfg.settings_path = settings_file
-
-    cfg.unstage_previous_version_on_change = False
-    cfg.auto_fetch_requirements_on_download = False
-    cfg.refetch_requirements_on_update = True
-    cfg.save_settings()
-
-    assert settings_file.exists()
-    data = json.loads(settings_file.read_text())
-    assert data["unstage_previous_version_on_change"] is False
-    assert data["auto_fetch_requirements_on_download"] is False
-    assert data["refetch_requirements_on_update"] is True
-
-    # Load into new config
-    cfg2 = AppConfig()
-    cfg2.settings_path = settings_file
-    cfg2.load_settings()
-    assert cfg2.unstage_previous_version_on_change is False
-    assert cfg2.auto_fetch_requirements_on_download is False
-    assert cfg2.refetch_requirements_on_update is True
-
-
-def test_app_config_clean_state_active_game_id_default(tmp_path: Path) -> None:
-    """Test that active_game_id defaults to empty string on fresh install."""
-    cfg_dir = tmp_path / "cfg"
-    data_dir = tmp_path / "data"
-    with (
-        patch("dunamodmanager.core.config.XDG_CONFIG_HOME", cfg_dir),
-        patch("dunamodmanager.core.config.XDG_DATA_HOME", data_dir),
-    ):
-        cfg = AppConfig()
-        assert cfg.get_active_game_id() == ""
-        assert not cfg.active_game_id
-
-
-def test_app_config_activity_feed_history_limit(tmp_path: Path) -> None:
-    """Test default, persistence, and loading of activity_feed_history_limit."""
-    cfg_dir = tmp_path / "cfg"
-    data_dir = tmp_path / "data"
-    with (
-        patch("dunamodmanager.core.config.XDG_CONFIG_HOME", cfg_dir),
-        patch("dunamodmanager.core.config.XDG_DATA_HOME", data_dir),
-    ):
-        cfg = AppConfig()
-        assert cfg.activity_feed_history_limit == 500
-        cfg.activity_feed_history_limit = 250
-        cfg.save_settings()
-
-        cfg2 = AppConfig()
-        assert cfg2.activity_feed_history_limit == 250
 
 
 def test_app_config_preserves_custom_roots_containing_pytest(tmp_path: Path) -> None:

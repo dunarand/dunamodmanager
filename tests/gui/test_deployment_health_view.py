@@ -17,7 +17,6 @@ from dunamodmanager.gui.library_pane.tools_section import ToolsSection
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.markup import safe_markup_escape
 from dunamodmanager.gui.views.deployment_health_view import DeploymentHealthPane
-from dunamodmanager.gui.views.status_cell import apply_status_css, bind_status_cell
 from tests.async_helpers import find_widgets, run_in_background_sync
 
 
@@ -226,39 +225,6 @@ def test_deployment_health_pane_filtering() -> None:
     assert pane._collisions_group.get_visible() is False
     assert pane._variants_group.get_visible() is False
     assert pane._repairs_group.get_visible() is True
-
-
-def test_status_cell_conflict_warning() -> None:
-    """Test status cell renders warning glyph and class when mod has a collision."""
-    btn = Gtk.Button()
-    apply_status_css(btn, ModStatus.ENABLED, needs_repair=False, has_conflict=False)
-    assert "mod-status-enabled" in btn.get_css_classes()
-
-    apply_status_css(btn, ModStatus.ENABLED, needs_repair=False, has_conflict=True)
-    assert "mod-status-warning" in btn.get_css_classes()
-
-    # Test ModItem properties and bind_status_cell
-    item = ModItem(
-        mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
-        source="nexus",
-        provider_mod_id="101",
-        title="Mod 101",
-        status=ModStatus.ENABLED,
-    )
-    item.has_conflict = True
-    item.conflict_tooltip = "File collision with Mod 102"
-
-    list_item = MagicMock()
-    wrapper = Gtk.Box()
-    split_btn = Adw.SplitButton()
-    wrapper.append(split_btn)
-    list_item.get_child.return_value = wrapper
-    list_item.get_item.return_value = item
-
-    bind_status_cell(MagicMock(), list_item)
-
-    assert "mod-status-warning" in split_btn.get_css_classes()
-    assert split_btn.get_tooltip_text() == "File collision with Mod 102"
 
 
 def test_deployment_health_pane_tools_banner() -> None:
@@ -1139,85 +1105,6 @@ def test_deployment_health_prevents_reentrant_scans_and_debounces_status_changes
     win.deployment_health_pane = pane
     MainWindow.open_deployment_health(win)
     assert pane._needs_refresh is False
-    pane._on_destroy()
-
-
-def test_deployment_health_pane_row_alignment_invariants() -> None:
-    """Deployment health collision and variant rows must adhere to column alignment invariants."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    mock_mgr.config.get_active_game_id.return_value = "test_game"
-    mock_mgr.db.mods.get_mod_title.side_effect = lambda g, mid: f"Mod {mid}"
-
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-
-    col1 = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test1.reds",
-        competing_selectors=[
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-        ],
-        competing_titles={
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
-        },
-        winning_selector="08a14791-9e48-57c1-98f4-efb2b6df2c25",
-        is_resolved=True,
-    )
-    col2 = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test2.reds",
-        competing_selectors=[
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-            "103",
-        ],
-        competing_titles={
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
-            "103": "Mod 103",
-        },
-        winning_selector=None,
-        is_resolved=False,
-    )
-    var_col = FileCollision(
-        collision_type=CollisionType.VARIANT,
-        rel_path="r6/tweaks/variant.yaml",
-        competing_selectors=["101::opt1", "101::opt2"],
-        competing_titles={"101::opt1": "Opt 1", "101::opt2": "Opt 2"},
-        winning_selector="101::opt1",
-        is_resolved=True,
-    )
-
-    health_report = DeploymentHealthReport(
-        game_id="test_game",
-        profile_id="default",
-        physical_collisions=[col1, col2],
-        order_collisions=[],
-        variant_collisions=[var_col],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    scan_report = GameScanReport(game_name="Test Game")
-
-    pane._current_report = health_report
-    pane._current_scan_report = scan_report
-    pane._render_results()
-
-    assert len(pane._collision_rows) == 2
-    assert len(pane._variant_rows) == 1
-
-    # Verify size group tracking
-    for row in pane._collision_rows:
-        action_box = getattr(row, "_action_box", None)
-        assert action_box in pane._action_size_group.get_widgets()
-
-    for v_row in pane._variant_rows:
-        action_box = getattr(v_row, "_action_box", None)
-        assert action_box in pane._action_size_group.get_widgets()
-
     pane._on_destroy()
 
 

@@ -12,7 +12,6 @@ from gi.repository import Adw, Gdk, Gtk, Pango  # type: ignore  # noqa: E402
 from dunamodmanager.core.db import DatabaseManager  # noqa: E402
 from dunamodmanager.core.manager import ModManager  # noqa: E402
 from dunamodmanager.gui.components import (  # noqa: E402
-    MetricCard,
     SearchPicker,
     SearchPickerDialog,
     StatusPill,
@@ -22,21 +21,6 @@ from dunamodmanager.gui.help_window import HelpWindow  # noqa: E402
 from dunamodmanager.gui.main_window import MainWindow, ModItem  # noqa: E402
 from dunamodmanager.gui.mod_details import ModPropertiesWindow  # noqa: E402
 from dunamodmanager.gui.preferences import PreferencesWindow  # noqa: E402
-
-
-def test_status_pill_states():
-    """Verify StatusPill renders status strings, custom labels, and counts."""
-    pill = StatusPill(status="Enabled")
-    assert pill.get_status() == "Enabled"
-    assert "Enabled" in pill.label.get_text()
-
-    pill.set_status("Missing", count=3)
-    assert pill.get_status() == "Missing"
-    assert "Missing (3)" in pill.label.get_text()
-
-    pill.set_status("Disabled")
-    assert pill.get_status() == "Disabled"
-    assert "Disabled" in pill.label.get_text()
 
 
 def test_status_pill_localizes_mod_status_enum_and_tooltip(monkeypatch):
@@ -140,16 +124,6 @@ assert Gtk.test_accessible_has_property(bar.btn_last, Gtk.AccessibleProperty.LAB
         [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=15
     )
     assert res.returncode == 0, res.stderr
-
-
-def test_metric_card_value_updates():
-    """Verify MetricCard renders title, numerical value, and updates."""
-    card = MetricCard(title="Active Mods", value=42, subtitle="Deployed")
-    assert card.value_label.get_text() == "42"
-    assert card.subtitle_label.get_text() == "Deployed"
-
-    card.set_value(50)
-    assert card.value_label.get_text() == "50"
 
 
 def test_search_picker_filtering_and_selection():

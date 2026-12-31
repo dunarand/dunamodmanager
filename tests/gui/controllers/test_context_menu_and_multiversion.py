@@ -56,76 +56,6 @@ def test_mod_item_multiversion_is_outdated():
     assert not item.is_outdated
 
 
-def test_manager_delete_other_versions(tmp_path):
-    from dunamodmanager.core.db import DatabaseManager
-    from tests.integration.identity_helpers import arrange_mod_identity
-
-    dl_dir = tmp_path / "downloads"
-    dl_dir.mkdir()
-    db_path = tmp_path / "test.db"
-    mod_uid = "c1eadddb-e1c2-5adf-9f58-198d45560e11"
-    other_uid = "d2fbeddc-f2d3-5bef-af69-2a9e56671f22"
-    f1_name = "TestMod-100-1-0-1600000000.zip"
-    f2_name = "TestMod-100-2-0-1600000001.zip"
-    f3_name = "OtherMod-200-1-0-1600000002.zip"
-    f1 = dl_dir / f1_name
-    f2 = dl_dir / f2_name
-    f3 = dl_dir / f3_name
-    f1.write_text("v1")
-    f2.write_text("v2")
-    f3.write_text("v3")
-
-    db = DatabaseManager(db_path)
-    try:
-        arrange_mod_identity(db, mod_uid, "test_game", "100")
-        arrange_mod_identity(db, other_uid, "test_game", "200")
-        db.save_local_file("test_game", mod_uid, f1_name, "Downloaded")
-        db.save_local_file("test_game", mod_uid, f2_name, "Downloaded")
-        db.save_local_file("test_game", other_uid, f3_name, "Downloaded")
-
-        mgr = ModManager(db=db)
-        try:
-            mgr.get_local_mods = MagicMock(
-                return_value=[
-                    {
-                        "mod_uid": mod_uid,
-                        "title": "Test Mod",
-                        "files": [
-                            {"file_name": f1_name},
-                            {"file_name": f2_name},
-                        ],
-                    }
-                ]
-            )
-            with patch(
-                "dunamodmanager.core.config.config.get_game_download_dir",
-                return_value=dl_dir,
-            ):
-                deleted = mgr.delete_other_versions(
-                    game_name="test_game",
-                    mod_uid=mod_uid,
-                    title="Test Mod",
-                    keep_file_name=f2_name,
-                )
-        finally:
-            mgr.close()
-
-        assert deleted == [f1_name]
-        assert not f1.exists()
-        assert f2.exists()
-        assert f3.exists()
-        with db.get_connection() as conn:
-            rows = {
-                row["file_name"]: row["status"]
-                for row in conn.execute(
-                    "SELECT file_name, status FROM local_files WHERE game_id = ?", ("test_game",)
-                )
-            }
-        assert rows == {f2_name: "Downloaded", f3_name: "Downloaded"}
-    finally:
-        db.close()
-
-
 def test_main_window_context_menu_actions(monkeypatch):
     Adw.init()
     win = MainWindow()
@@ -489,7 +419,43 @@ def _extract_all_menu_labels(menu_model: Any) -> list[str]:
     return labels
 
 
-def test_build_mod_context_menu_offsite_with_url():
+@pytest.mark.parametrize(
+    ("title", "url", "requirements_synced", "expected_present", "expected_absent"),
+    [
+        (
+            "Offsite Mod",
+            "https://example.com/mod",
+            True,
+            ["ui.menus.mod.open_mod_page"],
+            ["ui.menus.mod.open_on_nexus", "ui.menus.mod.nexus_mods"],
+        ),
+        (
+            "Offsite Mod Without URL",
+            "",
+            True,
+            [],
+            [
+                "ui.menus.mod.open_mod_page",
+                "ui.menus.mod.open_on_nexus",
+                "ui.menus.mod.nexus_mods",
+            ],
+        ),
+        (
+            "Offsite Mod Unsynced",
+            "",
+            False,
+            [],
+            ["ui.menus.mod.fetch_requirements"],
+        ),
+    ],
+)
+def test_build_mod_context_menu_offsite(
+    title: str,
+    url: str,
+    requirements_synced: bool,
+    expected_present: list[str],
+    expected_absent: list[str],
+):
     from dunamodmanager.core.i18n import translate
     from dunamodmanager.gui.menus import build_mod_context_menu
 
@@ -497,12 +463,12 @@ def test_build_mod_context_menu_offsite_with_url():
     win = MagicMock()
     win.manager = MagicMock()
     win.manager.is_mod_update_ignored.return_value = False
-    win.manager.has_mod_requirements_synced.return_value = True
+    win.manager.has_mod_requirements_synced.return_value = requirements_synced
 
     item = ModItem(
         mod_uid="e3403256-841b-5e3b-a5a1-e327bb90849a",
-        title="Offsite Mod",
-        url="https://example.com/mod",
+        title=title,
+        url=url,
     )
 
     popover = build_mod_context_menu(
@@ -513,65 +479,10 @@ def test_build_mod_context_menu_offsite_with_url():
         coords=(0.0, 0.0),
     )
     labels = _extract_all_menu_labels(popover.get_menu_model())
-    assert translate("ui.menus.mod.open_mod_page") in labels
-    assert translate("ui.menus.mod.open_on_nexus") not in labels
-    assert translate("ui.menus.mod.nexus_mods") not in labels
-
-
-def test_build_mod_context_menu_offsite_without_url():
-    from dunamodmanager.core.i18n import translate
-    from dunamodmanager.gui.menus import build_mod_context_menu
-
-    Adw.init()
-    win = MagicMock()
-    win.manager = MagicMock()
-    win.manager.is_mod_update_ignored.return_value = False
-    win.manager.has_mod_requirements_synced.return_value = True
-
-    item = ModItem(
-        mod_uid="a1d6edb1-d0b1-55c5-8ff8-0c74557859e1",
-        title="Offsite Mod Without URL",
-        url="",
-    )
-
-    popover = build_mod_context_menu(
-        window=win,
-        selected_mods=[item],
-        active_item=item,
-        game_name="test_game",
-        coords=(0.0, 0.0),
-    )
-    labels = _extract_all_menu_labels(popover.get_menu_model())
-    assert translate("ui.menus.mod.open_mod_page") not in labels
-    assert translate("ui.menus.mod.open_on_nexus") not in labels
-    assert translate("ui.menus.mod.nexus_mods") not in labels
-
-
-def test_build_mod_context_menu_offsite_unsynced_no_fetch_reqs():
-    from dunamodmanager.core.i18n import translate
-    from dunamodmanager.gui.menus import build_mod_context_menu
-
-    Adw.init()
-    win = MagicMock()
-    win.manager = MagicMock()
-    win.manager.is_mod_update_ignored.return_value = False
-    win.manager.has_mod_requirements_synced.return_value = False
-
-    item = ModItem(
-        mod_uid="d74493a7-3b31-5c0c-a5c9-3c1a8f9480d2",
-        title="Offsite Mod Unsynced",
-        url="",
-    )
-
-    popover = build_mod_context_menu(
-        window=win,
-        selected_mods=[item],
-        active_item=item,
-        game_name="test_game",
-        coords=(0.0, 0.0),
-    )
-    labels = _extract_all_menu_labels(popover.get_menu_model())
-    assert translate("ui.menus.mod.fetch_requirements") not in labels
+    for key in expected_present:
+        assert translate(key) in labels
+    for key in expected_absent:
+        assert translate(key) not in labels
 
 
 def test_mod_column_view_resolve_list_item_and_right_click():

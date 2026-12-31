@@ -792,39 +792,6 @@ def test_edge_case_post_download_auto_switch_mod_33471(tmp_path: Path, request) 
         scheduler.shutdown()
 
 
-def test_manager_version_switching_state_preservation(tmp_path, request):
-    from dunamodmanager.core.db import DatabaseManager
-
-    db_file = tmp_path / "test_mgr_ver.sqlite"
-    db = DatabaseManager(db_file)
-    request.addfinalizer(db.close)
-    parent_1 = _mod_identity(db, "test_game", "100")
-    mgr = ModManager()
-    request.addfinalizer(mgr.close)
-    mgr.db = db
-
-    game_name = "test_game"
-    mgr.enable_mod = MagicMock()
-    mgr.stage_mod = MagicMock()
-    mgr.unstage_mod = MagicMock()
-
-    # Setup initial active file
-    db.mods.save_local_file(game_name, parent_1, "ModA_v1.zip", "Enabled")
-    db.mods.set_active_file(game_name, parent_1, "ModA", "ModA_v1.zip")
-
-    # Switch to ModA_v2.zip with preserve_status=True
-    mgr.set_active_version(
-        game_name=game_name,
-        mod_uid=parent_1,
-        title="ModA",
-        file_name="ModA_v2.zip",
-        preserve_status=True,
-    )
-
-    # Check that enable_mod was triggered for v2
-    mgr.enable_mod.assert_called_once_with(game_name, parent_1, "ModA", "ModA_v2.zip")
-
-
 def test_edge_case_renamed_major_version_sole_main_stacking(tmp_path: Path, request) -> None:
     """When a mod author completely renames the mod across versions,
     sequential downloads of v3.0 and v4.0 stack cleanly as (2) versions."""

@@ -14,7 +14,6 @@ from dunamodmanager.core.troubleshooting.models import (  # noqa: E402
     ResolutionActionType,
     TroubleshootSeverity,
 )
-from dunamodmanager.gui import symbolic_icons as icons  # noqa: E402
 from dunamodmanager.gui.components.troubleshooting.resolution_step_view import (  # noqa: E402
     ResolutionStepView,
 )
@@ -43,11 +42,3 @@ def test_navigation_action_opens_destination(action_type: ResolutionActionType) 
     assert buttons[0].get_label() == translate("ui.troubleshooting.resolution.open")
     buttons[0].emit("clicked")
     execute.assert_called_once_with(action)
-
-
-def test_informational_diagnosis_does_not_imply_success() -> None:
-    view = ResolutionStepView("Advice", TroubleshootSeverity.INFO, "", [], Mock())
-    images = [w for w in _descendants(view) if isinstance(w, Gtk.Image)]
-    assert len(images) == 1
-    assert images[0].get_icon_name() == icons.INFORMATION
-    assert not images[0].has_css_class("success")

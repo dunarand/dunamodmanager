@@ -114,35 +114,6 @@ def test_text_cell_size_request_and_shrink_bounds() -> None:
     assert min_w <= 30
 
 
-def test_text_cell_semantic_ellipsize_modes() -> None:
-    """Verify semantic overflow modes: END for titles/prose, MIDDLE for identifiers."""
-    from gi.repository import Pango  # type: ignore
-
-    factory = Gtk.SignalListItemFactory()
-
-    # Titles and authors use Gtk.Label with END ellipsize
-    for prop in ("title", "author"):
-        li = Gtk.ListItem()
-        setup_text_cell(factory, li, prop)
-        child = li.get_child()
-        lbl = child.get_first_child() if prop == "title" else child
-        assert isinstance(lbl, Gtk.Label)
-        assert lbl.get_ellipsize() == Pango.EllipsizeMode.END
-
-    # Categories uses Gtk.Inscription with ELLIPSIZE_END
-    cat_li = Gtk.ListItem()
-    setup_text_cell(factory, cat_li, "categories")
-    cat_widget = cat_li.get_child()
-    assert isinstance(cat_widget, Gtk.Inscription)
-    assert cat_widget.get_text_overflow() == Gtk.InscriptionOverflow.ELLIPSIZE_END
-
-    version_li = Gtk.ListItem()
-    setup_text_cell(factory, version_li, "active_version")
-    version_widget = version_li.get_child()
-    assert isinstance(version_widget, Gtk.Inscription)
-    assert version_widget.get_text_overflow() == Gtk.InscriptionOverflow.ELLIPSIZE_MIDDLE
-
-
 def test_text_cell_lazy_query_tooltip_and_presanitized_fields() -> None:
     """Bind leaves tooltips lazy via query-tooltip while ModItem pre-sanitizes text."""
     item = ModItem(

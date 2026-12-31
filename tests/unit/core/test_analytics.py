@@ -55,6 +55,7 @@ def test_analytics_collector_empty_db(sample_conn_mgr: ConnectionManager):
     assert report.disabled_mods == 0
     assert len(report.categories) == 0
     assert len(report.file_bins) == 0
+    assert report.file_types == []
     assert report.storage.total_archive_bytes == 0
     assert report.superlatives.keystone_mod_uid is None
 
@@ -494,12 +495,6 @@ def test_file_type_distribution_skips_malformed_and_falls_back(sample_conn_mgr):
 
     dist = AnalyticsCollector(sample_conn_mgr).collect_game_report("test_game").file_types
     assert {d.extension for d in dist} == {".zip", ".7z"}
-
-
-def test_file_type_distribution_empty(sample_conn_mgr):
-    """No manifests and no DB rows yields an empty distribution."""
-    dist = AnalyticsCollector(sample_conn_mgr).collect_game_report("test_game").file_types
-    assert dist == []
 
 
 def test_collect_library_report_cross_game_aggregation(

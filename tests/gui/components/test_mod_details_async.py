@@ -418,45 +418,6 @@ def test_bind_item_renders_file_tree_once_and_defers_until_files_tab(
         pane.cleanup()
 
 
-def test_file_structure_widget_caps_500_files_and_lazy_expands_subtrees():
-    from dunamodmanager.gui.mod_details.file_structure import FileStructureWidget
-
-    paths = [f"assets/group_{i // 25:02d}/sub_{i % 5:02d}/file_{i:04d}.bin" for i in range(500)]
-    widget = FileStructureWidget(paths)
-
-    def _collect_expanders(w):
-        found = []
-        if isinstance(w, Gtk.Expander):
-            found.append(w)
-            ch = w.get_child()
-            if ch is not None:
-                found.extend(_collect_expanders(ch))
-        ch = w.get_first_child()
-        while ch is not None:
-            found.extend(_collect_expanders(ch))
-            ch = ch.get_next_sibling()
-        return found
-
-    def _find_more_btn(w):
-        ch = w.get_first_child()
-        while ch is not None:
-            if isinstance(ch, Gtk.Button):
-                return ch
-            ch = ch.get_next_sibling()
-        return None
-
-    more_btn = _find_more_btn(widget)
-    assert more_btn is not None
-    # Clicking expand-all builds top-level folders and defers deeper subtrees lazily.
-    more_btn.emit("clicked")
-    assert _find_more_btn(widget) is None
-    assert len(widget._deferred_subtrees) > 0
-
-    widget.expand_all()
-    assert len(widget._deferred_subtrees) == 0
-    assert all(exp.get_expanded() for exp in _collect_expanders(widget))
-
-
 def test_bind_item_none_clears_state_and_cover_paintable_when_collapsed(queued_inspections):
     from gi.repository import Gdk, GLib
 

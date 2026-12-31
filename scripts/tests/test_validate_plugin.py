@@ -206,6 +206,10 @@ def test_validate_plugin_dir_nonexistent(tmp_path: Path) -> None:
 
 
 def test_main_cli_all(capsys) -> None:
+    from scripts.validate_plugin import PLUGINS_DIR
+
+    bundled = [p for p in PLUGINS_DIR.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))]
+    assert len(bundled) > 0, "No bundled plugins found to validate"
     with patch("sys.argv", ["validate_plugin.py", "--all"]):
         code = main()
         assert code == 0
@@ -758,17 +762,6 @@ def test_starter_plugin_examples_validate_as_plugin_directory(tmp_path: Path) ->
             plugin_dir / "translations" / "en-US.json",
         )
         assert validate_plugin_dir(plugin_dir) == [], f"{archetype.name} failed validation"
-
-
-def test_plugin_validator_on_bundled_plugins() -> None:
-    """Verify that all bundled game plugins pass validate_plugin_dir."""
-    from scripts.validate_plugin import PLUGINS_DIR, validate_plugin_dir
-
-    bundled = [p for p in PLUGINS_DIR.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))]
-    assert len(bundled) > 0, "No bundled plugins found to validate"
-    for pdir in bundled:
-        errors = validate_plugin_dir(pdir)
-        assert errors == [], f"Validation errors in {pdir.name}: {errors}"
 
 
 def test_validate_game_yaml_launch_targets(tmp_path: Path) -> None:

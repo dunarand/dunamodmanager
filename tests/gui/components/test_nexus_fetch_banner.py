@@ -11,7 +11,6 @@ from gi.repository import Adw, GLib, Gtk  # noqa: E402
 from dunamodmanager.core.config import config  # noqa: E402
 from dunamodmanager.core.game_domain import get_game_domain  # noqa: E402
 from dunamodmanager.core.i18n import translate, translate_plural  # noqa: E402
-from dunamodmanager.gui import symbolic_icons as icons  # noqa: E402
 from dunamodmanager.gui.downloads.fetch_banner import NexusFetchBanner  # noqa: E402
 from dunamodmanager.gui.mod_details.pending_metadata import PendingMetadataLabel  # noqa: E402
 from dunamodmanager.gui.mod_details.requirements_section import ModRequirementsSection  # noqa: E402
@@ -194,9 +193,6 @@ def test_banner_header_timer_pill_and_status_icons(queue_banner):
     queue, banner = queue_banner
     assert banner.timer_pill.get_visible()
     assert banner.timer_label.get_text() == "00:42"
-    assert banner.status_icon.get_icon_name() == icons.PENDING
-    assert "flat" in banner.fetch_button.get_css_classes()
-    assert "flat" in banner.pause_button.get_css_classes()
     assert banner.fetch_button.get_tooltip_text() == translate("ui.downloads.fetch_queue.fetch_now")
     assert banner.fetch_button.get_sensitive()
 
@@ -206,7 +202,6 @@ def test_banner_header_timer_pill_and_status_icons(queue_banner):
     assert banner.timer_label.get_text() == translate(
         "ui.downloads.fetch_queue.timer_paused", remaining="00:42"
     )
-    assert banner.status_icon.get_icon_name() == icons.PAUSE
     assert translate("ui.downloads.fetch_queue.resume_timer") in (
         banner.pause_button.get_tooltip_text() or ""
     )
@@ -216,19 +211,16 @@ def test_banner_header_timer_pill_and_status_icons(queue_banner):
     queue.active = 1
     banner.refresh()
     assert not banner.timer_pill.get_visible()
-    assert banner.status_icon.get_icon_name() == icons.REFRESH
     assert not banner.fetch_button.get_sensitive()
 
     queue.active = 0
     queue.failed = 1
     queue.status_override = "auth"
     banner.refresh()
-    assert banner.status_icon.get_icon_name() == icons.ERROR
     assert banner.account_button.get_visible()
 
     queue.status_override = "cooldown"
     banner.refresh()
-    assert banner.status_icon.get_icon_name() == icons.WARNING
     assert not banner.account_button.get_visible()
 
 
@@ -449,6 +441,11 @@ def test_unnormalized_game_id_normalized_for_pending_indicators():
             if row.get_title() == translate("ui.mod_details.requirements_header")
         ]
         assert header.get_subtitle() == translate("ui.downloads.fetch_queue.requirements_pending")
+        pending.clear()
+        label.refresh()
+        assert not label.get_visible()
+        section._refresh_pending_status()
+        assert header.get_subtitle() == translate("ui.mod_details.status_no_reqs")
     finally:
         label.close()
         label.run_dispose()

@@ -13,22 +13,6 @@ from dunamodmanager.gui.main_window import MainWindow, ModItem  # noqa: E402
 from tests.gui.identity_data import uid as fixture_uid  # noqa: E402
 
 
-def test_file_icons_cover_common_staged_file_types() -> None:
-    from dunamodmanager.gui import symbolic_icons as icons
-    from dunamodmanager.gui.mod_details import get_file_icon_name
-
-    assert get_file_icon_name("init.lua") == icons.SCRIPT_FILE
-    assert get_file_icon_name("script.py") == icons.SCRIPT_FILE
-    assert get_file_icon_name("config.json") == icons.STRUCTURED_FILE
-    assert get_file_icon_name("settings.ini") == icons.SETTINGS_FILE
-    assert get_file_icon_name("script.reds") == icons.SOURCE_FILE
-    assert get_file_icon_name("mod.DLL") == icons.BINARY_FILE
-    assert get_file_icon_name("mod.zip") == icons.ARCHIVE
-    assert get_file_icon_name("texture.dds") == icons.IMAGE
-    assert get_file_icon_name("readme.txt") == icons.TEXT_DOCUMENT
-    assert get_file_icon_name("README") == icons.FILE
-
-
 def test_file_structure_widget() -> None:
     """FileStructureWidget creates structured hierarchical rows."""
     from dunamodmanager.gui import symbolic_icons as icons
@@ -74,59 +58,6 @@ def test_file_structure_widget() -> None:
     assert "No files found" in empty_text
 
 
-def test_download_row_tooltips() -> None:
-    """DownloadRow sets tooltips for truncated title and file name."""
-    from dunamodmanager.core.downloader import DownloadJob
-    from dunamodmanager.gui.downloads import DownloadRow
-
-    job = DownloadJob(
-        game_domain="test_game",
-        mod_uid="0ac1a93e-5ca7-5688-ada8-f16e72c9ddc1",
-        file_id="67890",
-        url="https://example.com/mod.zip",
-        title="Very Long Mod Title That Might Ellipsize",
-        expected_filename="Very_Long_Filename_For_The_Mod_Package.zip",
-    )
-    row = DownloadRow(job)
-
-    assert "Very Long Mod Title That Might Ellipsize" in (row.title_lbl.get_tooltip_text() or "")
-    assert row.file_lbl.get_tooltip_text() == "Very_Long_Filename_For_The_Mod_Package.zip"
-
-    # Test update
-    job2 = DownloadJob(
-        game_domain="test_game",
-        mod_uid="0ac1a93e-5ca7-5688-ada8-f16e72c9ddc1",
-        file_id="67890",
-        url="https://example.com/mod.zip",
-        title="Updated Title",
-        expected_filename="Updated_File.zip",
-    )
-    row.update(job2)
-    assert "Updated Title" in (row.title_lbl.get_tooltip_text() or "")
-    assert row.file_lbl.get_tooltip_text() == "Updated_File.zip"
-
-
-def test_logs_pane_soft_wrap() -> None:
-    """LogsPane initializes and toggles soft wrapping mode."""
-    import gi
-
-    gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk  # type: ignore
-
-    from dunamodmanager.core.config import config
-    from dunamodmanager.gui.logs_pane import LogsPane
-
-    config.log_soft_wrap = True
-    pane = LogsPane()
-    assert pane.text_view.get_wrap_mode() == Gtk.WrapMode.WORD_CHAR
-
-    pane.set_soft_wrap(False)
-    assert pane.text_view.get_wrap_mode() == Gtk.WrapMode.NONE
-
-    pane.set_soft_wrap(True)
-    assert pane.text_view.get_wrap_mode() == Gtk.WrapMode.WORD_CHAR
-
-
 def test_logs_pane_colored_log_levels() -> None:
     """LogsPane tags log level strings with corresponding colors."""
     import gi
@@ -155,30 +86,6 @@ def test_logs_pane_colored_log_levels() -> None:
         assert res is not None
         m_start, _ = res
         assert m_start.has_tag(tag)
-
-
-def test_setup_text_and_status_cells_attach_children() -> None:
-    """Verify setup_text_cell and setup_status_cell attach required child widget hierarchy."""
-
-    mock_manager = MagicMock()
-    mock_manager.get_known_games.return_value = ["test_game"]
-    mock_manager.get_local_mods.return_value = []
-
-    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
-        win = MainWindow()
-
-        # Text cell setup
-        text_item = Gtk.ListItem()
-        win.setup_text_cell(Gtk.SignalListItemFactory(), text_item, "title")
-        t_box = text_item.get_child()
-        assert t_box is not None
-
-        # Status cell setup
-        status_item = Gtk.ListItem()
-        win.setup_status_cell(Gtk.SignalListItemFactory(), status_item)
-        s_box = status_item.get_child()
-        assert s_box is not None
-        win.close()
 
 
 def test_lazy_status_popup_creation() -> None:

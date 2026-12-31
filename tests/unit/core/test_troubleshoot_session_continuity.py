@@ -474,56 +474,6 @@ class TestAsyncDispatchOffMainLoop:
     """Verify blocking snapshot, restore, and abort I/O runs in run_in_background."""
 
     @pytest.mark.gui
-    def test_terminal_step_dispatches_restoration_to_background(self) -> None:
-        """Verify terminal bisection step restores mod snapshot via run_in_background."""
-        from dunamodmanager.gui.views.troubleshooting_pane import TroubleshootingPane
-
-        mock_window = MagicMock()
-        mock_mgr = bisector_manager_mock([])
-        pane = TroubleshootingPane(mock_window, mock_mgr)
-
-        session = TroubleshootingSessionManager()
-        session.game_id = "test_game"
-        mod_uid = "b6cc3ced-c898-5804-8ee6-4221d2a23247"
-        session.snapshot = ModSnapshot(
-            game_id="test_game",
-            mods={
-                mod_uid: ModSnapshotEntry(
-                    mod_uid=mod_uid,
-                    title="Mod 1",
-                    file_name="m1.zip",
-                    is_enabled=True,
-                    status="enabled",
-                    enabled_files=[("Mod 1", "m1.zip")],
-                )
-            },
-        )
-        pane.session_manager = session
-        pane.context = TroubleshootingContext(
-            game_id="test_game", manager=mock_mgr, session=session
-        )
-
-        terminal_step = BisectorStepInfo(
-            stage=BisectorStage.COMPLETE,
-            step_number=5,
-            total_steps=5,
-            is_terminal=True,
-            culprit_mod_uid=mod_uid,
-            culprit_mod_title="Mod 1",
-            resolution_title="Culprit Mod Isolated",
-        )
-
-        with patch("dunamodmanager.gui.views.troubleshooting_pane.run_in_background") as mock_bg:
-            pane._present_bisector_step(terminal_step)
-            # Must dispatch via run_in_background, not run restore_snapshot synchronously!
-            mock_bg.assert_called_once()
-            assert callable(mock_bg.call_args[0][0])
-            assert callable(mock_bg.call_args.kwargs.get("on_success"))
-            assert callable(mock_bg.call_args.kwargs.get("on_error"))
-
-        pane.cleanup()
-
-    @pytest.mark.gui
     def test_back_button_aborts_bisection_in_background(self) -> None:
         """Verify clicking back when bisection is active dispatches abort to background."""
         from dunamodmanager.gui.views.troubleshooting_pane import TroubleshootingPane

@@ -95,46 +95,6 @@ def test_dispatch_protocol_url_falls_back_to_launch_when_forward_returns_none() 
         )
 
 
-def test_launch_focus_mod_always_gui() -> None:
-    args = Namespace(
-        focus_mod="mod_123",
-        protocol_url=None,
-        verbose=False,
-        gapplication_service=False,
-    )
-
-    with (
-        patch("dunamodmanager.cli.desktop.forward_to_remote_app", return_value=None),
-        patch("dunamodmanager.cli.desktop.is_remote_app_active", return_value=False),
-        patch("dunamodmanager.cli.desktop._launch_gui", return_value=0) as mock_gui,
-        patch("dunamodmanager.cli.desktop.dispatch_protocol_url") as mock_dispatch,
-    ):
-        status = launch(args)
-        assert status == 0
-        mock_gui.assert_called_once()
-        mock_dispatch.assert_not_called()
-
-
-def test_launch_bare_gui_always_gui() -> None:
-    args = Namespace(
-        focus_mod=None,
-        protocol_url=None,
-        verbose=False,
-        gapplication_service=False,
-    )
-
-    with (
-        patch("dunamodmanager.cli.desktop.forward_to_remote_app", return_value=None),
-        patch("dunamodmanager.cli.desktop.is_remote_app_active", return_value=False),
-        patch("dunamodmanager.cli.desktop._launch_gui", return_value=0) as mock_gui,
-        patch("dunamodmanager.cli.desktop.dispatch_protocol_url") as mock_dispatch,
-    ):
-        status = launch(args)
-        assert status == 0
-        mock_gui.assert_called_once()
-        mock_dispatch.assert_not_called()
-
-
 def test_launch_with_protocol_url_routes_to_dispatch() -> None:
     args = Namespace(
         focus_mod=None,

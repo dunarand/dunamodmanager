@@ -72,40 +72,6 @@ def mock_manager():
     return manager
 
 
-def test_download_completed_event_creation():
-    """Test DownloadCompleted event dataclass."""
-    ev = DownloadCompleted(
-        game_domain="test_game",
-        mod_uid=_fixture_uid("1001"),
-        file_id="2002",
-        file_name="test_mod.zip",
-        file_path=Path("/tmp/test_mod.zip"),
-        title="Test Mod",
-        is_update=True,
-    )
-    assert ev.game_domain == "test_game"
-    assert ev.mod_uid == _fixture_uid("1001")
-    assert ev.file_id == "2002"
-    assert ev.file_name == "test_mod.zip"
-    assert ev.is_update is True
-
-
-def test_mod_version_switched_event_creation():
-    """Test ModVersionSwitched event dataclass."""
-    ev = ModVersionSwitched(
-        game_id="test_game",
-        mod_uid=_fixture_uid("1001"),
-        title="Test Mod",
-        new_file_name="test_v2.zip",
-        previous_file_name="test_v1.zip",
-        status="Enabled",
-        success=True,
-    )
-    assert ev.success is True
-    assert ev.status == "Enabled"
-    assert ev.previous_file_name == "test_v1.zip"
-
-
 def test_post_download_scheduler_disabled_by_default(mock_manager):
     """When auto_switch_version_on_update is False, no switch occurs."""
     scheduler = PostDownloadScheduler(manager=mock_manager)

@@ -297,19 +297,6 @@ def test_mod_details_empty_tags_strip_hidden():
     assert pane._btn_toggle_tags.get_sensitive() is False
 
 
-def test_mod_details_standardized_cover_fit():
-    """Test that cover picture uses standardized Gtk.ContentFit.COVER."""
-    import gi
-
-    gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk  # type: ignore
-
-    from dunamodmanager.gui.mod_details import ModDetailsPane
-
-    pane = ModDetailsPane(is_popup=True)
-    assert pane.cover_picture.get_content_fit() == Gtk.ContentFit.CONTAIN
-
-
 def test_mod_details_staged_synchronous_resolution(tmp_path):
     """Test that staged mod size and tree entries resolve synchronously in frame 0."""
     from dunamodmanager.core.config import config

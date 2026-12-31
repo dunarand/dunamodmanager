@@ -257,6 +257,9 @@ def test_file_structure_widget_reclaims_capped_and_lazy_trees_and_preserves_all_
     # Expanding everything materializes every single one of the 150 source paths.
     w150_lazy.expand_all()
     assert len(w150_lazy._deferred_subtrees) == 0
+    expanders = [w for w in _iter_descendants(w150_lazy) if isinstance(w, Gtk.Expander)]
+    assert expanders and all(exp.get_expanded() for exp in expanders)
+    del expanders
     assert _collect_leaf_file_labels(w150_lazy) == expected_leaf_names
 
     # Re-enter lazy state, call idempotent cleanup twice, and confirm weakref reclamation.

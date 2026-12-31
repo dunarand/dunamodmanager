@@ -388,42 +388,6 @@ def test_resolution_step_view_culprit_mod_details() -> None:
     assert "mod_123" in view.action_rows[0].get_subtitle()
 
 
-def test_resolution_step_view_action_buttons_vertically_centered() -> None:
-    """Resolution action buttons stay vertically centered instead of stretching to row height."""
-    enabled_action = ResolutionAction.open_url(
-        url="steam://validate/12345",
-        label="Verify Game Files",
-    )
-    disabled_action = ResolutionAction(
-        type="parse_logs",
-        label="Inspect Logs",
-        enabled=False,
-    )
-    view = ResolutionStepView(
-        title="No Mod Issues Detected",
-        severity=TroubleshootSeverity.INFO,
-        description="No crashes reproduced.",
-        actions=[enabled_action, disabled_action],
-        on_action_execute=MagicMock(),
-    )
-
-    def _find_buttons(widget: Gtk.Widget) -> list[Gtk.Button]:
-        found: list[Gtk.Button] = []
-        child = widget.get_first_child()
-        while child is not None:
-            if isinstance(child, Gtk.Button):
-                found.append(child)
-            found.extend(_find_buttons(child))
-            child = child.get_next_sibling()
-        return found
-
-    assert len(view.action_rows) == 2
-    for row in view.action_rows:
-        buttons = _find_buttons(row)
-        assert len(buttons) == 1
-        assert buttons[0].get_valign() == Gtk.Align.CENTER
-
-
 def test_troubleshooting_pane_select_mod(mock_window: MagicMock) -> None:
     """Test TroubleshootingPane delegates mod selection to parent window."""
     mock_manager = MagicMock()

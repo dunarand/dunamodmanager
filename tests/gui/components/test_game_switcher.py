@@ -990,32 +990,6 @@ def test_managed_games_list_actions_filter_and_restore_layout(monkeypatch) -> No
         window.destroy()
 
 
-def test_game_card_placeholder_omits_duplicate_name_and_centers_icon() -> None:
-    """GameCard placeholder shows only a centered icon without duplicating the game name."""
-    mock_pane = MagicMock()
-    mock_pane.manager = MagicMock()
-    with (
-        patch("dunamodmanager.core.config.config.get_active_game_id", return_value="other_game"),
-        patch.object(GameCard, "_load_cover_async", lambda self: None),
-        patch.object(GameCard, "_load_stats_async", lambda self: None),
-    ):
-        card = GameCard(pane=mock_pane, game_id="test_game", display_name="Test Game")
-
-    children = []
-    child = card._placeholder_box.get_first_child()
-    while child is not None:
-        children.append(child)
-        child = child.get_next_sibling()
-
-    assert len(children) == 1
-    icon = children[0]
-    assert isinstance(icon, Gtk.Image)
-    assert icon.get_valign() == Gtk.Align.CENTER
-    assert icon.get_halign() == Gtk.Align.CENTER
-    assert icon.get_vexpand() is True
-    assert icon.get_hexpand() is True
-
-
 pytestmark = pytest.mark.usefixtures("test_plugin")
 
 

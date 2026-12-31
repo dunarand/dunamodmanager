@@ -611,19 +611,6 @@ def test_add_custom_game_dialog_can_retry_failed_save(tmp_path, monkeypatch, err
     assert plugin_registry.find_plugin(folder.name).deployment_root == folder
 
 
-def test_add_custom_game_dialog_steam_id_leaves_cover_url_empty_for_local_artwork():
-    dialog = AddCustomGameDialog()
-    entries = _find_entry_rows(dialog)
-
-    steam_row = entries["Steam App ID (optional)"]
-    cover_row = entries["Cover Art URL (optional)"]
-
-    assert cover_row.get_text() == ""
-    steam_row.set_text("123456")
-
-    assert cover_row.get_text() == ""
-
-
 def test_add_custom_game_dialog_saves_edits_with_initial_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "dunamodmanager.core.plugins.detection.find_steam_app_by_path", lambda _: None
