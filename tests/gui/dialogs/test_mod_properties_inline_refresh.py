@@ -107,53 +107,55 @@ def test_override_toggle_inline_refresh():
         return_value=mock_manager,
     ):
         win = ModPropertiesWindow(item=item, default_tab="dependencies")
-        win._render_dependencies_page(win.deps_content, data)
+        try:
+            win._render_dependencies_page(win.deps_content, data)
 
-        assert "c1eadddb-e1c2-5adf-9f58-198d45560e11" in win._upstream_rows
-        req_row = win._upstream_rows["c1eadddb-e1c2-5adf-9f58-198d45560e11"]
-        assert isinstance(req_row, Adw.ActionRow)
+            assert "c1eadddb-e1c2-5adf-9f58-198d45560e11" in win._upstream_rows
+            req_row = win._upstream_rows["c1eadddb-e1c2-5adf-9f58-198d45560e11"]
+            assert isinstance(req_row, Adw.ActionRow)
 
-        from tests.async_helpers import widget_markup_label
+            from tests.async_helpers import widget_markup_label
 
-        # Initial subtitle contains notes and safe markup escaping
-        subtitle_markup = widget_markup_label(req_row, "subtitle")
-        assert "Version" in subtitle_markup
-        assert "&gt;=" in subtitle_markup
+            # Initial subtitle contains notes and safe markup escaping
+            subtitle_markup = widget_markup_label(req_row, "subtitle")
+            assert "Version" in subtitle_markup
+            assert "&gt;=" in subtitle_markup
 
-        # Find segmented ToggleButtons inside the flattened ActionRow:
-        # [Required, Optional, Ignored]
-        toggles = find_widgets(req_row, Gtk.ToggleButton)
-        assert len(toggles) == 3
-        btn_req, btn_opt, btn_ign = toggles[0], toggles[1], toggles[2]
-        assert btn_req.get_active() is True
+            # Find segmented ToggleButtons inside the flattened ActionRow:
+            # [Required, Optional, Ignored]
+            toggles = find_widgets(req_row, Gtk.ToggleButton)
+            assert len(toggles) == 3
+            btn_req, btn_opt, btn_ign = toggles[0], toggles[1], toggles[2]
+            assert btn_req.get_active() is True
 
-        # Verify classification_group is demoted to the bottom of deps_content
-        children = list(win.deps_content)
-        assert len(children) >= 4
-        assert children[-1] is win.classification_group
-        child_count_before = len(children)
+            # Verify classification_group is demoted to the bottom of deps_content
+            children = list(win.deps_content)
+            assert len(children) >= 4
+            assert children[-1] is win.classification_group
+            child_count_before = len(children)
 
-        # Toggle Ignored
-        btn_ign.set_active(True)
+            # Toggle Ignored
+            btn_ign.set_active(True)
 
-        assert mock_manager.set_requirement_override.called
-        call_args = mock_manager.set_requirement_override.call_args[0]
-        assert call_args[1] == item.mod_uid
-        assert call_args[2] == "c1eadddb-e1c2-5adf-9f58-198d45560e11"
-        assert call_args[3] is True  # is_ignored
-        assert call_args[4] is False  # is_optional
+            assert mock_manager.set_requirement_override.called
+            call_args = mock_manager.set_requirement_override.call_args[0]
+            assert call_args[1] == item.mod_uid
+            assert call_args[2] == "c1eadddb-e1c2-5adf-9f58-198d45560e11"
+            assert call_args[3] is True  # is_ignored
+            assert call_args[4] is False  # is_optional
 
-        # Check subtitle updated inline
-        assert "Ignored" in (req_row.get_subtitle() or "")
+            # Check subtitle updated inline
+            assert "Ignored" in (req_row.get_subtitle() or "")
 
-        # Check deps_content was not wiped or replaced by a spinner
-        assert len(list(win.deps_content)) == child_count_before
+            # Check deps_content was not wiped or replaced by a spinner
+            assert len(list(win.deps_content)) == child_count_before
 
-        # Toggle Optional
-        btn_opt.set_active(True)
+            # Toggle Optional
+            btn_opt.set_active(True)
 
-        assert "Optional" in (req_row.get_subtitle() or "")
-        win.close()
+            assert "Optional" in (req_row.get_subtitle() or "")
+        finally:
+            win.close()
 
 
 def test_async_load_does_not_insert_spinner_when_already_loaded(monkeypatch):
@@ -235,24 +237,25 @@ def test_save_metadata_notifies_parent_and_callback():
             default_tab="metadata",
             on_item_updated=on_updated_callback,
         )
-        win.set_transient_for(parent_window)
+        try:
+            win.set_transient_for(parent_window)
 
-        win.meta_title_row.set_text("Updated Title")
-        win.meta_save_btn.emit("clicked")
+            win.meta_title_row.set_text("Updated Title")
+            win.meta_save_btn.emit("clicked")
 
-        # on_item_updated callback was called
-        assert on_updated_callback.called
-        assert on_updated_callback.call_args[0][0] == item
+            # on_item_updated callback was called
+            assert on_updated_callback.called
+            assert on_updated_callback.call_args[0][0] == item
 
-        # parent.reload_mod_item was called
-        assert parent_window.reload_mod_item.called
-        assert parent_window.reload_mod_item.call_args[0][0] == str(item.mod_uid)
+            # parent.reload_mod_item was called
+            assert parent_window.reload_mod_item.called
+            assert parent_window.reload_mod_item.call_args[0][0] == str(item.mod_uid)
 
-        # parent.details_pane.bind_item was called
-        assert parent_window.details_pane.bind_item.called
-
-        win.close()
-        parent_window.destroy()
+            # parent.details_pane.bind_item was called
+            assert parent_window.details_pane.bind_item.called
+        finally:
+            win.close()
+            parent_window.destroy()
 
 
 def test_pane_dependencies_updated_filtering():
@@ -364,79 +367,80 @@ def test_mod_properties_aliases_add_and_remove():
         return_value=mock_manager,
     ):
         win = ModPropertiesWindow(item=item, default_tab="dependencies")
-        win._render_dependencies_page(win.deps_content, data)
+        try:
+            win._render_dependencies_page(win.deps_content, data)
 
-        alias_group = win.aliases_group
+            alias_group = win.aliases_group
 
-        expander_rows = find_widgets(alias_group, Adw.ExpanderRow)
-        action_rows = find_widgets(
-            alias_group,
-            Adw.ActionRow,
-            predicate=lambda row: not isinstance(row, Adw.ExpanderRow),
-            prune=lambda node: isinstance(node, Adw.ExpanderRow),
-        )
-        assert len(action_rows) == 2
-        assert len(expander_rows) == 1
+            expander_rows = find_widgets(alias_group, Adw.ExpanderRow)
+            action_rows = find_widgets(
+                alias_group,
+                Adw.ActionRow,
+                predicate=lambda row: not isinstance(row, Adw.ExpanderRow),
+                prune=lambda node: isinstance(node, Adw.ExpanderRow),
+            )
+            assert len(action_rows) == 2
+            assert len(expander_rows) == 1
 
-        assert "Installed Legacy Mod" in action_rows[0].get_title()
-        assert "External Helper" in action_rows[1].get_title()
+            assert "Installed Legacy Mod" in action_rows[0].get_title()
+            assert "External Helper" in action_rows[1].get_title()
 
-        del_btn = next(iter(find_widgets(action_rows[0], Gtk.Button)), None)
-        assert del_btn is not None
-        del_btn.emit("clicked")
+            del_btn = next(iter(find_widgets(action_rows[0], Gtk.Button)), None)
+            assert del_btn is not None
+            del_btn.emit("clicked")
 
-        assert mock_manager.remove_dependency_alias.called
-        del_kwargs = mock_manager.remove_dependency_alias.call_args.kwargs
-        del_args = mock_manager.remove_dependency_alias.call_args[0]
-        assert del_args[1] == "9e2744d8-b7af-5be4-9ce4-9c1109c9c269"
-        assert del_kwargs["target_mod_uid"] == "f31e9c3a-e732-5da5-acd6-c36ca53cf33c"
+            assert mock_manager.remove_dependency_alias.called
+            del_kwargs = mock_manager.remove_dependency_alias.call_args.kwargs
+            del_args = mock_manager.remove_dependency_alias.call_args[0]
+            assert del_args[1] == "9e2744d8-b7af-5be4-9ce4-9c1109c9c269"
+            assert del_kwargs["target_mod_uid"] == "f31e9c3a-e732-5da5-acd6-c36ca53cf33c"
 
-        add_exp = expander_rows[0]
-        entry_rows = find_widgets(add_exp, Adw.EntryRow)
-        add_btn = next(
-            iter(
-                find_widgets(
-                    add_exp,
-                    Gtk.Button,
-                    predicate=lambda btn: (
-                        isinstance(content := btn.get_child(), Adw.ButtonContent)
-                        and content.get_label()
-                        == translate("ui.mod_details.properties_window.add_alias_button")
-                    ),
-                    prune=lambda node: isinstance(node, Adw.EntryRow),
-                )
-            ),
-            None,
-        )
-        assert len(entry_rows) >= 2
-        assert add_btn is not None
+            add_exp = expander_rows[0]
+            entry_rows = find_widgets(add_exp, Adw.EntryRow)
+            add_btn = next(
+                iter(
+                    find_widgets(
+                        add_exp,
+                        Gtk.Button,
+                        predicate=lambda btn: (
+                            isinstance(content := btn.get_child(), Adw.ButtonContent)
+                            and content.get_label()
+                            == translate("ui.mod_details.properties_window.add_alias_button")
+                        ),
+                        prune=lambda node: isinstance(node, Adw.EntryRow),
+                    )
+                ),
+                None,
+            )
+            assert len(entry_rows) >= 2
+            assert add_btn is not None
 
-        source_id_row = entry_rows[0]
-        source_name_row = entry_rows[1]
+            source_id_row = entry_rows[0]
+            source_name_row = entry_rows[1]
 
-        # Case 1: Empty source mod ID
-        source_id_row.set_text("")
-        source_name_row.set_text("")
-        add_btn.emit("clicked")
-        assert not mock_manager.set_dependency_alias.called
+            # Case 1: Empty source mod ID
+            source_id_row.set_text("")
+            source_name_row.set_text("")
+            add_btn.emit("clicked")
+            assert not mock_manager.set_dependency_alias.called
 
-        # Case 2: Populated source mod ID
-        source_id_row.set_text("e9538ba3-5f56-5b9d-a617-f9bc9f9a98ba")
-        source_name_row.set_text("Test Framework 5.x")
-        add_btn.emit("clicked")
+            # Case 2: Populated source mod ID
+            source_id_row.set_text("e9538ba3-5f56-5b9d-a617-f9bc9f9a98ba")
+            source_name_row.set_text("Test Framework 5.x")
+            add_btn.emit("clicked")
 
-        assert mock_manager.set_dependency_alias.called
-        call_kwargs = mock_manager.set_dependency_alias.call_args.kwargs
-        assert call_kwargs["source_mod_uid"] == "e9538ba3-5f56-5b9d-a617-f9bc9f9a98ba"
-        assert call_kwargs["target_mod_uid"] == "f31e9c3a-e732-5da5-acd6-c36ca53cf33c"
-        assert call_kwargs["target_mod_name"] == "Modern Replacement Framework"
-        assert call_kwargs["is_global"] is True
-        assert call_kwargs["notes"] == "Test Framework 5.x"
+            assert mock_manager.set_dependency_alias.called
+            call_kwargs = mock_manager.set_dependency_alias.call_args.kwargs
+            assert call_kwargs["source_mod_uid"] == "e9538ba3-5f56-5b9d-a617-f9bc9f9a98ba"
+            assert call_kwargs["target_mod_uid"] == "f31e9c3a-e732-5da5-acd6-c36ca53cf33c"
+            assert call_kwargs["target_mod_name"] == "Modern Replacement Framework"
+            assert call_kwargs["is_global"] is True
+            assert call_kwargs["notes"] == "Test Framework 5.x"
 
-        assert source_id_row.get_text() == ""
-        assert source_name_row.get_text() == ""
-
-        win.close()
+            assert source_id_row.get_text() == ""
+            assert source_name_row.get_text() == ""
+        finally:
+            win.close()
 
 
 def test_properties_window_clamps_long_requirement_rows_and_runs_mutations_off_main(monkeypatch):
@@ -491,39 +495,42 @@ def test_properties_window_clamps_long_requirement_rows_and_runs_mutations_off_m
         return_value=mock_manager,
     ):
         win = ModPropertiesWindow(item=item, default_tab="dependencies")
-        win._render_dependencies_page(win.deps_content, data)
+        try:
+            win._render_dependencies_page(win.deps_content, data)
 
-        req_row = win._upstream_rows["c1eadddb-e1c2-5adf-9f58-198d45560e11"]
-        assert req_row.get_title_lines() == 1
-        assert req_row.get_subtitle_lines() == 1
-        assert long_req_name.strip() in (req_row.get_tooltip_text() or "")
+            req_row = win._upstream_rows["c1eadddb-e1c2-5adf-9f58-198d45560e11"]
+            assert req_row.get_title_lines() == 1
+            assert req_row.get_subtitle_lines() == 1
+            assert long_req_name.strip() in (req_row.get_tooltip_text() or "")
 
-        # Queue background calls instead of executing synchronously on click
-        queue = BackgroundTaskQueue()
-        monkeypatch.setattr(properties_window, "run_in_background", queue)
+            # Queue background calls instead of executing synchronously on click
+            queue = BackgroundTaskQueue()
+            monkeypatch.setattr(properties_window, "run_in_background", queue)
 
-        # Find Delete button on req_row
-        del_req_btn = next(
-            b for b in find_widgets(req_row, Gtk.Button) if b.has_css_class("destructive-action")
-        )
-        del_req_btn.emit("clicked")
-        mock_manager.delete_mod_requirement.assert_not_called()
-        assert len(queue) == 1
-        queue.jobs.pop().task()
-        mock_manager.delete_mod_requirement.assert_called_once()
+            # Find Delete button on req_row
+            del_req_btn = next(
+                b
+                for b in find_widgets(req_row, Gtk.Button)
+                if b.has_css_class("destructive-action")
+            )
+            del_req_btn.emit("clicked")
+            mock_manager.delete_mod_requirement.assert_not_called()
+            assert len(queue) == 1
+            queue.jobs.pop().task()
+            mock_manager.delete_mod_requirement.assert_called_once()
 
-        # Toggle segmented override button -> queued via run_in_background
-        toggles = find_widgets(req_row, Gtk.ToggleButton)
-        toggles[1].set_active(True)
-        mock_manager.set_requirement_override.assert_not_called()
-        assert len(queue) == 1
-        job = queue.jobs.pop()
-        job.task()
-        mock_manager.set_requirement_override.assert_called_once()
-        assert job.on_success is not None
-        job.on_success(None)
-
-        win.close()
+            # Toggle segmented override button -> queued via run_in_background
+            toggles = find_widgets(req_row, Gtk.ToggleButton)
+            toggles[1].set_active(True)
+            mock_manager.set_requirement_override.assert_not_called()
+            assert len(queue) == 1
+            job = queue.jobs.pop()
+            job.task()
+            mock_manager.set_requirement_override.assert_called_once()
+            assert job.on_success is not None
+            job.on_success(None)
+        finally:
+            win.close()
 
 
 @pytest.fixture(autouse=True)

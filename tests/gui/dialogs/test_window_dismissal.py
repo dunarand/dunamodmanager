@@ -58,8 +58,9 @@ def _trigger_escape(window: Gtk.Widget) -> bool:
     for i in range(controllers.get_n_items()):
         ctrl = controllers.get_item(i)
         if isinstance(ctrl, Gtk.EventControllerKey):
-            # Emit key-pressed with Gdk.KEY_Escape
-            return bool(ctrl.emit("key-pressed", Gdk.KEY_Escape, 0, Gdk.ModifierType(0)))
+            # Emit key-pressed with Gdk.KEY_Escape across all key controllers
+            if ctrl.emit("key-pressed", Gdk.KEY_Escape, 0, Gdk.ModifierType(0)):
+                return True
     return False
 
 
