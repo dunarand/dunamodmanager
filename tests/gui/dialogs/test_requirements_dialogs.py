@@ -217,7 +217,7 @@ def test_mod_details_pane_requirements_button_states(temp_db, monkeypatch):
             # 1. Unsynced state
             pane.bind_item(item)
             pane.view_stack.set_visible_child_name("reqs")
-            assert header.get_subtitle() == "Not fetched"
+            assert header.get_subtitle() == translate("ui.mod_details.status_not_fetched")
             assert add.get_sensitive()
             assert section.btn_sync.get_sensitive()
             assert not remove.get_sensitive()
@@ -228,7 +228,7 @@ def test_mod_details_pane_requirements_button_states(temp_db, monkeypatch):
             )
             item.invalidate_requirements_cache()
             pane.bind_item(item, force_rebuild=True)
-            assert header.get_subtitle() == "No requirements"
+            assert header.get_subtitle() == translate("ui.mod_details.status_no_reqs")
             assert not section.btn_sync.get_sensitive()
             assert remove.get_sensitive()
 
@@ -247,7 +247,7 @@ def test_mod_details_pane_requirements_button_states(temp_db, monkeypatch):
             )
             item.invalidate_requirements_cache()
             pane.bind_item(item, force_rebuild=True)
-            assert "1 mod(s)" in header.get_subtitle()
+            assert header.get_subtitle() == translate("ui.mod_details.reqs_summary", mods=1, dlcs=0)
             assert not section.btn_sync.get_sensitive()
             assert remove.get_sensitive()
             (card,) = find_widgets(section, RequirementCardRow)
@@ -272,7 +272,7 @@ def test_mod_details_pane_requirements_button_states(temp_db, monkeypatch):
             remove.emit("clicked")
             assert not manager.has_mod_requirements_synced(game_domain, item.mod_uid)
             assert not find_widgets(section, RequirementCardRow)
-            assert header.get_subtitle() == "Not fetched"
+            assert header.get_subtitle() == translate("ui.mod_details.status_not_fetched")
             assert section.btn_sync.get_sensitive()
             assert not remove.get_sensitive()
         finally:
@@ -322,20 +322,8 @@ def test_batch_assign_requirements_switch_accessible_and_rows_clamped():
             assert row.get_title_lines() == 1
             assert row.get_subtitle_lines() == 1
 
-            switches: list[Gtk.Switch] = []
-            buttons: list[Gtk.Button] = []
-
-            def _collect(w):
-                if isinstance(w, Gtk.Switch):
-                    switches.append(w)
-                elif isinstance(w, Gtk.Button):
-                    buttons.append(w)
-                c = w.get_first_child()
-                while c:
-                    _collect(c)
-                    c = c.get_next_sibling()
-
-            _collect(row)
+            switches = find_widgets(row, Gtk.Switch)
+            buttons = find_widgets(row, Gtk.Button)
             assert len(switches) == 1
             assert Gtk.test_accessible_has_property(switches[0], Gtk.AccessibleProperty.LABEL)
             assert Gtk.test_accessible_has_relation(switches[0], Gtk.AccessibleRelation.LABELLED_BY)
@@ -356,6 +344,7 @@ gi.require_version("Adw", "1")
 from unittest.mock import MagicMock, patch
 from gi.repository import Adw, Gtk
 from dunamodmanager.gui.batch_requirements_dialog import BatchAssignRequirementsDialog
+from tests.async_helpers import find_widgets
 
 Adw.init()
 parent = Gtk.Window()
@@ -378,18 +367,8 @@ row = dlg._staged_row_widgets[0]
 assert row.get_title_lines() == 1
 assert row.get_subtitle_lines() == 1
 
-switches = []
-buttons = []
-def _collect(w):
-    if isinstance(w, Gtk.Switch):
-        switches.append(w)
-    elif isinstance(w, Gtk.Button):
-        buttons.append(w)
-    c = w.get_first_child()
-    while c:
-        _collect(c)
-        c = c.get_next_sibling()
-_collect(row)
+switches = find_widgets(row, Gtk.Switch)
+buttons = find_widgets(row, Gtk.Button)
 assert len(switches) == 1
 assert Gtk.test_accessible_has_property(switches[0], Gtk.AccessibleProperty.LABEL)
 assert Gtk.test_accessible_has_relation(switches[0], Gtk.AccessibleRelation.LABELLED_BY)
@@ -487,3 +466,219 @@ def test_requirements_sync_propagates_error_and_enable_uses_canonical_id(monkeyp
         )
     finally:
         section.cleanup()
+
+
+def test_batch_assign_requirements_loads_candidates_and_applies(sync_background):
+    """Candidate loading populates picker items (excluding targets) and apply commits batch."""
+    from types import SimpleNamespace
+
+    from gi.repository import Adw, Gtk
+
+    from dunamodmanager.gui.batch_requirements_dialog import BatchAssignRequirementsDialog
+
+    Adw.init()
+    sync_background("dunamodmanager.gui.batch_requirements_dialog.run_in_background")
+
+    manager = MagicMock()
+    manager.db.get_installed_mod_summaries.return_value = [
+        {
+            "mod_uid": "target-uid-1",
+            "provider_mod_id": "1",
+            "source": "nexus",
+            "title": "Target Mod",
+            "status": "enabled",
+        },
+        {
+            "mod_uid": "cand-local-1",
+            "provider_mod_id": "10",
+            "source": "nexus",
+            "title": "Local Library",
+            "status": "enabled",
+        },
+    ]
+    manager.get_unresolved_external_requirements.return_value = [
+        {
+            "mod_uid": "cand-ext-1",
+            "provider_mod_id": "20",
+            "source": "nexus",
+            "title": "External Library",
+        },
+        {
+            "mod_uid": "cand-local-1",
+            "provider_mod_id": "10",
+            "source": "nexus",
+            "title": "Duplicate Local",
+        },
+    ]
+
+    target_mod = SimpleNamespace(
+        mod_uid="target-uid-1",
+        title="Target Mod",
+        invalidate_requirements_cache=MagicMock(),
+    )
+    on_applied = MagicMock()
+    parent = Gtk.Window()
+    dlg = None
+    try:
+        dlg = BatchAssignRequirementsDialog(
+            parent=parent,
+            game_name="test_game",
+            target_mods=[target_mod],
+            manager=manager,
+            on_applied=on_applied,
+        )
+        candidate_ids = [item["mod_uid"] for item in dlg.picker_row.items]
+        assert candidate_ids == ["cand-local-1", "cand-ext-1"]
+
+        dlg.selected_cand = dlg.picker_row.items[0]
+        dlg._on_stage_clicked(dlg.add_btn)
+        assert dlg.btn_apply.get_sensitive() is True
+
+        close_calls = 0
+        orig_close = dlg.close
+
+        def _spy_close():
+            nonlocal close_calls
+            close_calls += 1
+            orig_close()
+
+        dlg.close = _spy_close
+        dlg.btn_apply.emit("clicked")
+
+        manager.add_custom_requirements_batch.assert_called_once_with(
+            "test_game",
+            ["target-uid-1"],
+            "cand-local-1",
+            req_mod_name="Local Library",
+            is_optional=False,
+        )
+        target_mod.invalidate_requirements_cache.assert_called_once()
+        on_applied.assert_called_once()
+        assert close_calls == 1
+    finally:
+        if dlg is not None:
+            dlg.destroy()
+        parent.destroy()
+
+
+def test_batch_assign_requirements_error_reenables_apply_button(sync_background):
+    """Apply failures re-enable the Apply button without invoking on_applied or closing."""
+    from types import SimpleNamespace
+
+    from gi.repository import Adw, Gtk
+
+    from dunamodmanager.gui.batch_requirements_dialog import BatchAssignRequirementsDialog
+
+    Adw.init()
+    sync_background("dunamodmanager.gui.batch_requirements_dialog.run_in_background")
+
+    manager = MagicMock()
+    manager.db.get_installed_mod_summaries.return_value = [
+        {
+            "mod_uid": "cand-1",
+            "provider_mod_id": "11",
+            "source": "nexus",
+            "title": "Sample Lib",
+            "status": "installed",
+        }
+    ]
+    manager.get_unresolved_external_requirements.return_value = []
+    manager.add_custom_requirements_batch.side_effect = RuntimeError("database is locked")
+
+    target_mod = SimpleNamespace(
+        mod_uid="target-1",
+        title="Target Mod",
+        invalidate_requirements_cache=MagicMock(),
+    )
+    on_applied = MagicMock()
+    parent = Gtk.Window()
+    dlg = None
+    try:
+        dlg = BatchAssignRequirementsDialog(
+            parent=parent,
+            game_name="test_game",
+            target_mods=[target_mod],
+            manager=manager,
+            on_applied=on_applied,
+        )
+        dlg.selected_cand = dlg.picker_row.items[0]
+        dlg._on_stage_clicked(dlg.add_btn)
+        assert dlg.btn_apply.get_sensitive() is True
+
+        dlg.btn_apply.emit("clicked")
+
+        assert dlg.btn_apply.get_sensitive() is True
+        assert dlg._closed is False
+        target_mod.invalidate_requirements_cache.assert_not_called()
+        on_applied.assert_not_called()
+    finally:
+        if dlg is not None:
+            dlg.destroy()
+        parent.destroy()
+
+
+@pytest.mark.parametrize("fail_apply", [False, True])
+def test_batch_assign_requirements_late_callbacks_after_destroy_are_ignored(
+    queued_background, fail_apply: bool
+):
+    """Late candidate load and apply callbacks after destroy do not crash or mutate state."""
+    from types import SimpleNamespace
+
+    from gi.repository import Adw, Gtk
+
+    from dunamodmanager.gui.batch_requirements_dialog import BatchAssignRequirementsDialog
+
+    Adw.init()
+    queue = queued_background("dunamodmanager.gui.batch_requirements_dialog.run_in_background")
+
+    manager = MagicMock()
+    manager.db.get_installed_mod_summaries.return_value = [
+        {
+            "mod_uid": "cand-1",
+            "provider_mod_id": "15",
+            "source": "nexus",
+            "title": "Sample Mod",
+            "status": "installed",
+        }
+    ]
+    manager.get_unresolved_external_requirements.return_value = []
+    if fail_apply:
+        manager.add_custom_requirements_batch.side_effect = RuntimeError("write failed")
+
+    target_mod = SimpleNamespace(
+        mod_uid="target-1",
+        title="Target Mod",
+        invalidate_requirements_cache=MagicMock(),
+    )
+    on_applied = MagicMock()
+    parent = Gtk.Window()
+    dlg = BatchAssignRequirementsDialog(
+        parent=parent,
+        game_name="test_game",
+        target_mods=[target_mod],
+        manager=manager,
+        on_applied=on_applied,
+    )
+    try:
+        # Initial candidate-load job is queued
+        assert len(queue) == 1
+        dlg.selected_cand = {
+            "mod_uid": "cand-1",
+            "provider_mod_id": "15",
+            "title": "Sample Mod",
+        }
+        dlg._on_stage_clicked(dlg.add_btn)
+        dlg.btn_apply.emit("clicked")
+        assert len(queue) == 2
+
+        dlg.emit("close-request")
+        assert dlg._closed is True
+        dlg.destroy()
+        queue.drain()
+
+        assert dlg.picker_row.items == []
+        target_mod.invalidate_requirements_cache.assert_not_called()
+        on_applied.assert_not_called()
+    finally:
+        dlg.destroy()
+        parent.destroy()

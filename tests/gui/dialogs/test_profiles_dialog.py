@@ -7,12 +7,14 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Gtk  # type: ignore # noqa: E402
 
+from dunamodmanager.core.i18n import translate  # noqa: E402
 from dunamodmanager.core.models.enums import ModStatus  # noqa: E402
 from dunamodmanager.gui.profiles_dialog import (  # noqa: E402
     ProfilesDialog,
     UrlImportDialog,
     confirm_and_switch_profile,
 )
+from tests.async_helpers import find_widgets  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -118,86 +120,77 @@ def test_profiles_dialog_render_profiles_with_canonical_metrics():
     dlg.destroy()
 
 
-def test_profiles_dialog_activate():
+def test_profiles_dialog_activate(sync_background):
     mgr = _create_mock_manager()
     callback = MagicMock()
+    sync_background("dunamodmanager.gui.profiles_dialog.run_in_background")
     dlg = ProfilesDialog(game_name="Test Game", manager=mgr, on_profile_switched=callback)
-    with (
-        patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls,
-        patch(
-            "dunamodmanager.gui.profiles_dialog.run_in_background",
-            side_effect=lambda task, succ, err: succ(task()),
-        ),
-    ):
-        mock_msg_dlg = MagicMock()
-        mock_msg_dlg_cls.return_value = mock_msg_dlg
+    try:
+        with patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls:
+            mock_msg_dlg = MagicMock()
+            mock_msg_dlg_cls.return_value = mock_msg_dlg
 
-        def fake_connect(signal, callback_fn):
-            if signal == "response":
-                callback_fn(mock_msg_dlg, "switch")
+            def fake_connect(signal, callback_fn):
+                if signal == "response":
+                    callback_fn(mock_msg_dlg, "switch")
 
-        mock_msg_dlg.connect.side_effect = fake_connect
-        dlg._on_activate_clicked("p_alt", "Alternative")
-        mgr.activate_profile.assert_called_once_with("Test Game", "p_alt", apply_loadout=True)
-        callback.assert_called_once()
-    dlg.destroy()
+            mock_msg_dlg.connect.side_effect = fake_connect
+            dlg._on_activate_clicked("p_alt", "Alternative")
+            mgr.activate_profile.assert_called_once_with("Test Game", "p_alt", apply_loadout=True)
+            callback.assert_called_once()
+    finally:
+        dlg.destroy()
 
 
-def test_profiles_dialog_save():
+def test_profiles_dialog_save(sync_background):
     mgr = _create_mock_manager()
+    sync_background("dunamodmanager.gui.profiles_dialog.run_in_background")
     dlg = ProfilesDialog(game_name="Test Game", manager=mgr)
-    with (
-        patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls,
-        patch(
-            "dunamodmanager.gui.profiles_dialog.run_in_background",
-            side_effect=lambda task, succ, err: succ(task()),
-        ),
-    ):
-        mock_msg_dlg = MagicMock()
-        mock_msg_dlg_cls.return_value = mock_msg_dlg
+    try:
+        with patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls:
+            mock_msg_dlg = MagicMock()
+            mock_msg_dlg_cls.return_value = mock_msg_dlg
 
-        def fake_connect(signal, callback_fn):
-            if signal == "response":
-                callback_fn(mock_msg_dlg, "overwrite")
+            def fake_connect(signal, callback_fn):
+                if signal == "response":
+                    callback_fn(mock_msg_dlg, "overwrite")
 
-        mock_msg_dlg.connect.side_effect = fake_connect
-        dlg._on_save_clicked("p_default", "Default")
-        mgr.save_current_loadout_to_profile.assert_called_once_with("Test Game", "p_default")
-    dlg.destroy()
+            mock_msg_dlg.connect.side_effect = fake_connect
+            dlg._on_save_clicked("p_default", "Default")
+            mgr.save_current_loadout_to_profile.assert_called_once_with("Test Game", "p_default")
+    finally:
+        dlg.destroy()
 
 
-def test_profiles_dialog_rename():
+def test_profiles_dialog_rename(sync_background):
     mgr = _create_mock_manager()
     callback = MagicMock()
+    sync_background("dunamodmanager.gui.profiles_dialog.run_in_background")
     dlg = ProfilesDialog(game_name="Test Game", manager=mgr, on_profile_switched=callback)
-    with (
-        patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls,
-        patch(
-            "dunamodmanager.gui.profiles_dialog.run_in_background",
-            side_effect=lambda task, succ, err: succ(task()),
-        ),
-    ):
-        mock_msg_dlg = MagicMock()
-        mock_msg_dlg_cls.return_value = mock_msg_dlg
+    try:
+        with patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls:
+            mock_msg_dlg = MagicMock()
+            mock_msg_dlg_cls.return_value = mock_msg_dlg
 
-        saved_extra_child = []
+            saved_extra_child = []
 
-        def fake_set_extra_child(child):
-            saved_extra_child.append(child)
+            def fake_set_extra_child(child):
+                saved_extra_child.append(child)
 
-        mock_msg_dlg.set_extra_child.side_effect = fake_set_extra_child
+            mock_msg_dlg.set_extra_child.side_effect = fake_set_extra_child
 
-        def fake_connect(signal, callback_fn):
-            if signal == "response":
-                if saved_extra_child:
-                    saved_extra_child[0].set_text("Alternative Renamed")
-                callback_fn(mock_msg_dlg, "rename")
+            def fake_connect(signal, callback_fn):
+                if signal == "response":
+                    if saved_extra_child:
+                        saved_extra_child[0].set_text("Alternative Renamed")
+                    callback_fn(mock_msg_dlg, "rename")
 
-        mock_msg_dlg.connect.side_effect = fake_connect
-        dlg._on_rename_clicked("p_alt", "Alternative")
-        mgr.rename_profile.assert_called_once_with("Test Game", "p_alt", "Alternative Renamed")
-        callback.assert_called_once()
-    dlg.destroy()
+            mock_msg_dlg.connect.side_effect = fake_connect
+            dlg._on_rename_clicked("p_alt", "Alternative")
+            mgr.rename_profile.assert_called_once_with("Test Game", "p_alt", "Alternative Renamed")
+            callback.assert_called_once()
+    finally:
+        dlg.destroy()
 
 
 def test_profiles_dialog_delete_protection():
@@ -222,27 +215,24 @@ def test_profiles_dialog_delete_protection():
     dlg.destroy()
 
 
-def test_profiles_dialog_delete():
+def test_profiles_dialog_delete(sync_background):
     mgr = _create_mock_manager()
+    sync_background("dunamodmanager.gui.profiles_dialog.run_in_background")
     dlg = ProfilesDialog(game_name="Test Game", manager=mgr)
-    with (
-        patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls,
-        patch(
-            "dunamodmanager.gui.profiles_dialog.run_in_background",
-            side_effect=lambda task, succ, err: succ(task()),
-        ),
-    ):
-        mock_msg_dlg = MagicMock()
-        mock_msg_dlg_cls.return_value = mock_msg_dlg
+    try:
+        with patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls:
+            mock_msg_dlg = MagicMock()
+            mock_msg_dlg_cls.return_value = mock_msg_dlg
 
-        def fake_connect(signal, callback):
-            if signal == "response":
-                callback(mock_msg_dlg, "delete")
+            def fake_connect(signal, callback):
+                if signal == "response":
+                    callback(mock_msg_dlg, "delete")
 
-        mock_msg_dlg.connect.side_effect = fake_connect
-        dlg._on_delete_clicked("p_alt", "Alternative")
-        mgr.delete_profile.assert_called_once_with("Test Game", "p_alt")
-    dlg.destroy()
+            mock_msg_dlg.connect.side_effect = fake_connect
+            dlg._on_delete_clicked("p_alt", "Alternative")
+            mgr.delete_profile.assert_called_once_with("Test Game", "p_alt")
+    finally:
+        dlg.destroy()
 
 
 def test_profiles_dialog_singleton_open():
@@ -282,7 +272,7 @@ def test_url_import_dialog():
     parent.destroy()
 
 
-def test_confirm_and_switch_profile_diff():
+def test_confirm_and_switch_profile_diff(sync_background):
     mgr = _create_mock_manager()
     mgr.profile_service.preview_profile_switch.return_value = {
         "enable_count": 1,
@@ -302,85 +292,79 @@ def test_confirm_and_switch_profile_diff():
     parent = Gtk.Window()
     on_switched = MagicMock()
     on_complete = MagicMock()
+    sync_background("dunamodmanager.gui.profiles_dialog.run_in_background")
 
-    with (
-        patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls,
-        patch(
-            "dunamodmanager.gui.profiles_dialog.run_in_background",
-            side_effect=lambda task, succ, err: succ(task()),
-        ),
-    ):
-        mock_msg_dlg = MagicMock()
-        mock_msg_dlg_cls.return_value = mock_msg_dlg
+    try:
+        with patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls:
+            mock_msg_dlg = MagicMock()
+            mock_msg_dlg_cls.return_value = mock_msg_dlg
 
-        def fake_connect(signal, callback_fn):
-            if signal == "response":
-                callback_fn(mock_msg_dlg, "switch")
+            def fake_connect(signal, callback_fn):
+                if signal == "response":
+                    callback_fn(mock_msg_dlg, "switch")
 
-        mock_msg_dlg.connect.side_effect = fake_connect
+            mock_msg_dlg.connect.side_effect = fake_connect
 
-        confirm_and_switch_profile(
-            parent_window=parent,
-            game_name="Test Game",
-            target_profile_id="p_target",
-            target_profile_name="Target Profile",
-            manager=mgr,
-            on_switched=on_switched,
-            on_complete=on_complete,
-        )
+            confirm_and_switch_profile(
+                parent_window=parent,
+                game_name="Test Game",
+                target_profile_id="p_target",
+                target_profile_name="Target Profile",
+                manager=mgr,
+                on_switched=on_switched,
+                on_complete=on_complete,
+            )
 
-        # 1 to enable, 1 to disable
-        mock_msg_dlg.set_body.assert_called_once()
-        mgr.activate_profile.assert_called_once_with("Test Game", "p_target", apply_loadout=True)
-        on_switched.assert_called_once()
-        on_complete.assert_called_once()
-
-    parent.destroy()
+            # 1 to enable, 1 to disable
+            mock_msg_dlg.set_body.assert_called_once()
+            mgr.activate_profile.assert_called_once_with(
+                "Test Game", "p_target", apply_loadout=True
+            )
+            on_switched.assert_called_once()
+            on_complete.assert_called_once()
+    finally:
+        parent.destroy()
 
 
-def test_prompt_create_profile_does_not_auto_switch():
+def test_prompt_create_profile_does_not_auto_switch(sync_background):
     from dunamodmanager.gui.profiles_dialog import prompt_create_profile
 
     mgr = MagicMock()
     parent = Gtk.Window()
     on_created = MagicMock()
+    sync_background("dunamodmanager.gui.profiles_dialog.run_in_background")
 
-    with (
-        patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls,
-        patch(
-            "dunamodmanager.gui.profiles_dialog.run_in_background",
-            side_effect=lambda task, succ, err: succ(task()),
-        ),
-    ):
-        mock_msg_dlg = MagicMock()
-        mock_msg_dlg_cls.return_value = mock_msg_dlg
+    try:
+        with patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls:
+            mock_msg_dlg = MagicMock()
+            mock_msg_dlg_cls.return_value = mock_msg_dlg
 
-        captured_box = None
+            captured_box = None
 
-        def fake_set_extra_child(child):
-            nonlocal captured_box
-            captured_box = child
+            def fake_set_extra_child(child):
+                nonlocal captured_box
+                captured_box = child
 
-        mock_msg_dlg.set_extra_child.side_effect = fake_set_extra_child
+            mock_msg_dlg.set_extra_child.side_effect = fake_set_extra_child
 
-        def fake_connect(signal, callback_fn):
-            if signal == "response":
-                # Set name in entry
-                entry = captured_box.get_first_child()
-                entry.set_text("New Profile")
-                callback_fn(mock_msg_dlg, "create")
+            def fake_connect(signal, callback_fn):
+                if signal == "response":
+                    # Set name in entry
+                    entry = captured_box.get_first_child()
+                    entry.set_text("New Profile")
+                    callback_fn(mock_msg_dlg, "create")
 
-        mock_msg_dlg.connect.side_effect = fake_connect
+            mock_msg_dlg.connect.side_effect = fake_connect
 
-        prompt_create_profile(parent, "Test Game", mgr, on_created=on_created)
+            prompt_create_profile(parent, "Test Game", mgr, on_created=on_created)
 
-        # Assert profile was created
-        mgr.create_profile.assert_called_once()
-        # Assert activate_profile was NEVER called!
-        mgr.activate_profile.assert_not_called()
-        on_created.assert_called_once_with("New Profile")
-
-    parent.destroy()
+            # Assert profile was created
+            mgr.create_profile.assert_called_once()
+            # Assert activate_profile was NEVER called!
+            mgr.activate_profile.assert_not_called()
+            on_created.assert_called_once_with("New Profile")
+    finally:
+        parent.destroy()
 
 
 def test_profile_viewing_banner():
@@ -457,22 +441,13 @@ def test_profiles_dialog_plain_header_labels_no_xml_entities():
 
     parent = Gtk.Window()
     url_dlg = UrlImportDialog(game_name=special_game, manager=mgr, parent_window=parent)
-
-    labels: list[Gtk.Label] = []
-
-    def _collect(w):
-        if isinstance(w, Gtk.Label):
-            labels.append(w)
-        ch = w.get_first_child()
-        while ch:
-            _collect(ch)
-            ch = ch.get_next_sibling()
-
-    _collect(url_dlg)
-    assert any(lbl.get_text() == special_game for lbl in labels)
-    url_dlg.destroy()
-    parent.destroy()
-    dlg.destroy()
+    try:
+        labels = find_widgets(url_dlg, Gtk.Label)
+        assert any(lbl.get_text() == special_game for lbl in labels)
+    finally:
+        url_dlg.destroy()
+        parent.destroy()
+        dlg.destroy()
 
 
 def test_profiles_dialog_destructive_dialogs_safe_cancel_defaults():
@@ -601,20 +576,10 @@ def test_profiles_dialog_header_prefix_icons_and_overflow_menu():
         row = row.get_next_sibling()
     assert len(rows) == 3
 
-    def _collect_widgets(root, cls):
-        found = []
-        child = root.get_first_child()
-        while child is not None:
-            if isinstance(child, cls):
-                found.append(child)
-            found.extend(_collect_widgets(child, cls))
-            child = child.get_next_sibling()
-        return found
-
     # Prefix icons reflect active / viewed / inactive states
-    active_icons = [img.get_icon_name() for img in _collect_widgets(rows[0], Gtk.Image)]
-    viewed_icons = [img.get_icon_name() for img in _collect_widgets(rows[1], Gtk.Image)]
-    inactive_icons = [img.get_icon_name() for img in _collect_widgets(rows[2], Gtk.Image)]
+    active_icons = [img.get_icon_name() for img in find_widgets(rows[0], Gtk.Image)]
+    viewed_icons = [img.get_icon_name() for img in find_widgets(rows[1], Gtk.Image)]
+    inactive_icons = [img.get_icon_name() for img in find_widgets(rows[2], Gtk.Image)]
 
     assert icons.BADGE_CHECK in active_icons
     assert icons.VIEW_PROFILE in viewed_icons
@@ -625,13 +590,13 @@ def test_profiles_dialog_header_prefix_icons_and_overflow_menu():
     assert icons.MORE_ACTIONS in inactive_icons
 
     # Overflow menu on default profile has 3 items (no Delete); custom inactive has 4 (with Delete)
-    default_menus = _collect_widgets(rows[0], Gtk.MenuButton)
-    inactive_menus = _collect_widgets(rows[2], Gtk.MenuButton)
+    default_menus = find_widgets(rows[0], Gtk.MenuButton)
+    inactive_menus = find_widgets(rows[2], Gtk.MenuButton)
     assert len(default_menus) == 1
     assert len(inactive_menus) == 1
 
-    default_items = _collect_widgets(default_menus[0].get_popover().get_child(), Gtk.Button)
-    inactive_items = _collect_widgets(inactive_menus[0].get_popover().get_child(), Gtk.Button)
+    default_items = find_widgets(default_menus[0].get_popover().get_child(), Gtk.Button)
+    inactive_items = find_widgets(inactive_menus[0].get_popover().get_child(), Gtk.Button)
     assert len(default_items) == 3
     assert len(inactive_items) == 4
 
@@ -720,4 +685,145 @@ def test_url_import_dialog_counts_total_and_active_game_importable_links():
             assert dlg.btn_import.get_sensitive() is False
     finally:
         dlg.destroy()
+        parent.destroy()
+
+
+def test_profiles_dialog_error_recovery_reenables_ui_and_toasts(sync_background):
+    """DB/IO failures during profile operations restore sensitivity and surface error toasts."""
+    mgr = _create_mock_manager()
+    sync_background("dunamodmanager.gui.profiles_dialog.run_in_background")
+
+    dlg = ProfilesDialog(game_name="Test Game", manager=mgr)
+    dlg.show_toast = MagicMock()
+    try:
+        with patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls:
+
+            def _respond_with(response_id: str, text: str | None = None):
+                mock_dlg = MagicMock()
+                mock_msg_dlg_cls.return_value = mock_dlg
+                extra: list = []
+                mock_dlg.set_extra_child.side_effect = extra.append
+
+                def _connect(sig, fn):
+                    if sig == "response":
+                        if text is not None and extra:
+                            extra[0].set_text(text)
+                        fn(mock_dlg, response_id)
+
+                mock_dlg.connect.side_effect = _connect
+
+            # Save/overwrite error re-enables dialog sensitivity and surfaces toast
+            mgr.save_current_loadout_to_profile.side_effect = OSError("disk full")
+            _respond_with("overwrite")
+            dlg._on_save_clicked("p_default", "Default")
+            assert dlg.get_sensitive() is True
+            dlg.show_toast.assert_called_with(
+                translate("ui.profiles.toasts.save_failed", error="disk full")
+            )
+
+            # Rename error surfaces toast
+            mgr.rename_profile.side_effect = RuntimeError("db error")
+            _respond_with("rename", "Renamed Profile")
+            dlg._on_rename_clicked("p_alt", "Alternative")
+            dlg.show_toast.assert_called_with(
+                translate("ui.profiles.toasts.rename_failed", error="db error")
+            )
+
+            # Delete error surfaces toast
+            mgr.delete_profile.side_effect = RuntimeError("locked")
+            _respond_with("delete")
+            dlg._on_delete_clicked("p_alt", "Alternative")
+            dlg.show_toast.assert_called_with(
+                translate("ui.profiles.toasts.delete_failed", error="locked")
+            )
+
+            # Refresh/load error surfaces toast
+            mgr.get_profiles.side_effect = RuntimeError("corrupt db")
+            dlg.refresh_profiles()
+            dlg.show_toast.assert_called_with(
+                translate("ui.profiles.toasts.load_error", error="corrupt db")
+            )
+    finally:
+        dlg.destroy()
+
+
+def test_url_import_dialog_error_recovery_reenables_buttons(sync_background):
+    """Import failure re-enables Import/Cancel buttons and displays the error status."""
+    mgr = _create_mock_manager()
+    mgr.import_profile_from_text.side_effect = RuntimeError("invalid payload")
+    sync_background("dunamodmanager.gui.profiles_dialog.run_in_background")
+
+    parent = Gtk.Window()
+    dlg = UrlImportDialog(game_name="Test Game", manager=mgr, parent_window=parent)
+    try:
+        dlg.buffer.set_text("https://www.nexusmods.com/test_game/mods/10")
+        dlg._on_do_import_clicked(dlg.btn_import)
+        assert dlg.btn_import.get_sensitive() is True
+        assert dlg.btn_cancel.get_sensitive() is True
+        assert dlg.status_lbl.get_text() == translate(
+            "ui.profiles.import_error", error="invalid payload"
+        )
+    finally:
+        dlg.destroy()
+        parent.destroy()
+
+
+@pytest.mark.parametrize("fail_tasks", [False, True])
+def test_profiles_dialog_late_callbacks_after_destroy_are_safe(queued_background, fail_tasks: bool):
+    """Queued profile operations completing after destroy do not crash or invoke callbacks."""
+    mgr = _create_mock_manager()
+    if fail_tasks:
+        mgr.get_profiles.side_effect = RuntimeError("closed")
+        mgr.save_current_loadout_to_profile.side_effect = RuntimeError("closed")
+        mgr.rename_profile.side_effect = RuntimeError("closed")
+        mgr.delete_profile.side_effect = RuntimeError("closed")
+        mgr.import_profile_from_text.side_effect = RuntimeError("closed")
+
+    queue = queued_background("dunamodmanager.gui.profiles_dialog.run_in_background")
+    on_switched = MagicMock()
+    on_imported = MagicMock()
+    parent = Gtk.Window()
+    dlg = ProfilesDialog(game_name="Test Game", manager=mgr, on_profile_switched=on_switched)
+    dlg.show_toast = MagicMock()
+    url_dlg = UrlImportDialog(
+        game_name="Test Game", manager=mgr, parent_window=parent, on_imported=on_imported
+    )
+    try:
+        with patch("dunamodmanager.gui.profiles_dialog.Adw.MessageDialog") as mock_msg_dlg_cls:
+
+            def _respond_with(response_id: str, text: str | None = None):
+                mock_dlg = MagicMock()
+                mock_msg_dlg_cls.return_value = mock_dlg
+                extra: list = []
+                mock_dlg.set_extra_child.side_effect = extra.append
+
+                def _connect(sig, fn):
+                    if sig == "response":
+                        if text is not None and extra:
+                            extra[0].set_text(text)
+                        fn(mock_dlg, response_id)
+
+                mock_dlg.connect.side_effect = _connect
+
+            _respond_with("overwrite")
+            dlg._on_save_clicked("p_default", "Default")
+            _respond_with("rename", "New Name")
+            dlg._on_rename_clicked("p_alt", "Alternative")
+            _respond_with("delete")
+            dlg._on_delete_clicked("p_alt", "Alternative")
+
+        url_dlg.buffer.set_text("https://www.nexusmods.com/test_game/mods/10")
+        url_dlg._on_do_import_clicked(url_dlg.btn_import)
+        assert len(queue) == 5
+
+        dlg.destroy()
+        url_dlg.destroy()
+        queue.drain()
+
+        dlg.show_toast.assert_not_called()
+        on_switched.assert_not_called()
+        on_imported.assert_not_called()
+    finally:
+        dlg.destroy()
+        url_dlg.destroy()
         parent.destroy()
