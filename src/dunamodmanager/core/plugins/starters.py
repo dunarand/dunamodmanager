@@ -31,7 +31,11 @@ def game_starter(domain: str, template: str, display_name: str) -> dict[str, Any
     data.update(game_id=domain, display_name=display_name, domain_name=domain)
     if template != "generic":
         path = DEFAULT_BUNDLED_PLUGINS_DIR.parent / "starters" / f"{template}.yaml"
-        fragment = yaml.safe_load(path.read_text(encoding="utf-8").replace("__DOMAIN__", domain))
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        fragment = yaml.load(
+            path.read_text(encoding="utf-8").replace("__DOMAIN__", domain),
+            Loader=loader,
+        )
         fragment["deployment_rules"].extend(data["deployment_rules"])
         data.update(fragment)
     return data
