@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import json
 import os
 import subprocess
 import sys
@@ -87,28 +86,23 @@ def _verify_manifest_matches_game(staging_dir: Path, game_dir: Path) -> Any:
 def _reopen_db_snapshot(
     db_path: Path, game_id: str, mod_uid: str, file_name: str
 ) -> dict[str, Any]:
-    script = (
-        "import json, sys\n"
-        "from pathlib import Path\n"
-        "from dunamodmanager.core.db.manager import DatabaseManager\n"
-        "db = DatabaseManager(Path(sys.argv[1]))\n"
-        "try:\n"
-        "    recipes = db.recipes.get_all_recipes_for_mod(sys.argv[2], sys.argv[3])\n"
-        "    rows = [{'profile_id': r.profile_id, 'variant_key': r.variant_key, "
-        "'root_subfolder': r.root_subfolder, 'excluded_patterns': r.excluded_patterns, "
-        "'folder_mappings': r.folder_mappings} for r in recipes]\n"
-        "    status = db.get_local_file_status(sys.argv[2], sys.argv[4])\n"
-        "    print(json.dumps({'recipes': rows, 'status': status}))\n"
-        "finally:\n"
-        "    db.close()\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", script, str(db_path), game_id, mod_uid, file_name],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return json.loads(proc.stdout)
+    db = DatabaseManager(db_path)
+    try:
+        recipes = db.recipes.get_all_recipes_for_mod(game_id, mod_uid)
+        rows = [
+            {
+                "profile_id": r.profile_id,
+                "variant_key": r.variant_key,
+                "root_subfolder": r.root_subfolder,
+                "excluded_patterns": r.excluded_patterns,
+                "folder_mappings": r.folder_mappings,
+            }
+            for r in recipes
+        ]
+        status = db.get_local_file_status(game_id, file_name)
+        return {"recipes": rows, "status": status}
+    finally:
+        db.close()
 
 
 def _sync_bg(task, on_success=None, on_error=None, **_kwargs):

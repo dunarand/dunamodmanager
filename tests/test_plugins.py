@@ -3006,8 +3006,9 @@ def test_bundled_plugins_use_domains_schema_and_not_deprecated_thunderstore_comm
     game_yamls = sorted(plugins_dir.glob("*/game.yaml"))
     assert len(game_yamls) == 100
 
+    yaml_loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     for game_yaml in game_yamls:
-        raw = yaml.safe_load(game_yaml.read_text(encoding="utf-8"))
+        raw = yaml.load(game_yaml.read_text(encoding="utf-8"), Loader=yaml_loader)
         assert "thunderstore_community" not in raw, game_yaml
         assert isinstance(raw.get("domains"), dict), game_yaml
         assert set(raw["domains"].keys()) == {"nexus", "thunderstore"}, game_yaml

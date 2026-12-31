@@ -136,9 +136,13 @@ def test_socket_server_handles_truncated_json_and_oversized_initial_snapshot(
     raw_server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     raw_server.bind(str(short_socket_path))
     raw_server.listen(1)
+    raw_server.settimeout(2.0)
 
     def _serve_truncated() -> None:
-        conn, _ = raw_server.accept()
+        try:
+            conn, _ = raw_server.accept()
+        except OSError:
+            return
         with conn:
             conn.sendall(b'{"schema_version": 1, "event": "snap')
 
@@ -149,8 +153,8 @@ def test_socket_server_handles_truncated_json_and_oversized_initial_snapshot(
     try:
         assert fetch_socket_snapshot(short_socket_path, timeout=2.0) is None
     finally:
-        t.join(timeout=2.0)
         raw_server.close()
+        t.join(timeout=2.0)
         short_socket_path.unlink(missing_ok=True)
 
     # Large single initial snapshot (> 256 KiB) still delivers cleanly when pending is empty.

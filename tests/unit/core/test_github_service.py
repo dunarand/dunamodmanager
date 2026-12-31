@@ -668,6 +668,10 @@ def test_github_service_offline_fallback_and_invalid_url(
         raise requests.ConnectionError("Network unreachable")
 
     monkeypatch.setattr("requests.Session.get", lambda _, *a, **kw: failing_get(*a, **kw))
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.github_service.time.sleep",
+        lambda _s: None,
+    )
 
     archive_src = tmp_path / "AwesomeTool_v2.3.zip"
     with zipfile.ZipFile(archive_src, "w") as zf:

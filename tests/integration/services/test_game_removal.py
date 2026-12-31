@@ -662,7 +662,7 @@ def test_remove_game_reports_overlay_backup_unlink_failure(
         "workspace_populated",
     ],
 )
-def test_game_removal_survives_process_death(game_library, tmp_path, when):
+def test_game_removal_survives_process_death(game_library, tmp_path, when, monkeypatch, caplog):
     registry, settings, db, game = game_library
     domain = game.domain_name
     overlay = registry.overlay_loader.user_dir / f"{domain}.yaml"
@@ -697,7 +697,7 @@ from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.plugins.overlay import PluginOverlayLoader
 from dunamodmanager.core.plugins.registry import GamePluginRegistry
 from dunamodmanager.core.services.game_removal import (
-    GameRemovalOptions, recover_game_removal, remove_game,
+    GameRemovalOptions, remove_game,
 )
 
 config_dir, bundled, database, staging, downloads = map(Path, sys.argv[1:6])
@@ -711,12 +711,6 @@ settings.staging_root = staging
 settings.downloaded_mods_root = downloads
 db = DatabaseManager(database)
 prune = db.prune_game
-
-if action == "recover":
-    recover_game_removal(registry, settings, db)
-    print(settings.get_active_game_id())
-    sys.exit(0)
-
 settings.active_game_id = domain
 
 def kill_before_commit(game_domain):
@@ -770,6 +764,26 @@ remove_game(
             timeout=30,
         )
 
+    def run_recovery() -> str:
+        from dunamodmanager.core.services.game_removal import recover_game_removal
+
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "child-state"))
+        rec_registry = GamePluginRegistry(
+            overlay_loader=PluginOverlayLoader(
+                bundled_dir=registry.overlay_loader.bundled_dir,
+                user_dir=settings.config_dir / "plugins",
+            )
+        )
+        rec_settings = AppConfig(config_dir=settings.config_dir, registry=rec_registry)
+        rec_settings.staging_root = settings.staging_root
+        rec_settings.downloaded_mods_root = settings.downloaded_mods_root
+        rec_db = DatabaseManager(db.db_path)
+        try:
+            recover_game_removal(rec_registry, rec_settings, rec_db)
+            return rec_settings.get_active_game_id()
+        finally:
+            rec_db.close()
+
     result = run_child(when)
     assert result.returncode == -signal.SIGKILL, result.stderr
     assert not overlay.exists()
@@ -788,9 +802,8 @@ remove_game(
         if when == "workspace_populated":
             sentinel = workspace / "unmanaged"
             sentinel.write_bytes(b"independent content")
-            failure = run_child("recover")
-            assert failure.returncode != 0
-            assert "Backups retained" in failure.stderr
+            with pytest.raises(RuntimeError, match="Backups retained"):
+                run_recovery()
             assert sentinel.read_bytes() == b"independent content"
             sentinel.unlink()
     else:
@@ -803,9 +816,8 @@ remove_game(
 
     if when in ("replacement", "edited_copy"):
         deployed.write_bytes(b"independent replacement")
-        failure = run_child("recover")
-        assert failure.returncode != 0
-        assert "Backups retained" in failure.stderr
+        with pytest.raises(RuntimeError, match="Backups retained"):
+            run_recovery()
         assert deployed.read_bytes() == b"independent replacement"
         assert bool(list(tmp_path.rglob(".dmm_rollback_*")))
         deployed.unlink()
@@ -815,20 +827,18 @@ remove_game(
         settings.staging_root.mkdir()
         sentinel = settings.staging_root / "unmanaged"
         sentinel.write_bytes(b"independent filesystem")
-        failure = run_child("recover")
-        assert failure.returncode != 0
-        assert "Game removal parent changed" in failure.stderr
+        caplog.clear()
+        with pytest.raises(RuntimeError, match="Backups retained"):
+            run_recovery()
+        assert "Game removal parent changed" in caplog.text
         assert sentinel.read_bytes() == b"independent filesystem"
         assert list(unavailable.glob(".dmm_rollback_*"))
         sentinel.unlink()
         settings.staging_root.rmdir()
         unavailable.rename(settings.staging_root)
 
-    result = run_child("recover")
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ("" if pruned else domain)
-    retry = run_child("recover")
-    assert retry.returncode == 0, retry.stderr
+    assert run_recovery() == ("" if pruned else domain)
+    assert run_recovery() == ("" if pruned else domain)
     registry.reload_all()
     assert db.get_local_file_status(domain, archive.name) == status
     assert (db.identities.get(identity.mod_uid) is None) is pruned

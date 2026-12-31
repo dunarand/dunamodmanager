@@ -102,9 +102,11 @@ def test_tooltip_positions_and_clamps_using_measured_dimensions(
     assert evaluate("parseFloat(tooltipEl.style.top)").to_double() == pytest.approx(expected_y)
 
 
-@pytest.mark.parametrize(
-    ("node_js", "expected_class"),
-    [
+def test_every_tooltip_badge_state_has_a_css_rule():
+    html = _load_graph_html()
+    style = html.split("<style>", 1)[1].split("</style>", 1)[0]
+    evaluate = _new_graph_context()
+    cases = [
         ("{id: 'm', name: 'M', status: 'ignored'}", "ignored"),
         ("{id: 'm', name: 'M', status: 'missing_optional'}", "optional"),
         ("{id: 'm', name: 'M', status: 'missing'}", "missing"),
@@ -113,18 +115,14 @@ def test_tooltip_positions_and_clamps_using_measured_dimensions(
         ("{id: 'm', name: 'M', status: 'enabled'}", "enabled"),
         ("{id: 'm', name: 'M', status: 'disabled'}", "disabled"),
         ("{id: 'm', name: 'M', status: 'downloaded'}", "downloaded"),
-    ],
-)
-def test_every_tooltip_badge_state_has_a_css_rule(node_js, expected_class):
-    html = _load_graph_html()
-    style = html.split("<style>", 1)[1].split("</style>", 1)[0]
-    evaluate = _new_graph_context()
-    evaluate(f"showTooltip({node_js}, 100, 100);")
-
-    assert evaluate(f"ttBadge.classList.contains('{expected_class}')").to_boolean()
-    assert re.search(rf"\.tt-badge\.{re.escape(expected_class)}\b", style), (
-        f"Missing CSS rule for .tt-badge.{expected_class}"
-    )
+    ]
+    for node_js, expected_class in cases:
+        evaluate("ttBadge.classList._set.clear();")
+        evaluate(f"showTooltip({node_js}, 100, 100);")
+        assert evaluate(f"ttBadge.classList.contains('{expected_class}')").to_boolean()
+        assert re.search(rf"\.tt-badge\.{re.escape(expected_class)}\b", style), (
+            f"Missing CSS rule for .tt-badge.{expected_class}"
+        )
 
 
 def test_tooltip_css_prevents_badge_wrapping_and_double_offset():

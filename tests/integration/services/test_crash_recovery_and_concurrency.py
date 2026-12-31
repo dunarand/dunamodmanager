@@ -117,7 +117,10 @@ def _create_staged_mod(
     return uid, mod_dir
 
 
-def test_staging_lifecycle_crash_recovery_special_domain_idempotent(tmp_path: Path) -> None:
+def test_staging_lifecycle_crash_recovery_special_domain_idempotent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Abrupt exit during enable on a mixed-case game id/domain recovers cleanly."""
     game_id = "Test Game!"
     domain = "Test_Game-1"
@@ -212,65 +215,42 @@ def test_staging_lifecycle_crash_recovery_special_domain_idempotent(tmp_path: Pa
     journal_dir = journal_dirs[0]
     assert _iter_lifecycle_journal_paths(journal_dir)
 
-    recover_script = """
-    import json
-    import sys
-    from pathlib import Path
-    from dunamodmanager.core.config import config
-    from dunamodmanager.core.db.manager import DatabaseManager
-    from dunamodmanager.core.plugins.base import BaseGamePlugin
-    from dunamodmanager.core.plugins.models import DeploymentRule
-    from dunamodmanager.core.plugins.registry import plugin_registry
-    from dunamodmanager.core.staging import recover_all_lifecycle_journals
+    prior_plugin = plugin_registry.find_plugin(domain)
+    with monkeypatch.context() as mp:
+        mp.setattr(config, "data_dir", data_dir)
+        mp.setattr(config, "staging_root", staging_root.parent)
+        mp.setattr(config, "downloads_dir", downloads_root.parent)
+        mp.setattr(config, "get_game_staging_dir", lambda _g, create=True: staging_root)
+        mp.setattr(config, "get_game_download_dir", lambda _g, create=True: downloads_root)
+        plugin_registry.register(
+            BaseGamePlugin(
+                game_id=game_id,
+                domain_name=domain,
+                display_name=game_id,
+                deployment_root=game_dir,
+                deployment_rules=[DeploymentRule(pattern="**", strategy="copy")],
+            )
+        )
+        rec_db = DatabaseManager(data_dir / "app.db")
+        try:
+            first = recover_all_lifecycle_journals(rec_db)
+            second = recover_all_lifecycle_journals(rec_db)
+            recovered_status = str(rec_db.get_local_file_status(domain.lower(), "crash.zip"))
+        finally:
+            rec_db.close()
+            if prior_plugin is not None:
+                plugin_registry.register(prior_plugin)
+            else:
+                plugin_registry._plugins.pop(domain.lower(), None)
 
-    game_id, domain = sys.argv[1], sys.argv[2]
-    data_dir, game_dir, staging_root, downloads_root = (Path(p) for p in sys.argv[3:7])
-    config.data_dir = data_dir
-    config.staging_root = staging_root.parent
-    config.downloads_dir = downloads_root.parent
-    config.get_game_staging_dir = lambda _g, create=True: staging_root
-    config.get_game_download_dir = lambda _g, create=True: downloads_root
-
-    plugin_registry.register(BaseGamePlugin(
-        game_id=game_id,
-        domain_name=domain,
-        display_name=game_id,
-        deployment_root=game_dir,
-        deployment_rules=[DeploymentRule(pattern="**", strategy="copy")],
-    ))
-
-    db = DatabaseManager(data_dir / "app.db")
-    try:
-        first = recover_all_lifecycle_journals(db)
-        second = recover_all_lifecycle_journals(db)
-        status = db.get_local_file_status(domain.lower(), "crash.zip")
-        print(json.dumps({"first": first, "second": second, "status": str(status)}))
-    finally:
-        db.close()
-    """
-    rec_proc = _run_python(
-        recover_script,
-        env=env,
-        args=[
-            game_id,
-            domain,
-            str(data_dir),
-            str(game_dir),
-            str(staging_root),
-            str(downloads_root),
-        ],
-    )
-    assert rec_proc.returncode == 0, rec_proc.stderr
-    result = json.loads(rec_proc.stdout.strip().splitlines()[-1])
-
-    assert result["first"] == 1
-    assert result["second"] == 0
+    assert first == 1
+    assert second == 0
     assert target_file.read_bytes() == original_bytes
     assert not (mod_dir / ".dmm_manifest.json").exists()
     assert list(game_dir.rglob(".dmm_rollback_*")) == []
     assert list(mod_dir.rglob(".dmm_rollback_*")) == []
     assert _iter_lifecycle_journal_paths(journal_dir) == []
-    assert result["status"] == ModStatus.DISABLED.value
+    assert recovered_status == ModStatus.DISABLED.value
 
 
 def test_staging_lifecycle_recovery_serializes_concurrent_deployment_lock(
@@ -346,15 +326,20 @@ def test_staging_lifecycle_recovery_serializes_concurrent_deployment_lock(
 
         t_recovery = threading.Thread(target=run_recovery)
         t_worker = threading.Thread(target=run_worker)
-        t_recovery.start()
-        t_worker.start()
+        started_threads: list[threading.Thread] = []
+        try:
+            t_recovery.start()
+            started_threads.append(t_recovery)
+            t_worker.start()
+            started_threads.append(t_worker)
 
-        assert worker_waiting.wait(timeout=10)
-        assert not worker_acquired.is_set()
-        release_recovery.set()
+            assert worker_waiting.wait(timeout=10)
+            assert not worker_acquired.is_set()
+        finally:
+            release_recovery.set()
+            for thread in started_threads:
+                thread.join(timeout=10)
 
-        t_recovery.join(timeout=10)
-        t_worker.join(timeout=10)
         assert not t_recovery.is_alive()
         assert not t_worker.is_alive()
         assert errors == []
@@ -367,7 +352,10 @@ def test_staging_lifecycle_recovery_serializes_concurrent_deployment_lock(
             plugin_registry._plugins.pop(domain.lower(), None)
 
 
-def test_relink_journal_crash_recovery_and_idempotency(tmp_path: Path) -> None:
+def test_relink_journal_crash_recovery_and_idempotency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Abrupt exit during relink commit replays journal on startup and repeats as a no-op."""
     env = _isolated_env(tmp_path)
     data_dir = tmp_path / "data_dir"
@@ -486,56 +474,27 @@ def test_relink_journal_crash_recovery_and_idempotency(tmp_path: Path) -> None:
     assert crash_proc.returncode == 99, crash_proc.stderr
     assert list(mod_a.glob(".dmm_relink_txn_*.json")) + list(mod_b.glob(".dmm_relink_txn_*.json"))
 
-    recover_script = """
-    import json
-    import sys
-    from pathlib import Path
     from dunamodmanager.core.cleanup import recover_interrupted_relink_journals
-    from dunamodmanager.core.config import config
-    from dunamodmanager.core.db.manager import DatabaseManager
-    from dunamodmanager.core.plugins.base import BaseGamePlugin
-    from dunamodmanager.core.plugins.models import DeploymentRule, DeployOrderConfig
-    from dunamodmanager.core.plugins.registry import plugin_registry
 
-    data_dir, staging_root, game_dir = (Path(p) for p in sys.argv[1:4])
-    config.data_dir = data_dir
-    config.staging_root = staging_root.parent
-    config.get_game_staging_dir = lambda _g, create=True: staging_root
+    prior_plugin = plugin_registry.find_plugin("test_game")
+    with monkeypatch.context() as mp:
+        mp.setattr(config, "data_dir", data_dir)
+        mp.setattr(config, "staging_root", staging_root.parent)
+        mp.setattr(config, "get_game_staging_dir", lambda _g, create=True: staging_root)
+        plugin_registry.register(plugin)
+        rec_db = DatabaseManager(data_dir / "app.db")
+        try:
+            first = recover_interrupted_relink_journals(rec_db, staging_root=staging_root.parent)
+            second = recover_interrupted_relink_journals(rec_db, staging_root=staging_root.parent)
+        finally:
+            rec_db.close()
+            if prior_plugin is not None:
+                plugin_registry.register(prior_plugin)
+            else:
+                plugin_registry._plugins.pop("test_game", None)
 
-    plugin_registry.register(BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=game_dir,
-        deployment_rules=[DeploymentRule(pattern="**", strategy="symlink")],
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="prefix_rename",
-            rule="last_wins",
-            target_patterns=["archive/pc/mod/*.archive"],
-            prefix_format="{index:04d}_",
-            step_size=10,
-        ),
-    ))
-
-    db = DatabaseManager(data_dir / "app.db")
-    try:
-        first = recover_interrupted_relink_journals(db, staging_root=staging_root.parent)
-        second = recover_interrupted_relink_journals(db, staging_root=staging_root.parent)
-        print(json.dumps({"first": first, "second": second}))
-    finally:
-        db.close()
-    """
-    rec_proc = _run_python(
-        recover_script,
-        env=env,
-        args=[str(data_dir), str(staging_root), str(game_dir)],
-    )
-    assert rec_proc.returncode == 0, rec_proc.stderr
-    rec = json.loads(rec_proc.stdout.strip().splitlines()[-1])
-
-    assert rec["first"] == 1
-    assert rec["second"] == 0
+    assert first == 1
+    assert second == 0
     mod_out = game_dir / "archive" / "pc" / "mod"
     src_a = mod_a / "archive" / "pc" / "mod" / "shared.archive"
     src_b = mod_b / "archive" / "pc" / "mod" / "shared.archive"
@@ -685,6 +644,7 @@ def test_concurrent_relink_operations_serialize_under_deployment_lock(
 )
 def test_bethesda_sync_crash_recovery_preserves_backup_generations(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     retention: int,
     interrupt_point: str,
 ) -> None:
@@ -861,48 +821,14 @@ def test_bethesda_sync_crash_recovery_preserves_backup_generations(
     journal_path = game_dir / ".dmm_bethesda_publication_journal.json"
     assert journal_path.is_file()
 
-    recover_script = """
-    import json
-    import sys
-    from pathlib import Path
-    from dunamodmanager.core.config import config
-    from dunamodmanager.core.db.manager import DatabaseManager
-    from dunamodmanager.core.plugins.registry import plugin_registry
     from dunamodmanager.core.services.bethesda.models import BethesdaPluginHeader
     from dunamodmanager.core.services.bethesda.plugins_txt_service import PluginsTxtSyncService
     from dunamodmanager.core.utils.atomic_io import reconcile_file_backups
-    from tests.test_doubles import create_synthetic_bethesda_plugin
 
-    db_path = Path(sys.argv[1])
-    game_dir = Path(sys.argv[2])
-    staging_root = Path(sys.argv[3])
-    downloads_root = Path(sys.argv[4])
-    dmm_data = Path(sys.argv[5])
-    retention = int(sys.argv[6])
-
-    config.data_dir = dmm_data
-    config.get_game_staging_dir = lambda _g, create=True: staging_root
-    config.get_game_download_dir = lambda _g, create=True: downloads_root
-
-    plugins_txt = game_dir / "plugins.txt"
-    loadorder_txt = game_dir / "loadorder.txt"
-    plugin = create_synthetic_bethesda_plugin(
-        game_dir,
-        staging_root,
-        domain_name="test_game",
-        prefix_active_asterisk=True,
-        sync_file_timestamps=False,
-        hardcoded_masters=[],
-        backup_retention=retention,
-    )
-    plugin.deploy_order.strategy = "plugins_txt"
-    plugin.deploy_order.plugins_txt_path = str(plugins_txt)
-    plugin.deploy_order.loadorder_txt_path = str(loadorder_txt)
-    plugin.deploy_order.ccc_file_path = str(game_dir / "test_game.ccc")
-    plugin_registry.register(plugin)
-
-    class _Parser:
-        def parse_header_with_error(self, path, header_format=None):
+    class _RecoveryParser:
+        def parse_header_with_error(
+            self, path: Path, header_format: str | None = None
+        ) -> tuple[BethesdaPluginHeader | None, str | None]:
             if not path.is_file():
                 return None, f"Missing: {path}"
             return (
@@ -917,40 +843,45 @@ def test_bethesda_sync_crash_recovery_preserves_backup_generations(
                 None,
             )
 
-    db = DatabaseManager(db_path)
-    try:
-        svc = PluginsTxtSyncService(db=db, header_parser=_Parser())
-        first = svc.reconcile_pending_operations(plugin)
-        bak_first = [reconcile_file_backups(plugins_txt), reconcile_file_backups(loadorder_txt)]
-        second = svc.reconcile_pending_operations(plugin)
-        bak_second = [reconcile_file_backups(plugins_txt), reconcile_file_backups(loadorder_txt)]
-        print(json.dumps({
-            "first": first,
-            "second": second,
-            "bak_first": bak_first,
-            "bak_second": bak_second,
-        }))
-    finally:
-        db.close()
-    """
-    rec_proc = _run_python(
-        recover_script,
-        env=env,
-        args=[
-            str(db_path),
-            str(game_dir),
-            str(staging_root),
-            str(downloads_root),
-            str(dmm_data),
-            str(retention),
-        ],
+    rec_plugin = create_synthetic_bethesda_plugin(
+        game_dir,
+        staging_root,
+        domain_name="test_game",
+        prefix_active_asterisk=True,
+        sync_file_timestamps=False,
+        hardcoded_masters=[],
+        backup_retention=retention,
     )
-    assert rec_proc.returncode == 0, rec_proc.stderr
-    rec = json.loads(rec_proc.stdout.strip().splitlines()[-1])
+    rec_plugin.deploy_order.strategy = "plugins_txt"
+    rec_plugin.deploy_order.plugins_txt_path = str(plugins_txt)
+    rec_plugin.deploy_order.loadorder_txt_path = str(loadorder_txt)
+    rec_plugin.deploy_order.ccc_file_path = str(game_dir / "test_game.ccc")
+    prior_plugin = plugin_registry.find_plugin("test_game")
+    with monkeypatch.context() as mp:
+        mp.setattr(config, "data_dir", dmm_data)
+        mp.setattr(config, "get_game_staging_dir", lambda _g, create=True: staging_root)
+        mp.setattr(config, "get_game_download_dir", lambda _g, create=True: downloads_root)
+        plugin_registry.register(rec_plugin)
+        rec_db = DatabaseManager(db_path)
+        try:
+            rec_svc = PluginsTxtSyncService(db=rec_db, header_parser=_RecoveryParser())
+            first = rec_svc.reconcile_pending_operations(rec_plugin)
+            _ = [reconcile_file_backups(plugins_txt), reconcile_file_backups(loadorder_txt)]
+            second = rec_svc.reconcile_pending_operations(rec_plugin)
+            bak_second = [
+                reconcile_file_backups(plugins_txt),
+                reconcile_file_backups(loadorder_txt),
+            ]
+        finally:
+            rec_db.close()
+            if prior_plugin is not None:
+                plugin_registry.register(prior_plugin)
+            else:
+                plugin_registry._plugins.pop("test_game", None)
 
-    assert rec["first"] is True
-    assert rec["second"] is False
-    assert rec["bak_second"] == [False, False]
+    assert first is True
+    assert second is False
+    assert bak_second == [False, False]
     assert not journal_path.exists()
     assert not pending_backup_journal_path(plugins_txt).exists()
     assert not pending_backup_journal_path(loadorder_txt).exists()
@@ -977,7 +908,10 @@ def test_bethesda_sync_crash_recovery_preserves_backup_generations(
             assert _backups_for(target) == expected
 
 
-def test_runtime_switch_crash_recovery_preserves_unmanaged_file(tmp_path: Path) -> None:
+def test_runtime_switch_crash_recovery_preserves_unmanaged_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Interrupted runtime switch recovers cleanly while preserving an unmanaged user file."""
     env = _isolated_env(tmp_path)
     home = Path(env["HOME"])
@@ -1044,18 +978,11 @@ def test_runtime_switch_crash_recovery_preserves_unmanaged_file(tmp_path: Path) 
         prior = plugin_registry.find_plugin("test_game")
         plugin_registry.register(plugin)
         try:
-            old_home = os.environ.get("HOME")
-            old_xdg = os.environ.get("XDG_DATA_HOME")
-            os.environ["HOME"] = str(home)
-            os.environ.pop("XDG_DATA_HOME", None)
-            try:
+            with monkeypatch.context() as mp:
+                mp.setenv("HOME", str(home))
+                mp.delenv("XDG_DATA_HOME", raising=False)
                 stage_mod(stage_one, game, plugin)
                 stage_mod(stage_two, game, plugin)
-            finally:
-                if old_home is not None:
-                    os.environ["HOME"] = old_home
-                if old_xdg is not None:
-                    os.environ["XDG_DATA_HOME"] = old_xdg
         finally:
             if prior is not None:
                 plugin_registry.register(prior)
@@ -1142,86 +1069,33 @@ def test_runtime_switch_crash_recovery_preserves_unmanaged_file(tmp_path: Path) 
     assert crash_proc.returncode == 99, crash_proc.stderr
     assert unmanaged_path.read_bytes() == unmanaged_bytes
 
-    recover_script = """
-    import json
-    import os
-    import sys
-    from pathlib import Path
-    from dunamodmanager.core.config import config
-    from dunamodmanager.core.db.manager import DatabaseManager
-    from dunamodmanager.core.plugins.base import BaseGamePlugin
-    from dunamodmanager.core.plugins.registry import plugin_registry
     from dunamodmanager.core.services.runtime_deployment import sync_runtime_deployment
-    from dunamodmanager.core.staging import recover_all_lifecycle_journals
 
-    data_dir, game, staging_root = (Path(p) for p in sys.argv[1:4])
-    os.environ.pop("XDG_DATA_HOME", None)
-    config.data_dir = data_dir
-    config.staging_root = staging_root
-    config.get_game_staging_dir = lambda _g, create=True: staging_root
-
-    plugin = BaseGamePlugin.from_dict({
-        "game_id": "Test Game",
-        "display_name": "Test Game",
-        "domain_name": "test_game",
-        "deployment_root": str(game),
-        "staging_root": str(staging_root),
-        "steam_app_id": "101",
-        "steam_native_depot": "103",
-        "exe_names": ["bin/play", "bin/play.exe"],
-        "target_roots": {
-            "user_mods": {
-                "label": "Mod directory",
-                "native_path": "$XDG_DATA_HOME/Test Studio/Test Game/Mods",
-                "proton_target": "proton_mods",
-            },
-            "proton_mods": {
-                "label": "Proton mod directory",
-                "path": "%LOCALAPPDATA%/Test Studio/Test Game/Mods",
-            },
-        },
-        "deployment_rules": [
-            {"pattern": "*.pak", "strategy": "copy", "target_root": "user_mods"},
-        ],
-    })
-    plugin_registry.register(plugin)
-
-    native_first = (
-        Path(os.environ["HOME"]) / ".local/share/Test Studio/Test Game/Mods/first.pak"
-    )
-    proton_first = (
-        Path(os.environ["HOME"])
-        / ".local/share/Steam/steamapps/compatdata/101/pfx/drive_c/users/steamuser"
-        / "AppData/Local/Test Studio/Test Game/Mods/first.pak"
-    )
-    db = DatabaseManager(data_dir / "app.db")
-    try:
-        recovered = recover_all_lifecycle_journals(db)
-        native_first_before = native_first.exists()
-        proton_first_before = proton_first.exists()
-        sync_runtime_deployment(plugin, db)
-        print(json.dumps({
-            "recovered": recovered,
-            "native_first_before": native_first_before,
-            "proton_first_before": proton_first_before,
-        }))
-    finally:
-        db.close()
-    """
-    rec_proc = _run_python(
-        recover_script,
-        env=env,
-        args=[str(data_dir), str(game), str(staging_root)],
-    )
-    assert rec_proc.returncode == 0, rec_proc.stderr
-    rec = json.loads(rec_proc.stdout.strip().splitlines()[-1])
+    prior = plugin_registry.find_plugin("test_game")
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(home))
+        mp.delenv("XDG_DATA_HOME", raising=False)
+        mp.setattr(config, "data_dir", data_dir)
+        mp.setattr(config, "staging_root", staging_root)
+        mp.setattr(config, "get_game_staging_dir", lambda _g, create=True: staging_root)
+        plugin_registry.register(plugin)
+        rec_db = DatabaseManager(data_dir / "app.db")
+        try:
+            recovered = recover_all_lifecycle_journals(rec_db)
+            sync_runtime_deployment(plugin, rec_db)
+        finally:
+            rec_db.close()
+            if prior is not None:
+                plugin_registry.register(prior)
+            else:
+                plugin_registry._plugins.pop("test_game", None)
 
     assert unmanaged_path.read_bytes() == unmanaged_bytes
     assert (proton_data / "Mods" / "first.pak").read_bytes() == b"first_package_bytes"
     assert (proton_data / "Mods" / "second.pak").read_bytes() == b"second_package_bytes"
     assert not (native_data / "Mods" / "first.pak").exists()
     assert not (native_data / "Mods" / "second.pak").exists()
-    assert rec["recovered"] >= 1
+    assert recovered >= 1
 
 
 def test_troubleshooting_restore_crash_recovery_and_idempotency(
@@ -1360,75 +1234,32 @@ def test_troubleshooting_restore_crash_recovery_and_idempotency(
     assert (game_dir / "mods" / "A.txt").read_text(encoding="utf-8") == "CONTENT_A"
     assert not (game_dir / "mods" / "B.txt").exists()
 
-    recover_script = """
-    import json
-    import sys
-    from pathlib import Path
-    from dunamodmanager.core.config import config
     from dunamodmanager.core.manager import ModManager
-    from dunamodmanager.core.plugins.base import BaseGamePlugin
-    from dunamodmanager.core.plugins.models import DeploymentRule
-    from dunamodmanager.core.plugins.registry import plugin_registry
-    from dunamodmanager.core.troubleshooting.persistence import (
-        has_saved_troubleshooting_session,
-        load_troubleshooting_session,
-    )
+    from dunamodmanager.core.troubleshooting.persistence import load_troubleshooting_session
 
-    data_dir, staging_root, downloads_root, game_dir, config_dir = (Path(p) for p in sys.argv[1:6])
-    config.config_dir = config_dir
-    config.data_dir = data_dir
-    config.staging_root = staging_root
-    config.downloads_dir = downloads_root
-    config.db_path = data_dir / "app.db"
-    config.get_game_staging_dir = lambda _g, create=True: staging_root / "test_game"
-    config.get_game_download_dir = lambda _g, create=True: downloads_root / "test_game"
+    prior = plugin_registry.find_plugin("test_game")
+    plugin_registry.register(plugin)
+    try:
+        with ModManager() as manager:
+            had_before = has_saved_troubleshooting_session("test_game")
+            loaded = load_troubleshooting_session(manager, game_id="test_game")
+            assert loaded is not None
+            res = loaded[0].restore_checkpoint(loaded[1], manager, "test_game")
+            had_after = has_saved_troubleshooting_session("test_game")
+            repeat_loaded = load_troubleshooting_session(manager, game_id="test_game")
+            status_a = str(manager.db.get_local_file_status("test_game", "mod_a.zip"))
+            status_b = str(manager.db.get_local_file_status("test_game", "mod_b.zip"))
+    finally:
+        if prior is not None:
+            plugin_registry.register(prior)
+        else:
+            plugin_registry._plugins.pop("test_game", None)
 
-    plugin_registry.register(BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=game_dir,
-        domains={"nexus": "test_game", "thunderstore": None},
-        deployment_rules=[DeploymentRule("**", "copy")],
-    ))
-
-    with ModManager() as manager:
-        had_before = has_saved_troubleshooting_session("test_game")
-        loaded = load_troubleshooting_session(manager, game_id="test_game")
-        assert loaded is not None
-        res = loaded[0].restore_checkpoint(loaded[1], manager, "test_game")
-        had_after = has_saved_troubleshooting_session("test_game")
-        repeat_loaded = load_troubleshooting_session(manager, game_id="test_game")
-        status_a = str(manager.db.get_local_file_status("test_game", "mod_a.zip"))
-        status_b = str(manager.db.get_local_file_status("test_game", "mod_b.zip"))
-        print(json.dumps({
-            "had_before": had_before,
-            "error_count": res.error_count,
-            "had_after": had_after,
-            "repeat_is_none": repeat_loaded is None,
-            "status_a": status_a,
-            "status_b": status_b,
-        }))
-    """
-    rec_proc = _run_python(
-        recover_script,
-        env=env,
-        args=[
-            str(data_dir),
-            str(staging_root),
-            str(downloads_root),
-            str(game_dir),
-            str(config_dir),
-        ],
-    )
-    assert rec_proc.returncode == 0, rec_proc.stderr
-    rec = json.loads(rec_proc.stdout.strip().splitlines()[-1])
-
-    assert rec["had_before"] is True
-    assert rec["error_count"] == 0
-    assert rec["had_after"] is False
-    assert rec["repeat_is_none"] is True
-    assert rec["status_a"] == ModStatus.ENABLED.value
-    assert rec["status_b"] == ModStatus.ENABLED.value
+    assert had_before is True
+    assert res.error_count == 0
+    assert had_after is False
+    assert repeat_loaded is None
+    assert status_a == ModStatus.ENABLED.value
+    assert status_b == ModStatus.ENABLED.value
     assert (game_dir / "mods" / "A.txt").read_text(encoding="utf-8") == "CONTENT_A"
     assert (game_dir / "mods" / "B.txt").read_text(encoding="utf-8") == "CONTENT_B"

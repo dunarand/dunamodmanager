@@ -285,9 +285,12 @@ def test_deployment_lock_held_across_hook_lifetime(hooks, tmp_path):
     assert lock_free == [False]
 
 
-def test_stubborn_hook_escalates_to_sigkill_and_reports_completed_hooks(hooks, tmp_path):
+def test_stubborn_hook_escalates_to_sigkill_and_reports_completed_hooks(
+    hooks, tmp_path, monkeypatch
+):
     service, plugin, tool = hooks
     marker1 = tmp_path / "hook1.txt"
+    ready2 = tmp_path / "hook2_ready.txt"
     marker2 = tmp_path / "hook2_late.txt"
     hook1 = replace(
         tool,
@@ -304,16 +307,33 @@ def test_stubborn_hook_escalates_to_sigkill_and_reports_completed_hooks(hooks, t
         command_args=shlex.join(
             [
                 "-c",
-                "import pathlib, signal, sys, time; "
+                "import pathlib, signal, sys, threading; "
                 "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                "time.sleep(0.5); "
-                "pathlib.Path(sys.argv[1]).write_text('LATE')",
+                "pathlib.Path(sys.argv[1]).write_text('ready'); "
+                "threading.Event().wait(10.0); "
+                "pathlib.Path(sys.argv[2]).write_text('LATE')",
+                str(ready2),
                 str(marker2),
             ]
         ),
     )
+    real_launch_tool = service.runner.launch_tool
+
+    def _launch_and_await_ready(launched_tool, *args, **kwargs):
+        proc = real_launch_tool(launched_tool, *args, **kwargs)
+        if launched_tool.tool_id == "hook2":
+            # Ensure the child has ignored SIGTERM before the hook timeout clock begins.
+            wait_event = threading.Event()
+            for _ in range(500):
+                if ready2.exists() or proc.poll() is not None:
+                    break
+                wait_event.wait(0.01)
+        return proc
+
+    monkeypatch.setattr(service.runner, "launch_tool", _launch_and_await_ready)
     with pytest.raises(HookExecutionError, match="Hook One"):
-        service.run(plugin, [hook1, stubborn], threading.Event(), timeout=0.08)
+        service.run(plugin, [hook1, stubborn], threading.Event(), timeout=0.05)
+    assert ready2.exists()
     assert marker1.read_text(encoding="utf-8") == "1"
     assert not marker2.exists()
 

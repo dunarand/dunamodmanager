@@ -668,10 +668,12 @@ def test_app_startup_and_teardown_confine_cyclic_gc_to_main_thread(monkeypatch, 
         timeout_sources[source_id] = (interval, callback)
         return source_id
 
+    collect = Mock()
     monkeypatch.setattr("dunamodmanager.core.db.DatabaseManager", Mock(return_value=Mock()))
     monkeypatch.setattr("dunamodmanager.core.logger.setup_logging", Mock())
     monkeypatch.setattr(application.Adw.Application, "do_startup", Mock())
     monkeypatch.setattr(application, "apply_app_css", Mock())
+    monkeypatch.setattr(application.gc, "collect", collect)
     monkeypatch.setattr(dev_harness, "setup_scenario_runtime_async", Mock())
     monkeypatch.setattr(GLib, "timeout_add_seconds", fake_timeout_add_seconds)
     monkeypatch.setattr(GLib, "source_remove", timeout_sources.pop)
@@ -685,6 +687,7 @@ def test_app_startup_and_teardown_confine_cyclic_gc_to_main_thread(monkeypatch, 
         interval, gc_callback = next(iter(timeout_sources.values()))
         assert interval > 0
         assert gc_callback() == GLib.SOURCE_CONTINUE
+        collect.assert_called_once_with()
 
         app._teardown_runtime()
         assert not timeout_sources

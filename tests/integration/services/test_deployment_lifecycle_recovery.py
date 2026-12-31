@@ -1272,22 +1272,26 @@ def test_per_game_deployment_lock_serializes_concurrent_lifecycle_callers_withou
     t_order = threading.Thread(target=_run_order_worker)
     t_conflict = threading.Thread(target=_run_conflict_worker)
     t_profile = threading.Thread(target=_run_profile_worker)
+    started_threads: list[threading.Thread] = []
+    try:
+        t_order.start()
+        started_threads.append(t_order)
+        assert entered_order_deploy.wait(timeout=5.0)
 
-    t_order.start()
-    assert entered_order_deploy.wait(timeout=5.0)
+        t_conflict.start()
+        started_threads.append(t_conflict)
+        t_profile.start()
+        started_threads.append(t_profile)
+        assert conflict_started.wait(timeout=5.0)
+        assert profile_started.wait(timeout=5.0)
+        # Conflict and profile workers cannot complete while t_order holds the per-game RLock!
+        with trace_lock:
+            assert trace == ["order_deploy_inside_lock"]
+    finally:
+        release_order_deploy.set()
+        for thread in started_threads:
+            thread.join(timeout=5.0)
 
-    t_conflict.start()
-    t_profile.start()
-    assert conflict_started.wait(timeout=5.0)
-    assert profile_started.wait(timeout=5.0)
-    # Conflict and profile workers cannot complete while t_order holds the per-game RLock!
-    with trace_lock:
-        assert trace == ["order_deploy_inside_lock"]
-
-    release_order_deploy.set()
-    t_order.join(timeout=5.0)
-    t_conflict.join(timeout=5.0)
-    t_profile.join(timeout=5.0)
     assert not t_order.is_alive() and not t_conflict.is_alive() and not t_profile.is_alive()
     assert errors == []
     assert trace[0] == "order_deploy_inside_lock"
