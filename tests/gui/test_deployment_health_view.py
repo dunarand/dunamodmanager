@@ -1,10 +1,12 @@
 """Unit tests for DeploymentHealthPane and conflict UI indicators."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from gi.repository import Adw, Gtk, Pango  # type: ignore
+from gi.repository import Adw, Gio, Gtk, Pango  # type: ignore
 
+from dunamodmanager.core.events import ModStatusChanged, event_bus
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.core.services.conflict_service import (
@@ -17,7 +19,51 @@ from dunamodmanager.gui.library_pane.tools_section import ToolsSection
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.markup import safe_markup_escape
 from dunamodmanager.gui.views.deployment_health_view import DeploymentHealthPane
-from tests.async_helpers import find_widgets, run_in_background_sync
+from tests.async_helpers import (
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+    widget_markup_label,
+)
+
+
+def _make_pane(
+    *,
+    game_id: str = "testgame",
+    window: MagicMock | SimpleNamespace | None = None,
+    manager: MagicMock | None = None,
+) -> tuple[DeploymentHealthPane, MagicMock | SimpleNamespace, MagicMock]:
+    mock_win = window if window is not None else MagicMock()
+    if isinstance(mock_win, MagicMock) and hasattr(mock_win, "list_store"):
+        if isinstance(mock_win.list_store.get_n_items.return_value, MagicMock):
+            mock_win.list_store.get_n_items.return_value = 0
+    mock_mgr = manager if manager is not None else MagicMock()
+    if isinstance(mock_mgr.config.get_active_game_id.return_value, MagicMock):
+        mock_mgr.config.get_active_game_id.return_value = game_id
+    if isinstance(mock_mgr.db.profiles.get_active_profile.return_value, MagicMock):
+        mock_mgr.db.profiles.get_active_profile.return_value = None
+    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    return pane, mock_win, mock_mgr
+
+
+def _run_health_scan(
+    pane: DeploymentHealthPane,
+    mock_mgr: MagicMock,
+    health_report: DeploymentHealthReport,
+    scan_report: GameScanReport | None = None,
+) -> None:
+    """Populate DeploymentHealthPane through the public run_scan() pipeline."""
+    if pane.current_game != health_report.game_id:
+        pane.on_game_changed(health_report.game_id)
+    mock_mgr.db.profiles.get_active_profile.return_value = None
+    mock_mgr.conflict_service.scan_for_collisions.return_value = health_report
+    resolved_scan = scan_report or GameScanReport(game_name="Test Game")
+    with patch(
+        "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+        side_effect=run_in_background_sync,
+    ):
+        pane.run_scan(preloaded_scan_report=resolved_scan)
 
 
 def test_tools_section_deployment_health_nav_item() -> None:
@@ -65,222 +111,241 @@ def test_deployment_health_pane_initial_unscanned_state() -> None:
 
 def test_deployment_health_pane_empty_state() -> None:
     """Test DeploymentHealthPane renders empty status page when no collisions or issues exist."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, _mock_win, mock_mgr = _make_pane()
+    try:
+        health_report = DeploymentHealthReport(
+            game_id="testgame",
+            profile_id="default",
+            physical_collisions=[],
+            order_collisions=[],
+            variant_collisions=[],
+            checksum_mismatches=[],
+            missing_links=[],
+            is_healthy=True,
+        )
+        _run_health_scan(pane, mock_mgr, health_report)
 
-    health_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[],
-        order_collisions=[],
-        variant_collisions=[],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=True,
-    )
-    scan_report = GameScanReport(game_name="Test Game")
-
-    pane._current_report = health_report
-    pane._current_scan_report = scan_report
-    pane._render_results()
-
-    assert pane._empty_page.get_visible() is True
-    assert pane._empty_page.get_child() is None
-    assert pane._filter_bar.get_visible() is False
-    assert pane._collisions_group.get_visible() is False
-    assert pane._variants_group.get_visible() is False
-    assert pane._repairs_group.get_visible() is False
+        assert pane._empty_page.get_visible() is True
+        assert pane._empty_page.get_child() is None
+        assert pane._filter_bar.get_visible() is False
+        assert pane._collisions_group.get_visible() is False
+        assert pane._variants_group.get_visible() is False
+        assert pane._repairs_group.get_visible() is False
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_pane_renders_collisions_and_actions() -> None:
     """Test DeploymentHealthPane creates collision expander rows and action buttons."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
+    pane, mock_win, mock_mgr = _make_pane()
     mock_mgr.db.mods.get_mod_title.side_effect = lambda g, mid: f"Mod {mid}"
+    try:
+        col = FileCollision(
+            collision_type=CollisionType.PHYSICAL,
+            rel_path="r6/scripts/test.reds",
+            competing_selectors=[
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25",
+                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
+            ],
+            competing_titles={
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
+                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
+            },
+            winning_selector="08a14791-9e48-57c1-98f4-efb2b6df2c25",
+            is_resolved=True,
+        )
 
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+        health_report = DeploymentHealthReport(
+            game_id="testgame",
+            profile_id="default",
+            physical_collisions=[col],
+            order_collisions=[],
+            variant_collisions=[],
+            checksum_mismatches=[],
+            missing_links=[],
+            is_healthy=False,
+        )
+        _run_health_scan(pane, mock_mgr, health_report)
 
-    col = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test.reds",
-        competing_selectors=[
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-        ],
-        competing_titles={
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
-        },
-        winning_selector="08a14791-9e48-57c1-98f4-efb2b6df2c25",
-        is_resolved=True,
-    )
+        assert pane._empty_page.get_visible() is False
+        assert pane._collisions_group.get_visible() is True
 
-    health_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[col],
-        order_collisions=[],
-        variant_collisions=[],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    scan_report = GameScanReport(game_name="Test Game")
-
-    pane._current_report = health_report
-    pane._current_scan_report = scan_report
-    pane._render_results()
-
-    assert pane._empty_page.get_visible() is False
-    assert pane._collisions_group.get_visible() is True
-
-    # Test jump to mod
-    pane._on_jump_to_mod("08a14791-9e48-57c1-98f4-efb2b6df2c25")
-    mock_win.select_mod_by_id.assert_called_once_with("08a14791-9e48-57c1-98f4-efb2b6df2c25")
-    mock_win.stack.set_visible_child_name.assert_called_once_with("list")
+        # Trigger jump to mod via the real action button inside the expanded collision row
+        row = pane._collision_rows[0]
+        row.set_expanded(True)
+        jump_buttons = [
+            button
+            for button in find_widgets(row, Gtk.Button)
+            if button.get_tooltip_text() == translate("ui.deployment_health.jump_to_mod_tooltip")
+        ]
+        assert len(jump_buttons) == 2
+        jump_buttons[0].emit("clicked")
+        mock_win.select_mod_by_id.assert_called_once_with("08a14791-9e48-57c1-98f4-efb2b6df2c25")
+        mock_win.stack.set_visible_child_name.assert_called_once_with("list")
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_pane_filtering() -> None:
     """Test filter button switching toggles visibility of respective groups."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, _mock_win, mock_mgr = _make_pane()
+    try:
+        col = FileCollision(
+            collision_type=CollisionType.PHYSICAL,
+            rel_path="r6/scripts/test.reds",
+            competing_selectors=[
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25",
+                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
+            ],
+            competing_titles={
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
+                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
+            },
+            winning_selector=None,
+            is_resolved=False,
+        )
+        var_col = FileCollision(
+            collision_type=CollisionType.VARIANT,
+            rel_path="r6/tweaks/var.yaml",
+            competing_selectors=["08a14791-9e48-57c1-98f4-efb2b6df2c25"],
+            competing_titles={"08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101"},
+            winning_selector=None,
+            is_resolved=False,
+        )
 
-    col = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test.reds",
-        competing_selectors=[
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-        ],
-        competing_titles={
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
-        },
-        winning_selector=None,
-        is_resolved=False,
-    )
-    var_col = FileCollision(
-        collision_type=CollisionType.VARIANT,
-        rel_path="r6/tweaks/var.yaml",
-        competing_selectors=["08a14791-9e48-57c1-98f4-efb2b6df2c25"],
-        competing_titles={"08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101"},
-        winning_selector=None,
-        is_resolved=False,
-    )
+        health_report = DeploymentHealthReport(
+            game_id="testgame",
+            profile_id="default",
+            physical_collisions=[col],
+            order_collisions=[],
+            variant_collisions=[var_col],
+            checksum_mismatches=[],
+            missing_links=[],
+            is_healthy=False,
+        )
+        scan_report = GameScanReport(
+            game_name="Test Game",
+            issues_by_mod={
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25": [
+                    ModVerificationIssue(
+                        mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
+                        title="Mod 101",
+                        file_name="m101.zip",
+                        issue_type="missing_file",
+                        detail="File missing",
+                        rel_path="bin/x64/test.dll",
+                    )
+                ]
+            },
+            mod_titles={"08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101"},
+            mod_files={"08a14791-9e48-57c1-98f4-efb2b6df2c25": "m101.zip"},
+        )
 
-    health_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[col],
-        order_collisions=[],
-        variant_collisions=[var_col],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    scan_report = GameScanReport(
-        game_name="Test Game",
-        issues_by_mod={
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25": [
-                ModVerificationIssue(
-                    mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
-                    title="Mod 101",
-                    file_name="m101.zip",
-                    issue_type="missing_file",
-                    detail="File missing",
-                    rel_path="bin/x64/test.dll",
-                )
-            ]
-        },
-        mod_titles={"08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101"},
-        mod_files={"08a14791-9e48-57c1-98f4-efb2b6df2c25": "m101.zip"},
-    )
+        _run_health_scan(pane, mock_mgr, health_report, scan_report)
 
-    pane._current_report = health_report
-    pane._current_scan_report = scan_report
-    pane._render_results()
+        # Filter: All (default active)
+        pane._filter_all_btn.set_active(True)
+        assert pane._collisions_group.get_visible() is True
+        assert pane._variants_group.get_visible() is True
+        assert pane._repairs_group.get_visible() is True
 
-    # Filter: All
-    pane._set_filter("all")
-    assert pane._collisions_group.get_visible() is True
-    assert pane._variants_group.get_visible() is True
-    assert pane._repairs_group.get_visible() is True
+        # Filter: Collisions
+        pane._filter_collisions_btn.set_active(True)
+        assert pane._collisions_group.get_visible() is True
+        assert pane._variants_group.get_visible() is False
+        assert pane._repairs_group.get_visible() is False
 
-    # Filter: Collisions
-    pane._set_filter("collisions")
-    assert pane._collisions_group.get_visible() is True
-    assert pane._variants_group.get_visible() is False
-    assert pane._repairs_group.get_visible() is False
+        # Filter: Variants
+        pane._filter_variants_btn.set_active(True)
+        assert pane._collisions_group.get_visible() is False
+        assert pane._variants_group.get_visible() is True
+        assert pane._repairs_group.get_visible() is False
 
-    # Filter: Variants
-    pane._set_filter("variants")
-    assert pane._collisions_group.get_visible() is False
-    assert pane._variants_group.get_visible() is True
-    assert pane._repairs_group.get_visible() is False
-
-    # Filter: Repairs
-    pane._set_filter("repairs")
-    assert pane._collisions_group.get_visible() is False
-    assert pane._variants_group.get_visible() is False
-    assert pane._repairs_group.get_visible() is True
+        # Filter: Repairs
+        pane._filter_repairs_btn.set_active(True)
+        assert pane._collisions_group.get_visible() is False
+        assert pane._variants_group.get_visible() is False
+        assert pane._repairs_group.get_visible() is True
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_pane_tools_banner() -> None:
     """Test tools group banner button navigates to modding tools pane."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, mock_win, _mock_mgr = _make_pane()
+    try:
+        assert pane._bisector_btn.get_tooltip_text() == translate(
+            "ui.deployment_health.btn_run_conflict_bisector_tooltip"
+        )
+        pane._tools_btn.emit("clicked")
 
-    assert hasattr(pane, "_tools_group")
-    assert hasattr(pane, "_bisector_row")
-    assert hasattr(pane, "_bisector_btn")
-    assert pane._bisector_btn.get_tooltip_text() is not None
-    assert len(pane._bisector_btn.get_tooltip_text()) > 0
-    pane._on_open_modding_tools()
-
-    mock_win.stack.set_visible_child_name.assert_called_once_with("modding_tools")
-    mock_win.modding_tools_pane.load_tools.assert_called_once()
+        mock_win.stack.set_visible_child_name.assert_called_once_with("modding_tools")
+        mock_win.modding_tools_pane.load_tools.assert_called_once()
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_pane_run_conflict_bisector() -> None:
     """Test conflict bisector action button navigates to troubleshooting pane in conflict mode."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    mock_mgr.config.get_active_game_id.return_value = "synthetic_game"
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, mock_win, _mock_mgr = _make_pane(game_id="synthetic_game")
+    try:
+        pane._bisector_btn.emit("clicked")
 
-    pane._on_run_conflict_bisector()
-
-    mock_win.stack.set_visible_child_name.assert_called_once_with("troubleshoot")
-    mock_win.troubleshoot_pane.start_bisection_flow.assert_called_once_with(
-        mode="conflict", game_id="synthetic_game"
-    )
+        mock_win.stack.set_visible_child_name.assert_called_once_with("troubleshoot")
+        mock_win.troubleshoot_pane.start_bisection_flow.assert_called_once_with(
+            mode="conflict", game_id="synthetic_game"
+        )
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_pane_repair_all() -> None:
     """Test clicking Repair All invokes repair_mods_batch and updates rows in-place."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    mock_mgr.config.get_active_game_id.return_value = "testgame"
-    mock_mgr.repair_mods_batch.return_value = ["08a14791-9e48-57c1-98f4-efb2b6df2c25"]
-
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-    pane._current_scan_report = GameScanReport(
-        game_name="Test Game",
-        issues_by_mod={"08a14791-9e48-57c1-98f4-efb2b6df2c25": [MagicMock()]},
-    )
-
-    with patch(
-        "dunamodmanager.gui.views.deployment_health_view.run_in_background",
-        side_effect=lambda task, on_success, on_error: on_success(task()),
-    ):
-        pane._on_repair_all()
-        mock_mgr.repair_mods_batch.assert_called_once_with(
-            "testgame", ["08a14791-9e48-57c1-98f4-efb2b6df2c25"]
+    pane, _mock_win, mock_mgr = _make_pane(game_id="testgame")
+    mod_uid = "08a14791-9e48-57c1-98f4-efb2b6df2c25"
+    mock_mgr.repair_mods_batch.return_value = [mod_uid]
+    try:
+        health_report = DeploymentHealthReport(
+            game_id="testgame",
+            profile_id="default",
+            physical_collisions=[],
+            order_collisions=[],
+            variant_collisions=[],
+            checksum_mismatches=[],
+            missing_links=[],
+            is_healthy=True,
         )
-        assert "08a14791-9e48-57c1-98f4-efb2b6df2c25" not in pane._current_scan_report.issues_by_mod
+        scan_report = GameScanReport(
+            game_name="Test Game",
+            issues_by_mod={
+                mod_uid: [
+                    ModVerificationIssue(
+                        mod_uid=mod_uid,
+                        title="Mod 101",
+                        file_name="m101.zip",
+                        issue_type="missing_file",
+                        detail="Missing",
+                        rel_path="mods/file.bin",
+                    )
+                ]
+            },
+            mod_titles={mod_uid: "Mod 101"},
+            mod_files={mod_uid: "m101.zip"},
+        )
+        _run_health_scan(pane, mock_mgr, health_report, scan_report)
+        assert pane._repair_all_btn.get_visible() is True
+
+        with patch(
+            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+            side_effect=run_in_background_sync,
+        ):
+            pane._repair_all_btn.emit("clicked")
+
+        mock_mgr.repair_mods_batch.assert_called_once_with("testgame", [mod_uid])
+        assert pane._repair_rows == []
+        assert pane._repair_all_btn.get_visible() is False
+    finally:
+        pane._on_destroy()
 
 
 @pytest.mark.parametrize(
@@ -409,24 +474,54 @@ def test_deployment_health_repairs_and_ignores_only_the_target_mod(mod_issue_typ
 def test_deployment_health_pane_disable_competing_mod() -> None:
     """Test disabling a competing mod calls manager.disable_mod and triggers scan."""
     mock_win = MagicMock(spec=[])
-    mock_mgr = MagicMock()
-    mock_mgr.config.get_active_game_id.return_value = "testgame"
-
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-
-    with (
-        patch(
-            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
-            side_effect=lambda task, on_success, on_error: on_success(task()),
-        ),
-        patch.object(pane, "run_scan") as mock_scan,
-    ):
-        pane._on_disable_mod("7de77ab8-a9ad-530a-a2d0-6818cd9293c6", "Mod 102")
-
-        mock_mgr.disable_mod.assert_called_once_with(
-            "testgame", "7de77ab8-a9ad-530a-a2d0-6818cd9293c6", "Mod 102", ""
+    pane, _win, mock_mgr = _make_pane(game_id="testgame", window=mock_win)
+    mod_a = "08a14791-9e48-57c1-98f4-efb2b6df2c25"
+    mod_b = "7de77ab8-a9ad-530a-a2d0-6818cd9293c6"
+    try:
+        col = FileCollision(
+            collision_type=CollisionType.PHYSICAL,
+            rel_path="r6/scripts/test.reds",
+            competing_selectors=[mod_a, mod_b],
+            competing_titles={mod_a: "Mod 101", mod_b: "Mod 102"},
+            winning_selector=None,
+            is_resolved=False,
         )
-        mock_scan.assert_called_once()
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="testgame",
+                profile_id="default",
+                physical_collisions=[col],
+                order_collisions=[],
+                variant_collisions=[],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
+        )
+        row = pane._collision_rows[0]
+        row.set_expanded(True)
+        (disable_btn,) = [
+            button
+            for button in find_widgets(row, Gtk.Button)
+            if button.get_tooltip_text()
+            == translate("ui.deployment_health.btn_disable_mod", mod="Mod 102")
+        ]
+
+        with (
+            patch(
+                "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+                side_effect=run_in_background_sync,
+            ),
+            patch.object(pane, "run_scan") as mock_scan,
+        ):
+            disable_btn.emit("clicked")
+
+            mock_mgr.disable_mod.assert_called_once_with("testgame", mod_b, "Mod 102", "")
+            mock_scan.assert_called_once()
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_scan_preloads_missing_titles_for_rendering() -> None:
@@ -500,268 +595,323 @@ def test_main_window_open_deployment_health_does_not_trigger_scan(test_plugin) -
 
 
 def test_deployment_health_rescan_clears_rows_without_duplication() -> None:
-    """Test that repeated _render_results calls cleanly clear previous rows without duplicating."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    """Test that repeated scans cleanly clear previous rows without duplicating."""
+    pane, _mock_win, mock_mgr = _make_pane()
+    try:
+        col = FileCollision(
+            collision_type=CollisionType.PHYSICAL,
+            rel_path="r6/scripts/test.reds",
+            competing_selectors=[
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25",
+                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
+            ],
+            competing_titles={
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
+                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
+            },
+            winning_selector=None,
+            is_resolved=False,
+        )
+        health_report = DeploymentHealthReport(
+            game_id="testgame",
+            profile_id="default",
+            physical_collisions=[col],
+            order_collisions=[],
+            variant_collisions=[],
+            checksum_mismatches=[],
+            missing_links=[],
+            is_healthy=False,
+        )
 
-    col = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test.reds",
-        competing_selectors=[
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-        ],
-        competing_titles={
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
-        },
-        winning_selector=None,
-        is_resolved=False,
-    )
-    pane._current_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[col],
-        order_collisions=[],
-        variant_collisions=[],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    pane._current_scan_report = GameScanReport(game_name="Test Game")
-
-    # First render
-    pane._render_results()
-    assert len(pane._collision_rows) == 1
-
-    # Second render should replace, not accumulate
-    pane._render_results()
-    assert len(pane._collision_rows) == 1
-
-    # Third render
-    pane._render_results()
-    assert len(pane._collision_rows) == 1
+        for _ in range(3):
+            _run_health_scan(pane, mock_mgr, health_report)
+            assert len(pane._collision_rows) == 1
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_in_place_winner_update() -> None:
     """Test that setting a winner updates row widgets in-place without a full rescan."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    mock_mgr.conflict_service.resolve_winner.return_value = "08a14791-9e48-57c1-98f4-efb2b6df2c25"
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, _mock_win, mock_mgr = _make_pane()
+    mod_a = "08a14791-9e48-57c1-98f4-efb2b6df2c25"
+    mod_b = "7de77ab8-a9ad-530a-a2d0-6818cd9293c6"
+    mock_mgr.conflict_service.resolve_winner.return_value = mod_a
+    try:
+        col = FileCollision(
+            collision_type=CollisionType.PHYSICAL,
+            rel_path="r6/scripts/test.reds",
+            competing_selectors=[mod_a, mod_b],
+            competing_titles={mod_a: "Mod 101", mod_b: "Mod 102"},
+            winning_selector=None,
+            is_resolved=False,
+        )
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="testgame",
+                profile_id="default",
+                physical_collisions=[col],
+                order_collisions=[],
+                variant_collisions=[],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
+        )
 
-    col = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test.reds",
-        competing_selectors=[
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-        ],
-        competing_titles={
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
-        },
-        winning_selector=None,
-        is_resolved=False,
-    )
-    pane._current_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[col],
-        order_collisions=[],
-        variant_collisions=[],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    pane._current_scan_report = GameScanReport(game_name="Test Game")
-    pane._render_results()
+        (row,) = find_widgets(pane, Adw.ExpanderRow)
+        unresolved_text = translate("ui.deployment_health.status_unresolved")
+        assert any(box.has_css_class("error") for box in find_widgets(row, Gtk.Box))
+        assert unresolved_text in {label.get_text() for label in find_widgets(row, Gtk.Label)}
 
-    row = pane._collision_row_map[col.rel_path]
-    indicator = row._action_box.get_first_child()
-    assert indicator is not None
-    assert indicator.has_css_class("error")
-    assert indicator.get_last_child().get_text() == "Unresolved"
+        row.set_expanded(True)
+        set_winner_buttons = [
+            button
+            for button in find_widgets(row, Gtk.Button)
+            if translate("ui.deployment_health.btn_set_winner")
+            in {label.get_text() for label in find_widgets(button, Gtk.Label)}
+        ]
+        assert len(set_winner_buttons) == 2
+        with patch(
+            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+            side_effect=run_in_background_sync,
+        ):
+            set_winner_buttons[0].emit("clicked")
 
-    # In-place winner update
-    pane._update_after_winner_resolved(
-        "08a14791-9e48-57c1-98f4-efb2b6df2c25", "7de77ab8-a9ad-530a-a2d0-6818cd9293c6"
-    )
-
-    assert col.is_resolved is True
-    assert col.winning_selector == "08a14791-9e48-57c1-98f4-efb2b6df2c25"
-    resolved_indicator = row._action_box.get_first_child()
-    assert resolved_indicator is not None
-    assert resolved_indicator.has_css_class("success")
-    assert resolved_indicator.get_last_child().get_text() == "Mod 101"
+        assert col.is_resolved is True
+        assert col.winning_selector == mod_a
+        assert any(box.has_css_class("success") for box in find_widgets(row, Gtk.Box))
+        assert "Mod 101" in {label.get_text() for label in find_widgets(row, Gtk.Label)}
+        assert unresolved_text not in {label.get_text() for label in find_widgets(row, Gtk.Label)}
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_set_winner_for_group_resolves_titles() -> None:
     """Test that setting a winner for a group resolves titles cleanly without missing methods."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    mock_mgr.config.get_active_game_id.return_value = "testgame"
+    pane, _mock_win, mock_mgr = _make_pane(game_id="testgame")
+    mod_a = "08a14791-9e48-57c1-98f4-efb2b6df2c25"
+    mod_b = "7de77ab8-a9ad-530a-a2d0-6818cd9293c6"
     mock_mgr.db.mods.get_mod_title.side_effect = lambda g, mid: f"Mod {mid}"
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-    pane._current_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[],
-        order_collisions=[],
-        variant_collisions=[],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=True,
-    )
-
-    with patch(
-        "dunamodmanager.gui.views.deployment_health_view.run_in_background",
-        side_effect=lambda task, on_success, on_error: on_success(task()),
-    ):
-        pane._on_set_winner_for_group(
-            ["08a14791-9e48-57c1-98f4-efb2b6df2c25", "7de77ab8-a9ad-530a-a2d0-6818cd9293c6"],
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
+    try:
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="testgame",
+                profile_id="default",
+                physical_collisions=[
+                    FileCollision(
+                        collision_type=CollisionType.PHYSICAL,
+                        rel_path="r6/scripts/group.reds",
+                        competing_selectors=[mod_a, mod_b],
+                        competing_titles={},
+                        winning_selector=None,
+                        is_resolved=False,
+                    )
+                ],
+                order_collisions=[],
+                variant_collisions=[],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
         )
+        (row,) = find_widgets(pane, Adw.ExpanderRow)
+        row.set_expanded(True)
+        set_winner_buttons = [
+            button
+            for button in find_widgets(row, Gtk.Button)
+            if translate("ui.deployment_health.btn_set_winner")
+            in {label.get_text() for label in find_widgets(button, Gtk.Label)}
+        ]
+        with patch(
+            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+            side_effect=run_in_background_sync,
+        ):
+            set_winner_buttons[0].emit("clicked")
 
         mock_mgr.conflict_service.apply_conflict_resolution.assert_called_once()
         call_kwargs = mock_mgr.conflict_service.apply_conflict_resolution.call_args.kwargs
-        assert call_kwargs["dominant_id"] == "08a14791-9e48-57c1-98f4-efb2b6df2c25"
-        assert call_kwargs["competing_selectors"] == [
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-        ]
+        assert call_kwargs["dominant_id"] == mod_a
+        assert call_kwargs["competing_selectors"] == [mod_a, mod_b]
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_variant_section_description() -> None:
     """Test that variant warnings section has an explanatory description subtitle."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-    desc = pane._variants_group.get_description()
-    assert desc is not None
-    assert "mutually exclusive" in desc.lower()
+    pane, _mock_win, _mock_mgr = _make_pane()
+    try:
+        assert pane._variants_group.get_description() == translate(
+            "ui.deployment_health.section_variants_desc"
+        )
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_repairs_section_header_and_description() -> None:
     """Test repairs section description and title with ampersand renders without blanking."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-    from tests.async_helpers import widget_markup_label
-
-    pane._repairs_group.set_title(safe_markup_escape("Deployment Integrity & Repairs (5)"))
-    assert "Deployment Integrity &amp; Repairs" in widget_markup_label(pane._repairs_group, "title")
-    assert pane._repairs_group.get_description() is not None
+    pane, _mock_win, _mock_mgr = _make_pane()
+    try:
+        pane._repairs_group.set_title(safe_markup_escape("Deployment Integrity & Repairs (5)"))
+        assert "Deployment Integrity &amp; Repairs" in widget_markup_label(
+            pane._repairs_group, "title"
+        )
+        assert pane._repairs_group.get_description() == translate(
+            "ui.deployment_health.section_repairs_desc"
+        )
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_collapsible_sections() -> None:
     """Test clicking section toggle button collapses and expands rows."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, _mock_win, mock_mgr = _make_pane()
+    try:
+        col = FileCollision(
+            collision_type=CollisionType.PHYSICAL,
+            rel_path="r6/scripts/test.reds",
+            competing_selectors=[
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25",
+                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
+            ],
+            competing_titles={
+                "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
+                "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
+            },
+            winning_selector=None,
+            is_resolved=False,
+        )
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="testgame",
+                profile_id="default",
+                physical_collisions=[col],
+                order_collisions=[],
+                variant_collisions=[],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
+        )
 
-    col = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test.reds",
-        competing_selectors=[
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
-        ],
-        competing_titles={
-            "08a14791-9e48-57c1-98f4-efb2b6df2c25": "Mod 101",
-            "7de77ab8-a9ad-530a-a2d0-6818cd9293c6": "Mod 102",
-        },
-        winning_selector=None,
-        is_resolved=False,
-    )
-    pane._current_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[col],
-        order_collisions=[],
-        variant_collisions=[],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    pane._current_scan_report = GameScanReport(game_name="Test Game")
-    pane._render_results()
+        row = pane._collision_rows[0]
+        assert row.get_visible() is True
 
-    row = pane._collision_rows[0]
-    assert row.get_visible() is True
+        # Collapse collisions via real header toggle button
+        pane._collisions_toggle_btn.emit("clicked")
+        assert row.get_visible() is False
+        assert pane._collisions_toggle_btn.get_tooltip_text() == translate(
+            "ui.deployment_health.expand_section"
+        )
 
-    # Collapse collisions
-    pane._toggle_section("collisions")
-    assert row.get_visible() is False
-    assert pane._collisions_expanded is False
-
-    # Expand collisions again
-    pane._toggle_section("collisions")
-    assert row.get_visible() is True
-    assert pane._collisions_expanded is True
+        # Expand collisions again
+        pane._collisions_toggle_btn.emit("clicked")
+        assert row.get_visible() is True
+        assert pane._collisions_toggle_btn.get_tooltip_text() == translate(
+            "ui.deployment_health.collapse_section"
+        )
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_mod_grouped_variant_warnings() -> None:
     """Test that multiple variant collisions for the same mod are grouped into one expander row."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, _mock_win, mock_mgr = _make_pane()
+    try:
+        var1 = FileCollision(
+            collision_type=CollisionType.VARIANT,
+            rel_path="archive/pc/mod/sample_ex_color.archive",
+            competing_selectors=["14213"],
+            competing_titles={"14213": "Sample Vehicle"},
+            winning_selector=None,
+            is_resolved=False,
+        )
+        var2 = FileCollision(
+            collision_type=CollisionType.VARIANT,
+            rel_path="archive/pc/mod/sample_in_color.archive",
+            competing_selectors=["14213"],
+            competing_titles={"14213": "Sample Vehicle"},
+            winning_selector=None,
+            is_resolved=False,
+        )
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="testgame",
+                profile_id="default",
+                physical_collisions=[],
+                order_collisions=[],
+                variant_collisions=[var1, var2],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
+        )
 
-    var1 = FileCollision(
-        collision_type=CollisionType.VARIANT,
-        rel_path="archive/pc/mod/sample_ex_color.archive",
-        competing_selectors=["14213"],
-        competing_titles={"14213": "Sample Vehicle"},
-        winning_selector=None,
-        is_resolved=False,
-    )
-    var2 = FileCollision(
-        collision_type=CollisionType.VARIANT,
-        rel_path="archive/pc/mod/sample_in_color.archive",
-        competing_selectors=["14213"],
-        competing_titles={"14213": "Sample Vehicle"},
-        winning_selector=None,
-        is_resolved=False,
-    )
-    pane._current_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[],
-        order_collisions=[],
-        variant_collisions=[var1, var2],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    pane._current_scan_report = GameScanReport(game_name="Test Game")
-    pane._render_results()
-
-    # Should have 1 grouped row for mod 14213, not 2 separate rows
-    assert len(pane._variant_rows) == 1
-    row = pane._variant_rows[0]
-    assert "Sample Vehicle" in (row.get_title() or "")
-    assert "2" in (row.get_subtitle() or "")
+        # Should have 1 grouped row for mod 14213, not 2 separate rows
+        assert len(pane._variant_rows) == 1
+        row = pane._variant_rows[0]
+        assert "Sample Vehicle" in (row.get_title() or "")
+        assert "2" in (row.get_subtitle() or "")
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_jump_to_mod_files_tab() -> None:
-    """Test jump to mod with tab='files' switches mod_details to files tab."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-    pane._on_jump_to_mod("14213", tab="files")
-    mock_win.select_mod_by_id.assert_called_once_with("14213")
-    mock_win.mod_details.view_stack.set_visible_child_name.assert_called_once_with("files")
+    """Test variant row jump-to-files button switches mod_details to files tab."""
+    pane, mock_win, mock_mgr = _make_pane()
+    try:
+        var = FileCollision(
+            collision_type=CollisionType.VARIANT,
+            rel_path="archive/pc/mod/sample_variant.archive",
+            competing_selectors=["14213"],
+            competing_titles={"14213": "Sample Vehicle"},
+            winning_selector=None,
+            is_resolved=False,
+        )
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="testgame",
+                profile_id="default",
+                physical_collisions=[],
+                order_collisions=[],
+                variant_collisions=[var],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
+        )
+        row = pane._variant_rows[0]
+        (files_btn,) = [
+            button
+            for button in find_widgets(row, Gtk.Button)
+            if button.get_tooltip_text()
+            == translate("ui.deployment_health.jump_to_mod_files_tooltip")
+        ]
+        files_btn.emit("clicked")
+        mock_win.select_mod_by_id.assert_called_once_with("14213")
+        mock_win.mod_details.view_stack.set_visible_child_name.assert_called_once_with("files")
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_collisions_description() -> None:
     """Test collisions section description is present and informative."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-    desc = pane._collisions_group.get_description()
-    assert desc is not None
-    assert len(desc) > 0
+    pane, _mock_win, _mock_mgr = _make_pane()
+    try:
+        assert pane._collisions_group.get_description() == translate(
+            "ui.deployment_health.section_collisions_desc"
+        )
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_selects_the_other_conflict_winner() -> None:
@@ -876,242 +1026,296 @@ def test_deployment_health_updates_library_mod_repair_status() -> None:
 
 def test_deployment_health_mod_grouped_physical_collisions() -> None:
     """Test multiple colliding files between same mods produce single grouped row."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, _mock_win, mock_mgr = _make_pane()
+    try:
+        col1 = FileCollision(
+            collision_type=CollisionType.PHYSICAL,
+            rel_path="r6/scripts/test1.reds",
+            competing_selectors=["5091", "3266eca9-c265-4808-bc53-9e83515feea7"],
+            competing_titles={
+                "5091": "Anti-Theft",
+                "3266eca9-c265-4808-bc53-9e83515feea7": "Custom Hacking",
+            },
+            winning_selector=None,
+            is_resolved=False,
+        )
+        col2 = FileCollision(
+            collision_type=CollisionType.PHYSICAL,
+            rel_path="r6/scripts/test2.reds",
+            competing_selectors=["5091", "3266eca9-c265-4808-bc53-9e83515feea7"],
+            competing_titles={
+                "5091": "Anti-Theft",
+                "3266eca9-c265-4808-bc53-9e83515feea7": "Custom Hacking",
+            },
+            winning_selector=None,
+            is_resolved=False,
+        )
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="testgame",
+                profile_id="default",
+                physical_collisions=[col1, col2],
+                order_collisions=[],
+                variant_collisions=[],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
+        )
 
-    col1 = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test1.reds",
-        competing_selectors=["5091", "3266eca9-c265-4808-bc53-9e83515feea7"],
-        competing_titles={
-            "5091": "Anti-Theft",
-            "3266eca9-c265-4808-bc53-9e83515feea7": "Custom Hacking",
-        },
-        winning_selector=None,
-        is_resolved=False,
-    )
-    col2 = FileCollision(
-        collision_type=CollisionType.PHYSICAL,
-        rel_path="r6/scripts/test2.reds",
-        competing_selectors=["5091", "3266eca9-c265-4808-bc53-9e83515feea7"],
-        competing_titles={
-            "5091": "Anti-Theft",
-            "3266eca9-c265-4808-bc53-9e83515feea7": "Custom Hacking",
-        },
-        winning_selector=None,
-        is_resolved=False,
-    )
-    pane._current_report = DeploymentHealthReport(
-        game_id="testgame",
-        profile_id="default",
-        physical_collisions=[col1, col2],
-        order_collisions=[],
-        variant_collisions=[],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    pane._current_scan_report = GameScanReport(game_name="Test Game")
-    pane._render_results()
-
-    # Both colliding files should be grouped into 1 row
-    assert len(pane._collision_rows) == 1
-    row = pane._collision_rows[0]
-    assert "Anti-Theft" in (row.get_title() or "")
-    assert "Custom Hacking" in (row.get_title() or "")
-    assert "2" in (row.get_subtitle() or "")
+        # Both colliding files should be grouped into 1 row
+        assert len(pane._collision_rows) == 1
+        row = pane._collision_rows[0]
+        assert "Anti-Theft" in (row.get_title() or "")
+        assert "Custom Hacking" in (row.get_title() or "")
+        assert "2" in (row.get_subtitle() or "")
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_disable_mod_delegates_to_window() -> None:
     """Test clicking disable delegates to window.on_disable_mod."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-    pane._on_disable_mod("3266eca9-c265-4808-bc53-9e83515feea7", "Custom Hacking")
-    mock_win.on_disable_mod.assert_called_once()
+    pane, mock_win, mock_mgr = _make_pane()
+    mod_a = "5091"
+    mod_b = "3266eca9-c265-4808-bc53-9e83515feea7"
+    try:
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="testgame",
+                profile_id="default",
+                physical_collisions=[
+                    FileCollision(
+                        collision_type=CollisionType.PHYSICAL,
+                        rel_path="r6/scripts/test.reds",
+                        competing_selectors=[mod_a, mod_b],
+                        competing_titles={mod_a: "Mod A", mod_b: "Custom Hacking"},
+                        winning_selector=None,
+                        is_resolved=False,
+                    )
+                ],
+                order_collisions=[],
+                variant_collisions=[],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
+        )
+        row = pane._collision_rows[0]
+        row.set_expanded(True)
+        (disable_btn,) = [
+            button
+            for button in find_widgets(row, Gtk.Button)
+            if button.get_tooltip_text()
+            == translate("ui.deployment_health.btn_disable_mod", mod="Custom Hacking")
+        ]
+        disable_btn.emit("clicked")
+        mock_win.on_disable_mod.assert_called_once()
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_progressive_batch_loading() -> None:
     """Test that large collision lists load progressively in idle chunks."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
+    pane, _mock_win, mock_mgr = _make_pane(game_id="test_game")
+    try:
+        # Verify redundant SizeGroups are removed
+        assert not hasattr(pane, "_collision_badge_sg")
+        assert not hasattr(pane, "_collision_action_sg")
 
-    # Verify redundant SizeGroups are removed
-    assert not hasattr(pane, "_collision_badge_sg")
-    assert not hasattr(pane, "_collision_action_sg")
-
-    collisions = [
-        FileCollision(
-            collision_type=CollisionType.PHYSICAL,
-            rel_path=f"archive/pc/mod/col_{i}.archive",
-            competing_selectors=[f"mod_{i}_a", f"mod_{i}_b"],
-            competing_titles={f"mod_{i}_a": f"Mod A {i}", f"mod_{i}_b": f"Mod B {i}"},
-            winning_selector=f"mod_{i}_a",
-            is_resolved=False,
+        collisions = [
+            FileCollision(
+                collision_type=CollisionType.PHYSICAL,
+                rel_path=f"archive/pc/mod/col_{i}.archive",
+                competing_selectors=[f"mod_{i}_a", f"mod_{i}_b"],
+                competing_titles={f"mod_{i}_a": f"Mod A {i}", f"mod_{i}_b": f"Mod B {i}"},
+                winning_selector=f"mod_{i}_a",
+                is_resolved=False,
+            )
+            for i in range(35)
+        ]
+        report = DeploymentHealthReport(
+            game_id="test_game",
+            profile_id="default",
+            physical_collisions=collisions,
+            order_collisions=[],
+            variant_collisions=[],
+            checksum_mismatches=[],
+            missing_links=[],
+            is_healthy=False,
         )
-        for i in range(35)
-    ]
-    report = DeploymentHealthReport(
-        game_id="test_game",
-        profile_id="default",
-        physical_collisions=collisions,
-        order_collisions=[],
-        variant_collisions=[],
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=False,
-    )
-    pane._current_report = report
-    pane._current_scan_report = GameScanReport(game_name="test_game")
-    pane._render_results()
+        _run_health_scan(pane, mock_mgr, report, GameScanReport(game_name="test_game"))
 
-    # Initial chunk should render immediately without blocking
-    assert len(pane._collision_rows) == pane.INITIAL_RENDER_CHUNK
-    assert pane._progressive_load_source_id != 0
+        # Initial chunk should render immediately without blocking
+        assert len(pane._collision_rows) == pane.INITIAL_RENDER_CHUNK
+        assert pane._progressive_load_source_id != 0
 
-    # Pump GLib loop to complete remaining progressive idle batches
-    from tests.async_helpers import wait_until
+        # Pump GLib loop to complete remaining progressive idle batches
+        wait_until(lambda: pane._progressive_load_source_id == 0)
 
-    wait_until(lambda: pane._progressive_load_source_id == 0)
+        assert len(pane._collision_rows) == 35
+        assert pane._progressive_load_source_id == 0
 
-    assert len(pane._collision_rows) == 35
-    assert pane._progressive_load_source_id == 0
-
-    # Test cancellation on reset
-    pane._reset_to_initial()
-    assert pane._progressive_load_source_id == 0
-    pane._on_destroy()
+        # Test cancellation on game change reset
+        pane.on_game_changed("other_game")
+        assert pane._progressive_load_source_id == 0
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_badge_count_resolved_collisions_and_repairs() -> None:
     """Deployment Health badge should count only genuine unresolved issues and pending repairs."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-
-    # 5 resolved physical collisions
-    resolved_physical = [
-        FileCollision(
-            collision_type=CollisionType.PHYSICAL,
-            rel_path=f"file_phys_{i}.dat",
-            competing_selectors=[f"m_{i}_a", f"m_{i}_b"],
-            competing_titles={f"m_{i}_a": "A", f"m_{i}_b": "B"},
-            winning_selector=f"m_{i}_a",
-            is_resolved=True,
-        )
-        for i in range(5)
-    ]
-
-    # 5 resolved variant collisions
-    resolved_variants = [
-        FileCollision(
-            collision_type=CollisionType.VARIANT,
-            rel_path=f"file_var_{i}.dat",
-            competing_selectors=[f"m_var_{i}::A", f"m_var_{i}::B"],
-            competing_titles={f"m_var_{i}::A": "Var A", f"m_var_{i}::B": "Var B"},
-            winning_selector=f"m_var_{i}::A",
-            is_resolved=True,
-        )
-        for i in range(5)
-    ]
-
-    report = DeploymentHealthReport(
-        game_id="test_game",
-        profile_id="default",
-        physical_collisions=resolved_physical,
-        order_collisions=[],
-        variant_collisions=resolved_variants,
-        checksum_mismatches=[],
-        missing_links=[],
-        is_healthy=True,
-    )
-
-    # 1 genuine repair issue pending
-    scan_report = GameScanReport(game_name="test_game")
-    scan_report.issues_by_mod = {
-        "fb5632ce-049d-5b0e-9e07-b9497678afb7": [
-            ModVerificationIssue(
-                mod_uid="fb5632ce-049d-5b0e-9e07-b9497678afb7",
-                title="Mod Broken",
-                file_name="mod_broken.zip",
-                issue_type="missing_file",
-                detail="File missing on disk",
-                rel_path="bin/x64/broken.dll",
+    pane, mock_win, mock_mgr = _make_pane(game_id="test_game")
+    broken_uid = "fb5632ce-049d-5b0e-9e07-b9497678afb7"
+    mock_mgr.repair_mod.return_value = True
+    try:
+        resolved_physical = [
+            FileCollision(
+                collision_type=CollisionType.PHYSICAL,
+                rel_path=f"file_phys_{i}.dat",
+                competing_selectors=[f"m_{i}_a", f"m_{i}_b"],
+                competing_titles={f"m_{i}_a": "A", f"m_{i}_b": "B"},
+                winning_selector=f"m_{i}_a",
+                is_resolved=True,
             )
+            for i in range(5)
         ]
-    }
+        resolved_variants = [
+            FileCollision(
+                collision_type=CollisionType.VARIANT,
+                rel_path=f"file_var_{i}.dat",
+                competing_selectors=[f"m_var_{i}::A", f"m_var_{i}::B"],
+                competing_titles={f"m_var_{i}::A": "Var A", f"m_var_{i}::B": "Var B"},
+                winning_selector=f"m_var_{i}::A",
+                is_resolved=True,
+            )
+            for i in range(5)
+        ]
+        report = DeploymentHealthReport(
+            game_id="test_game",
+            profile_id="default",
+            physical_collisions=resolved_physical,
+            order_collisions=[],
+            variant_collisions=resolved_variants,
+            checksum_mismatches=[],
+            missing_links=[],
+            is_healthy=True,
+        )
+        scan_report = GameScanReport(
+            game_name="test_game",
+            mod_titles={broken_uid: "Mod Broken"},
+            issues_by_mod={
+                broken_uid: [
+                    ModVerificationIssue(
+                        mod_uid=broken_uid,
+                        title="Mod Broken",
+                        file_name="mod_broken.zip",
+                        issue_type="missing_file",
+                        detail="File missing on disk",
+                        rel_path="bin/x64/broken.dll",
+                    )
+                ]
+            },
+        )
 
-    pane._current_report = report
-    pane._current_scan_report = scan_report
-    pane._render_results()
+        _run_health_scan(pane, mock_mgr, report, scan_report)
 
-    # The unresolved count must be strictly 1
-    # (0 unresolved physical + 0 unresolved variant + 1 repair)
-    assert pane._get_unresolved_issue_count() == 1
-    # In-place winner update of another collision (e.g. resolving a pending collision)
-    mock_win.update_conflict_badge.reset_mock()
-    pane._update_counts_and_visibility()
-    mock_win.update_conflict_badge.assert_called_with(1)
+        # Unresolved count must be strictly 1 (0 physical + 0 variant + 1 repair)
+        mock_win.update_conflict_badge.assert_called_with(1)
 
-    # When mod repair is removed/resolved, badge updates to 0
-    pane._remove_repair_rows_for_mod("fb5632ce-049d-5b0e-9e07-b9497678afb7")
-    assert pane._get_unresolved_issue_count() == 0
-    mock_win.update_conflict_badge.assert_called_with(0)
-    pane._on_destroy()
+        # Repairing the mod via its row action button updates badge to 0
+        row = pane._repair_rows[0]
+        (repair_btn,) = [
+            button
+            for button in find_widgets(row, Gtk.Button)
+            if button.get_tooltip_text() == translate("ui.deployment_health.repair_tooltip")
+        ]
+        with patch(
+            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+            side_effect=run_in_background_sync,
+        ):
+            repair_btn.emit("clicked")
+
+        mock_win.update_conflict_badge.assert_called_with(0)
+    finally:
+        pane._on_destroy()
 
 
 def test_deployment_health_prevents_reentrant_scans_and_debounces_status_changes() -> None:
     """DeploymentHealthPane must not start overlapping scans and must debounce status changes."""
-    mock_win = MagicMock()
+    pane, mock_win, mock_mgr = _make_pane(game_id="test_game")
     mock_win.stack.get_visible_child_name.return_value = "deployment_health"
-    mock_mgr = MagicMock()
-    mock_mgr.config.get_active_game_id.return_value = "test_game"
+    clean_health = DeploymentHealthReport(
+        game_id="test_game",
+        profile_id="default",
+        physical_collisions=[],
+        order_collisions=[],
+        variant_collisions=[],
+        checksum_mismatches=[],
+        missing_links=[],
+        is_healthy=True,
+    )
+    mock_mgr.conflict_service.scan_for_collisions.return_value = clean_health
+    try:
+        # 1. Active in-flight scan blocks overlapping run_scan() calls
+        queue = BackgroundTaskQueue()
+        with patch(
+            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+            side_effect=queue,
+        ):
+            pane.run_scan(preloaded_scan_report=GameScanReport(game_name="test_game"))
+            pane.run_scan(preloaded_scan_report=GameScanReport(game_name="test_game"))
+            assert len(queue) == 1
+            queue.run_next()
 
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
-    pane._current_report = MagicMock()
+        # 2. Debouncing of ModStatusChanged events published on event_bus
+        pane._status_debounce.delay_ms = 10
+        with patch.object(pane, "run_scan") as mock_scan:
+            for idx in range(3):
+                event_bus.publish(
+                    ModStatusChanged(
+                        game_id="test_game",
+                        mod_uid=f"mod_{idx}",
+                        old_status=ModStatus.DOWNLOADED,
+                        new_status=ModStatus.ENABLED,
+                    )
+                )
+            mock_scan.assert_not_called()
+            wait_until(lambda: mock_scan.call_count == 1)
+            assert mock_scan.call_count == 1
 
-    # 1. _is_scanning guard
-    pane._is_scanning = True
-    with patch("dunamodmanager.gui.views.deployment_health_view.run_in_background") as mock_bg:
-        pane.run_scan()
-        mock_bg.assert_not_called()
-    pane._is_scanning = False
+        # 3. Defers refresh when not visible on stack
+        mock_win.stack.get_visible_child_name.return_value = "library"
+        pane._needs_refresh = False
+        event_bus.publish(
+            ModStatusChanged(
+                game_id="test_game",
+                mod_uid="mod_hidden",
+                old_status=ModStatus.DOWNLOADED,
+                new_status=ModStatus.ENABLED,
+            )
+        )
+        wait_until(lambda: pane._needs_refresh is True)
 
-    # 2. Debouncing of _on_mod_status_changed
-    pane._status_debounce.delay_ms = 10
-    with patch.object(pane, "run_scan") as mock_scan:
-        pane._on_mod_status_changed()
-        pane._on_mod_status_changed()
-        pane._on_mod_status_changed()
-        mock_scan.assert_not_called()
-        from tests.async_helpers import wait_until
+        # 4. Opening deployment health triggers deferred refresh
+        from dunamodmanager.gui.main_window import MainWindow
 
-        wait_until(lambda: mock_scan.call_count == 1)
-        assert mock_scan.call_count == 1
-
-    # 3. Defers refresh when not visible on stack
-    mock_win.stack.get_visible_child_name.return_value = "library"
-    pane._needs_refresh = False
-    pane._on_mod_status_changed()
-    assert pane._needs_refresh is True
-
-    # 4. Opening deployment health triggers deferred refresh
-    from dunamodmanager.gui.main_window import MainWindow
-
-    win = MagicMock(spec=MainWindow)
-    win.stack = MagicMock()
-    win.deployment_health_pane = pane
-    MainWindow.open_deployment_health(win)
-    assert pane._needs_refresh is False
-    pane._on_destroy()
+        win = MagicMock(spec=MainWindow)
+        win.stack = MagicMock()
+        win.deployment_health_pane = pane
+        with patch.object(pane, "run_scan") as deferred_scan:
+            MainWindow.open_deployment_health(win)
+            deferred_scan.assert_called_once()
+        assert pane._needs_refresh is False
+    finally:
+        pane._on_destroy()
 
 
 def test_modding_tools_tooltip_unescaped_in_sidebar_and_escaped_in_health_row() -> None:
     """Tooltip catalog string stores literal & and DeploymentHealthPane escapes it for markup."""
-    from dunamodmanager.core.i18n import translate
-
     raw_tip = translate("ui.navigation.sidebar.tools.modding_tools_tooltip")
     assert "&" in raw_tip
     assert "&amp;" not in raw_tip
@@ -1119,8 +1323,6 @@ def test_modding_tools_tooltip_unescaped_in_sidebar_and_escaped_in_health_row() 
     mock_win = MagicMock()
     section = ToolsSection(mock_win)
     assert section.modding_tools_row.get_tooltip_text() == raw_tip
-
-    from tests.async_helpers import widget_markup_label
 
     pane = DeploymentHealthPane(mock_win, MagicMock())
     try:
@@ -1131,10 +1333,8 @@ def test_modding_tools_tooltip_unescaped_in_sidebar_and_escaped_in_health_row() 
 
 def test_deployment_health_suffix_widgets_omit_rigid_pixel_widths() -> None:
     """Suffix containers and action buttons rely on SizeGroups instead of rigid pixel widths."""
-    mock_win = MagicMock()
-    mock_mgr = MagicMock()
+    pane, _mock_win, mock_mgr = _make_pane(game_id="test_game")
     mock_mgr.db.mods.get_mod_title.side_effect = lambda _g, mid: f"Mod {mid}"
-    pane = DeploymentHealthPane(mock_win, mock_mgr)
     try:
         col = FileCollision(
             collision_type=CollisionType.PHYSICAL,
@@ -1152,23 +1352,26 @@ def test_deployment_health_suffix_widgets_omit_rigid_pixel_widths() -> None:
             detail="Modified",
             rel_path="scripts/sample.txt",
         )
-        pane._current_report = DeploymentHealthReport(
-            game_id="test_game",
-            profile_id="default",
-            physical_collisions=[col],
-            order_collisions=[],
-            variant_collisions=[],
-            checksum_mismatches=[],
-            missing_links=[],
-            is_healthy=False,
+        _run_health_scan(
+            pane,
+            mock_mgr,
+            DeploymentHealthReport(
+                game_id="test_game",
+                profile_id="default",
+                physical_collisions=[col],
+                order_collisions=[],
+                variant_collisions=[],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=False,
+            ),
+            GameScanReport(
+                game_name="Test Game",
+                issues_by_mod={"u1": [issue]},
+                mod_titles={"u1": "Mod A"},
+                mod_files={"u1": "mod_a.zip"},
+            ),
         )
-        pane._current_scan_report = GameScanReport(
-            game_name="Test Game",
-            issues_by_mod={"u1": [issue]},
-            mod_titles={"u1": "Mod A"},
-            mod_files={"u1": "mod_a.zip"},
-        )
-        pane._render_results()
 
         c_row = pane._collision_rows[0]
         c_min_w, _, _, _ = c_row.measure(Gtk.Orientation.HORIZONTAL, -1)
@@ -1183,10 +1386,6 @@ def test_deployment_health_suffix_widgets_omit_rigid_pixel_widths() -> None:
 
 def test_deployment_health_scan_clears_resolved_mod_conflicts_in_library() -> None:
     """Running a Deployment Health scan syncs resolved conflicts back to library ModItems."""
-    from gi.repository import Gio
-
-    from dunamodmanager.gui.models import ModItem
-
     mock_win = MagicMock()
     mock_mgr = MagicMock()
 
@@ -1220,6 +1419,7 @@ def test_deployment_health_scan_clears_resolved_mod_conflicts_in_library() -> No
         is_healthy=True,
     )
     clean_scan = GameScanReport(game_name="test_game")
+    mock_mgr.db.profiles.get_active_profile.return_value = None
     mock_mgr.conflict_service.scan_for_collisions.return_value = clean_health
     mock_mgr.scan_deployment_health.return_value = clean_scan
     mock_mgr.db.get_all_local_files.return_value = []
@@ -1230,11 +1430,11 @@ def test_deployment_health_scan_clears_resolved_mod_conflicts_in_library() -> No
         with (
             patch(
                 "dunamodmanager.gui.views.deployment_health_view.run_in_background",
-                side_effect=lambda task, ok, err=None, **_kw: ok(task()),
+                side_effect=run_in_background_sync,
             ),
             patch(
-                "dunamodmanager.gui.views.deployment_health_view.config.get_active_game_id",
-                return_value="test_game",
+                "dunamodmanager.gui.views.deployment_health_view.verify_game_deployment",
+                return_value=clean_scan,
             ),
         ):
             pane.run_scan()
@@ -1251,7 +1451,8 @@ def test_deployment_health_error_toasts_use_translation_catalog() -> None:
     """Error and failure toasts in DeploymentHealthPane route through translate()."""
     mod_a = "11111111-1111-4111-8111-111111111111"
     mod_b = "22222222-2222-4222-8222-222222222222"
-    mock_win = MagicMock(spec=[])
+    toast_overlay = MagicMock()
+    mock_win = SimpleNamespace(toast_overlay=toast_overlay)
     mock_mgr = MagicMock()
     mock_mgr.disable_mod.side_effect = RuntimeError("disable boom")
     mock_mgr.repair_mod.return_value = False
@@ -1259,17 +1460,6 @@ def test_deployment_health_error_toasts_use_translation_catalog() -> None:
 
     pane = DeploymentHealthPane(mock_win, mock_mgr)
     pane.current_game = "test_game"
-    toasts: list[str] = []
-    pane._show_toast = toasts.append  # type: ignore[method-assign]
-
-    def _run_sync(task, ok, err=None, **_kw):
-        try:
-            res = task()
-        except Exception as exc:
-            if err is not None:
-                err(exc)
-        else:
-            ok(res)
 
     def _fake_translate(key: str, **kwargs):
         return f"TR[{key}]:{kwargs}"
@@ -1278,7 +1468,7 @@ def test_deployment_health_error_toasts_use_translation_catalog() -> None:
         with (
             patch(
                 "dunamodmanager.gui.views.deployment_health_view.run_in_background",
-                side_effect=_run_sync,
+                side_effect=run_in_background_sync,
             ),
             patch(
                 "dunamodmanager.gui.views.deployment_health_view.translate",
@@ -1291,6 +1481,7 @@ def test_deployment_health_error_toasts_use_translation_catalog() -> None:
             pane._on_repair_item(mod_a, "Alpha Mod", "alpha.zip")
             pane._on_set_winner_for_group([mod_a, mod_b], mod_a)
 
+        toasts = [call.args[0].get_title() for call in toast_overlay.add_toast.call_args_list]
         assert any(
             t.startswith("TR[ui.deployment_health.disable_mod_failed_toast]:") for t in toasts
         )
@@ -1301,5 +1492,86 @@ def test_deployment_health_error_toasts_use_translation_catalog() -> None:
         assert any(
             t.startswith("TR[ui.deployment_health.set_winner_failed_toast]:") for t in toasts
         )
+    finally:
+        pane._on_destroy()
+
+
+def test_deployment_health_scan_error_restores_controls_and_allows_retry() -> None:
+    """A failed background scan re-enables controls, stops the spinner, and allows retry."""
+    pane, _mock_win, mock_mgr = _make_pane(game_id="test_game")
+    mock_mgr.conflict_service.scan_for_collisions.side_effect = RuntimeError("scan failed")
+    queue = BackgroundTaskQueue()
+    try:
+        with patch(
+            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+            side_effect=queue,
+        ):
+            pane.run_scan(preloaded_scan_report=GameScanReport(game_name="test_game"))
+            assert pane._scan_btn.get_sensitive() is False
+            assert pane._initial_scan_btn.get_sensitive() is False
+            assert pane._scan_spinner.get_visible() is True
+
+            queue.run_next()
+
+            assert pane._scan_btn.get_sensitive() is True
+            assert pane._initial_scan_btn.get_sensitive() is True
+            assert pane._scan_spinner.get_visible() is False
+            assert pane._scan_icon.get_visible() is True
+            assert pane._scan_btn.get_tooltip_text() == translate(
+                "ui.deployment_health.scan_button"
+            )
+
+            # Subsequent retry is accepted now that the failed scan released the scanning lock
+            mock_mgr.conflict_service.scan_for_collisions.side_effect = None
+            mock_mgr.conflict_service.scan_for_collisions.return_value = DeploymentHealthReport(
+                game_id="test_game",
+                profile_id="default",
+                physical_collisions=[],
+                order_collisions=[],
+                variant_collisions=[],
+                checksum_mismatches=[],
+                missing_links=[],
+                is_healthy=True,
+            )
+            pane.run_scan(preloaded_scan_report=GameScanReport(game_name="test_game"))
+            assert len(queue) == 1
+            queue.run_next()
+            assert pane._empty_page.get_child() is None
+    finally:
+        pane._on_destroy()
+
+
+def test_deployment_health_ignores_stale_scan_callbacks_after_game_change_and_destroy() -> None:
+    """Late scan success and error callbacks are ignored after game switch or widget teardown."""
+    pane, mock_win, mock_mgr = _make_pane(game_id="game_one")
+    mock_mgr.conflict_service.scan_for_collisions.return_value = DeploymentHealthReport(
+        game_id="game_one",
+        profile_id="default",
+        physical_collisions=[],
+        order_collisions=[],
+        variant_collisions=[],
+        checksum_mismatches=[],
+        missing_links=[],
+        is_healthy=True,
+    )
+    queue = BackgroundTaskQueue()
+    try:
+        with patch(
+            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+            side_effect=queue,
+        ):
+            # Case 1: game switched before scan completes
+            pane.run_scan(preloaded_scan_report=GameScanReport(game_name="game_one"))
+            pane.on_game_changed("game_two")
+            queue.run_next()
+            mock_win.update_conflict_badge.assert_not_called()
+            assert pane._empty_page.get_child() is pane._initial_scan_btn
+
+            # Case 2: widget destroyed before failing scan delivers on_error
+            mock_mgr.conflict_service.scan_for_collisions.side_effect = RuntimeError("late boom")
+            pane.run_scan(preloaded_scan_report=GameScanReport(game_name="game_two"))
+            pane._on_destroy()
+            queue.run_next()
+            mock_win.update_conflict_badge.assert_not_called()
     finally:
         pane._on_destroy()

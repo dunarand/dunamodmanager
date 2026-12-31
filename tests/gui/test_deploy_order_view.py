@@ -8,13 +8,19 @@ from unittest.mock import ANY, MagicMock, patch
 import gi  # type: ignore
 import pytest
 
-from tests.async_helpers import find_widgets, wait_until
+from tests.async_helpers import (
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+)
 from tests.gui.identity_data import uid as fixture_uid
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402  # type: ignore
 
+from dunamodmanager.core.i18n import translate  # noqa: E402
 from dunamodmanager.core.plugins import (  # noqa: E402
     BaseGamePlugin,
     DeployOrderConfig,
@@ -153,19 +159,9 @@ def test_deploy_order_pane_rows_and_move_action(
     monkeypatch: pytest.MonkeyPatch, mounted_order_panes
 ) -> None:
     """Test DeployOrderPane creates mod rows, editable entries, and handles moving items."""
-
-    def sync_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-
     monkeypatch.setattr(
         "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-        sync_run_in_background,
+        run_in_background_sync,
     )
 
     mock_win = MagicMock()
@@ -256,7 +252,7 @@ def test_deploy_order_pane_rows_and_move_action(
     assert mock_mgr.reorder_mods.call_count == 0
 
     # Now clicking Apply commits the changes
-    pane._on_apply_changes()
+    pane.apply_btn.emit("clicked")
     mock_mgr.apply_deploy_orders.assert_called_once_with(
         "mock_order_game",
         [
@@ -346,19 +342,9 @@ def test_deploy_order_pane_jump_to_mod() -> None:
 
 def test_deploy_order_pane_reset_and_relink_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test reset order and relink all trigger manager operations."""
-
-    def sync_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-
     monkeypatch.setattr(
         "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-        sync_run_in_background,
+        run_in_background_sync,
     )
 
     mock_win = MagicMock()
@@ -383,17 +369,17 @@ def test_deploy_order_pane_reset_and_relink_actions(monkeypatch: pytest.MonkeyPa
         },
     ]
     pane._render_rows()
-    pane._on_reset_order()
-    assert pane._is_dirty is True
+    pane.reset_btn.emit("clicked")
+    assert pane.apply_btn.get_sensitive() is True
     assert pane._items[0]["order_index"] is None
     assert pane._items[1]["order_index"] is None
     assert pane._items[0]["tier"] == "UNORDERED"
     assert pane._items[1]["tier"] == "UNORDERED"
 
-    pane._on_relink_all()
+    pane.relink_btn.emit("clicked")
     mock_mgr.relink_all_deploy_orders.assert_called_once_with("testgame", progress_callback=ANY)
 
-    pane._on_auto_sort()
+    pane.auto_sort_btn.emit("clicked")
     mock_mgr.deploy_order_service.sort_body_by_conflicts.assert_called_once_with(
         game_name="testgame", profile_id=None, auto_relink=True
     )
@@ -421,19 +407,9 @@ def test_deploy_order_pane_cleanup_on_destroy() -> None:
 
 def test_deploy_order_pane_batch_progress_tracking(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test DeployOrderPane initiates and updates batch progress tasks on window."""
-
-    def sync_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-
     monkeypatch.setattr(
         "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-        sync_run_in_background,
+        run_in_background_sync,
     )
 
     mock_win = MagicMock()
@@ -448,9 +424,7 @@ def test_deploy_order_pane_batch_progress_tracking(monkeypatch: pytest.MonkeyPat
     ]
     pane._render_rows()
     pane._set_dirty(True)
-    pane._on_apply_changes()
-    from tests.async_helpers import wait_until
-
+    pane.apply_btn.emit("clicked")
     wait_until(lambda: mock_win.finish_batch_task.called)
     mock_win.start_batch_task.assert_any_call("deploy_order_apply", ANY, 1)
     mock_win.finish_batch_task.assert_any_call("deploy_order_apply", ANY, True)
@@ -459,15 +433,15 @@ def test_deploy_order_pane_batch_progress_tracking(monkeypatch: pytest.MonkeyPat
     pane._items = [
         {"mod_uid": "27f9c579-86a8-52e2-a419-b6a1dde2e6f8", "order_index": 1, "title": "Mod 1"}
     ]
-    pane._on_relink_all()
+    pane.relink_btn.emit("clicked")
     wait_until(lambda: mock_win.finish_batch_task.call_count >= 2)
     mock_win.start_batch_task.assert_any_call("deploy_order_relink", ANY, 1)
     mock_win.finish_batch_task.assert_any_call("deploy_order_relink", ANY, True)
 
     # 3. Discard reverts dirty state
     pane._set_dirty(True)
-    pane._on_discard_changes()
-    assert pane._is_dirty is False
+    pane.discard_btn.emit("clicked")
+    assert pane.apply_btn.get_sensitive() is False
 
 
 def test_deploy_order_pane_search_filtering(mounted_order_panes) -> None:
@@ -571,19 +545,9 @@ def test_deploy_order_pane_discard_changes() -> None:
 
 def test_deploy_order_pane_apply_changes_flow(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test DeployOrderPane apply changes flow with success and error handling."""
-
-    def sync_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-
     monkeypatch.setattr(
         "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-        sync_run_in_background,
+        run_in_background_sync,
     )
 
     mock_win = MagicMock()
@@ -593,13 +557,13 @@ def test_deploy_order_pane_apply_changes_flow(monkeypatch: pytest.MonkeyPatch) -
 
     pane = DeployOrderPane(mock_win, mock_mgr)
 
-    # 1. Not dirty -> early return
-    pane._is_dirty = False
-    pane._on_apply_changes()
+    # 1. Not dirty -> Apply button disabled and early return
+    assert pane.apply_btn.get_sensitive() is False
+    pane.apply_btn.emit("clicked")
     mock_mgr.apply_deploy_orders.assert_not_called()
 
     # 2. Dirty -> applies changes and resets dirty
-    pane._is_dirty = True
+    pane._set_dirty(True)
     pane._items = [
         {
             "mod_uid": "c1eadddb-e1c2-5adf-9f58-198d45560e11",
@@ -615,7 +579,7 @@ def test_deploy_order_pane_apply_changes_flow(monkeypatch: pytest.MonkeyPatch) -
         },
     ]
     pane._render_rows()
-    pane._on_apply_changes()
+    pane.apply_btn.emit("clicked")
     mock_mgr.apply_deploy_orders.assert_called_once_with(
         "testgame",
         [
@@ -625,13 +589,13 @@ def test_deploy_order_pane_apply_changes_flow(monkeypatch: pytest.MonkeyPatch) -
         auto_relink=True,
         progress_callback=ANY,
     )
-    assert pane._is_dirty is False
+    assert pane.apply_btn.get_sensitive() is False
 
     # 3. Error case -> dirty flag remains True
     mock_mgr.apply_deploy_orders.side_effect = RuntimeError("Save failure")
-    pane._is_dirty = True
-    pane._on_apply_changes()
-    assert pane._is_dirty is True
+    pane._set_dirty(True)
+    pane.apply_btn.emit("clicked")
+    assert pane.apply_btn.get_sensitive() is True
 
 
 def test_deploy_order_pane_tiered_pinning(
@@ -641,18 +605,9 @@ def test_deploy_order_pane_tiered_pinning(
     """Test pinning mods to Head/Tail and unpinning back to UNORDERED."""
     from dunamodmanager.core.models.enums import DeployOrderTier
 
-    def sync_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-
     monkeypatch.setattr(
         "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-        sync_run_in_background,
+        run_in_background_sync,
     )
 
     mock_win = MagicMock()
@@ -716,11 +671,15 @@ def test_deploy_order_pane_collapsible_sections_preserve_model(mounted_order_pan
         for i, tier in enumerate(("HEAD", "BODY", "TAIL"))
     ]
     render_rows(pane)
-    for section, tier in (("head", "HEAD"), ("body", "BODY"), ("tail", "TAIL")):
-        pane._toggle_section(section)
+    for toggle_btn, tier in (
+        (pane.head_toggle_btn, "HEAD"),
+        (pane.body_toggle_btn, "BODY"),
+        (pane.tail_toggle_btn, "TAIL"),
+    ):
+        toggle_btn.emit("clicked")
         assert tier not in [record.item["tier"] for record in pane.visible_model if record.item]
         assert pane.order_model.get_n_items() == 3
-        pane._toggle_section(section)
+        toggle_btn.emit("clicked")
         assert tier in [record.item["tier"] for record in pane.visible_model if record.item]
     assert [
         r.section for r in pane.visible_model if r.item is None and not r.section.endswith("-empty")
@@ -737,19 +696,9 @@ def test_deploy_order_pane_viewing_inactive_profile(
     ordered_test_game: Any,
 ) -> None:
     """Verify DeployOrderPane disables physical relink and passes profile_id in view mode."""
-
-    def sync_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        try:
-            res = task()
-            if on_success:
-                on_success(res)
-        except Exception as e:
-            if on_error:
-                on_error(e)
-
     monkeypatch.setattr(
         "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-        sync_run_in_background,
+        run_in_background_sync,
     )
 
     mock_win = MagicMock()
@@ -789,7 +738,7 @@ def test_deploy_order_pane_viewing_inactive_profile(
     mock_mgr.get_deploy_order.assert_called_with("test_game", profile_id="prof_draft_99")
 
     # Applying changes must pass auto_relink=False and profile_id="prof_draft_99"
-    pane._is_dirty = True
+    pane._set_dirty(True)
     pane._items = [
         {
             "mod_uid": "c1eadddb-e1c2-5adf-9f58-198d45560e11",
@@ -799,7 +748,7 @@ def test_deploy_order_pane_viewing_inactive_profile(
         },
     ]
     pane._render_rows()
-    pane._on_apply_changes()
+    pane.apply_btn.emit("clicked")
     mock_mgr.apply_deploy_orders.assert_called_once_with(
         "test_game",
         [("c1eadddb-e1c2-5adf-9f58-198d45560e11", "HEAD", 1, 10)],
@@ -850,14 +799,9 @@ def test_deploy_order_mode_aware_middle_section(
         },
     ]
 
-    def sync_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        res = task()
-        if on_success:
-            on_success(res)
-
     monkeypatch.setattr(
         "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-        sync_run_in_background,
+        run_in_background_sync,
     )
 
     pane = DeployOrderPane(mock_win, mock_mgr)
@@ -865,10 +809,7 @@ def test_deploy_order_mode_aware_middle_section(
     pane.load_orders()
     wait_until(lambda: len(pane._row_widgets) == 2)
 
-    assert (
-        "Body" in pane.body_group.get_title()
-        or "Standard Load Order" in pane.body_group.get_title()
-    )
+    assert pane.body_group.get_title() == translate("ui.deploy_order.tiers.body_title")
     assert len(pane._row_widgets) == 2
 
     # Linear mode: BODY items have drag handles and order entries
@@ -912,7 +853,7 @@ def test_deploy_order_mode_aware_middle_section(
     pane_sparse.load_orders()
     wait_until(lambda: bool(pane_sparse._row_widgets))
 
-    assert "Unordered" in pane_sparse.body_group.get_title()
+    assert pane_sparse.body_group.get_title() == translate("ui.deploy_order.tiers.unordered_title")
     sparse_row = _ordered_rows(pane_sparse)[0]
     assert not sparse_row._order_entry.get_visible()
     assert not sparse_row._prefix_box.get_visible()
@@ -953,14 +894,9 @@ def test_deploy_order_tier_change_preserves_other_mod(
         },
     ]
 
-    def sync_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        res = task()
-        if on_success:
-            on_success(res)
-
     monkeypatch.setattr(
         "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-        sync_run_in_background,
+        run_in_background_sync,
     )
 
     pane = DeployOrderPane(mock_win, mock_mgr)
@@ -1184,13 +1120,11 @@ def test_deploy_order_pane_bethesda_strategy_ui(tmp_path: Path) -> None:
             "ui.deploy_order.sync_plugins_txt_tooltip"
         )
         assert pane.relink_btn.get_visible() is False
-        assert "Body" in pane.body_group.get_title()
+        assert pane.body_group.get_title() == translate("ui.deploy_order.tiers.body_title")
 
 
 def test_deploy_order_pane_on_sync_manifest_executes_cleanly(tmp_path: Path) -> None:
-    """Test DeployOrderPane._on_sync_manifest executes without AttributeError."""
-    from tests.async_helpers import run_in_background_sync
-
+    """Test clicking sync_manifest_btn executes Bethesda plugins.txt sync cleanly."""
     mock_win = MagicMock()
     mock_win.current_game = "bethesda_sync_game"
     mock_mgr = MagicMock()
@@ -1225,7 +1159,7 @@ def test_deploy_order_pane_on_sync_manifest_executes_cleanly(tmp_path: Path) -> 
         pane.current_game = "bethesda_sync_game"
         pane._check_bethesda_sync_and_quotas = MagicMock()
         sync_service.return_value.check_external_modification.return_value = False
-        pane._on_sync_manifest()
+        pane.sync_manifest_btn.emit("clicked")
 
         mock_bg.assert_called_once()
         sync_service.return_value.sync_plugins_txt.assert_called_once()
@@ -1235,9 +1169,7 @@ def test_deploy_order_pane_on_sync_manifest_executes_cleanly(tmp_path: Path) -> 
 def test_deploy_order_pane_on_sync_manifest_strategy_success_and_stale_guards(
     tmp_path: Path,
 ) -> None:
-    """Test DeployOrderPane._on_sync_manifest with manifest strategy and stale request guards."""
-    from tests.async_helpers import run_in_background_sync
-
+    """Test manifest sync button success, error toasts, and stale game-switch guards."""
     mock_win = MagicMock()
     mock_win.current_game = "manifest_sync_game"
     mock_mgr = MagicMock()
@@ -1255,6 +1187,7 @@ def test_deploy_order_pane_on_sync_manifest_strategy_success_and_stale_guards(
         ),
     )
 
+    queue = BackgroundTaskQueue()
     with (
         patch(
             "dunamodmanager.gui.views.deploy_order_view.plugin_registry.find_plugin",
@@ -1262,48 +1195,58 @@ def test_deploy_order_pane_on_sync_manifest_strategy_success_and_stale_guards(
         ),
         patch(
             "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-            side_effect=run_in_background_sync,
-        ) as mock_bg,
+            side_effect=queue,
+        ),
         patch("dunamodmanager.core.services.manifest.sync_service.ManifestSyncService") as service,
     ):
         pane = DeployOrderPane(mock_win, manager=mock_mgr)
         pane.current_game = "manifest_sync_game"
-        pane._show_toast = MagicMock()
         pane._check_manifest_sync_state = MagicMock()
 
         service.return_value.check_external_modification.return_value = False
         service.return_value.sync_manifest.return_value = True
-        pane._on_sync_manifest()
-
-        mock_bg.assert_called_once()
-        service.return_value.sync_manifest.assert_called_once()
-        _, success_fn, error_fn = mock_bg.call_args[0]
 
         # 1. Successful execution when not stale
-        pane._show_toast.assert_called_once()
+        pane.sync_manifest_btn.emit("clicked")
+        assert len(queue) == 1
+        queue.run_next()
+        service.return_value.sync_manifest.assert_called_once()
+        assert mock_win.toast_overlay.add_toast.call_count == 1
+        assert mock_win.toast_overlay.add_toast.call_args.args[0].get_title() == translate(
+            "ui.deploy_order.manifest_synced_success"
+        )
         pane._check_manifest_sync_state.assert_called_once()
 
-        # 2. Stale success callback ignored (e.g. user switched profile/game)
-        pane._show_toast.reset_mock()
+        # 2. Error callback surfaces toast when not stale
+        mock_win.toast_overlay.add_toast.reset_mock()
+        service.return_value.sync_manifest.side_effect = RuntimeError("Disk full")
+        pane.sync_manifest_btn.emit("clicked")
+        queue.run_next()
+        assert mock_win.toast_overlay.add_toast.call_count == 1
+        assert "Disk full" in mock_win.toast_overlay.add_toast.call_args.args[0].get_title()
+
+        # 3. Stale success callback ignored after user switches game
+        mock_win.toast_overlay.add_toast.reset_mock()
+        service.return_value.sync_manifest.side_effect = None
+        service.return_value.sync_manifest.return_value = True
+        pane.sync_manifest_btn.emit("clicked")
+        stale_success_job = queue.jobs.pop(0)
+        pane.on_game_selected("other_game")
+        queue.jobs.clear()
         pane._check_manifest_sync_state.reset_mock()
-        pane._load_request_id += 1
-        success_fn(True)
-        pane._show_toast.assert_not_called()
+        stale_success_job.run()
+        mock_win.toast_overlay.add_toast.assert_not_called()
         pane._check_manifest_sync_state.assert_not_called()
 
-        # 3. Error callback surfaces toast when not stale
-        pane._show_toast.reset_mock()
-        pane._load_request_id -= 1  # restore matching request_id
-        err = RuntimeError("Disk full")
-        error_fn(err)
-        pane._show_toast.assert_called_once()
-        assert "Disk full" in pane._show_toast.call_args[0][0]
-
-        # 4. Error callback ignored when stale
-        pane._show_toast.reset_mock()
-        pane._load_request_id += 1
-        error_fn(err)
-        pane._show_toast.assert_not_called()
+        # 4. Stale error callback ignored after user switches game
+        pane.current_game = "manifest_sync_game"
+        service.return_value.sync_manifest.side_effect = RuntimeError("Disk full")
+        pane.sync_manifest_btn.emit("clicked")
+        stale_error_job = queue.jobs.pop(0)
+        pane.on_game_selected("other_game")
+        queue.jobs.clear()
+        stale_error_job.run()
+        mock_win.toast_overlay.add_toast.assert_not_called()
 
 
 def test_deploy_order_pane_bethesda_validation_errors_render_banner_and_row_warnings(
@@ -1314,7 +1257,6 @@ def test_deploy_order_pane_bethesda_validation_errors_render_banner_and_row_warn
         LoadOrderValidationError,
         LoadOrderValidationReport,
     )
-    from tests.async_helpers import run_in_background_sync
 
     mock_win = MagicMock()
     mock_win.current_game = "bethesda_val_game"
@@ -1359,7 +1301,10 @@ def test_deploy_order_pane_bethesda_validation_errors_render_banner_and_row_warn
             validate.assert_called_once()
 
             assert pane.rule_banner.has_css_class("error")
-            assert "Disabled master dependencies" in pane.rule_banner.get_title()
+            assert (
+                translate("ui.deploy_order.bethesda_disabled_masters", count=1)
+                in pane.rule_banner.get_title()
+            )
 
         # 2. Test dependency cycles error banner
         report_cycle = LoadOrderValidationReport(
@@ -1379,7 +1324,10 @@ def test_deploy_order_pane_bethesda_validation_errors_render_banner_and_row_warn
             validate.assert_called_once()
 
             assert pane.rule_banner.has_css_class("error")
-            assert "Dependency cycles" in pane.rule_banner.get_title()
+            assert (
+                translate("ui.deploy_order.bethesda_cycles_error", count=1)
+                in pane.rule_banner.get_title()
+            )
 
         # 3. Test malformed header error banner
         report_malformed = LoadOrderValidationReport(
@@ -1399,9 +1347,12 @@ def test_deploy_order_pane_bethesda_validation_errors_render_banner_and_row_warn
             validate.assert_called_once()
 
             assert pane.rule_banner.has_css_class("error")
-            assert "Corrupted or invalid" in pane.rule_banner.get_title()
+            assert (
+                translate("ui.deploy_order.bethesda_malformed_headers", count=1)
+                in pane.rule_banner.get_title()
+            )
 
-        # 4. Test _on_sync_manifest error callback surfaces LoadOrderValidationError
+        # 4. Test sync_manifest_btn error callback surfaces LoadOrderValidationError
         val_err = LoadOrderValidationError("Fatal errors", report_disabled)
         with (
             patch(
@@ -1417,11 +1368,14 @@ def test_deploy_order_pane_bethesda_validation_errors_render_banner_and_row_warn
                 side_effect=val_err,
             ) as sync,
         ):
-            pane._show_toast = MagicMock()
-            pane._on_sync_manifest()
+            mock_win.toast_overlay.add_toast.reset_mock()
+            pane.sync_manifest_btn.emit("clicked")
             sync.assert_called_once()
 
-            assert pane._show_toast.called is True
+            assert mock_win.toast_overlay.add_toast.call_count == 1
+            assert mock_win.toast_overlay.add_toast.call_args.args[0].get_title() == translate(
+                "ui.deploy_order.bethesda_sync_validation_error"
+            )
             assert pane._bethesda_report is report_disabled
 
 
@@ -1631,10 +1585,7 @@ def test_load_orders_discards_stale_completion_on_game_change() -> None:
     mock_win.current_game = "game_a"
     mock_mgr = MagicMock()
 
-    task_queue: list[tuple[Any, Any, Any]] = []
-
-    def queue_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        task_queue.append((task, on_success, on_error))
+    queue = BackgroundTaskQueue()
 
     mock_p_a = MagicMock()
     mock_p_a.domain_name = "game_a"
@@ -1658,9 +1609,7 @@ def test_load_orders_discards_stale_completion_on_game_change() -> None:
         return mock_p_b if domain == "game_b" else mock_p_a
 
     with (
-        patch(
-            "dunamodmanager.gui.views.deploy_order_view.run_in_background", queue_run_in_background
-        ),
+        patch("dunamodmanager.gui.views.deploy_order_view.run_in_background", side_effect=queue),
         patch(
             "dunamodmanager.gui.views.deploy_order_view.plugin_registry.find_plugin",
             side_effect=find_mock_plugin,
@@ -1685,27 +1634,23 @@ def test_load_orders_discards_stale_completion_on_game_change() -> None:
         pane = DeployOrderPane(mock_win, mock_mgr)
         pane.current_game = "game_a"
 
-        # 1. Start loading game_a (task 0 queued)
+        # 1. Start loading game_a (job 0 queued)
         pane.load_orders()
-        assert len(task_queue) == 1
+        assert len(queue) == 1
 
-        # 2. User switches to game_b (task 1 queued)
+        # 2. User switches to game_b (job 1 queued)
         pane.on_game_selected("game_b")
-        assert len(task_queue) == 2
+        assert len(queue) == 2
 
         # 3. Game B completes first
-        task_b, success_b, _ = task_queue[1]
-        res_b = task_b()
-        success_b(res_b)
+        queue.run_next(1)
 
         assert len(pane._items) == 1
         assert pane._items[0]["mod_uid"] == "game_b_mod"
         assert pane._active_game_domain == "game_b"
 
         # 4. Now stale Game A completes later
-        task_a, success_a, _ = task_queue[0]
-        res_a = task_a()
-        success_a(res_a)
+        queue.run_next(0)
 
         # Must discard stale completion: pane retains Game B items
         assert len(pane._items) == 1
@@ -1721,10 +1666,7 @@ def test_load_orders_discards_stale_completion_on_profile_change() -> None:
     mock_win.viewed_profile_id = "prof_alpha"
     mock_mgr = MagicMock()
 
-    task_queue: list[tuple[Any, Any, Any]] = []
-
-    def queue_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        task_queue.append((task, on_success, on_error))
+    queue = BackgroundTaskQueue()
 
     mock_p = MagicMock()
     mock_p.domain_name = "test_game"
@@ -1736,9 +1678,7 @@ def test_load_orders_discards_stale_completion_on_profile_change() -> None:
     mock_p.deploy_order.is_manifest_strategy = False
 
     with (
-        patch(
-            "dunamodmanager.gui.views.deploy_order_view.run_in_background", queue_run_in_background
-        ),
+        patch("dunamodmanager.gui.views.deploy_order_view.run_in_background", side_effect=queue),
         patch(
             "dunamodmanager.gui.views.deploy_order_view.plugin_registry.find_plugin",
             lambda _: mock_p,
@@ -1765,28 +1705,24 @@ def test_load_orders_discards_stale_completion_on_profile_change() -> None:
         pane = DeployOrderPane(mock_win, mock_mgr)
         pane.current_game = "test_game"
 
-        # 1. Start loading profile alpha (task 0 queued)
+        # 1. Start loading profile alpha (job 0 queued)
         pane.load_orders()
-        assert len(task_queue) == 1
+        assert len(queue) == 1
 
-        # 2. Window switches to viewing profile beta (task 1 queued)
+        # 2. Window switches to viewing profile beta (job 1 queued)
         mock_win.viewed_profile_id = "prof_beta"
         pane.load_orders()
-        assert len(task_queue) == 2
+        assert len(queue) == 2
 
         # 3. Profile beta completes
-        task_beta, success_beta, _ = task_queue[1]
-        res_beta = task_beta()
-        success_beta(res_beta)
+        queue.run_next(1)
 
         assert len(pane._items) == 1
         assert pane._items[0]["mod_uid"] == "prof_beta_mod"
         assert "Profile prof_beta" in (pane.title_widget.get_subtitle() or "")
 
         # 4. Now stale profile alpha completes later
-        task_alpha, success_alpha, _ = task_queue[0]
-        res_alpha = task_alpha()
-        success_alpha(res_alpha)
+        queue.run_next(0)
 
         # Stale completion must be rejected: items and subtitle remain for prof_beta
         assert len(pane._items) == 1
@@ -1800,10 +1736,7 @@ def test_load_orders_discards_stale_completion_on_destroy() -> None:
     mock_win.current_game = "test_game"
     mock_mgr = MagicMock()
 
-    task_queue: list[tuple[Any, Any, Any]] = []
-
-    def queue_run_in_background(task: Any, on_success: Any = None, on_error: Any = None) -> None:
-        task_queue.append((task, on_success, on_error))
+    queue = BackgroundTaskQueue()
 
     mock_p = MagicMock()
     mock_p.domain_name = "test_game"
@@ -1815,9 +1748,7 @@ def test_load_orders_discards_stale_completion_on_destroy() -> None:
     mock_p.deploy_order.is_manifest_strategy = False
 
     with (
-        patch(
-            "dunamodmanager.gui.views.deploy_order_view.run_in_background", queue_run_in_background
-        ),
+        patch("dunamodmanager.gui.views.deploy_order_view.run_in_background", side_effect=queue),
         patch(
             "dunamodmanager.gui.views.deploy_order_view.plugin_registry.find_plugin",
             lambda _: mock_p,
@@ -1833,9 +1764,9 @@ def test_load_orders_discards_stale_completion_on_destroy() -> None:
         pane = DeployOrderPane(mock_win, mock_mgr)
         pane.current_game = "test_game"
 
-        # 1. Start loading (task 0 queued)
+        # 1. Start loading (job 0 queued)
         pane.load_orders()
-        assert len(task_queue) == 1
+        assert len(queue) == 1
         assert pane._items == []
 
         # 2. Destroy the pane while work is in flight
@@ -1843,9 +1774,7 @@ def test_load_orders_discards_stale_completion_on_destroy() -> None:
         assert pane._is_destroyed is True
 
         # 3. Background task completes
-        task, on_success, _ = task_queue[0]
-        res = task()
-        on_success(res)
+        queue.run_next(0)
 
         # Must discard completion: pane._items remains empty, no row widgets rendered
         assert pane._items == []
@@ -2202,20 +2131,11 @@ def test_drag_payload_survives_source_recycling_and_persists_exact_order(
         assert [item["mod_uid"] for item in pane._items] == [item["mod_uid"] for item in expected]
         assert pane._is_dirty
 
-        def synchronous(task, on_success=None, on_error=None):
-            try:
-                result = task()
-            except Exception as error:
-                if on_error:
-                    on_error(error)
-            else:
-                if on_success:
-                    on_success(result)
-
         monkeypatch.setattr(
-            "dunamodmanager.gui.views.deploy_order_view.run_in_background", synchronous
+            "dunamodmanager.gui.views.deploy_order_view.run_in_background",
+            run_in_background_sync,
         )
-        pane._on_apply_changes()
+        pane.apply_btn.emit("clicked")
         args, kwargs = manager.apply_deploy_orders.call_args
         assert [order[0] for order in args[1]] == [item["mod_uid"] for item in expected]
         assert kwargs["auto_relink"] is False
@@ -2364,18 +2284,9 @@ def test_collision_dialog_preserves_files_orders_and_retry(
         render_rows(pane)
         pane._initial_state = pane._capture_orders_state()
 
-        def synchronous(task, on_success=None, on_error=None):
-            try:
-                value = task()
-            except Exception as error:
-                if on_error:
-                    on_error(error)
-            else:
-                if on_success:
-                    on_success(value)
-
         monkeypatch.setattr(
-            "dunamodmanager.gui.views.deploy_order_view.run_in_background", synchronous
+            "dunamodmanager.gui.views.deploy_order_view.run_in_background",
+            run_in_background_sync,
         )
         dialogs = []
         monkeypatch.setattr(
@@ -2388,8 +2299,8 @@ def test_collision_dialog_preserves_files_orders_and_retry(
         }
         pane._reset_orders_confirmed()
         pending = pane._capture_orders_state()
-        pane._on_apply_changes()
-        assert pane._is_dirty
+        pane.apply_btn.emit("clicked")
+        assert pane.apply_btn.get_sensitive() is True
         assert len(dialogs) == 1
         assert db.deploy_order.get_ordered_mods(game, "default") == before_orders
         assert [path.read_bytes() for path in manifests] == before_manifests
@@ -2399,12 +2310,12 @@ def test_collision_dialog_preserves_files_orders_and_retry(
         dialogs[-1].emit("response", response)
         if response == "discard":
             assert pane._capture_orders_state() == pane._initial_state
-            assert not pane._is_dirty
+            assert pane.apply_btn.get_sensitive() is False
         else:
             assert pane._capture_orders_state() == pending
             pane._on_change_mod_tier(items[0]["mod_uid"], "HEAD")
-            pane._on_apply_changes()
-            assert not pane._is_dirty
+            pane.apply_btn.emit("clicked")
+            assert pane.apply_btn.get_sensitive() is False
             persisted = db.deploy_order.get_ordered_mods(game, "default")
             assert len(persisted) == 1
             assert persisted[0]["mod_uid"] == items[0]["mod_uid"]
@@ -2500,8 +2411,8 @@ def test_filter_and_collapse_during_profile_load_cannot_reenable_old_item_action
     window.is_viewing_inactive_profile = True
     window.viewed_profile_id = "next-profile"
     pane.load_orders()
-    pane._toggle_section("head")
-    pane._toggle_section("head")
+    pane.head_toggle_btn.emit("clicked")
+    pane.head_toggle_btn.emit("clicked")
     pane._refresh_visible_model()
     # A metadata check may request a redraw before the new profile's item fetch completes.
     pane._render_rows()
@@ -2512,7 +2423,7 @@ def test_filter_and_collapse_during_profile_load_cannot_reenable_old_item_action
         row._order_entry.emit("activate")
     pane._reset_orders_confirmed()
     pane._set_dirty(True)
-    pane._on_apply_changes()
+    pane.apply_btn.emit("clicked")
     assert pane._items == before
     manager.apply_deploy_orders.assert_not_called()
     window.select_mod_by_id.assert_not_called()
@@ -2838,23 +2749,12 @@ def test_auto_sort_error_toast_uses_translation_catalog() -> None:
     pane.current_game = "test_game"
     pane._active_game_domain = "test_game"
     pane._active_profile_id = "default"
-    toasts: list[str] = []
-    pane._show_toast = toasts.append  # type: ignore[method-assign]
-
-    def _run_sync(task, ok, err=None, **_kw):
-        try:
-            res = task()
-        except Exception as exc:
-            if err is not None:
-                err(exc)
-        else:
-            ok(res)
 
     try:
         with (
             patch(
                 "dunamodmanager.gui.views.deploy_order_view.run_in_background",
-                side_effect=_run_sync,
+                side_effect=run_in_background_sync,
             ),
             patch(
                 "dunamodmanager.gui.views.deploy_order_view.plugin_registry.find_plugin",
@@ -2865,7 +2765,10 @@ def test_auto_sort_error_toast_uses_translation_catalog() -> None:
                 side_effect=lambda key, **kw: f"TR[{key}]:{kw.get('error', '')}",
             ),
         ):
-            pane._on_auto_sort()
+            pane.auto_sort_btn.emit("clicked")
+        toasts = [
+            call.args[0].get_title() for call in mock_win.toast_overlay.add_toast.call_args_list
+        ]
         assert toasts == ["TR[ui.deploy_order.auto_sort_failed_toast]:sort failed"]
     finally:
         pane._on_destroy()
