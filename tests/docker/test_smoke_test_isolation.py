@@ -129,12 +129,14 @@ def test_smoke_test_preserves_credentials_on_interruption(tmp_path: Path) -> Non
         assert readable and os.read(ready_fd, 5) == b"ready", "Smoke check did not start"
         assert list(scratch.glob("dmm_smoke_*")), "Smoke temporary directory was not created"
         os.killpg(proc.pid, signal.SIGTERM)
-        proc.communicate(timeout=30)
+        stdout, _stderr = proc.communicate(timeout=30)
     finally:
         os.close(ready_fd)
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate(timeout=30)
+    assert proc.returncode == 143, f"Expected SIGTERM exit 143, got {proc.returncode}"
+    assert "PyGObject GTK4" not in stdout, "Smoke script continued running checks after SIGTERM"
     assert not list(scratch.glob("dmm_smoke_*")), "Smoke temporary directory leaked"
 
     # Keyring must remain untouched

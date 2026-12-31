@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sys
 import weakref
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -27,33 +26,16 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Gtk  # noqa: E402
 
-from tests.async_helpers import find_widgets, reclaim_weakrefs  # noqa: E402
-
-
-def _iter_descendants(widget: Gtk.Widget) -> list[Gtk.Widget]:
-    found: list[Gtk.Widget] = []
-    stack: list[Gtk.Widget] = [widget]
-    seen: set[int] = set()
-    while stack:
-        current = stack.pop()
-        ident = id(current)
-        if ident in seen:
-            continue
-        seen.add(ident)
-        found.append(current)
-        if isinstance(current, Gtk.Expander):
-            exp_child = current.get_child()
-            if exp_child is not None:
-                stack.append(exp_child)
-        child = current.get_first_child()
-        while child is not None:
-            stack.append(child)
-            child = child.get_next_sibling()
-    return found
+from tests.async_helpers import (  # noqa: E402
+    BackgroundTaskQueue,
+    find_widgets,
+    reclaim_weakrefs,
+    run_in_background_sync,
+)
 
 
 def _collect_leaf_file_labels(widget: FileStructureWidget) -> set[str]:
-    descendants = _iter_descendants(widget)
+    descendants = find_widgets(widget, include_expander_parts=True)
     folder_headers = {
         desc.get_label_widget() for desc in descendants if isinstance(desc, Gtk.Expander)
     }
@@ -64,20 +46,24 @@ def _collect_leaf_file_labels(widget: FileStructureWidget) -> set[str]:
             and desc.get_orientation() == Gtk.Orientation.HORIZONTAL
             and desc not in folder_headers
         ):
-            first = desc.get_first_child()
-            second = first.get_next_sibling() if first is not None else None
-            if isinstance(first, Gtk.Image) and isinstance(second, Gtk.Label):
-                names.add(second.get_text())
+            images = find_widgets(
+                desc, Gtk.Image, prune=lambda node: isinstance(node, Gtk.Expander)
+            )
+            labels = find_widgets(
+                desc, Gtk.Label, prune=lambda node: isinstance(node, Gtk.Expander)
+            )
+            if (
+                images
+                and labels
+                and images[0].get_parent() is desc
+                and labels[0].get_parent() is desc
+            ):
+                names.add(labels[0].get_text())
     return names
 
 
 def _find_more_button(widget: FileStructureWidget) -> Gtk.Button | None:
-    child = widget.get_first_child()
-    while child is not None:
-        if isinstance(child, Gtk.Button):
-            return child
-        child = child.get_next_sibling()
-    return None
+    return next(iter(find_widgets(widget, Gtk.Button)), None)
 
 
 def _collect_popover_buttons(popover: Gtk.Popover) -> dict[str, Gtk.Button]:
@@ -85,26 +71,11 @@ def _collect_popover_buttons(popover: Gtk.Popover) -> dict[str, Gtk.Button]:
     root = popover.get_child()
     if root is None:
         return buttons
-    for desc in _iter_descendants(root):
-        if isinstance(desc, Gtk.Button):
-            label = desc.get_label()
-            if label:
-                buttons[label] = desc
+    for desc in find_widgets(root, Gtk.Button):
+        label = desc.get_label()
+        if label:
+            buttons[label] = desc
     return buttons
-
-
-def _run_queued(job: tuple) -> None:
-    task, on_success, on_error = job
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        try:
-            result = executor.submit(task).result(timeout=10)
-        except Exception as exc:
-            if on_error is None:
-                raise
-            on_error(exc)
-        else:
-            if on_success is not None:
-                on_success(result)
 
 
 def _make_item(uid: str, title: str) -> ModItem:
@@ -132,11 +103,7 @@ def test_sidebar_game_rows_and_banners_reclaim_after_switches_and_cleanup(monkey
         "load_game_cover_async",
         lambda _plugin, loaded, _width, _height: cover_loads.append(loaded),
     )
-    monkeypatch.setattr(
-        games_section,
-        "run_in_background",
-        lambda task, on_success, on_error: _run_queued((task, on_success, on_error)),
-    )
+    monkeypatch.setattr(games_section, "run_in_background", run_in_background_sync)
     window = SimpleNamespace(
         launch_game_btn=Gtk.Button(), profile_btn=Gtk.Button(), manager=MagicMock()
     )
@@ -158,7 +125,7 @@ def test_sidebar_game_rows_and_banners_reclaim_after_switches_and_cleanup(monkey
             assert isinstance(switcher, Gtk.ListBoxRow)
             assert isinstance(row, Gtk.ListBoxRow)
             assert row.game_id == game_id
-            banner = row.get_child().get_first_child()
+            banner = next(iter(find_widgets(row, Gtk.AspectFrame)), None)
             assert isinstance(banner, Gtk.AspectFrame)
             assert banner.get_child() is not None
             assert window.launch_game_btn.is_ancestor(row)
@@ -257,6 +224,9 @@ def test_file_structure_widget_reclaims_capped_and_lazy_trees_and_preserves_all_
     # Expanding everything materializes every single one of the 150 source paths.
     w150_lazy.expand_all()
     assert len(w150_lazy._deferred_subtrees) == 0
+    expanders = find_widgets(w150_lazy, Gtk.Expander, include_expander_parts=True)
+    assert expanders and all(exp.get_expanded() for exp in expanders)
+    del expanders
     assert _collect_leaf_file_labels(w150_lazy) == expected_leaf_names
 
     # Re-enter lazy state, call idempotent cleanup twice, and confirm weakref reclamation.
@@ -404,10 +374,10 @@ def test_requirements_popovers_reclaim_on_replacement_reset_and_cleanup(monkeypa
 
 
 def test_requirements_live_quick_actions_and_stale_callback_isolation(monkeypatch):
-    jobs: list[tuple] = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.mod_details.requirements_section.run_in_background",
-        lambda task, on_success=None, on_error=None: jobs.append((task, on_success, on_error)),
+        queue,
     )
 
     opened_urls: list[str] = []
@@ -466,14 +436,14 @@ def test_requirements_live_quick_actions_and_stale_callback_isolation(monkeypatc
         if button.get_tooltip_text() == translate("ui.mod_details.remove_requirements")
     ]
     optional_btn.emit("clicked")
-    assert len(jobs) == 1
-    _run_queued(jobs.pop(0))
+    assert len(queue) == 1
+    queue.run_next(0)
     manager.set_requirement_override.assert_called_once_with(
         "test_game", item.mod_uid, req_uid, False, True
     )
     assert find_widgets(section, RequirementCardRow) == [card]
     assert not card.is_sensitive()
-    pending_reload = jobs.pop(0)
+    pending_reload = queue.jobs.pop(0)
 
     root_win.reset_mock()
     manager.reset_mock()
@@ -489,7 +459,7 @@ def test_requirements_live_quick_actions_and_stale_callback_isolation(monkeypatc
     remove_btn.emit("clicked")
     section.btn_sync.emit("clicked")
     remove_all_btn.emit("clicked")
-    _run_queued(pending_reload)
+    pending_reload.run()
 
     root_win.select_mod_by_id.assert_not_called()
     manager.set_requirement_override.assert_not_called()
@@ -503,13 +473,10 @@ def test_requirements_live_quick_actions_and_stale_callback_isolation(monkeypatc
 def test_mod_details_pane_reclaims_file_tree_and_popovers_across_bind_none_multi_and_teardown(
     monkeypatch,
 ):
-    jobs: list[tuple] = []
-
-    def _queue(task, on_success=None, on_error=None):
-        jobs.append((task, on_success, on_error))
+    queue = BackgroundTaskQueue()
 
     for mod_name in ("pane", "configuration_section", "requirements_section", "staging_watcher"):
-        monkeypatch.setattr(f"dunamodmanager.gui.mod_details.{mod_name}.run_in_background", _queue)
+        monkeypatch.setattr(f"dunamodmanager.gui.mod_details.{mod_name}.run_in_background", queue)
 
     manager = MagicMock()
     manager.get_active_profile.return_value = None
@@ -573,12 +540,12 @@ def test_mod_details_pane_reclaims_file_tree_and_popovers_across_bind_none_multi
     assert row_b_ref() is None
 
     # 3. Teardown cleans up pane + shared popover and blocks stale queued batch-calc callbacks.
-    stale_batch_job = jobs.pop()
-    jobs.clear()
+    stale_batch_job = queue.jobs.pop()
+    queue.jobs.clear()
     pane_ref = weakref.ref(pane)
     pane.cleanup()
     pane.cleanup()
-    _run_queued(stale_batch_job)
+    stale_batch_job.run()
     assert pane.current_item is None
     del stale_batch_job, pane
     reclaim_weakrefs(pane_ref, shared_pop_ref)

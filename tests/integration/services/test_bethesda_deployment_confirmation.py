@@ -10,10 +10,7 @@ from dunamodmanager.core.plugins.models import DeployOrderConfig
 from dunamodmanager.core.services.bethesda.header_parser import FLAG_MASTER, BethesdaHeaderParser
 from dunamodmanager.core.services.bethesda.models import LoadOrderValidationError
 from dunamodmanager.core.services.bethesda.plugins_txt_service import PluginsTxtSyncService
-from tests.integration.services.test_batch_disable_providers_and_events import (
-    batch_manager_env as batch_manager_env,
-)
-from tests.unit.core.test_bethesda_header_parser import _build_tes4_record
+from tests.test_doubles import build_tes4_record as _build_tes4_record
 
 
 @pytest.fixture

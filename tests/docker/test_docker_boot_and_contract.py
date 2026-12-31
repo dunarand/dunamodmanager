@@ -14,8 +14,6 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 
 def _create_mock_bin(tmp_path: Path, name: str) -> tuple[Path, Path]:
@@ -75,6 +73,7 @@ def test_entrypoint_gui_translation_dispatches_plain_dmm(tmp_path: Path) -> None
     entrypoint = REPO_ROOT / "docker" / "entrypoint.sh"
 
     env = os.environ.copy()
+    env["TMPDIR"] = str(tmp_path)
     env["PATH"] = f"{tmp_path / 'bin'}:{env.get('PATH', '')}"
     env["WORKSPACE_DIR"] = str(tmp_path / "empty_ws")
     env["VENV_DIR"] = str(tmp_path / "empty_venv")
@@ -119,6 +118,7 @@ def test_entrypoint_gui_with_arguments_preserves_flags(tmp_path: Path) -> None:
     entrypoint = REPO_ROOT / "docker" / "entrypoint.sh"
 
     env = os.environ.copy()
+    env["TMPDIR"] = str(tmp_path)
     env["PATH"] = f"{tmp_path / 'bin'}:{env.get('PATH', '')}"
     env["WORKSPACE_DIR"] = str(tmp_path / "empty_ws")
     env["VENV_DIR"] = str(tmp_path / "empty_venv")
@@ -162,6 +162,7 @@ def test_entrypoint_dmm_subcommand_forwarding(tmp_path: Path) -> None:
     entrypoint = REPO_ROOT / "docker" / "entrypoint.sh"
 
     env = os.environ.copy()
+    env["TMPDIR"] = str(tmp_path)
     env["PATH"] = f"{tmp_path / 'bin'}:{env.get('PATH', '')}"
     env["WORKSPACE_DIR"] = str(tmp_path / "empty_ws")
     env["VENV_DIR"] = str(tmp_path / "empty_venv")
@@ -875,6 +876,7 @@ def test_entrypoint_unconditionally_exports_xdg_runtime_dir(tmp_path: Path) -> N
     """Entrypoint unconditionally creates and exports XDG_RUNTIME_DIR."""
     entrypoint = REPO_ROOT / "docker" / "entrypoint.sh"
     env = os.environ.copy()
+    env["TMPDIR"] = str(tmp_path)
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("XDG_RUNTIME_DIR", None)
     env["WORKSPACE_DIR"] = str(tmp_path / "ws")
@@ -899,6 +901,7 @@ def test_entrypoint_wraps_python_in_dbus_run_session(tmp_path: Path) -> None:
     """Entrypoint wraps python benchmark executions with dbus-run-session when available."""
     entrypoint = REPO_ROOT / "docker" / "entrypoint.sh"
     env = os.environ.copy()
+    env["TMPDIR"] = str(tmp_path)
     env.pop("DBUS_SESSION_BUS_ADDRESS", None)
     env["WORKSPACE_DIR"] = str(tmp_path / "ws")
     env["VENV_DIR"] = str(tmp_path / "venv")

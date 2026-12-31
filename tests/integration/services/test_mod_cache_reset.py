@@ -93,5 +93,7 @@ def test_deployed_library_survives_reset_refresh_and_restart(
             reopened.disable_mod(game, uid, row["title"], row["active_file_name"])
             payload = plugin.deployment_root / expected[game][uid][2]
             assert not payload.exists() and not payload.is_symlink()
-        assert all(row["active_status"] == "Disabled" for row in reopened.get_local_mods(game))
+        disabled = reopened.get_local_mods(game)
+        assert len(disabled) == len(expected[game])
+        assert all(row["active_status"] == "Disabled" for row in disabled)
     reopened.db.close()

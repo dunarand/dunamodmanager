@@ -213,8 +213,21 @@ def test_oauth_keyring_storage() -> None:
         delete.assert_called()
 
 
-def test_transport_bearer_token_precedence() -> None:
-    """TransportHandler prioritizes OAuth Bearer token over API key."""
+@pytest.mark.parametrize(
+    ("oauth_tokens", "api_key", "expected_header", "absent_header"),
+    [
+        ({"access_token": "token_abc"}, "key_xyz", ("Authorization", "Bearer token_abc"), "apikey"),
+        (None, "key_xyz", ("apikey", "key_xyz"), "Authorization"),
+    ],
+    ids=["bearer-precedence", "api-key-fallback"],
+)
+def test_transport_auth_header_precedence(
+    oauth_tokens: dict[str, str] | None,
+    api_key: str,
+    expected_header: tuple[str, str],
+    absent_header: str,
+) -> None:
+    """TransportHandler prioritizes OAuth Bearer token and falls back to API key."""
     handler = TransportHandler()
     mock_resp = MagicMock()
     mock_resp.status_code = 200
@@ -222,36 +235,45 @@ def test_transport_bearer_token_precedence() -> None:
     mock_resp.content = b'{"status": "ok"}'
 
     with (
-        patch(
-            "dunamodmanager.core.api.get_oauth_tokens",
-            return_value={"access_token": "token_abc"},
-        ),
-        patch("dunamodmanager.core.api.get_api_key", return_value="key_xyz"),
+        patch("dunamodmanager.core.api.get_oauth_tokens", return_value=oauth_tokens),
+        patch("dunamodmanager.core.api.get_api_key", return_value=api_key),
         patch.object(handler.session, "request", return_value=mock_resp) as mock_req,
     ):
         handler._request_with_backoff("GET", "/test/path")
-        call_kwargs = mock_req.call_args[1]
-        assert call_kwargs["headers"].get("Authorization") == "Bearer token_abc"
-        assert "apikey" not in call_kwargs["headers"]
+        headers = mock_req.call_args[1]["headers"]
+        header_name, header_value = expected_header
+        assert headers.get(header_name) == header_value
+        assert absent_header not in headers
 
 
-def test_transport_api_key_fallback() -> None:
-    """TransportHandler uses API key when OAuth token is absent."""
-    handler = TransportHandler()
+@pytest.mark.parametrize(
+    ("json_result", "match"),
+    [
+        (ValueError("Expecting value"), "not valid JSON"),
+        (["not-a-dict"], "access token"),
+        ({"access_token": "   "}, "access token"),
+        ({"access_token": "tok", "refresh_token": 123}, "refresh token"),
+        ({"access_token": "tok", "expires_in": "not-an-int"}, "expiration"),
+        ({"access_token": "tok", "expires_in": 0}, "expiration"),
+        ({"access_token": "tok", "expires_in": -10}, "expiration"),
+    ],
+)
+def test_request_tokens_rejects_malformed_200_payloads(json_result: object, match: str) -> None:
+    """HTTP 200 responses with bad JSON or invalid token fields raise OAuthAuthenticationError."""
+    from dunamodmanager.core.api.oauth import NexusOAuthService, OAuthAuthenticationError
+
     mock_resp = MagicMock()
     mock_resp.status_code = 200
-    mock_resp.headers = {"X-RL-Daily-Limit": "10000", "X-RL-Hourly-Limit": "100"}
-    mock_resp.content = b'{"status": "ok"}'
+    if isinstance(json_result, Exception):
+        mock_resp.json.side_effect = json_result
+    else:
+        mock_resp.json.return_value = json_result
 
     with (
-        patch("dunamodmanager.core.api.get_oauth_tokens", return_value=None),
-        patch("dunamodmanager.core.api.get_api_key", return_value="key_xyz"),
-        patch.object(handler.session, "request", return_value=mock_resp) as mock_req,
+        patch("dunamodmanager.core.api.oauth.requests.post", return_value=mock_resp),
+        pytest.raises(OAuthAuthenticationError, match=match),
     ):
-        handler._request_with_backoff("GET", "/test/path")
-        call_kwargs = mock_req.call_args[1]
-        assert call_kwargs["headers"].get("apikey") == "key_xyz"
-        assert "Authorization" not in call_kwargs["headers"]
+        NexusOAuthService._request_tokens({"grant_type": "authorization_code"}, read_timeout=5.0)
 
 
 def test_transport_validate_user_fields() -> None:

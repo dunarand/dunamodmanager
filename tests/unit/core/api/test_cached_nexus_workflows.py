@@ -11,9 +11,9 @@ import requests
 from dunamodmanager.core.api.transport import RateLimitError, TransportHandler
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.services.nxm_service import NxmService
+from tests.nexus_payloads import http_json_response as response
 from tests.nexus_payloads import nexus_file as mod_file
 from tests.nexus_payloads import nexus_metadata as mod_metadata
-from tests.unit.core.api.test_network_recovery import response
 
 
 @pytest.fixture

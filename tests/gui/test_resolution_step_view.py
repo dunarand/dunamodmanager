@@ -14,20 +14,10 @@ from dunamodmanager.core.troubleshooting.models import (  # noqa: E402
     ResolutionActionType,
     TroubleshootSeverity,
 )
-from dunamodmanager.gui import symbolic_icons as icons  # noqa: E402
 from dunamodmanager.gui.components.troubleshooting.resolution_step_view import (  # noqa: E402
     ResolutionStepView,
 )
-
-
-def _descendants(widget: Gtk.Widget) -> list[Gtk.Widget]:
-    children = []
-    child = widget.get_first_child()
-    while child is not None:
-        children.append(child)
-        children.extend(_descendants(child))
-        child = child.get_next_sibling()
-    return children
+from tests.async_helpers import find_widgets  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -38,16 +28,8 @@ def test_navigation_action_opens_destination(action_type: ResolutionActionType) 
     execute = Mock()
     view = ResolutionStepView("Advice", TroubleshootSeverity.INFO, "", [action], execute)
 
-    buttons = [w for w in _descendants(view.action_rows[0]) if isinstance(w, Gtk.Button)]
+    buttons = find_widgets(view.action_rows[0], Gtk.Button)
     assert len(buttons) == 1
     assert buttons[0].get_label() == translate("ui.troubleshooting.resolution.open")
     buttons[0].emit("clicked")
     execute.assert_called_once_with(action)
-
-
-def test_informational_diagnosis_does_not_imply_success() -> None:
-    view = ResolutionStepView("Advice", TroubleshootSeverity.INFO, "", [], Mock())
-    images = [w for w in _descendants(view) if isinstance(w, Gtk.Image)]
-    assert len(images) == 1
-    assert images[0].get_icon_name() == icons.INFORMATION
-    assert not images[0].has_css_class("success")

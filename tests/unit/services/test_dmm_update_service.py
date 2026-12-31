@@ -534,6 +534,51 @@ def test_rejected_download_preserves_installed_files(tarball_install, monkeypatc
     assert not list(service.app_root.parent.glob("app.backup.*"))
 
 
+@pytest.mark.parametrize("case", ["corrupt_gzip", "enospc", "forbidden_git", "forbidden_venv"])
+def test_tarball_candidate_rejects_corrupt_gzip_enospc_and_forbidden_entries(
+    tarball_install, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Corrupt gzip, ENOSPC writes, and forbidden top-level dirs preserve the existing install."""
+    import errno as _errno
+
+    service, release = tarball_install
+    if case == "corrupt_gzip":
+        payload = b"not valid gzip bytes"
+        release = replace(release, sha256=hashlib.sha256(payload).hexdigest())
+        stream = io.BytesIO(payload)
+        open_cm = patch.object(updater, "_open_release_asset", return_value=stream)
+    elif case == "enospc":
+
+        class _EnospcStream(io.BytesIO):
+            def read(self, size: int = -1) -> bytes:
+                raise OSError(_errno.ENOSPC, "No space left on device")
+
+        open_cm = patch.object(updater, "_open_release_asset", return_value=_EnospcStream())
+    else:
+        forbidden_root = ".git" if case == "forbidden_git" else ".venv"
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            for rel_name, body in (
+                ("src/dunamodmanager/__init__.py", b"__version__ = '2.0.0'\n"),
+                ("pyproject.toml", b"[project]\nname = 'dunamodmanager'\nversion = '2.0.0'\n"),
+                (f"{forbidden_root}/injected.txt", b"bad"),
+            ):
+                info = tarfile.TarInfo(rel_name)
+                info.size = len(body)
+                archive.addfile(info, io.BytesIO(body))
+        release = replace(release, sha256=hashlib.sha256(stream.getvalue()).hexdigest())
+        stream.seek(0)
+        open_cm = patch.object(updater, "_open_release_asset", return_value=stream)
+
+    with open_cm:
+        result = service.apply_update(release)
+
+    assert not result.success and not result.needs_restart
+    assert (service.app_root / "src/dunamodmanager/__init__.py").read_text() == "# original\n"
+    assert not list(service.app_root.parent.glob("app.clone.*"))
+    assert not list(service.app_root.parent.glob("app.backup.*"))
+
+
 def test_tarball_update_refuses_busy_lock_before_download(tarball_install):
     service, release = tarball_install
     with service._install_lock(), patch.object(updater, "_open_release_asset") as download:

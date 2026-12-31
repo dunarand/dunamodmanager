@@ -20,10 +20,11 @@ from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.models.enums import DeployOrderTier, ModStatus
-from dunamodmanager.core.plugins import BaseGamePlugin, DeployOrderConfig, plugin_registry
+from dunamodmanager.core.plugins import BaseGamePlugin, plugin_registry
 from dunamodmanager.core.plugins.models import DeploymentManifest, DeploymentRecord
 from dunamodmanager.core.services.conflict_service import CollisionType, ConflictService
 from dunamodmanager.core.services.deploy_order_service import DeployOrderService
+from tests.test_doubles import create_prefix_order_plugin
 from tests.unit.identity_support import seed_identity
 
 
@@ -42,22 +43,12 @@ def _create_test_plugin(
         if conflicting_order_files is not None
         else ["archive/pc/mod/modlist.txt"]
     )
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=deployment_root,
+    return create_prefix_order_plugin(
+        deployment_root,
         staging_root=staging_root,
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="prefix_rename",
-            rule=rule,
-            target_patterns=["archive/pc/mod/*.archive", "archive/pc/mod/*.xl"],
-            prefix_format="{index:04d}_",
-            tail_prefix_format="~{index:04d}_",
-            step_size=10,
-            conflicting_order_files=conflicts,
-        ),
+        rule=rule,
+        target_patterns=("archive/pc/mod/*.archive", "archive/pc/mod/*.xl"),
+        conflicting_order_files=conflicts,
     )
 
 

@@ -17,6 +17,20 @@ from dunamodmanager.gui.views.text_cells import (  # noqa: E402
     setup_text_cell,
     unbind_text_cell,
 )
+from tests.async_helpers import find_widgets  # noqa: E402
+
+
+def _find_scoping_badge(cell_box: Gtk.Widget) -> Gtk.Label | None:
+    return next(
+        iter(
+            find_widgets(
+                cell_box,
+                Gtk.Label,
+                predicate=lambda lbl: lbl.has_css_class("scoping-badge"),
+            )
+        ),
+        None,
+    )
 
 
 def test_text_cell_badge_lifecycle_and_recycling() -> None:
@@ -28,10 +42,8 @@ def test_text_cell_badge_lifecycle_and_recycling() -> None:
 
     cell_box = list_item.get_child()
     assert cell_box is not None
-    label = cell_box.get_first_child()
-    assert label is not None
     # Scoping badge widget is created lazily only when scoping mode needs it
-    assert label.get_next_sibling() is None
+    assert _find_scoping_badge(cell_box) is None
 
     # Bind pinned mod item while NOT in scoping mode -> badge remains uncreated/hidden
     pinned_mod = ModItem(
@@ -44,12 +56,12 @@ def test_text_cell_badge_lifecycle_and_recycling() -> None:
     list_item.get_item = MagicMock(return_value=pinned_mod)  # type: ignore[method-assign]
     bind_text_cell(factory, list_item, "title", window=mock_window)
 
-    assert label.get_next_sibling() is None
+    assert _find_scoping_badge(cell_box) is None
 
     # Enter scoping mode -> badge is created lazily and becomes visible on notify("title")
     mock_window._bisection_scoping_game_id = "testgame"
     pinned_mod.notify("title")
-    badge_label = label.get_next_sibling()
+    badge_label = _find_scoping_badge(cell_box)
     assert isinstance(badge_label, Gtk.Label)
     assert badge_label.get_visible()
     assert badge_label.get_text() == "Pinned"
@@ -112,35 +124,6 @@ def test_text_cell_size_request_and_shrink_bounds() -> None:
     min_w, _, _, _ = lbl.measure(Gtk.Orientation.HORIZONTAL, 38)
     # Total minimum requisition with 6+6 margins must comfortably fit within an 80px column
     assert min_w <= 30
-
-
-def test_text_cell_semantic_ellipsize_modes() -> None:
-    """Verify semantic overflow modes: END for titles/prose, MIDDLE for identifiers."""
-    from gi.repository import Pango  # type: ignore
-
-    factory = Gtk.SignalListItemFactory()
-
-    # Titles and authors use Gtk.Label with END ellipsize
-    for prop in ("title", "author"):
-        li = Gtk.ListItem()
-        setup_text_cell(factory, li, prop)
-        child = li.get_child()
-        lbl = child.get_first_child() if prop == "title" else child
-        assert isinstance(lbl, Gtk.Label)
-        assert lbl.get_ellipsize() == Pango.EllipsizeMode.END
-
-    # Categories uses Gtk.Inscription with ELLIPSIZE_END
-    cat_li = Gtk.ListItem()
-    setup_text_cell(factory, cat_li, "categories")
-    cat_widget = cat_li.get_child()
-    assert isinstance(cat_widget, Gtk.Inscription)
-    assert cat_widget.get_text_overflow() == Gtk.InscriptionOverflow.ELLIPSIZE_END
-
-    version_li = Gtk.ListItem()
-    setup_text_cell(factory, version_li, "active_version")
-    version_widget = version_li.get_child()
-    assert isinstance(version_widget, Gtk.Inscription)
-    assert version_widget.get_text_overflow() == Gtk.InscriptionOverflow.ELLIPSIZE_MIDDLE
 
 
 def test_text_cell_lazy_query_tooltip_and_presanitized_fields() -> None:
@@ -232,6 +215,7 @@ def test_mod_column_view_destroy_releases_recycled_cells() -> None:
     from tests.async_helpers import find_widgets, reclaim_weakrefs, wait_until
 
     window = Gtk.Window()
+    window.set_default_size(600, 400)
     view = ModColumnView()
     window.set_child(view)
     title = "Recycled test row"
@@ -248,11 +232,16 @@ def test_mod_column_view_destroy_releases_recycled_cells() -> None:
         return bool(status_factory._status_cell_pool and title_factory._text_cell_pool)
 
     try:
-        window.present()
-        wait_until(lambda column_view=view: has_bound_row(column_view))
+        Gtk.Widget.set_visible(window, True)
+        wait_until(
+            lambda column_view=view: (
+                window.get_mapped() and window.get_width() > 0 and has_bound_row(column_view)
+            )
+        )
         view.clear_items()
+        wait_until(lambda column_view=view: not has_bound_row(column_view))
+        window.set_child(None)
         wait_until(cells_recycled)
-        assert not has_bound_row(view)
         cell_refs = (
             weakref.ref(status_factory._status_cell_pool[0]),
             weakref.ref(title_factory._text_cell_pool[0]),

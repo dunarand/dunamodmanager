@@ -187,15 +187,16 @@ class TestConflictCandidateFiltering:
 class TestConflictSingletonVerification:
     """Verify conflict mode singleton candidate requires isolated verification."""
 
-    def test_conflict_singleton_starts_untested_confirmation_step(self) -> None:
+    @pytest.mark.parametrize("auto_deploy", [False, True])
+    def test_conflict_singleton_starts_untested_confirmation_step(self, auto_deploy: bool) -> None:
         """Starting conflict mode with 1 candidate must not immediately declare it verified."""
         mods = [{"mod_uid": "a", "title": "Mod A", "is_enabled": True}]
         mgr = bisector_manager_mock(mods)
-        engine = BisectorEngine(mgr, mode="conflict", auto_deploy=True)
+        engine = BisectorEngine(mgr, mode="conflict", auto_deploy=auto_deploy)
         step = engine.start_bisection("test_game")
 
-        # Step must be an active test step, NOT terminal and NOT yet verified!
         assert step.is_terminal is False
+        assert step.culprit_mod_uid is None
         assert step.resolution_title is None
         assert step.stage == BisectorStage.STAGE_CONFLICT_CONFIRM
         assert "a" in step.deployed_mod_uids
@@ -226,17 +227,6 @@ class TestConflictSingletonVerification:
         assert outcome.is_terminal is True
         assert outcome.resolution_title == "No Mod Conflict Isolated"
         assert outcome.culprit_mod_uid is None
-
-    def test_singleton_requires_outcome_before_verified_resolution(self) -> None:
-        """Before receiving user answer, conflict singleton must prohibit verified resolution."""
-        mods = [{"mod_uid": "sole", "title": "Sole Mod", "is_enabled": True}]
-        mgr = bisector_manager_mock(mods)
-        engine = BisectorEngine(mgr, mode="conflict")
-        step = engine.start_bisection("test_game")
-
-        assert step.is_terminal is False
-        assert step.culprit_mod_uid is None
-        assert step.resolution_title is None
 
 
 # ── Save Prerequisite Minimization & Boot Confirmation ───────────────────

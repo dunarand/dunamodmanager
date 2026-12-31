@@ -17,13 +17,14 @@ from dunamodmanager.core.models.enums import DeployOrderTier, ModStatus
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
     DeploymentManifest,
-    DeploymentRule,
     DeployOrderConfig,
 )
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.conflict_service import CollisionType, ConflictService
 from dunamodmanager.core.services.deploy_order_service import DeployOrderService
 from dunamodmanager.core.staging import stage_mod
+from tests.test_doubles import create_prefix_order_plugin, create_test_plugin
+from tests.test_doubles import mod_identity as _mod_identity
 
 
 def _create_test_plugin(
@@ -32,15 +33,19 @@ def _create_test_plugin(
     rule: str = "last_wins",
     step_size: int = 10,
 ) -> BaseGamePlugin:
+    if strategy == "prefix_rename":
+        return create_prefix_order_plugin(
+            deployment_root,
+            game_id="TestGame",
+            domain_name="testgame",
+            rule=rule,
+            step_size=step_size,
+        )
     patterns = ["Data/*.esp"] if strategy == "plugins_txt" else ["archive/pc/mod/*.archive"]
-    return BaseGamePlugin(
+    return create_test_plugin(
+        deployment_root,
         game_id="TestGame",
         domain_name="testgame",
-        display_name="Test Game",
-        deployment_root=deployment_root,
-        deployment_rules=[
-            DeploymentRule(pattern="**", strategy="symlink"),
-        ],
         deploy_order=DeployOrderConfig(
             enabled=True,
             strategy=strategy,
@@ -400,17 +405,3 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )

@@ -129,12 +129,12 @@ def test_multi_main_modular_components(tmp_path: Path, request) -> None:
         manager.db.save_mod_metadata(
             game_domain,
             mod_uid,
-            {"name": "Audi R8", "version": "1.4", "author": "Author"},
+            {"name": "Sample Vehicle", "version": "1.4", "author": "Author"},
         )
         files_data = [
             {
                 "file_id": "201",
-                "name": "Audi R8 Base Car",
+                "name": "Sample Vehicle Base Car",
                 "version": "1.0",
                 "category_id": 4,
                 "category_name": "OLD_VERSION",
@@ -142,7 +142,7 @@ def test_multi_main_modular_components(tmp_path: Path, request) -> None:
             },
             {
                 "file_id": "202",
-                "name": "Audi R8 Base Car",
+                "name": "Sample Vehicle Base Car",
                 "version": "1.4",
                 "category_id": 1,
                 "category_name": "MAIN",
@@ -150,7 +150,7 @@ def test_multi_main_modular_components(tmp_path: Path, request) -> None:
             },
             {
                 "file_id": "203",
-                "name": "Audi R8 Liberty Walk Body Kit",
+                "name": "Sample Vehicle Body Kit",
                 "version": "1.0",
                 "category_id": 1,
                 "category_name": "MAIN",
@@ -792,39 +792,6 @@ def test_edge_case_post_download_auto_switch_mod_33471(tmp_path: Path, request) 
         scheduler.shutdown()
 
 
-def test_manager_version_switching_state_preservation(tmp_path, request):
-    from dunamodmanager.core.db import DatabaseManager
-
-    db_file = tmp_path / "test_mgr_ver.sqlite"
-    db = DatabaseManager(db_file)
-    request.addfinalizer(db.close)
-    parent_1 = _mod_identity(db, "test_game", "100")
-    mgr = ModManager()
-    request.addfinalizer(mgr.close)
-    mgr.db = db
-
-    game_name = "test_game"
-    mgr.enable_mod = MagicMock()
-    mgr.stage_mod = MagicMock()
-    mgr.unstage_mod = MagicMock()
-
-    # Setup initial active file
-    db.mods.save_local_file(game_name, parent_1, "ModA_v1.zip", "Enabled")
-    db.mods.set_active_file(game_name, parent_1, "ModA", "ModA_v1.zip")
-
-    # Switch to ModA_v2.zip with preserve_status=True
-    mgr.set_active_version(
-        game_name=game_name,
-        mod_uid=parent_1,
-        title="ModA",
-        file_name="ModA_v2.zip",
-        preserve_status=True,
-    )
-
-    # Check that enable_mod was triggered for v2
-    mgr.enable_mod.assert_called_once_with(game_name, parent_1, "ModA", "ModA_v2.zip")
-
-
 def test_edge_case_renamed_major_version_sole_main_stacking(tmp_path: Path, request) -> None:
     """When a mod author completely renames the mod across versions,
     sequential downloads of v3.0 and v4.0 stack cleanly as (2) versions."""
@@ -1028,17 +995,3 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )

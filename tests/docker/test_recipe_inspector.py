@@ -2,15 +2,8 @@
 
 from __future__ import annotations
 
-# ruff: noqa: E402
-import sys
 import zipfile
 from pathlib import Path
-
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
 from uuid import uuid4
 
 import pytest
@@ -30,6 +23,8 @@ from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.dev.catalog import ScenarioMod
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.models.recipe import RecipeType, StagingRecipe
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def test_scenario_mod_multi_file_recipes() -> None:

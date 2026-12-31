@@ -13,15 +13,14 @@ from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
     DeploymentManifest,
     DeploymentRecord,
-    DeployOrderConfig,
 )
 from dunamodmanager.core.services.bethesda.header_parser import FLAG_MASTER
 from dunamodmanager.core.services.bethesda.plugins_txt_service import PluginsTxtSyncService
 from dunamodmanager.core.services.deploy_order_service import DeployOrderService
 from dunamodmanager.core.services.manifest.sync_service import ManifestSyncService
+from tests.test_doubles import build_tes4_record as _build_tes4_record
 from tests.test_doubles import create_bethesda_mod_uid as _create_mod_uid
-from tests.test_doubles import create_synthetic_bethesda_plugin
-from tests.unit.core.test_bethesda_header_parser import _build_tes4_record
+from tests.test_doubles import create_manifest_plugin, create_synthetic_bethesda_plugin
 
 
 def _create_synthetic_bethesda_plugin(game_dir: Path, staging_dir: Path) -> BaseGamePlugin:
@@ -38,20 +37,16 @@ def _create_synthetic_bethesda_plugin(game_dir: Path, staging_dir: Path) -> Base
 def _create_synthetic_manifest_plugin(
     game_dir: Path, staging_dir: Path, out_file: str = "loadorder.txt"
 ) -> BaseGamePlugin:
-    return BaseGamePlugin(
+    return create_manifest_plugin(
+        game_dir,
         game_id="test_game",
         domain_name="test_domain",
         display_name="Test Engine",
-        deployment_root=game_dir,
         staging_root=staging_dir,
         exe_names=["test.exe"],
         launch_method="direct",
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy="text_lines",
-            output_file=out_file,
-            entry_mapping={"folder": "folder", "uuid": "uuid"},
-        ),
+        output_file=out_file,
+        entry_mapping={"folder": "folder", "uuid": "uuid"},
     )
 
 

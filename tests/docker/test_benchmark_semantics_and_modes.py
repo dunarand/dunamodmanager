@@ -33,40 +33,30 @@ pytestmark = pytest.mark.usefixtures("allow_host_dev_scripts")
 # ---------------------------------------------------------------------------
 
 
-def test_benchmark_stress_parser_defaults_to_mock() -> None:
-    """Verify benchmark_stress.py defaults to mock extraction mode."""
+@pytest.mark.parametrize(
+    ("cli_args", "expected_count", "expected_mode"),
+    [
+        (["--count", "4", "--suite", "core"], 4, "mock"),
+        (["--count", "6", "--suite", "core", "--mock"], 6, "mock"),
+        (["--count", "8", "--suite", "core", "--real"], 8, "real"),
+        (["--count", "5", "--suite", "core", "--extract-mode", "real"], 5, "real"),
+    ],
+)
+def test_benchmark_stress_parser_extract_modes(
+    cli_args: list[str],
+    expected_count: int,
+    expected_mode: str,
+) -> None:
+    """Verify benchmark_stress.py defaults to mock and honors explicit extraction mode flags."""
     with patch("docker.scenarios.benchmark_stress.run_benchmarks") as mock_run:
-        mock_run.return_value = {"_meta": {"mode": "mock"}}
-        ret = stress_main(["--count", "4", "--suite", "core"])
+        mock_run.return_value = {"_meta": {"mode": expected_mode}}
+        ret = stress_main(cli_args)
         assert ret == 0
-        mock_run.assert_called_once_with(count=4, suite="core", extract_mode="mock")
-
-
-def test_benchmark_stress_parser_accepts_flag_mock() -> None:
-    """Verify documented --mock argument is accepted and passes extract_mode='mock'."""
-    with patch("docker.scenarios.benchmark_stress.run_benchmarks") as mock_run:
-        mock_run.return_value = {"_meta": {"mode": "mock"}}
-        ret = stress_main(["--count", "6", "--suite", "core", "--mock"])
-        assert ret == 0
-        mock_run.assert_called_once_with(count=6, suite="core", extract_mode="mock")
-
-
-def test_benchmark_stress_parser_accepts_flag_real() -> None:
-    """Verify --real flag is accepted and passes extract_mode='real'."""
-    with patch("docker.scenarios.benchmark_stress.run_benchmarks") as mock_run:
-        mock_run.return_value = {"_meta": {"mode": "real"}}
-        ret = stress_main(["--count", "8", "--suite", "core", "--real"])
-        assert ret == 0
-        mock_run.assert_called_once_with(count=8, suite="core", extract_mode="real")
-
-
-def test_benchmark_stress_parser_accepts_extract_mode_param() -> None:
-    """Verify explicit --extract-mode {mock,real} parameter is honored."""
-    with patch("docker.scenarios.benchmark_stress.run_benchmarks") as mock_run:
-        mock_run.return_value = {"_meta": {"mode": "real"}}
-        ret = stress_main(["--count", "5", "--suite", "core", "--extract-mode", "real"])
-        assert ret == 0
-        mock_run.assert_called_once_with(count=5, suite="core", extract_mode="real")
+        mock_run.assert_called_once_with(
+            count=expected_count,
+            suite="core",
+            extract_mode=expected_mode,
+        )
 
 
 def test_benchmark_stress_parser_rejects_conflicting_modes() -> None:

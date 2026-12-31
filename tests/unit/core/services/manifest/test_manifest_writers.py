@@ -20,19 +20,14 @@ from dunamodmanager.core.services.manifest import (
 )
 from dunamodmanager.core.services.manifest.lsx_writer import GUSTAV_X_UUID
 from dunamodmanager.core.services.manifest.sync_service import ManifestSyncService
+from tests.test_doubles import create_manifest_plugin
 
 
 def _create_mock_plugin(strategy: str, mapping: dict | None = None) -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
+    return create_manifest_plugin(
         domain_name="test_domain",
-        display_name="Test Game",
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy=strategy,
-            output_file="loadorder.txt",
-            entry_mapping=mapping or {},
-        ),
+        strategy=strategy,
+        entry_mapping=mapping or {},
     )
 
 

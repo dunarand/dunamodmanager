@@ -117,6 +117,50 @@ def test_dev_harness_runtime_overrides() -> None:
     assert not dev_harness.fake_update_active
 
 
+@pytest.mark.parametrize(
+    (
+        "env_var",
+        "env_value",
+        "attr_name",
+        "default_value",
+        "env_expected",
+        "override_value",
+        "override_restored",
+        "expected_restored",
+    ),
+    [
+        ("DMM_DEV_FAKE_CONFLICTS", "1", "fake_conflicts", False, True, False, True, True),
+        ("DMM_DEV_MOCK_PROTON", "1", "mock_proton", False, True, False, True, True),
+        ("DMM_DEV_FAKE_TROUBLESHOOT", "1", "fake_troubleshoot", False, True, False, True, True),
+        ("DMM_DEV_SLOW_IO_MS", "40", "slow_io_threshold_ms", 0, 40, 100, None, 40),
+    ],
+)
+def test_dev_harness_feature_flag_env_and_override(
+    monkeypatch: pytest.MonkeyPatch,
+    env_var: str,
+    env_value: str,
+    attr_name: str,
+    default_value: bool | int,
+    env_expected: bool | int,
+    override_value: bool | int,
+    override_restored: bool | int | None,
+    expected_restored: bool | int,
+) -> None:
+    """Feature flags evaluate from environment variables and support runtime overrides."""
+    assert getattr(dev_harness, attr_name) == default_value
+    assert not dev_harness.is_active
+
+    monkeypatch.setenv(env_var, env_value)
+    assert getattr(dev_harness, attr_name) == env_expected
+    assert dev_harness.is_active
+
+    dev_harness.set_override(attr_name, override_value)
+    assert getattr(dev_harness, attr_name) == override_value
+
+    dev_harness.set_override(attr_name, override_restored)
+    assert getattr(dev_harness, attr_name) == expected_restored
+
+
 def test_fixtures_test_nxm_uri() -> None:
     """Verify synthetic NXM link format and constant."""
     assert TEST_UNMANAGED_NXM_URI == "nxm://unmanaged_game/mods/999/files/1001"

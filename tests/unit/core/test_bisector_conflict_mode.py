@@ -168,9 +168,18 @@ def test_conflict_bisection_preserves_transitive_dependencies():
     engine = BisectorEngine(manager=mgr, mode="conflict")
     step_info = engine.start_bisection(game_id)
 
-    # If mod_a is in the test group, dep_core MUST be deployed with it
-    if "2df141d1-4517-5148-8259-ba73a581f972" in step_info.deployed_mod_uids:
-        assert "b0fddffd-6f0c-54cc-b9ab-4f36f17cca5c" in step_info.deployed_mod_uids
+    steps = 1
+    while (
+        "2df141d1-4517-5148-8259-ba73a581f972" not in step_info.deployed_mod_uids
+        and not step_info.is_terminal
+        and steps < 6
+    ):
+        step_info = engine.record_outcome(game_id, crashed=False)
+        steps += 1
+
+    # Mod Alpha must be exercised in a step and dep_core MUST be deployed with it
+    assert "2df141d1-4517-5148-8259-ba73a581f972" in step_info.deployed_mod_uids
+    assert "b0fddffd-6f0c-54cc-b9ab-4f36f17cca5c" in step_info.deployed_mod_uids
 
 
 def test_conflict_bisection_step_rollback():

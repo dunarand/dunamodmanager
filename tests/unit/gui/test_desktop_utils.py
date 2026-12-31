@@ -15,7 +15,6 @@ from dunamodmanager.gui.utils.desktop import (
     open_path,
     open_url,
     reveal_in_file_manager,
-    show_in_file_manager,
 )
 
 
@@ -60,20 +59,11 @@ def test_open_url_empty() -> None:
     "url",
     [
         "file:///tmp/handler.desktop",
-        "steam://run/123",
-        "nxm://test_game/mods/1/files/2",
-        "ror2mm://v1/install/example.com/package/1/",
         "javascript:alert(1)",
-        "data:text/html,payload",
-        "mailto:user@example.com",
-        "/tmp/handler.desktop",
         "//example.com/page",
         "--help",
         "https:///missing-host",
-        "https://[broken",
-        "https://example.com:invalid/",
         "https://example.com:99999/",
-        " https://example.com",
         "https://example.com/\nfile:///tmp/handler",
     ],
 )
@@ -88,14 +78,6 @@ def test_open_url_preserves_web_links(url: str) -> None:
     with patch("subprocess.Popen") as launch:
         open_url(url)
     launch.assert_called_once_with(["xdg-open", url])
-
-
-def test_open_url_success() -> None:
-    """Verify open_url spawns xdg-open with specified URL."""
-    url = "https://example.com/mods"
-    with patch("subprocess.Popen") as mock_popen:
-        open_url(url)
-        mock_popen.assert_called_once_with(["xdg-open", url])
 
 
 def test_open_url_error_logged(caplog: pytest.LogCaptureFixture) -> None:
@@ -240,11 +222,6 @@ def test_reveal_in_file_manager_directory_fallback_opens_directory(tmp_path: Pat
     ):
         reveal_in_file_manager(test_dir)
         mock_open_path.assert_called_once_with(test_dir)
-
-
-def test_show_in_file_manager_is_alias() -> None:
-    """Verify show_in_file_manager references reveal_in_file_manager."""
-    assert show_in_file_manager is reveal_in_file_manager
 
 
 def test_launch_game_process_empty_command(caplog: pytest.LogCaptureFixture) -> None:

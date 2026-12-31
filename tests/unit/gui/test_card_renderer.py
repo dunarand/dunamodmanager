@@ -269,21 +269,32 @@ def test_card_renderer_title_options(sample_report: ModlistAnalyticsReport):
         # 1. Title hidden
         cfg_hidden = AnalyticsCardConfig(layout_mode=layout, show_game_title=False)
         surf1 = CardRenderer.render_to_surface(sample_report, cfg_hidden, cover_pixbuf=None)
-        assert any(bytes(surf1.get_data()))
+        surf1.flush()
+        pixels_hidden = bytes(surf1.get_data())
+        assert any(pixels_hidden)
 
         # 2. Title top_left, large
         cfg_top = AnalyticsCardConfig(
             layout_mode=layout, title_position="top_left", title_size="large"
         )
         surf2 = CardRenderer.render_to_surface(sample_report, cfg_top, cover_pixbuf=None)
-        assert any(bytes(surf2.get_data()))
+        surf2.flush()
+        pixels_top = bytes(surf2.get_data())
+        assert any(pixels_top)
 
         # 3. Title center, small
         cfg_center = AnalyticsCardConfig(
             layout_mode=layout, title_position="center", title_size="small"
         )
         surf3 = CardRenderer.render_to_surface(sample_report, cfg_center, cover_pixbuf=None)
-        assert any(bytes(surf3.get_data()))
+        surf3.flush()
+        pixels_center = bytes(surf3.get_data())
+        assert any(pixels_center)
+
+        assert pixels_hidden != pixels_top
+        assert pixels_hidden != pixels_center
+        if layout == CardLayoutMode.POSTER:
+            assert pixels_top != pixels_center
 
 
 def test_poster_renders_complete_long_title_over_artwork(

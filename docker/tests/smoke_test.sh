@@ -13,7 +13,9 @@ if [ -f "${ORIG_KEYRING}" ]; then
 fi
 
 SMOKE_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dmm_smoke_XXXXXX")"
-trap 'rm -rf "${SMOKE_TMP_DIR}"' EXIT INT TERM
+trap 'rm -rf "${SMOKE_TMP_DIR}"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Establish ephemeral test directories for configuration, state, and cache isolation
 SMOKE_HOME="${SMOKE_TMP_DIR}/home"
@@ -46,12 +48,13 @@ FAILED=0
 check() {
     local name="$1"
     shift
+    local check_log="${SMOKE_TMP_DIR}/smoke_test.log"
     printf "Testing %-40s ... " "${name}"
-    if "$@" > /tmp/smoke_test.log 2>&1; then
+    if "$@" > "${check_log}" 2>&1; then
         echo "PASS"
     else
         echo "FAIL"
-        cat /tmp/smoke_test.log
+        cat "${check_log}"
         FAILED=$((FAILED + 1))
     fi
 }

@@ -2354,23 +2354,17 @@ class MainWindow(
                     live_session = None
 
                 def _bg_restore() -> Any:
-                    from dunamodmanager.core.troubleshooting.bisector import BisectorEngine
                     from dunamodmanager.core.troubleshooting.session import (
-                        TroubleshootingSessionManager,
+                        restore_saved_troubleshooting_session,
                     )
 
-                    mgr = TroubleshootingSessionManager.from_dict(session_data)
-                    mgr.game_id = gid
-                    engine = (
-                        BisectorEngine.from_dict(bisector_data, manager=self.manager)
-                        if isinstance(bisector_data, dict) and bisector_data
-                        else None
+                    return restore_saved_troubleshooting_session(
+                        session_data,
+                        bisector_data,
+                        gid,
+                        self.manager,
+                        live_session=live_session,
                     )
-                    res = mgr.restore_checkpoint(engine, self.manager, gid)
-                    if res and getattr(res, "error_count", 0) == 0:
-                        if live_session is not None:
-                            live_session.end_session(restore=False)
-                    return res
 
                 def _on_restore_success(res: Any) -> None:
                     if getattr(self, "_subscriptions_cleaned", False) is True:

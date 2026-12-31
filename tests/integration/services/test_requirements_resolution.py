@@ -147,8 +147,8 @@ def test_manager_dependency_status_and_framework_detection(isolated_db, request)
             "test_game", parent_1, local_mods=mock_local_mods
         )
         assert len(statuses_28390) == 2
-        st_codeware = next(s for s in statuses_28390 if s["req_mod_uid"] == parent_3)
-        assert st_codeware["status"] == "disabled"
+        st_core_lib = next(s for s in statuses_28390 if s["req_mod_uid"] == parent_3)
+        assert st_core_lib["status"] == "disabled"
         st_redwindows = next(s for s in statuses_28390 if s["req_mod_uid"] == parent_5)
         assert st_redwindows["status"] == "missing_optional"
         assert st_redwindows["is_optional"] is True
@@ -703,7 +703,7 @@ def test_unmark_as_optional_overrides_nexus_or_notes(isolated_db, request):
         [
             {
                 "req_mod_uid": parent_2,
-                "req_mod_name": "Virtual Atelier",
+                "req_mod_name": "Sample Storefront Mod",
                 "notes": "Optional requirement",
             }
         ],
@@ -1113,7 +1113,7 @@ def test_multi_offsite_requirements_no_collision_mod_33343(isolated_db, request)
         "data": {
             "mod": {
                 "modId": 33343,
-                "name": "Night City Underground",
+                "name": "Sample Overhaul Mod",
                 "legacyModRequirementsEnabled": True,
                 "modRequirements": {
                     "nexusRequirements": {

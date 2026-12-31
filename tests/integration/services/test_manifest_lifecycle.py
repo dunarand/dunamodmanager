@@ -21,7 +21,6 @@ import pytest
 
 from dunamodmanager.core.db.manager import DatabaseManager
 from dunamodmanager.core.plugins.base import BaseGamePlugin
-from dunamodmanager.core.plugins.models import DeployOrderConfig
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.deploy_order_service import DeployOrderService
 from dunamodmanager.core.services.game_launcher_service import GameLauncherService
@@ -41,6 +40,7 @@ from dunamodmanager.core.services.manifest.sync_service import (
     ManifestSyncService,
     ManifestSyncStatus,
 )
+from tests.test_doubles import create_manifest_plugin
 
 
 def _gen_uid(name: str) -> str:
@@ -56,21 +56,15 @@ def _create_mock_plugin(
 ) -> BaseGamePlugin:
     game_dir = root / "game"
     game_dir.mkdir(parents=True, exist_ok=True)
-    return BaseGamePlugin(
-        game_id="test_game",
+    return create_manifest_plugin(
+        game_dir,
         domain_name="test_domain",
-        display_name="Test Game",
-        deployment_root=game_dir,
+        strategy=strategy,
+        output_file=out_name,
+        entry_mapping=mapping or {},
+        hardcoded_masters=hardcoded or [],
         exe_names=["game"],
         launch_method="direct",
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy=strategy,
-            output_file=out_name,
-            backup_retention=3,
-            entry_mapping=mapping or {},
-            hardcoded_masters=hardcoded or [],
-        ),
     )
 
 

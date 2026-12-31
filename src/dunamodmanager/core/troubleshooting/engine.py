@@ -148,7 +148,8 @@ class TroubleshootingEngine:
             cached = self._definitions.get(path)
             if cached and cached[:2] == signature:
                 return deepcopy(cached[2])
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
         if not isinstance(data, dict):
             raise ValueError("Expected a troubleshooting configuration mapping")
         with self._definitions_lock:

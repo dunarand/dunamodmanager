@@ -22,28 +22,19 @@ from dunamodmanager.core.archive import InvalidArchiveError, extract_archive
 from dunamodmanager.core.archive_process import ArchiveLimitError
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
-from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
 from dunamodmanager.core.manager import ModManager
-from dunamodmanager.core.models.enums import ModSourceType, ModStatus
-from dunamodmanager.core.models.mod_identity import ProviderModReference
+from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.core.models.recipe import StagingRecipe
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
     DeploymentManifest,
-    DeploymentRule,
     DeployOrderConfig,
 )
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
 from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
-
-
-def _allocate_mod_uid(db: DatabaseManager, game_domain: str, provider_id: str) -> str:
-    return (
-        ModIdentitiesRepository(db.conn_mgr)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )
+from tests.test_doubles import create_test_plugin
+from tests.test_doubles import mod_identity as _allocate_mod_uid
 
 
 def _write_zip(path: Path, files: dict[str, bytes | str]) -> None:
@@ -58,12 +49,9 @@ def _make_copy_plugin(
     *,
     deploy_order: DeployOrderConfig | None = None,
 ) -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=game_dir,
-        deployment_rules=[DeploymentRule(pattern="**", strategy="copy")],
+    return create_test_plugin(
+        game_dir,
+        strategy="copy",
         deploy_order=deploy_order or DeployOrderConfig(),
     )
 

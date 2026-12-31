@@ -344,7 +344,8 @@ class ToolConfigLoader:
             if path is None or not path.is_file():
                 continue
             try:
-                data = yaml.safe_load(path.read_text(encoding="utf-8"))
+                loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+                data = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
             except (OSError, UnicodeError, yaml.YAMLError) as error:
                 raise ValueError(f"Cannot load tool configuration {path}: {error}") from error
             errors = validate_tools_config(data, partial=path == user_yaml)

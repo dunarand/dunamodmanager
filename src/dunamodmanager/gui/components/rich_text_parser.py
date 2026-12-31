@@ -280,7 +280,7 @@ class RichTextParser:
 
         # Unwrap code blocks nested directly in quote blocks
         s = re.sub(
-            r"\[quote(?:=[^\]]*)?\]\s*(\[code\].*?\[/code\])\s*\[/quote\]",
+            r"\[quote(?:=[^\[\]\n]*)?\]\s*(\[code\].*?\[/code\])\s*\[/quote\]",
             r"\1",
             s,
             flags=re.DOTALL | re.IGNORECASE,
@@ -412,7 +412,7 @@ class RichTextParser:
                 flags=re.IGNORECASE,
             )
             s = re.sub(
-                r"\[(center|left|right|justify|b|i|u|s|strike|sub|sup|quote|code|heading|h[1-6]|spoiler|list|\*)(?:=[^\]]*)?\]\s*\[/\1\]",
+                r"\[(center|left|right|justify|b|i|u|s|strike|sub|sup|quote|code|heading|h[1-6]|spoiler|list|\*)(?:=[^\[\]\n]*)?\]\s*\[/\1\]",
                 "",
                 s,
                 flags=re.IGNORECASE,
@@ -1251,13 +1251,13 @@ def extract_description_summary(raw_text: str, max_chars: int | None = None) -> 
     # 9. Strip empty BBCode tags
     for _ in range(3):
         s = re.sub(
-            r"\[([a-zA-Z0-9*_-]+)[^\]]*\]\s*\[/\1\]",
+            r"\[([a-zA-Z0-9*_-]+)[^\[\]\n]*\]\s*\[/\1\]",
             "",
             s,
             flags=re.IGNORECASE,
         )
     # 10. Strip remaining BBCode tags
-    s = re.sub(r"\[/?[a-zA-Z0-9*_-]+(?:=[^\]]*)?\]", "", s)
+    s = re.sub(r"\[/?[a-zA-Z0-9*_-]+(?:=[^\[\]\n]*)?\]", "", s)
     # 11. Strip markdown formatting
     s = re.sub(r"^[-*_]{3,}\s*$", "", s, flags=re.MULTILINE)
     s = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", s)

@@ -163,6 +163,14 @@ def test_mod_update_detection_distinct_main_files_no_cross_flag(
     )
     files_data = [
         {
+            "file_id": "46990",
+            "name": "Test Vehicle Main Bodykit",
+            "version": "1.3.0",
+            "category_name": "OLD_VERSION",
+            "category_id": 4,
+            "uploaded_timestamp": 1700000000,
+        },
+        {
             "file_id": "46991",
             "name": "Test Vehicle Optional Bodykit",
             "version": "1.0",

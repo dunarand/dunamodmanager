@@ -13,6 +13,7 @@ Asserts that GMarkupError is never triggered and UI widgets render safely withou
 
 from __future__ import annotations
 
+from dunamodmanager.core.i18n.markup import sanitize_display_text
 from dunamodmanager.gui.utils.markup import safe_markup, safe_markup_escape
 
 ADVERSARIAL_MARKUP_PAYLOADS: list[str] = [
@@ -49,13 +50,14 @@ def test_safe_markup_escape_prevents_pango_crashes() -> None:
         # 1. Low-level Pango parser validation
         # Pango.parse_markup raises GLib.GError if XML is malformed
         success, attr_list, plain_text, accel_char = Pango.parse_markup(escaped, -1, "\x00")
+        expected_plain = sanitize_display_text(payload)
         assert success is True
-        assert len(plain_text) >= 0
+        assert plain_text == expected_plain
 
         # 2. GTK4 widget set_markup validation
         label.set_markup(escaped)
         rendered_text = label.get_text()
-        assert len(rendered_text) >= 0
+        assert rendered_text == expected_plain
 
 
 def test_safe_markup_template_interpolation_fuzzing() -> None:

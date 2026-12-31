@@ -10,30 +10,19 @@ from gi.repository import Adw, GLib, Gtk  # type: ignore # noqa: E402
 
 from dunamodmanager.core.config import config  # noqa: E402
 from dunamodmanager.gui.main_window import MainWindow, ModItem  # noqa: E402
+from tests.async_helpers import (  # noqa: E402
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+)
 from tests.gui.identity_data import uid as fixture_uid  # noqa: E402
-
-
-def test_file_icons_cover_common_staged_file_types() -> None:
-    from dunamodmanager.gui import symbolic_icons as icons
-    from dunamodmanager.gui.mod_details import get_file_icon_name
-
-    assert get_file_icon_name("init.lua") == icons.SCRIPT_FILE
-    assert get_file_icon_name("script.py") == icons.SCRIPT_FILE
-    assert get_file_icon_name("config.json") == icons.STRUCTURED_FILE
-    assert get_file_icon_name("settings.ini") == icons.SETTINGS_FILE
-    assert get_file_icon_name("script.reds") == icons.SOURCE_FILE
-    assert get_file_icon_name("mod.DLL") == icons.BINARY_FILE
-    assert get_file_icon_name("mod.zip") == icons.ARCHIVE
-    assert get_file_icon_name("texture.dds") == icons.IMAGE
-    assert get_file_icon_name("readme.txt") == icons.TEXT_DOCUMENT
-    assert get_file_icon_name("README") == icons.FILE
 
 
 def test_file_structure_widget() -> None:
     """FileStructureWidget creates structured hierarchical rows."""
     from dunamodmanager.gui import symbolic_icons as icons
     from dunamodmanager.gui.mod_details import FileStructureWidget
-    from tests.async_helpers import find_widgets
 
     paths = [
         "r6/scripts/SampleFeature/ApplyValues.reds",
@@ -41,22 +30,10 @@ def test_file_structure_widget() -> None:
         "r6/scripts/SampleFeature/config.reds",
     ]
 
-    def _collect_texts(w) -> list[str]:
-        texts: list[str] = []
-        if isinstance(w, Gtk.Label):
-            texts.append(w.get_text())
-        if isinstance(w, Gtk.Expander):
-            lbl = w.get_label_widget()
-            if lbl:
-                texts.extend(_collect_texts(lbl))
-        child = w.get_first_child()
-        while child:
-            texts.extend(_collect_texts(child))
-            child = child.get_next_sibling()
-        return texts
-
     widget = FileStructureWidget(paths)
-    text = " ".join(_collect_texts(widget))
+    text = " ".join(
+        lbl.get_text() for lbl in find_widgets(widget, Gtk.Label, include_expander_parts=True)
+    )
 
     assert "r6" in text
     assert "scripts" in text
@@ -70,61 +47,10 @@ def test_file_structure_widget() -> None:
 
     # Empty paths
     empty_widget = FileStructureWidget([])
-    empty_text = " ".join(_collect_texts(empty_widget))
+    empty_text = " ".join(
+        lbl.get_text() for lbl in find_widgets(empty_widget, Gtk.Label, include_expander_parts=True)
+    )
     assert "No files found" in empty_text
-
-
-def test_download_row_tooltips() -> None:
-    """DownloadRow sets tooltips for truncated title and file name."""
-    from dunamodmanager.core.downloader import DownloadJob
-    from dunamodmanager.gui.downloads import DownloadRow
-
-    job = DownloadJob(
-        game_domain="test_game",
-        mod_uid="0ac1a93e-5ca7-5688-ada8-f16e72c9ddc1",
-        file_id="67890",
-        url="https://example.com/mod.zip",
-        title="Very Long Mod Title That Might Ellipsize",
-        expected_filename="Very_Long_Filename_For_The_Mod_Package.zip",
-    )
-    row = DownloadRow(job)
-
-    assert "Very Long Mod Title That Might Ellipsize" in (row.title_lbl.get_tooltip_text() or "")
-    assert row.file_lbl.get_tooltip_text() == "Very_Long_Filename_For_The_Mod_Package.zip"
-
-    # Test update
-    job2 = DownloadJob(
-        game_domain="test_game",
-        mod_uid="0ac1a93e-5ca7-5688-ada8-f16e72c9ddc1",
-        file_id="67890",
-        url="https://example.com/mod.zip",
-        title="Updated Title",
-        expected_filename="Updated_File.zip",
-    )
-    row.update(job2)
-    assert "Updated Title" in (row.title_lbl.get_tooltip_text() or "")
-    assert row.file_lbl.get_tooltip_text() == "Updated_File.zip"
-
-
-def test_logs_pane_soft_wrap() -> None:
-    """LogsPane initializes and toggles soft wrapping mode."""
-    import gi
-
-    gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk  # type: ignore
-
-    from dunamodmanager.core.config import config
-    from dunamodmanager.gui.logs_pane import LogsPane
-
-    config.log_soft_wrap = True
-    pane = LogsPane()
-    assert pane.text_view.get_wrap_mode() == Gtk.WrapMode.WORD_CHAR
-
-    pane.set_soft_wrap(False)
-    assert pane.text_view.get_wrap_mode() == Gtk.WrapMode.NONE
-
-    pane.set_soft_wrap(True)
-    assert pane.text_view.get_wrap_mode() == Gtk.WrapMode.WORD_CHAR
 
 
 def test_logs_pane_colored_log_levels() -> None:
@@ -155,30 +81,6 @@ def test_logs_pane_colored_log_levels() -> None:
         assert res is not None
         m_start, _ = res
         assert m_start.has_tag(tag)
-
-
-def test_setup_text_and_status_cells_attach_children() -> None:
-    """Verify setup_text_cell and setup_status_cell attach required child widget hierarchy."""
-
-    mock_manager = MagicMock()
-    mock_manager.get_known_games.return_value = ["test_game"]
-    mock_manager.get_local_mods.return_value = []
-
-    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
-        win = MainWindow()
-
-        # Text cell setup
-        text_item = Gtk.ListItem()
-        win.setup_text_cell(Gtk.SignalListItemFactory(), text_item, "title")
-        t_box = text_item.get_child()
-        assert t_box is not None
-
-        # Status cell setup
-        status_item = Gtk.ListItem()
-        win.setup_status_cell(Gtk.SignalListItemFactory(), status_item)
-        s_box = status_item.get_child()
-        assert s_box is not None
-        win.close()
 
 
 def test_lazy_status_popup_creation() -> None:
@@ -213,14 +115,7 @@ def test_lazy_status_popup_creation() -> None:
         assert split_btn.get_menu_model() is None
 
         # When popup func is invoked (simulating click on arrow), menu is built
-        c = split_btn.get_first_child()
-        menu_btn = None
-        while c:
-            if isinstance(c, Gtk.MenuButton):
-                menu_btn = c
-                break
-            c = c.get_next_sibling()
-
+        menu_btn = next(iter(find_widgets(split_btn, Gtk.MenuButton)), None)
         assert menu_btn is not None
         win._create_status_popup(menu_btn, status_item)
         assert menu_btn.get_menu_model() is not None
@@ -414,14 +309,11 @@ def test_summary_check_never_overrides_downloads_view_and_protocol_errors_respec
     mock_manager.get_local_mods.return_value = []
     mock_manager.db.get_installed_mod_summaries.return_value = [{"file_name": "mod.zip"}]
 
-    deferred: list[tuple] = []
-
-    def _defer(task, on_success=None, on_error=None, *, heavy=False):
-        deferred.append((task, on_success, on_error))
+    queue = BackgroundTaskQueue()
 
     with (
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
-        patch("dunamodmanager.gui.main_window.run_in_background", side_effect=_defer),
+        patch("dunamodmanager.gui.main_window.run_in_background", queue),
     ):
         win = MainWindow()
         try:
@@ -429,21 +321,21 @@ def test_summary_check_never_overrides_downloads_view_and_protocol_errors_respec
             win.current_game = "test_game"
             win.stack.set_visible_child_name("downloads")
             win._game_selection_seq = 1
-            deferred.clear()
+            queue.jobs.clear()
 
             win._schedule_summary_check_off_main("test_game", 1)
-            assert len(deferred) == 1
-            task, on_success, _ = deferred.pop()
-            on_success(task())
+            assert len(queue) == 1
+            queue.run_next(0)
             assert win.stack.get_visible_child_name() == "downloads"
 
             # Protocol error callbacks must not toast after _subscriptions_cleaned
             win.show_toast = MagicMock()
             win.handle_nxm_url("nxm://test_game/mods/10/files/20")
-            assert len(deferred) == 1
-            _t, _ok, on_err = deferred.pop()
+            assert len(queue) == 1
+            job = queue.jobs.pop()
             win._subscriptions_cleaned = True
-            on_err(RuntimeError("network error"))
+            assert job.on_error is not None
+            job.on_error(RuntimeError("network error"))
             win.show_toast.assert_not_called()
         finally:
             win.destroy()
@@ -476,9 +368,7 @@ def test_interrupted_troubleshooting_dialog_does_not_escape_plain_text() -> None
         ),
         patch(
             "dunamodmanager.gui.main_window.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, **_kw: (
-                on_success(task()) if on_success else task()
-            ),
+            run_in_background_sync,
         ),
         patch(
             "dunamodmanager.gui.main_window.plugin_registry.find_plugin",
@@ -513,9 +403,7 @@ def test_header_accessibility_paned_timers_and_game_card_context_triggers() -> N
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
         patch(
             "dunamodmanager.gui.main_window.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
+            run_in_background_sync,
         ),
     ):
         win = MainWindow()
@@ -543,9 +431,10 @@ def test_header_accessibility_paned_timers_and_game_card_context_triggers() -> N
             win._populate_profile_popover(win.profile_btn)
             pop_box = win._profile_popover.get_child()
             assert pop_box is not None
-            first_btn = pop_box.get_first_child()
+            first_btn = next(iter(find_widgets(pop_box, Gtk.Button)), None)
             assert isinstance(first_btn, Gtk.Button)
-            first_icon = first_btn.get_child().get_first_child()
+            first_icon = next(iter(find_widgets(first_btn, Gtk.Image)), None)
+            assert first_icon is not None
             assert first_icon.get_accessible_role() == Gtk.AccessibleRole.PRESENTATION
 
             # Paned layout tracks and cancels GLib timeout and idle sources
@@ -561,13 +450,16 @@ def test_header_accessibility_paned_timers_and_game_card_context_triggers() -> N
             config.active_game_id = "test_game"
             games_section = win.library_pane.games_section
             games_section.refresh_game_list(known_games=["test_game"])
-            game_row = None
-            child = games_section.nav_list.get_first_child()
-            while child is not None:
-                if getattr(child, "_is_game_row", False):
-                    game_row = child
-                    break
-                child = child.get_next_sibling()
+            game_row = next(
+                iter(
+                    find_widgets(
+                        games_section.nav_list,
+                        Gtk.ListBoxRow,
+                        predicate=lambda row: bool(getattr(row, "_is_game_row", False)),
+                    )
+                ),
+                None,
+            )
             assert game_row is not None
             connections = getattr(game_row, "_context_menu_connections", [])
             assert len(connections) == 4
@@ -618,21 +510,13 @@ def test_sidebar_profile_split_button_actions_and_async_popover(monkeypatch) -> 
     ]
     mock_manager.get_active_profile.return_value = {"profile_id": "default", "name": "Default"}
 
-    pending_callbacks = []
-
-    def _deferred_run_in_background(task, on_success=None, on_error=None, **_kw):
-        result = task()
-        if on_success is not None:
-            pending_callbacks.append((on_success, result))
+    queue = BackgroundTaskQueue()
 
     monkeypatch.setattr(config, "active_game_id", "test_game")
 
     with (
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
-        patch(
-            "dunamodmanager.gui.main_window.run_in_background",
-            side_effect=_deferred_run_in_background,
-        ),
+        patch("dunamodmanager.gui.main_window.run_in_background", queue),
     ):
         win = MainWindow()
         try:
@@ -642,15 +526,13 @@ def test_sidebar_profile_split_button_actions_and_async_popover(monkeypatch) -> 
             win.current_game = "test_game"
             win.library_pane.games_section.refresh_game_list(known_games=["test_game"])
             # Bypass the headless window stubs so GTK can manage popover focus.
-            from tests.async_helpers import wait_until
-
             Gtk.Widget.set_visible(win, True)
             wait_until(win.get_mapped)
             ctx = GLib.MainContext.default()
             while ctx.pending():
                 ctx.iteration(False)
 
-            pending_callbacks.clear()
+            queue.jobs.clear()
             assert win.profile_btn.get_parent() is not None
 
             # Primary button click opens Manage Profiles dialog
@@ -660,15 +542,14 @@ def test_sidebar_profile_split_button_actions_and_async_popover(monkeypatch) -> 
 
             # Dropdown chevron opens popover and triggers async population
             win.profile_btn.popup()
-            wait_until(lambda: win._profile_popover.get_visible() and len(pending_callbacks) == 1)
+            wait_until(lambda: win._profile_popover.get_visible() and len(queue) == 1)
 
             assert win._profile_popover.get_visible() is True
-            assert len(pending_callbacks) == 1
+            assert len(queue) == 1
 
             # Completing the async profile fetch keeps the popover open with profiles,
             # horizontal separator, and Add Profile (without redundant Manage Profiles item)
-            on_success, result = pending_callbacks.pop()
-            on_success(result)
+            queue.run_next(0)
             while ctx.pending():
                 ctx.iteration(False)
 
@@ -676,11 +557,7 @@ def test_sidebar_profile_split_button_actions_and_async_popover(monkeypatch) -> 
 
             pop_box = win._profile_popover.get_child()
             assert pop_box is not None
-            children = []
-            child = pop_box.get_first_child()
-            while child is not None:
-                children.append(child)
-                child = child.get_next_sibling()
+            children = list(pop_box)
 
             assert len(children) == 4
             assert isinstance(children[0], Gtk.Button)
@@ -692,17 +569,15 @@ def test_sidebar_profile_split_button_actions_and_async_popover(monkeypatch) -> 
             # Active profile shows only the green dot (no redundant "Active" text pill)
             from dunamodmanager.gui import symbolic_icons as icons
 
-            active_row_box = children[0].get_child()
-            active_icon = active_row_box.get_first_child()
-            assert isinstance(active_icon, Gtk.Image)
-            assert active_icon.get_icon_name() == icons.ACTIVE_PROFILE
-            assert active_icon.has_css_class("success")
-            assert active_icon.get_opacity() == 1.0
-            active_name_lbl = active_icon.get_next_sibling()
-            assert isinstance(active_name_lbl, Gtk.Label)
-            assert active_name_lbl.get_next_sibling() is None
+            active_icons = find_widgets(children[0], Gtk.Image)
+            active_labels = find_widgets(children[0], Gtk.Label)
+            assert len(active_icons) == 1
+            assert active_icons[0].get_icon_name() == icons.ACTIVE_PROFILE
+            assert active_icons[0].has_css_class("success")
+            assert active_icons[0].get_opacity() == 1.0
+            assert len(active_labels) == 1
 
-            inactive_icon = children[1].get_child().get_first_child()
+            inactive_icon = next(iter(find_widgets(children[1], Gtk.Image)), None)
             assert isinstance(inactive_icon, Gtk.Image)
             assert inactive_icon.get_opacity() == 0.0
 
@@ -713,17 +588,18 @@ def test_sidebar_profile_split_button_actions_and_async_popover(monkeypatch) -> 
             win.profile_btn.popup()
             while ctx.pending():
                 ctx.iteration(False)
-            on_success, result = pending_callbacks.pop()
-            on_success(result)
+            queue.run_next(0)
             while ctx.pending():
                 ctx.iteration(False)
 
             pop_box = win._profile_popover.get_child()
-            first_row = pop_box.get_first_child()
-            second_row = first_row.get_next_sibling()
-            assert first_row.get_child().get_first_child().get_icon_name() == icons.ACTIVE_PROFILE
-            assert first_row.get_child().get_first_child().has_css_class("success")
-            viewed_icon = second_row.get_child().get_first_child()
+            profile_buttons = [w for w in pop_box if isinstance(w, Gtk.Button)]
+            first_icon = next(iter(find_widgets(profile_buttons[0], Gtk.Image)), None)
+            assert first_icon is not None
+            assert first_icon.get_icon_name() == icons.ACTIVE_PROFILE
+            assert first_icon.has_css_class("success")
+            viewed_icon = next(iter(find_widgets(profile_buttons[1], Gtk.Image)), None)
+            assert viewed_icon is not None
             assert viewed_icon.get_icon_name() == icons.VIEW_PROFILE
             assert viewed_icon.get_opacity() == 1.0
         finally:

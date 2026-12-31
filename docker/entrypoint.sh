@@ -143,21 +143,33 @@ case "${CMD}" in
             BROADWAY_PID=$!
 
             # Bounded readiness check: wait up to 5s for the socket/port
-            READY=0
-            for _ in {1..50}; do
-                if ! kill -0 "${BROADWAY_PID}" 2>/dev/null; then
-                    echo "[entrypoint] ERROR: gtk4-broadwayd exited unexpectedly on startup." >&2
-                    wait "${BROADWAY_PID}" || true
-                    exit 1
-                fi
-                if python3 -c "import socket; s = socket.socket(); s.connect(('127.0.0.1', int('${PORT}'))); s.close()" 2>/dev/null; then
-                    READY=1
-                    break
-                fi
-                sleep 0.1
-            done
+            POLL_RC=0
+            python3 -c '
+import os, pathlib, socket, sys, time
+pid = int(sys.argv[1])
+port = int(sys.argv[2])
+proc_stat = pathlib.Path(f"/proc/{pid}/stat")
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    try:
+        os.kill(pid, 0)
+        if proc_stat.is_file() and proc_stat.read_text(encoding="utf-8", errors="ignore").rpartition(") ")[2].startswith("Z"):
+            sys.exit(2)
+    except OSError:
+        sys.exit(2)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+            sys.exit(0)
+    except OSError:
+        time.sleep(0.02)
+sys.exit(1)
+' "${BROADWAY_PID}" "${PORT}" || POLL_RC=$?
 
-            if [ "${READY}" -ne 1 ]; then
+            if [ "${POLL_RC}" -eq 2 ]; then
+                echo "[entrypoint] ERROR: gtk4-broadwayd exited unexpectedly on startup." >&2
+                wait "${BROADWAY_PID}" || true
+                exit 1
+            elif [ "${POLL_RC}" -ne 0 ]; then
                 echo "[entrypoint] ERROR: Timed out waiting for gtk4-broadwayd on port ${PORT}." >&2
                 exit 1
             fi

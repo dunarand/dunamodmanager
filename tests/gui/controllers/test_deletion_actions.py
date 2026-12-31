@@ -9,9 +9,11 @@ gi.require_version("GLib", "2.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import GLib  # type: ignore # noqa: E402
 
+from dunamodmanager.core.i18n import translate, translate_plural  # noqa: E402
 from dunamodmanager.core.services import BatchResult  # noqa: E402
 from dunamodmanager.gui.controllers.mod_actions import ModActionsController  # noqa: E402
 from dunamodmanager.gui.models import ModItem  # noqa: E402
+from tests.async_helpers import run_in_background_sync  # noqa: E402
 from tests.gui.controllers.helpers import create_mock_window  # noqa: E402
 
 
@@ -102,7 +104,7 @@ def test_on_delete_mod_single_success():
         ),
         patch(
             "dunamodmanager.gui.controllers.mod_actions.deletion.run_in_background",
-            side_effect=lambda task, on_success, on_error: on_success(task()),
+            side_effect=run_in_background_sync,
         ),
     ):
         param = GLib.Variant.new_string("08a14791-9e48-57c1-98f4-efb2b6df2c25")
@@ -124,7 +126,9 @@ def test_on_delete_mod_single_success():
         win.manager.delete_mods_batch.assert_called_once_with("test_game", [item])
         win.spinner.stop.assert_called_once()
         win.load_mods_from_db.assert_called_once_with(immediate=True)
-        win.show_toast.assert_called_once_with("Deleted 1 mod")
+        win.show_toast.assert_called_once_with(
+            translate_plural("ui.controllers.mod_actions.deletion.deleted_count", 1)
+        )
 
 
 def test_on_delete_mod_single_error():
@@ -168,7 +172,12 @@ def test_on_delete_mod_single_error():
         callback(dlg, "delete")
 
         win.spinner.stop.assert_called_once()
-        win.show_toast.assert_called_once_with("Failed to delete mod(s): disk write failure")
+        win.show_toast.assert_called_once_with(
+            translate(
+                "ui.controllers.mod_actions.deletion.failed_delete",
+                error="disk write failure",
+            )
+        )
 
 
 def test_on_delete_mod_batch():
@@ -205,7 +214,7 @@ def test_on_delete_mod_batch():
         ),
         patch(
             "dunamodmanager.gui.controllers.mod_actions.deletion.run_in_background",
-            side_effect=lambda task, on_success, on_error: on_success(task()),
+            side_effect=run_in_background_sync,
         ),
     ):
         param = GLib.Variant.new_string("BATCH")
@@ -218,7 +227,9 @@ def test_on_delete_mod_batch():
         callback(dlg, "delete")
 
         win.manager.delete_mods_batch.assert_called_once_with("test_game", [item1, item2])
-        win.show_toast.assert_called_once_with("Deleted 2 mods")
+        win.show_toast.assert_called_once_with(
+            translate_plural("ui.controllers.mod_actions.deletion.deleted_count", 2)
+        )
 
 
 def test_on_delete_file_empty_guard():
@@ -300,7 +311,7 @@ def test_on_delete_file_success_and_error():
         ),
         patch(
             "dunamodmanager.gui.controllers.mod_actions.deletion.run_in_background",
-            side_effect=lambda task, on_success, on_error: on_success(task()),
+            side_effect=run_in_background_sync,
         ),
     ):
         param = GLib.Variant.new_string("08a14791-9e48-57c1-98f4-efb2b6df2c25")
@@ -313,7 +324,9 @@ def test_on_delete_file_success_and_error():
         win.manager.delete_local_file.assert_called_once_with(
             "test_game", "active.zip", "08a14791-9e48-57c1-98f4-efb2b6df2c25", "Mod 101"
         )
-        win.show_toast.assert_called_once_with("Deleted active file for 1 mod")
+        win.show_toast.assert_called_once_with(
+            translate_plural("ui.controllers.mod_actions.deletion.deleted_file_count", 1)
+        )
 
     # Error case
     win.reset_mock()
@@ -341,7 +354,12 @@ def test_on_delete_file_success_and_error():
         callback(dlg, "delete")
 
         win.spinner.stop.assert_called_once()
-        win.show_toast.assert_called_once_with("Failed to delete files: lock error")
+        win.show_toast.assert_called_once_with(
+            translate(
+                "ui.controllers.mod_actions.deletion.failed_delete_files",
+                error="lock error",
+            )
+        )
 
 
 def test_on_delete_other_versions_no_other():
@@ -360,7 +378,9 @@ def test_on_delete_other_versions_no_other():
     param = GLib.Variant.new_string("08a14791-9e48-57c1-98f4-efb2b6df2c25")
     controller.on_delete_other_versions(None, param)
 
-    win.show_toast.assert_called_once_with("No other versions to delete")
+    win.show_toast.assert_called_once_with(
+        translate("ui.controllers.mod_actions.deletion.no_other_versions")
+    )
     win.manager.delete_other_versions.assert_not_called()
 
 
@@ -410,7 +430,7 @@ def test_on_delete_other_versions_success_and_error():
         ),
         patch(
             "dunamodmanager.gui.controllers.mod_actions.deletion.run_in_background",
-            side_effect=lambda task, on_success, on_error: on_success(task()),
+            side_effect=run_in_background_sync,
         ),
     ):
         param = GLib.Variant.new_string("08a14791-9e48-57c1-98f4-efb2b6df2c25")
@@ -423,7 +443,9 @@ def test_on_delete_other_versions_success_and_error():
         win.manager.delete_other_versions.assert_called_once_with(
             "test_game", "08a14791-9e48-57c1-98f4-efb2b6df2c25", "Mod 101", "v2.zip"
         )
-        win.show_toast.assert_called_once_with("Deleted 1 non-active version file")
+        win.show_toast.assert_called_once_with(
+            translate_plural("ui.controllers.mod_actions.deletion.deleted_other_versions_count", 1)
+        )
 
     # Error test
     win.reset_mock()
@@ -453,7 +475,12 @@ def test_on_delete_other_versions_success_and_error():
 
         win.spinner.stop.assert_called_once()
         win.load_mods_from_db.assert_called_once_with(immediate=True)
-        win.show_toast.assert_called_once_with("Failed to delete other versions: permission denied")
+        win.show_toast.assert_called_once_with(
+            translate(
+                "ui.controllers.mod_actions.deletion.failed_delete_other_versions",
+                error="permission denied",
+            )
+        )
 
 
 pytestmark = pytest.mark.usefixtures("test_plugin")

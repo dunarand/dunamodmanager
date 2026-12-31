@@ -80,7 +80,8 @@ def test_log_export_util_anonymize_text(monkeypatch) -> None:
 
     assert "/home/testuser" not in sanitized
     assert "~/.local/share" in sanitized
-    assert "C:/users/<user>" in sanitized or "testuser" not in sanitized
+    assert "C:/users/<user>" in sanitized
+    assert "testuser" not in sanitized
 
 
 def test_log_exports_and_clipboard_redact_untrusted_messages(monkeypatch) -> None:

@@ -142,10 +142,13 @@ def test_replacement_failure_restores_staging_and_hardlink_ownership(
 def test_outer_failure_restores_unstaged_tree(package) -> None:
     staged, _, plugin = package
     original = (staged / "tool.exe").read_bytes()
-    with pytest.raises(OSError), deployment_transaction():
+    unstaged = False
+    with pytest.raises(OSError, match="later state persistence failed"), deployment_transaction():
         unstage_mod(plugin.game_id, staged.name.rsplit("_", 1)[-1], "Package", staging_dir=staged)
         assert not staged.exists()
+        unstaged = True
         raise OSError(errno.ENOSPC, "later state persistence failed")
+    assert unstaged is True
     assert (staged / "tool.exe").read_bytes() == original
 
 

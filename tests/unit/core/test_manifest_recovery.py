@@ -22,7 +22,8 @@ from dunamodmanager.core.services.manifest import (
     TxtLinesManifestWriter,
 )
 from dunamodmanager.core.services.manifest.sync_service import ManifestSyncService
-from tests.unit.core.test_bethesda_header_parser import _build_tes4_record
+from tests.test_doubles import build_tes4_record as _build_tes4_record
+from tests.test_doubles import create_test_plugin
 
 
 @pytest.fixture
@@ -39,10 +40,7 @@ def manifest_target(tmp_path: Path) -> tuple[Path, dict[Path, str]]:
 
 
 def _plugin(strategy: str, **options) -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
+    return create_test_plugin(
         deploy_order=DeployOrderConfig(enabled=True, strategy=strategy, **options),
     )
 

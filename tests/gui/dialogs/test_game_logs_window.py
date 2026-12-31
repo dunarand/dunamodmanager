@@ -1,9 +1,7 @@
 # pyright: reportAttributeAccessIssue=false
 """Tests for GameLogsWindow covering log discovery, error states, and dismissal."""
 
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 from unittest.mock import patch
 
 import gi
@@ -17,22 +15,8 @@ from gi.repository import Adw, Gdk, Gtk  # noqa: E402
 from dunamodmanager.core.i18n import translate  # noqa: E402
 from dunamodmanager.core.plugins.base import BaseGamePlugin  # noqa: E402
 from dunamodmanager.gui.game_logs_dialog import GameLogsWindow  # noqa: E402
-
-
-def _find_widgets(root: Gtk.Widget, predicate: Callable[[Gtk.Widget], bool]) -> list[Gtk.Widget]:
-    """Recursively search widget tree for nodes satisfying the predicate."""
-    found: list[Gtk.Widget] = []
-
-    def _walk(w: Gtk.Widget) -> None:
-        if predicate(w):
-            found.append(w)
-        child = w.get_first_child()
-        while child:
-            _walk(child)
-            child = child.get_next_sibling()
-
-    _walk(root)
-    return found
+from tests.async_helpers import find_widgets, run_in_background_sync  # noqa: E402
+from tests.test_doubles import create_test_plugin  # noqa: E402
 
 
 def _trigger_escape(window: Gtk.Widget) -> bool:
@@ -46,34 +30,12 @@ def _trigger_escape(window: Gtk.Widget) -> bool:
     return False
 
 
-def _sync_run_in_background(
-    task: Callable[..., Any],
-    on_success: Callable[[Any], None] | None = None,
-    on_error: Callable[[Exception], None] | None = None,
-    *args: Any,
-    **kwargs: Any,
-) -> None:
-    """Execute background task synchronously for deterministic test assertions."""
-    try:
-        res = task(*args, **kwargs)
-        if on_success:
-            on_success(res)
-    except Exception as exc:
-        if on_error:
-            on_error(exc)
-
-
 @pytest.fixture
 def mock_plugin(tmp_path: Path) -> BaseGamePlugin:
     """Synthetic configured plugin for game log dialog tests."""
     deployment_root = tmp_path / "game_deployment"
     deployment_root.mkdir(parents=True, exist_ok=True)
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Domain Game",
-        deployment_root=deployment_root,
-    )
+    return create_test_plugin(deployment_root, display_name="Test Domain Game")
 
 
 def test_game_logs_window_instantiation_and_discovery_success(
@@ -101,7 +63,7 @@ def test_game_logs_window_instantiation_and_discovery_success(
     with (
         patch(
             "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=_sync_run_in_background,
+            side_effect=run_in_background_sync,
         ),
         patch(
             "dunamodmanager.gui.game_logs_dialog.get_resolved_game_logs",
@@ -120,16 +82,16 @@ def test_game_logs_window_instantiation_and_discovery_success(
             )
             assert win.get_title() == expected_title
 
-            groups = _find_widgets(win, lambda w: isinstance(w, Adw.PreferencesGroup))
-            group_titles = [g.get_title() for g in groups if isinstance(g, Adw.PreferencesGroup)]
+            groups = find_widgets(win, Adw.PreferencesGroup)
+            group_titles = [g.get_title() for g in groups]
 
             assert translate("ui.game_logs.mod_logs_title") in group_titles
             assert translate("ui.game_logs.game_logs_title") in group_titles
             assert translate("ui.game_logs.env_paths_title") in group_titles
 
             # Verify action rows and buttons
-            rows = _find_widgets(win, lambda w: isinstance(w, Adw.ActionRow))
-            row_titles = [r.get_title() for r in rows if isinstance(r, Adw.ActionRow)]
+            rows = find_widgets(win, Adw.ActionRow)
+            row_titles = [r.get_title() for r in rows]
 
             assert "mod/debug.log" in row_titles
             assert "mod/missing.log" in row_titles
@@ -137,13 +99,11 @@ def test_game_logs_window_instantiation_and_discovery_success(
             assert translate("ui.game_logs.deployment_dir") in row_titles
             assert translate("ui.game_logs.wine_prefix") in row_titles
 
-            buttons = _find_widgets(win, lambda w: isinstance(w, Gtk.Button))
+            buttons = find_widgets(win, Gtk.Button)
 
             # Test clicking the Open button for existing mod log
             open_buttons = [
-                b
-                for b in buttons
-                if isinstance(b, Gtk.Button) and b.get_label() == translate("ui.game_logs.open_btn")
+                b for b in buttons if b.get_label() == translate("ui.game_logs.open_btn")
             ]
             assert len(open_buttons) >= 3  # mod log, engine log, deployment root, proton prefix
 
@@ -152,9 +112,7 @@ def test_game_logs_window_instantiation_and_discovery_success(
             mock_open_path.assert_called_with(mod_log_path)
 
             # Missing log button should be disabled with "Not Found" label
-            missing_buttons = [
-                b for b in buttons if isinstance(b, Gtk.Button) and b.get_label() == "Not Found"
-            ]
+            missing_buttons = [b for b in buttons if b.get_label() == "Not Found"]
             assert len(missing_buttons) == 1
             assert not missing_buttons[0].get_sensitive()
         finally:
@@ -169,7 +127,7 @@ def test_game_logs_window_empty_logs_display(mock_plugin: BaseGamePlugin) -> Non
     with (
         patch(
             "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=_sync_run_in_background,
+            side_effect=run_in_background_sync,
         ),
         patch(
             "dunamodmanager.gui.game_logs_dialog.get_resolved_game_logs",
@@ -179,14 +137,14 @@ def test_game_logs_window_empty_logs_display(mock_plugin: BaseGamePlugin) -> Non
     ):
         win = GameLogsWindow(mock_plugin)
         try:
-            rows = _find_widgets(win, lambda w: isinstance(w, Adw.ActionRow))
-            row_titles = [r.get_title() for r in rows if isinstance(r, Adw.ActionRow)]
+            rows = find_widgets(win, Adw.ActionRow)
+            row_titles = [r.get_title() for r in rows]
 
             assert translate("ui.game_logs.mod_logs_empty_title") in row_titles
             assert translate("ui.game_logs.game_logs_empty_title") in row_titles
 
             # Check that deployment root and proton prefix rows indicate not detected / configured
-            subtitles = [r.get_subtitle() for r in rows if isinstance(r, Adw.ActionRow)]
+            subtitles = [r.get_subtitle() for r in rows]
             assert "Not configured" in subtitles
             assert "Not detected or not running Proton" in subtitles
         finally:
@@ -200,7 +158,7 @@ def test_game_logs_window_discovery_error_boundary(mock_plugin: BaseGamePlugin) 
     with (
         patch(
             "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=_sync_run_in_background,
+            side_effect=run_in_background_sync,
         ),
         patch(
             "dunamodmanager.gui.game_logs_dialog.get_resolved_game_logs",
@@ -209,18 +167,13 @@ def test_game_logs_window_discovery_error_boundary(mock_plugin: BaseGamePlugin) 
     ):
         win = GameLogsWindow(mock_plugin)
         try:
-            groups = _find_widgets(win, lambda w: isinstance(w, Adw.PreferencesGroup))
-            group_titles = [g.get_title() for g in groups if isinstance(g, Adw.PreferencesGroup)]
+            groups = find_widgets(win, Adw.PreferencesGroup)
+            group_titles = [g.get_title() for g in groups]
             assert translate("ui.game_logs.error_title") in group_titles
 
-            rows = _find_widgets(win, lambda w: isinstance(w, Adw.ActionRow))
+            rows = find_widgets(win, Adw.ActionRow)
             error_row = next(
-                (
-                    r
-                    for r in rows
-                    if isinstance(r, Adw.ActionRow)
-                    and r.get_title() == translate("ui.game_logs.error_desc")
-                ),
+                (r for r in rows if r.get_title() == translate("ui.game_logs.error_desc")),
                 None,
             )
             assert error_row is not None
@@ -236,7 +189,7 @@ def test_game_logs_window_escape_key_closes(mock_plugin: BaseGamePlugin) -> None
     with (
         patch(
             "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=_sync_run_in_background,
+            side_effect=run_in_background_sync,
         ),
         patch(
             "dunamodmanager.gui.game_logs_dialog.get_resolved_game_logs",
@@ -263,7 +216,7 @@ def test_game_logs_window_open_path_safety(mock_plugin: BaseGamePlugin, tmp_path
     with (
         patch(
             "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=_sync_run_in_background,
+            side_effect=run_in_background_sync,
         ),
         patch(
             "dunamodmanager.gui.game_logs_dialog.get_resolved_game_logs",

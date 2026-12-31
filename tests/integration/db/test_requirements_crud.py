@@ -32,11 +32,11 @@ def test_db_requirements_crud(isolated_db):
     # Retrieve requirements
     reqs = isolated_db.get_mod_requirements("test_game", parent_1)
     assert len(reqs) == 2
-    codeware = next(r for r in reqs if r["req_mod_uid"] == parent_2)
-    assert codeware["req_mod_name"] == "Test Core Library"
-    assert codeware["is_external"] is False
-    assert codeware["is_ignored"] is False
-    assert not codeware["is_optional_override"]
+    core_lib = next(r for r in reqs if r["req_mod_uid"] == parent_2)
+    assert core_lib["req_mod_name"] == "Test Core Library"
+    assert core_lib["is_external"] is False
+    assert core_lib["is_ignored"] is False
+    assert not core_lib["is_optional_override"]
 
     # Retrieve DLC
     dlcs = isolated_db.get_mod_dlc_requirements("test_game", parent_1)
@@ -48,18 +48,18 @@ def test_db_requirements_crud(isolated_db):
         "test_game", parent_1, parent_2, is_ignored=True, is_optional=True
     )
     reqs_after = isolated_db.get_mod_requirements("test_game", parent_1)
-    codeware_after = next(r for r in reqs_after if r["req_mod_uid"] == parent_2)
-    assert codeware_after["is_ignored"] is True
-    assert codeware_after["is_optional_override"] is True
+    core_lib_after = next(r for r in reqs_after if r["req_mod_uid"] == parent_2)
+    assert core_lib_after["is_ignored"] is True
+    assert core_lib_after["is_optional_override"] is True
 
     # Clear override
     isolated_db.set_requirement_override(
         "test_game", parent_1, parent_2, is_ignored=False, is_optional=False
     )
     reqs_cleared = isolated_db.get_mod_requirements("test_game", parent_1)
-    codeware_cleared = next(r for r in reqs_cleared if r["req_mod_uid"] == parent_2)
-    assert codeware_cleared["is_ignored"] is False
-    assert codeware_cleared["is_optional_override"] is False
+    core_lib_cleared = next(r for r in reqs_cleared if r["req_mod_uid"] == parent_2)
+    assert core_lib_cleared["is_ignored"] is False
+    assert core_lib_cleared["is_optional_override"] is False
 
 
 def test_custom_mod_requirements(isolated_db, request):

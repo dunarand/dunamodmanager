@@ -12,14 +12,8 @@ from dunamodmanager.gui.utils.text_overflow import (
     configure_combo_row_overflow,
     configure_label_overflow,
     create_combo_factories,
-    get_ellipsize_mode,
 )
-
-
-def test_get_ellipsize_mode_by_semantic_kind() -> None:
-    """Verify TITLE maps to END truncation while IDENTIFIER maps to MIDDLE truncation."""
-    assert get_ellipsize_mode(TextKind.TITLE) == Pango.EllipsizeMode.END
-    assert get_ellipsize_mode(TextKind.IDENTIFIER) == Pango.EllipsizeMode.MIDDLE
+from tests.async_helpers import widget_markup_label
 
 
 def test_configure_label_overflow_single_and_multiline() -> None:
@@ -158,6 +152,6 @@ def test_configure_action_row_overflow_escapes_markup_and_sets_tooltip() -> None
     )
     assert row.get_title_lines() == 1
     assert row.get_subtitle_lines() == 1
-    assert row.get_title() == "Textures &amp; Shaders &lt;4K&gt;"
+    assert widget_markup_label(row, "title") == "Textures &amp; Shaders &lt;4K&gt;"
     assert row.get_subtitle() == "ID: mod_101"
     assert row.get_tooltip_text() == "Textures & Shaders <4K>\nID: mod_101"

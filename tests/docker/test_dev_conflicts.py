@@ -10,8 +10,6 @@ from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import UUID
 
-import pytest
-
 from dunamodmanager.core.dev import dev_harness
 from dunamodmanager.core.dev.fixtures import (
     create_synthetic_conflict_mods,
@@ -25,22 +23,6 @@ from dunamodmanager.core.services.conflict_service import (
     ConflictService,
     DeploymentHealthReport,
 )
-
-
-def test_dev_harness_fake_conflicts_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Flag evaluation via environment variable and runtime overrides."""
-    assert not dev_harness.fake_conflicts
-    assert not dev_harness.is_active
-
-    monkeypatch.setenv("DMM_DEV_FAKE_CONFLICTS", "1")
-    assert dev_harness.fake_conflicts
-    assert dev_harness.is_active
-
-    dev_harness.set_override("fake_conflicts", False)
-    assert not dev_harness.fake_conflicts
-
-    dev_harness.set_override("fake_conflicts", True)
-    assert dev_harness.fake_conflicts
 
 
 def test_create_synthetic_conflict_mods() -> None:

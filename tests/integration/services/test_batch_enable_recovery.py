@@ -10,9 +10,6 @@ import pytest
 from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.core.plugins.models import DeployOrderConfig
 from dunamodmanager.core.services import batch_mod_service, mod_service
-from tests.integration.services.test_batch_disable_providers_and_events import (
-    batch_manager_env as batch_manager_env,
-)
 
 
 def _staged(env, name, files):

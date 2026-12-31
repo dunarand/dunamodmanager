@@ -25,3 +25,11 @@ def tmp_env(isolated_db, test_plugin, tmp_path):
         }
     finally:
         manager.close()
+
+
+@pytest.fixture
+def batch_manager_env(tmp_path, monkeypatch, request):
+    """Isolated ModManager environment with real SQLite DB, staging, and downloads."""
+    from tests.integration.services.batch_helpers import build_batch_manager_env
+
+    return build_batch_manager_env(tmp_path, monkeypatch, request)

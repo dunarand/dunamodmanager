@@ -373,6 +373,10 @@ def test_ingest_from_path_with_manifest_and_icon_offline_fallback(
         "dunamodmanager.core.services.thunderstore_service.get_game_domain",
         lambda _g: "test_game",
     )
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.thunderstore_service.time.sleep",
+        lambda _s: None,
+    )
 
     def failing_get(*_args: Any, **_kwargs: Any) -> Any:
         raise requests.ConnectionError("Offline mode")

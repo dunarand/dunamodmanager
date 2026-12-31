@@ -32,6 +32,7 @@ Source = tuple[str, ast.AST | None, Exception | None]
 class ScanSnapshot:
     files: dict[Path, tuple[Path, ...]] = field(default_factory=dict)
     sources: dict[Path, Source] = field(default_factory=dict)
+    aliases: dict[Path, dict[str, str]] = field(default_factory=dict)
 
 
 _SCAN = ContextVar[ScanSnapshot | None]("scan_snapshot", default=None)
@@ -167,6 +168,27 @@ def check_node_markup_safety(
                 return node
         return tree
 
+    scope_assignments: dict[tuple[ast.AST, str], list[tuple[int, ast.AST]]] = {}
+    for candidate in ast.walk(tree):
+        if isinstance(candidate, ast.Assign):
+            cand_scope = scope(candidate)
+            lineno = getattr(candidate, "lineno", 0)
+            for target in candidate.targets:
+                if isinstance(target, ast.Name):
+                    scope_assignments.setdefault((cand_scope, target.id), []).append(
+                        (lineno, candidate.value)
+                    )
+        elif (
+            isinstance(candidate, ast.AnnAssign)
+            and isinstance(candidate.target, ast.Name)
+            and candidate.value is not None
+        ):
+            cand_scope = scope(candidate)
+            lineno = getattr(candidate, "lineno", 0)
+            scope_assignments.setdefault((cand_scope, candidate.target.id), []).append(
+                (lineno, candidate.value)
+            )
+
     def safe(value: ast.AST, sink: ast.AST, seen: frozenset[str] = frozenset()) -> bool:
         if isinstance(value, ast.Constant):
             return True
@@ -188,24 +210,12 @@ def check_node_markup_safety(
         if isinstance(value, ast.IfExp):
             return all(safe(branch, sink, seen) for branch in _iter_branches(value))
         if isinstance(value, ast.Name) and value.id not in seen:
-            assignments = []
-            for candidate in ast.walk(scope(sink)):
-                if scope(candidate) is not scope(sink) or getattr(
-                    candidate, "lineno", 0
-                ) >= getattr(sink, "lineno", 0):
-                    continue
-                if isinstance(candidate, ast.Assign) and any(
-                    isinstance(target, ast.Name) and target.id == value.id
-                    for target in candidate.targets
-                ):
-                    assignments.append(candidate.value)
-                elif (
-                    isinstance(candidate, ast.AnnAssign)
-                    and isinstance(candidate.target, ast.Name)
-                    and candidate.target.id == value.id
-                    and candidate.value is not None
-                ):
-                    assignments.append(candidate.value)
+            sink_lineno = getattr(sink, "lineno", 0)
+            assignments = [
+                rhs
+                for lineno, rhs in scope_assignments.get((scope(sink), value.id), ())
+                if lineno < sink_lineno
+            ]
             return bool(assignments) and all(
                 safe(item, sink, seen | {value.id}) for item in assignments
             )
@@ -244,25 +254,9 @@ def check_node_markup_safety(
                 value.orelse, sink, seen
             )
         if isinstance(value, ast.Name) and value.id not in seen:
-            for candidate in ast.walk(scope(sink)):
-                if scope(candidate) is not scope(sink) or getattr(
-                    candidate, "lineno", 0
-                ) >= getattr(sink, "lineno", 0):
-                    continue
-                rhs: ast.AST | None = None
-                if isinstance(candidate, ast.Assign) and any(
-                    isinstance(target, ast.Name) and target.id == value.id
-                    for target in candidate.targets
-                ):
-                    rhs = candidate.value
-                elif (
-                    isinstance(candidate, ast.AnnAssign)
-                    and isinstance(candidate.target, ast.Name)
-                    and candidate.target.id == value.id
-                    and candidate.value is not None
-                ):
-                    rhs = candidate.value
-                if rhs is not None and _is_escaped_expr(rhs, sink, seen | {value.id}):
+            sink_lineno = getattr(sink, "lineno", 0)
+            for lineno, rhs in scope_assignments.get((scope(sink), value.id), ()):
+                if lineno < sink_lineno and _is_escaped_expr(rhs, sink, seen | {value.id}):
                     return True
         return False
 
@@ -536,17 +530,37 @@ def check_gtk_markup_safety() -> list[str]:
     if not gui_dir.exists():
         return errors
 
+    markup_tokens = (
+        "set_markup",
+        "set_description",
+        "safe_markup",
+        "translate_markup",
+        "PreferencesGroup",
+        "PreferencesRow",
+        "ActionRow",
+        "ExpanderRow",
+        "SwitchRow",
+        "EntryRow",
+        "ComboRow",
+        "SpinRow",
+        "PasswordEntryRow",
+    )
     catalog = _load_catalog_strings()
     for py_file in python_files(gui_dir):
         content, tree, err = get_file_ast(py_file)
         if err is not None or tree is None:
             errors.append(f"{py_file}: Failed to parse AST: {err}")
             continue
+        if not any(token in content for token in markup_tokens):
+            continue
         errors.extend(check_node_markup_safety(py_file, tree, catalog=catalog))
     return errors
 
 
-def _import_aliases(tree: ast.AST) -> dict[str, str]:
+def _import_aliases(tree: ast.AST, py_file: Path | None = None) -> dict[str, str]:
+    snapshot = _SCAN.get()
+    if snapshot is not None and py_file is not None and py_file in snapshot.aliases:
+        return snapshot.aliases[py_file]
     aliases = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -557,6 +571,8 @@ def _import_aliases(tree: ast.AST) -> dict[str, str]:
         elif isinstance(node, ast.ImportFrom) and not node.level:
             for alias in node.names:
                 aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    if snapshot is not None and py_file is not None:
+        snapshot.aliases[py_file] = aliases
     return aliases
 
 
@@ -579,11 +595,12 @@ def _walk_scope(node: ast.AST) -> Iterator[ast.AST]:
 def check_no_blocking_network_in_gui() -> list[str]:
     """Detect supported blocking calls outside explicitly dispatched local workers."""
     errors = []
+    blocking_tokens = ("sleep", "requests", "urllib")
     for py_file in python_files(SRC_DIR / "gui"):
-        _, tree, _ = get_file_ast(py_file)
-        if tree is None:
+        content, tree, _ = get_file_ast(py_file)
+        if tree is None or not any(token in content for token in blocking_tokens):
             continue
-        aliases = _import_aliases(tree)
+        aliases = _import_aliases(tree, py_file)
         parents = {
             child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
         }
@@ -690,9 +707,17 @@ def check_hardcoded_game_identities() -> list[str]:
     for py_file in python_files(TESTS_DIR):
         if py_file == TESTS_DIR / "test_plugins.py":
             continue
-        _, tree, _ = get_file_ast(py_file)
+        content, tree, _ = get_file_ast(py_file)
         if tree is None:
             continue
+        if not any(esc in content for esc in ("\\x", "\\u", "\\U", "\\N")):
+            screen = content.replace("\\'", "'").replace('\\"', '"') if "\\" in content else content
+            if not (
+                (identity_pattern and identity_pattern.search(screen))
+                or (ambiguous_title_pattern and ambiguous_title_pattern.search(screen))
+                or (ambiguous_url_pattern and ambiguous_url_pattern.search(screen))
+            ):
+                continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if (
@@ -715,7 +740,7 @@ def check_swallowed_exceptions(
     log_methods = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
     for py_file in python_files(SRC_DIR):
         content, tree, _ = get_file_ast(py_file)
-        if tree is None:
+        if tree is None or "except" not in content:
             continue
         lines = content.splitlines()
         for node in ast.walk(tree):
@@ -780,56 +805,68 @@ def check_production_shims_for_tests(baseline: set[str], strict: bool = False) -
         content, tree, _ = get_file_ast(py_file)
         if tree is None:
             continue
-        lines = content.splitlines()
-
-        for i, line in enumerate(lines, 1):
-            if shim_re.search(line) or ("#" in line and fallback_re.search(line.split("#", 1)[1])):
-                key = f"{rel_path}:{i}"
-                if strict or key not in baseline:
-                    errors.append(
-                        f"{py_file}:{i}: Production code contains compatibility/test shim: "
-                        f"'{line.strip()}'. Update tests to inspect public APIs instead."
-                    )
-
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                modules = (
-                    [a.name for a in node.names]
-                    if isinstance(node, ast.Import)
-                    else [node.module or ""]
-                )
-                if any(
-                    m == "pytest"
-                    or m.startswith("pytest.")
-                    or m == "unittest"
-                    or m.startswith("unittest.")
-                    for m in modules
+        content_lower = content.lower()
+        if "compatibility" in content_lower or "fallback" in content_lower:
+            for i, line in enumerate(content.splitlines(), 1):
+                if shim_re.search(line) or (
+                    "#" in line and fallback_re.search(line.split("#", 1)[1])
                 ):
-                    errors.append(
-                        f"{py_file}:{node.lineno}: Test framework import in production code."
-                    )
-            if isinstance(node, ast.Constant) and node.value == "PYTEST_CURRENT_TEST":
-                errors.append(
-                    f"{py_file}:{node.lineno}: Test environment lookup in production code."
-                )
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
-                if node.name in ("_Buffer", "_Mock", "MockHelper") or (
-                    isinstance(node, ast.ClassDef) and node.name.startswith(("_Mock", "Dummy"))
-                ):
-                    errors.append(
-                        f"{py_file}:{node.lineno}: Synthetic test mock/dummy '{node.name}' "
-                        f"detected in production code. Never add test mock helpers to src/."
-                    )
-                doc = ast.get_docstring(node)
-                if doc and re.search(
-                    r"for\s+(test|backward[s]?)\s+compatibility", doc, re.IGNORECASE
-                ):
-                    key = f"{rel_path}:{node.lineno}"
+                    key = f"{rel_path}:{i}"
                     if strict or key not in baseline:
                         errors.append(
-                            f"{py_file}:{node.lineno}: '{node.name}' docstring marks it as a "
-                            f"test/compatibility shim. Clean up production code and update tests."
+                            f"{py_file}:{i}: Production code contains compatibility/test shim: "
+                            f"'{line.strip()}'. Update tests to inspect public APIs instead."
                         )
+
+        shim_ast_tokens = (
+            "pytest",
+            "unittest",
+            "PYTEST_CURRENT_TEST",
+            "_Buffer",
+            "_Mock",
+            "MockHelper",
+            "Dummy",
+        )
+        if "compatibility" in content_lower or any(token in content for token in shim_ast_tokens):
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    modules = (
+                        [a.name for a in node.names]
+                        if isinstance(node, ast.Import)
+                        else [node.module or ""]
+                    )
+                    if any(
+                        m == "pytest"
+                        or m.startswith("pytest.")
+                        or m == "unittest"
+                        or m.startswith("unittest.")
+                        for m in modules
+                    ):
+                        errors.append(
+                            f"{py_file}:{node.lineno}: Test framework import in production code."
+                        )
+                if isinstance(node, ast.Constant) and node.value == "PYTEST_CURRENT_TEST":
+                    errors.append(
+                        f"{py_file}:{node.lineno}: Test environment lookup in production code."
+                    )
+                if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                    if node.name in ("_Buffer", "_Mock", "MockHelper") or (
+                        isinstance(node, ast.ClassDef) and node.name.startswith(("_Mock", "Dummy"))
+                    ):
+                        errors.append(
+                            f"{py_file}:{node.lineno}: Synthetic test mock/dummy '{node.name}' "
+                            f"detected in production code. Never add test mock helpers to src/."
+                        )
+                    doc = ast.get_docstring(node)
+                    if doc and re.search(
+                        r"for\s+(test|backward[s]?)\s+compatibility", doc, re.IGNORECASE
+                    ):
+                        key = f"{rel_path}:{node.lineno}"
+                        if strict or key not in baseline:
+                            errors.append(
+                                f"{py_file}:{node.lineno}: '{node.name}' docstring marks it as a "
+                                f"test/compatibility shim. Clean up production code and update tests."
+                            )
     return errors
 
 
@@ -891,58 +928,60 @@ def check_test_assert_hygiene(baseline: set[str], strict: bool = False) -> list[
         *python_files(TESTS_DIR, test_modules=True),
         *python_files(ROOT / "scripts" / "tests", test_modules=True),
     ):
-        _, tree, _ = get_file_ast(py_file)
+        content, tree, _ = get_file_ast(py_file)
         if tree is None:
             continue
-        aliases = _import_aliases(tree)
-        for part in ast.walk(tree):
-            if (
-                isinstance(part, ast.Call)
-                and _qualified_name(part.func, aliases) == "pytest.raises"
-                and part.args
-                and isinstance(part.args[0], ast.Name)
-                and part.args[0].id in {"Exception", "BaseException"}
-            ):
-                errors.append(
-                    f"{py_file}:{part.lineno}: pytest.raises requires a specific exception type."
-                )
+        check_raises = "raises" in content
+        aliases = _import_aliases(tree, py_file) if check_raises else {}
         for node in ast.walk(tree):
-            if not isinstance(
-                node, (ast.FunctionDef, ast.AsyncFunctionDef)
-            ) or not node.name.startswith("test_"):
-                continue
-            assert_count = 0
-            true_count = 0
-            for part in _walk_scope(node):
-                if isinstance(part, ast.Assert):
-                    assert_count += 1
-                    true_count += isinstance(part.test, ast.Constant) and part.test.value is True
-                elif isinstance(part, (ast.With, ast.AsyncWith)):
-                    for item in part.items:
-                        if isinstance(item.context_expr, ast.Call) and getattr(
-                            item.context_expr.func,
-                            "attr",
-                            getattr(item.context_expr.func, "id", ""),
-                        ) in {"raises", "warns", "deprecated_call"}:
-                            assert_count += 1
-                elif (
-                    isinstance(part, ast.Call)
-                    and isinstance(part.func, ast.Attribute)
-                    and part.func.attr.startswith("assert")
-                ):
-                    assert_count += 1
-            key = f"{get_rel(py_file)}:{node.name}"
-            if (assert_count == 0 or assert_count == true_count) and (
-                strict or key not in baseline
+            if (
+                check_raises
+                and isinstance(node, ast.Call)
+                and _qualified_name(node.func, aliases) == "pytest.raises"
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in {"Exception", "BaseException"}
             ):
-                issue = (
-                    "zero assert statements, mock verification calls, or pytest.raises contexts"
-                    if not assert_count
-                    else "only 'assert True'"
-                )
                 errors.append(
-                    f"{py_file}:{node.lineno}: Test '{node.name}' contains {issue}. Verify meaningful observable behavior."
+                    f"{py_file}:{node.lineno}: pytest.raises requires a specific exception type."
                 )
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+                "test_"
+            ):
+                assert_count = 0
+                true_count = 0
+                for part in _walk_scope(node):
+                    if isinstance(part, ast.Assert):
+                        assert_count += 1
+                        true_count += (
+                            isinstance(part.test, ast.Constant) and part.test.value is True
+                        )
+                    elif isinstance(part, (ast.With, ast.AsyncWith)):
+                        for item in part.items:
+                            if isinstance(item.context_expr, ast.Call) and getattr(
+                                item.context_expr.func,
+                                "attr",
+                                getattr(item.context_expr.func, "id", ""),
+                            ) in {"raises", "warns", "deprecated_call"}:
+                                assert_count += 1
+                    elif (
+                        isinstance(part, ast.Call)
+                        and isinstance(part.func, ast.Attribute)
+                        and part.func.attr.startswith("assert")
+                    ):
+                        assert_count += 1
+                key = f"{get_rel(py_file)}:{node.name}"
+                if (assert_count == 0 or assert_count == true_count) and (
+                    strict or key not in baseline
+                ):
+                    issue = (
+                        "zero assert statements, mock verification calls, or pytest.raises contexts"
+                        if not assert_count
+                        else "only 'assert True'"
+                    )
+                    errors.append(
+                        f"{py_file}:{node.lineno}: Test '{node.name}' contains {issue}. Verify meaningful observable behavior."
+                    )
     return errors
 
 
@@ -986,8 +1025,8 @@ def check_no_mock_explosions(baseline: set[str], strict: bool = False) -> list[s
     """Flag known large mock comprehensions; unknown counts remain unknown."""
     errors = []
     for py_file in python_files(TESTS_DIR, test_modules=True):
-        _, tree, _ = get_file_ast(py_file)
-        if tree is None:
+        content, tree, _ = get_file_ast(py_file)
+        if tree is None or "Mock" not in content or "range" not in content:
             continue
         for node in ast.walk(tree):
             if not isinstance(node, ast.ListComp) or not isinstance(node.elt, ast.Call):
@@ -1035,10 +1074,10 @@ def check_no_arbitrary_test_sleeps(baseline: set[str], strict: bool = False) -> 
         if py_file == allowed_file:
             continue
         rel_path = get_rel(py_file)
-        _, tree, _ = get_file_ast(py_file)
-        if tree is None:
+        content, tree, _ = get_file_ast(py_file)
+        if tree is None or "sleep" not in content:
             continue
-        aliases = _import_aliases(tree)
+        aliases = _import_aliases(tree, py_file)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 if _qualified_name(node.func, aliases) in {"time.sleep", "asyncio.sleep"}:
@@ -1056,8 +1095,8 @@ def check_gui_imports_in_core() -> list[str]:
     """Resolve supported absolute and package-relative core-to-GUI imports."""
     errors = []
     for py_file in python_files(SRC_DIR / "core"):
-        _, tree, _ = get_file_ast(py_file)
-        if tree is None:
+        content, tree, _ = get_file_ast(py_file)
+        if tree is None or "gui" not in content:
             continue
         package = [SRC_DIR.name, *py_file.relative_to(SRC_DIR).parts[:-1]]
         for node in ast.walk(tree):
@@ -1085,10 +1124,10 @@ def check_sys_modules_lookups(baseline: set[str], strict: bool = False) -> list[
     """Check sys.modules imports/aliases, not arbitrary .modules attributes."""
     errors = []
     for py_file in python_files(SRC_DIR):
-        _, tree, _ = get_file_ast(py_file)
-        if tree is None:
+        content, tree, _ = get_file_ast(py_file)
+        if tree is None or "modules" not in content:
             continue
-        aliases = _import_aliases(tree)
+        aliases = _import_aliases(tree, py_file)
         for node in ast.walk(tree):
             value = (
                 node.value
@@ -1113,10 +1152,10 @@ def check_glib_event_loop_safety(baseline: set[str], strict: bool = False) -> li
     """Check returned expressions of supported GLib callback forms."""
     errors = []
     for py_file in python_files(SRC_DIR / "gui"):
-        _, tree, _ = get_file_ast(py_file)
-        if tree is None:
+        content, tree, _ = get_file_ast(py_file)
+        if tree is None or ("idle_add" not in content and "timeout_add" not in content):
             continue
-        aliases = _import_aliases(tree)
+        aliases = _import_aliases(tree, py_file)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue

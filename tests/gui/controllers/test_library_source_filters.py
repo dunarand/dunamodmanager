@@ -16,14 +16,15 @@ from dunamodmanager.core.models import ModSourceType  # noqa: E402
 from dunamodmanager.gui.library_pane.filter_matcher import contextual_counts  # noqa: E402
 from dunamodmanager.gui.library_pane.filter_panel import FilterPanel  # noqa: E402
 from dunamodmanager.gui.models import ModItem  # noqa: E402
+from tests.async_helpers import BackgroundTaskQueue, find_widgets  # noqa: E402
 
 
 @pytest.fixture
 def library_panel(monkeypatch):
-    jobs = []
+    queue = BackgroundTaskQueue()
     monkeypatch.setattr(
         "dunamodmanager.gui.library_pane.filter_panel.run_in_background",
-        lambda task, success, error: jobs.append((task, success, error)),
+        queue,
     )
     manager = SimpleNamespace(
         get_core_mod_uids=Mock(return_value=set()),
@@ -39,7 +40,7 @@ def library_panel(monkeypatch):
     window.filter = Gtk.CustomFilter.new(panel.filter_mod_func)
     window.filter_model = Gtk.FilterListModel.new(window.list_store, window.filter)
     monkeypatch.setattr(panel, "get_mapped", lambda: True)
-    return panel, jobs
+    return panel, queue
 
 
 def add_mod(panel, uid, source=ModSourceType.NEXUS, **kwargs):
@@ -49,13 +50,7 @@ def add_mod(panel, uid, source=ModSourceType.NEXUS, **kwargs):
 
 
 def complete(job):
-    task, success, error = job
-    try:
-        result = task()
-    except Exception as exc:
-        error(exc)
-    else:
-        success(result)
+    job.run()
 
 
 def matching_ids(panel):
@@ -121,7 +116,7 @@ def test_untagged_ignores_automatic_tags_and_ors_with_user_tags(library_panel):
 
 
 def test_has_dependents_uses_loaded_library_and_dependency_selections_use_union(library_panel):
-    panel, jobs = library_panel
+    panel, queue = library_panel
     for uid in ("base_a", "base_b", "dependent_a", "dependent_b", "standalone"):
         add_mod(panel, uid)
     panel.window.manager.get_dependents_for_mods_batch.return_value = {
@@ -130,7 +125,7 @@ def test_has_dependents_uses_loaded_library_and_dependency_selections_use_union(
         "standalone": [{"mod_uid": "not_in_library"}, {"mod_uid": "standalone"}],
     }
     panel.build_filter_panel_content()
-    complete(jobs.pop())
+    complete(queue.jobs.pop())
     panel.filter_has_dependents = True
     assert matching_ids(panel) == {"base_a", "base_b"}
     panel.set_dependency_filter("base_a")
@@ -211,17 +206,17 @@ def test_new_property_controls_cycle_and_reset(library_panel, property_name):
 def test_metadata_is_deferred_and_stale_results_and_errors_preserve_current_state(
     library_panel, caplog
 ):
-    panel, jobs = library_panel
+    panel, queue = library_panel
     add_mod(panel, "base")
     add_mod(panel, "dependent")
     panel.window.manager.get_dependents_for_mods_batch.return_value = {
         "base": [{"mod_uid": "dependent"}]
     }
     panel.refresh_filter_ids()
-    old_job = jobs.pop()
+    old_job = queue.jobs.pop()
     panel.window.manager.get_dependents_for_mods_batch.assert_not_called()
     panel.refresh_filter_ids()
-    complete(jobs.pop())
+    complete(queue.jobs.pop())
     panel.filter_has_dependents = True
     assert matching_ids(panel) == {"base"}
     panel.window.manager.get_dependents_for_mods_batch.return_value = {}
@@ -229,22 +224,22 @@ def test_metadata_is_deferred_and_stale_results_and_errors_preserve_current_stat
     assert matching_ids(panel) == {"base"}
     panel.window.manager.get_tags.side_effect = PermissionError("Synthetic metadata access failure")
     panel.refresh_filter_ids()
-    complete(jobs.pop())
+    complete(queue.jobs.pop())
     assert matching_ids(panel) == {"base"}
     assert "Failed to refresh library filter metadata" in caplog.text
     panel.window.manager.get_tags.side_effect = None
     panel.window.list_store.remove_all()
     panel.refresh_filter_ids()
-    complete(jobs.pop())
+    complete(queue.jobs.pop())
     assert not panel._cached_has_dependents_ids
     assert not matching_ids(panel)
 
 
 def test_game_switch_rejects_previous_metadata(library_panel, monkeypatch):
-    panel, jobs = library_panel
+    panel, queue = library_panel
     add_mod(panel, "base")
     panel.refresh_filter_ids()
-    job = jobs.pop()
+    job = queue.jobs.pop()
     monkeypatch.setattr(config, "get_active_game_id", lambda: "another_test_game")
     panel.window.manager.get_dependents_for_mods_batch.return_value = {
         "base": [{"mod_uid": "base"}]
@@ -299,17 +294,17 @@ def test_panel_order_and_source_controls_survive_rebuilds(library_panel):
 def test_hidden_rooted_panel_rebuilds_latest_facets_on_map(library_panel, monkeypatch):
     from tests.async_helpers import wait_until
 
-    panel, jobs = library_panel
+    panel, queue = library_panel
     add_mod(panel, "first", ModSourceType.GITHUB, author="First Author")
     host = Gtk.Window()
     host.set_child(panel)
     monkeypatch.delattr(panel, "get_mapped")
     try:
         panel.build_filter_panel_content()
-        assert jobs
+        assert queue
         add_mod(panel, "second", ModSourceType.NEXUS, author="Second Author")
         panel.active_source_filters.add(ModSourceType.NEXUS)
-        complete(jobs[-1])
+        complete(queue.jobs[-1])
         assert matching_ids(panel) == {"second"}
         assert panel.filter_groups_box.get_first_child() is None
         Gtk.Widget.set_visible(host, True)
@@ -327,12 +322,12 @@ def test_hidden_rooted_panel_rebuilds_latest_facets_on_map(library_panel, monkey
 
 
 def test_destroyed_panel_ignores_metadata_delivery(library_panel):
-    panel, jobs = library_panel
+    panel, queue = library_panel
     add_mod(panel, "base")
     panel.refresh_filter_ids()
     panel.window.manager.get_tags.return_value = [{"name": "late"}]
     panel.cleanup()
-    complete(jobs[-1])
+    complete(queue.jobs[-1])
     assert panel._available_tags == []
     assert panel.filter_groups_box.get_first_child() is None
 
@@ -377,7 +372,7 @@ def test_paged_facet_search_retains_matches_selections_and_counts(library_panel,
     panel.build_filter_panel_content(refresh_metadata=False)
     expander = get_expander()
     expander.set_expanded(True)
-    more_btn = expander.get_child().get_last_child()
+    more_btn = next(iter(find_widgets(expander.get_child(), Gtk.Button)), None)
     assert isinstance(more_btn, Gtk.Button)
     assert more_btn.get_visible()
     assert visible_choices().keys() == keys(range(50))
@@ -462,7 +457,7 @@ def test_user_tags_deferred_until_expanded(library_panel):
 
 
 def test_dependency_mod_cache_cleared_on_game_switch_and_clear(library_panel, monkeypatch):
-    panel, jobs = library_panel
+    panel, queue = library_panel
     mod = add_mod(panel, "base_mod")
     panel.set_dependency_filter("base_mod", item=mod, include=True)
     assert "base_mod" in panel._dependency_mod_cache
@@ -475,13 +470,13 @@ def test_dependency_mod_cache_cleared_on_game_switch_and_clear(library_panel, mo
     monkeypatch.setattr(config, "get_active_game_id", lambda: "another_test_game")
     panel.refresh_filter_ids()
     assert not panel._dependency_mod_cache
-    jobs.clear()
+    queue.jobs.clear()
 
 
 def test_refresh_filter_ids_skips_filter_changed_when_no_metadata_filters_active(
     library_panel, monkeypatch
 ):
-    panel, jobs = library_panel
+    panel, queue = library_panel
     add_mod(panel, "mod_a")
     changed_calls: list[int] = []
     orig_changed = panel.window.filter.changed
@@ -492,12 +487,12 @@ def test_refresh_filter_ids_skips_filter_changed_when_no_metadata_filters_active
     )
 
     panel.refresh_filter_ids()
-    complete(jobs.pop())
+    complete(queue.jobs.pop())
     assert changed_calls == []
 
     panel.filter_core_mods = True
     panel.refresh_filter_ids()
-    complete(jobs.pop())
+    complete(queue.jobs.pop())
     assert len(changed_calls) == 1
 
 
@@ -518,20 +513,18 @@ def test_per_mod_dependency_checkbox_notifies_filter_once(library_panel, monkeyp
     panel.dep_search_entry.set_text("Synthetic")
     panel._rebuild_dependency_results()
 
-    def _find_dep_checkbox(widget):
-        child = widget.get_first_child()
-        while child is not None:
-            if isinstance(child, Gtk.CheckButton):
-                lbl = child.get_child()
-                if isinstance(lbl, Gtk.Label) and "Synthetic" in lbl.get_text():
-                    return child
-            found = _find_dep_checkbox(child)
-            if found is not None:
-                return found
-            child = child.get_next_sibling()
-        return None
-
-    dep_chk = _find_dep_checkbox(panel._dep_expander.get_child())
+    dep_chk = next(
+        iter(
+            find_widgets(
+                panel._dep_expander.get_child(),
+                Gtk.CheckButton,
+                predicate=lambda chk: (
+                    isinstance(lbl := chk.get_child(), Gtk.Label) and "Synthetic" in lbl.get_text()
+                ),
+            )
+        ),
+        None,
+    )
     assert dep_chk is not None
     dep_chk.emit("activate")
     ctx = GLib.MainContext.default()

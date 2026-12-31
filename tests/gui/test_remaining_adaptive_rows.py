@@ -35,14 +35,23 @@ def test_remaining_actions_keep_focus_and_behavior(dpi, kind):
         )
         callback = owner._on_repair_item
 
+    from dunamodmanager.core.i18n import translate
+
     layout = row.get_child()
-    actions = layout.get_last_child()
-    # The first primary action is launch/manage; repairs begin with Ignore.
-    button = actions.get_first_child()
-    if not isinstance(button, Gtk.Button):
-        button = button.get_first_child()
-    if kind == "repair":
-        button = button.get_next_sibling()
+    if kind == "tool":
+        button = next(
+            btn for btn in find_widgets(layout, Gtk.Button) if btn.has_css_class("suggested-action")
+        )
+    else:
+        button = next(
+            btn
+            for btn in find_widgets(layout, Gtk.Button)
+            if btn.get_tooltip_text() == translate("ui.deployment_health.repair_tooltip")
+        )
+    actions = button.get_parent()
+    while actions is not None and actions.get_parent() is not layout:
+        actions = actions.get_parent()
+    assert actions is not None
     window = Gtk.Window()
     scroll = Gtk.ScrolledWindow()
     rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)

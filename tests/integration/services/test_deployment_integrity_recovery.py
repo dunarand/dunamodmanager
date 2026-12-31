@@ -20,17 +20,15 @@ import pytest
 
 from dunamodmanager.core.config import config
 from dunamodmanager.core.db.manager import DatabaseManager
-from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
 from dunamodmanager.core.events import ModStatusChanged, event_bus
 from dunamodmanager.core.manager import ModManager
-from dunamodmanager.core.models.enums import ModSourceType, ModStatus
-from dunamodmanager.core.models.mod_identity import ProviderModReference
+from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.models import (
     DeploymentManifest,
     DeploymentManifestError,
     DeploymentRecord,
-    DeploymentRule,
+    DeployOrderConfig,
 )
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.conflict_service import ConflictService
@@ -44,23 +42,15 @@ from dunamodmanager.core.staging import (
     disable_mod,
     recover_interrupted_lifecycle_journals,
 )
-
-
-def _allocate_mod_uid(db: DatabaseManager, game_domain: str, provider_id: str) -> str:
-    return (
-        ModIdentitiesRepository(db.conn_mgr)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )
+from tests.test_doubles import create_test_plugin
+from tests.test_doubles import mod_identity as _allocate_mod_uid
 
 
 def _make_plugin(game_dir: Path, *, strategy: str = "copy") -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=game_dir,
-        deployment_rules=[DeploymentRule(pattern="**", strategy=strategy)],  # type: ignore[arg-type]
+    return create_test_plugin(
+        game_dir,
+        strategy=strategy,
+        deploy_order=DeployOrderConfig(),
     )
 
 

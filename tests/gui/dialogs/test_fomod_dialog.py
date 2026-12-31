@@ -15,6 +15,7 @@ from dunamodmanager.core.fomod import (
 )
 from dunamodmanager.core.models.recipe import RecipeType, StagingRecipe
 from dunamodmanager.gui.fomod_dialog import FOMODInstallerDialog
+from tests.async_helpers import find_widgets
 
 
 @pytest.fixture
@@ -302,17 +303,6 @@ def test_fomod_dialog_prepopulates_from_saved_recipe(
         dialog.destroy()
 
 
-def _collect_widgets_of_type(root: Gtk.Widget, widget_type: type) -> list:
-    found = []
-    if isinstance(root, widget_type):
-        found.append(root)
-    child = root.get_first_child()
-    while child is not None:
-        found.extend(_collect_widgets_of_type(child, widget_type))
-        child = child.get_next_sibling()
-    return found
-
-
 def test_fomod_select_at_most_one_allows_toggle_off_and_mutual_exclusion(
     mock_parent_window, tmp_path: Path
 ):
@@ -347,7 +337,7 @@ def test_fomod_select_at_most_one_allows_toggle_off_and_mutual_exclusion(
         on_install_callback=install_mock,
     )
     try:
-        checks = _collect_widgets_of_type(dialog.groups_container, Gtk.CheckButton)
+        checks = find_widgets(dialog.groups_container, Gtk.CheckButton)
         assert len(checks) == 2
         chk_alpha, chk_beta = checks
 
@@ -428,7 +418,7 @@ def test_fomod_markup_safety_focus_preview_and_shrinkable_panes(mock_parent_wind
             if desc:
                 Pango.parse_markup(desc, -1, "\0")
 
-        rows = _collect_widgets_of_type(dialog.groups_container, Adw.ActionRow)
+        rows = find_widgets(dialog.groups_container, Adw.ActionRow)
         assert len(rows) == 2
         for row in rows:
             Pango.parse_markup(widget_markup_label(row, "title"), -1, "\0")
@@ -437,7 +427,7 @@ def test_fomod_markup_safety_focus_preview_and_shrinkable_panes(mock_parent_wind
                 Pango.parse_markup(sub, -1, "\0")
 
         # Toggling option updates group description safely (escaping any special chars)
-        checks = _collect_widgets_of_type(dialog.groups_container, Gtk.CheckButton)
+        checks = find_widgets(dialog.groups_container, Gtk.CheckButton)
         checks[1].emit("activate")
         opt_group = dialog.group_pref_widgets["Extras & <More>"]
         if opt_group.get_description():
@@ -551,6 +541,76 @@ def test_fomod_clicking_already_selected_option_skips_preview_rerender(
             assert dialog._preview_artwork.stack.get_visible_child_name() == "picture"
             assert dialog.picture.get_paintable() is initial_paintable
             assert dialog.current_preview_image_path == initial_path
+    finally:
+        dialog.destroy()
+
+
+def test_fomod_show_preview_late_callback_after_destroy_does_not_crash(
+    mock_parent_window, sample_fomod_config, tmp_path: Path, queued_background
+):
+    """Late preview image callbacks completing after destroy or cancel do not crash."""
+    staging = tmp_path / "late_preview_test"
+    staging.mkdir()
+    (staging / "fomod").mkdir()
+    img_path = staging / "fomod" / "red.jpg"
+    ImageSurface(FORMAT_ARGB32, 160, 90).write_to_png(str(img_path))
+
+    queue = queued_background("dunamodmanager.gui.fomod_dialog.run_in_background")
+    dialog = FOMODInstallerDialog(
+        parent=mock_parent_window,
+        fomod_config=sample_fomod_config,
+        staging_dir=staging,
+        on_install_callback=MagicMock(),
+    )
+    try:
+        # __init__ renders step 0 and queues the preview for its first option
+        assert len(queue) == 1
+
+        dialog.destroy()
+        queue.drain()
+    finally:
+        dialog.destroy()
+
+    # Verify cancel path also ignores late preview callbacks cleanly
+    canceled_dialog = FOMODInstallerDialog(
+        parent=mock_parent_window,
+        fomod_config=sample_fomod_config,
+        staging_dir=staging,
+        on_install_callback=MagicMock(),
+    )
+    try:
+        assert len(queue) == 1
+
+        canceled_dialog._on_cancel()
+        queue.drain()
+        assert canceled_dialog.current_preview_image_path is None
+    finally:
+        canceled_dialog.destroy()
+
+
+def test_fomod_show_preview_corrupt_image_falls_back_gracefully(
+    mock_parent_window, sample_fomod_config, tmp_path: Path, sync_background
+):
+    """Corrupt or unreadable preview images fall back to the placeholder without crashing."""
+    staging = tmp_path / "corrupt_preview_test"
+    staging.mkdir()
+    (staging / "fomod").mkdir()
+    corrupt_img = staging / "fomod" / "red.jpg"
+    corrupt_img.write_bytes(b"not a valid image payload")
+
+    sync_background("dunamodmanager.gui.fomod_dialog.run_in_background")
+    dialog = FOMODInstallerDialog(
+        parent=mock_parent_window,
+        fomod_config=sample_fomod_config,
+        staging_dir=staging,
+        on_install_callback=MagicMock(),
+    )
+    try:
+        plugin_red = sample_fomod_config.steps[0].groups[0].plugins[0]
+        dialog._update_preview(plugin_red)
+        assert dialog.current_preview_image_path is None
+        assert dialog._preview_artwork.stack.get_visible_child_name() == "placeholder"
+        assert dialog.img_frame.get_tooltip_text() is None
     finally:
         dialog.destroy()
 

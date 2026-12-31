@@ -38,6 +38,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk  # noqa: E402
 
+pytestmark = pytest.mark.gui
+
 _present_window = Gtk.Window.present
 
 

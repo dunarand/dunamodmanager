@@ -231,6 +231,7 @@ def test_unchanged_mods_do_not_add_metadata_calls(api, monkeypatch, isolated_db)
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     assert request.call_count == 4
     assert all(call.args[0] == "GET" for call in request.call_args_list)
     assert all(result[1] is None and result[-1] is None for result in results)
@@ -273,6 +274,7 @@ def test_failed_metadata_batch_uses_individual_rest_fallback(
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     assert request.call_count == 9
     assert all(result[1]["version"] == "2.0" and result[-1] is None for result in results)
 
@@ -291,6 +293,7 @@ def test_missing_alias_only_uses_rest_for_that_mod(api, monkeypatch, isolated_db
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     assert request.call_count == 4
     assert request.call_args.args[1] == "/games/test_game/mods/102.json"
     assert all(result[-1] is None for result in results)
@@ -312,6 +315,7 @@ def test_rest_failure_keeps_existing_best_effort_behavior(api, monkeypatch, isol
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     for uid, data, files, updates, existing, error in results:
         assert data is None
         assert (files is not None) is cached
@@ -335,6 +339,7 @@ def test_initial_metadata_retains_rest_order_and_adult_tagging(api, monkeypatch,
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     paths = [call.args[1] for call in request.call_args_list]
     assert len(paths) == 4
     for mid in (101, 102):
@@ -362,6 +367,7 @@ def test_cancelled_metadata_group_sends_no_requests(api, monkeypatch, isolated_d
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities, token)
     )
+    assert len(results) == len(items)
     request.assert_not_called()
     assert all(isinstance(result[-1], InterruptedError) for result in results)
 
@@ -379,6 +385,7 @@ def test_cancellation_during_file_read_prevents_metadata_fetch(api, monkeypatch,
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities, token)
     )
+    assert len(results) == len(items)
     assert 1 <= request.call_count <= 4
     assert all(call.args[0] == "GET" for call in request.call_args_list)
     assert all(isinstance(result[-1], InterruptedError) for result in results)
@@ -399,6 +406,7 @@ def test_group_file_reads_remain_concurrent(api, monkeypatch, isolated_db):
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     assert request.call_count == 5
     assert all(result[1]["version"] == "2.0" and result[-1] is None for result in results)
 
@@ -420,6 +428,7 @@ def test_cancellation_after_batch_prevents_rest_fallback_and_persistence(
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities, token)
     )
+    assert len(results) == len(items)
     assert request.call_count == 5
     assert all(isinstance(result[-1], InterruptedError) for result in results)
     assert all(isolated_db.get_mod_metadata("test_game", result[0]) is None for result in results)
@@ -526,6 +535,7 @@ def test_persisted_batch_metadata_preserves_user_fields_and_update_chains(
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     for result in results:
         assert (
             mod_metadata_sync._persist_fetched_mod_result("test_game", isolated_db, *result)
@@ -627,6 +637,7 @@ def test_malformed_rest_refresh_keeps_cached_metadata(
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     for result in results:
         assert result[1] is None and result[-1] is None
         assert (
@@ -657,6 +668,7 @@ def test_explicit_nullable_rest_fields_are_preserved(api, monkeypatch, isolated_
     results = list(
         mod_metadata_sync._iter_mod_metadata_results("test_game", api, items, identities)
     )
+    assert len(results) == len(items)
     for result in results:
         assert result[1]["version"] == "2.0"
         assert (

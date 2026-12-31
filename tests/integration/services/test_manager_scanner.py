@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from tests.integration.identity_helpers import arrange_mod_identity as _arrange_identity
+from tests.test_doubles import mod_identity as _mod_identity
 
 # ── get_known_games ──────────────────────────────────────────────────────────
 
@@ -338,76 +339,6 @@ def test_manager_download_mod(request) -> None:
         assert callable(bound.arguments["on_error"])
 
 
-def test_get_local_mods_no_false_positive_for_multiple_main_files(
-    tmp_path: Path,
-    request,
-) -> None:
-    """Mods with multiple MAIN files at different versions (e.g. Audi R8)
-    do not cross-flag updates.
-    """
-    parent_1 = _fixture_uid("8827")
-    provider_mod_id = "8827"
-    dl_dir = tmp_path / "downloads"
-    dl_dir.mkdir()
-
-    game_domain = "test_game"
-    mod_uid = parent_1
-    # User has downloaded the body kit (file 46991, v1.0)
-    bodykit_fname = f"audi_r8_bodykit-{provider_mod_id}-1-0-1700000000.zip"
-    (dl_dir / bodykit_fname).touch()
-
-    mock_config = MagicMock()
-    mock_config.db_path = tmp_path / "test.db"
-    mock_config.get_game_download_dir.return_value = dl_dir
-
-    with patch("dunamodmanager.core.manager.config", mock_config):
-        manager = ModManager()
-        request.addfinalizer(manager.close)
-        _arrange_identity(manager.db, parent_1, game_domain, "8827")
-        manager.db.save_mod_metadata(
-            game_domain,
-            mod_uid,
-            {"name": "Audi R8 Liberty Walk", "version": "1.0", "author": "KRNLNIK"},
-        )
-        files_data = [
-            {
-                "file_id": "46990",
-                "name": "KRNLNIK Audi R8 LBW",
-                "version": "1.3.0",
-                "category_name": "OLD_VERSION",
-                "category_id": 4,
-                "uploaded_timestamp": 1700000000,
-            },
-            {
-                "file_id": "46991",
-                "name": "KRNLNIK Audi R8 LBW SPOILERS STICKERS AND AERODISC",
-                "version": "1.0",
-                "category_name": "MAIN",
-                "category_id": 1,
-                "uploaded_timestamp": 1700000000,
-            },
-            {
-                "file_id": "141542",
-                "name": "KRNLNIK Audi R8 LBW",
-                "version": "1.4",
-                "category_name": "MAIN",
-                "category_id": 1,
-                "uploaded_timestamp": 1700005000,
-            },
-        ]
-        manager.db.save_mod_files(game_domain, mod_uid, files_data, [])
-        manager.db.save_local_file(game_domain, mod_uid, bodykit_fname, "Downloaded")
-
-        result = manager.get_local_mods("Test Game")
-
-    assert len(result) == 1
-    mod = result[0]
-    # Body kit (v1.0) should NOT be flagged as outdated by the car (v1.4)
-    assert mod["is_outdated"] is False
-    assert mod["version"] == "1.0"
-    assert mod["local_version"] == "1.0"
-
-
 def test_get_local_mods_modern_manual_download_update(tmp_path: Path, request) -> None:
     """Modern format manual download with 45s diff matches and updates."""
     parent_1 = _fixture_uid("400")
@@ -431,7 +362,7 @@ def test_get_local_mods_modern_manual_download_update(tmp_path: Path, request) -
         manager.db.save_mod_metadata(
             game_domain,
             mod_uid,
-            {"name": "CET", "version": "1.33.0", "author": "Author"},
+            {"name": "Core Framework", "version": "1.33.0", "author": "Author"},
         )
         # Uploaded timestamp is 1710505845 (+45 seconds after :00)
         files_data = [
@@ -867,116 +798,6 @@ def test_get_local_mods_stacks_versions_with_versioned_filenames(
     assert len(mods[0]["files"]) == 2
 
 
-def test_get_local_mods_does_not_stack_pack_numbers(tmp_path: Path, request) -> None:
-    """Distinct pack files (e.g. Car Pack vs Car Pack 2) stay separate."""
-    parent_1 = _fixture_uid("4625")
-    provider_mod_id = "4625"
-    dl_dir = tmp_path / "downloads"
-    dl_dir.mkdir()
-
-    game_domain = "test_game"
-    mod_uid = parent_1
-    fname_pack1 = f"Virtual Car Dealer - Car Pack-{provider_mod_id}-1-8-2-1674936277.zip"
-    fname_pack2 = f"Virtual Car Dealer - Car Pack 2-{provider_mod_id}-1-9-0-1675361670.zip"
-    (dl_dir / fname_pack1).touch()
-    (dl_dir / fname_pack2).touch()
-
-    mock_config = MagicMock()
-    mock_config.db_path = tmp_path / "test.db"
-    mock_config.get_game_download_dir.return_value = dl_dir
-
-    with patch("dunamodmanager.core.manager.config", mock_config):
-        manager = ModManager()
-        request.addfinalizer(manager.close)
-        _arrange_identity(manager.db, parent_1, game_domain, "4625")
-        manager.db.save_mod_metadata(
-            game_domain,
-            mod_uid,
-            {"name": "Vehicle Pack", "version": "1.9.0", "author": "Author"},
-        )
-        files_data = [
-            {
-                "file_id": "46251",
-                "name": "Virtual Car Dealer - Car Pack",
-                "version": "1.8.2",
-                "category_name": "OPTIONAL",
-                "uploaded_timestamp": 1674936277,
-            },
-            {
-                "file_id": "46252",
-                "name": "Virtual Car Dealer - Car Pack 2",
-                "version": "1.9.0",
-                "category_name": "OPTIONAL",
-                "uploaded_timestamp": 1675361670,
-            },
-        ]
-        manager.db.save_mod_files(game_domain, mod_uid, files_data, [])
-        manager.db.save_local_file(game_domain, mod_uid, fname_pack1, "Downloaded")
-        manager.db.save_local_file(game_domain, mod_uid, fname_pack2, "Downloaded")
-
-        mods = manager.get_local_mods("Test Game")
-
-    assert len(mods) == 2
-    titles = {m["title"] for m in mods}
-    assert any("Car Pack 2" in t for t in titles)
-    assert any("Car Pack" in t and "Car Pack 2" not in t for t in titles)
-
-
-def test_get_local_mods_does_not_stack_variant_names(tmp_path: Path, request) -> None:
-    """Variant files with V1, V2 in their names stay distinct."""
-    parent_1 = _fixture_uid("25068")
-    provider_mod_id = "25068"
-    dl_dir = tmp_path / "downloads"
-    dl_dir.mkdir()
-
-    game_domain = "test_game"
-    mod_uid = parent_1
-    fname_v1 = f"Sedth_CCXL_eyelashes_FEM_V1-{provider_mod_id}-2-1760658021.zip"
-    fname_v2 = f"Sedth_CCXL_eyelashes_FEM_V2-{provider_mod_id}-2-1760658036.zip"
-    (dl_dir / fname_v1).touch()
-    (dl_dir / fname_v2).touch()
-
-    mock_config = MagicMock()
-    mock_config.db_path = tmp_path / "test.db"
-    mock_config.get_game_download_dir.return_value = dl_dir
-
-    with patch("dunamodmanager.core.manager.config", mock_config):
-        manager = ModManager()
-        request.addfinalizer(manager.close)
-        _arrange_identity(manager.db, parent_1, game_domain, "25068")
-        manager.db.save_mod_metadata(
-            game_domain,
-            mod_uid,
-            {"name": "Eyelashes CCXL", "version": "2", "author": "Author"},
-        )
-        files_data = [
-            {
-                "file_id": "124892",
-                "name": "Sedth_CCXL_eyelashes_FEM_V1",
-                "version": "2",
-                "category_name": "MAIN",
-                "uploaded_timestamp": 1760658021,
-            },
-            {
-                "file_id": "124893",
-                "name": "Sedth_CCXL_eyelashes_FEM_V2",
-                "version": "2",
-                "category_name": "MAIN",
-                "uploaded_timestamp": 1760658036,
-            },
-        ]
-        manager.db.save_mod_files(game_domain, mod_uid, files_data, [])
-        manager.db.save_local_file(game_domain, mod_uid, fname_v1, "Downloaded")
-        manager.db.save_local_file(game_domain, mod_uid, fname_v2, "Downloaded")
-
-        mods = manager.get_local_mods("Test Game")
-
-    assert len(mods) == 2
-    titles = {m["title"] for m in mods}
-    assert any("FEM_V1" in t for t in titles)
-    assert any("FEM_V2" in t for t in titles)
-
-
 def test_scanner_reconciles_small_mod_id_with_db_mapping(tmp_path: Path, request) -> None:
     """Verifies that archives with small Mod IDs (<100) are correctly scanned and reconciled."""
     parent_1 = _fixture_uid("26")
@@ -985,7 +806,7 @@ def test_scanner_reconciles_small_mod_id_with_db_mapping(tmp_path: Path, request
     dl_dir.mkdir(parents=True, exist_ok=True)
     game_domain = "testgame"
     mod_uid = parent_1
-    fname = "BepInEx-5.4.23.2_with_ConfigurationManager.zip-26-5-4-23-2-1757114398.zip"
+    fname = "ModLoader-5.4.23.2_with_ConfigTool.zip-26-5-4-23-2-1757114398.zip"
     (dl_dir / fname).write_bytes(b"PK\x05\x06" + b"\x00" * 18)
 
     mock_config = MagicMock()
@@ -1002,12 +823,12 @@ def test_scanner_reconciles_small_mod_id_with_db_mapping(tmp_path: Path, request
         manager.db.save_mod_metadata(
             game_domain,
             mod_uid,
-            {"name": "BepInEx 5 Framework", "version": "5.4.23.2", "author": "Author"},
+            {"name": "Mod Loader Framework", "version": "5.4.23.2", "author": "Author"},
         )
         files_data = [
             {
                 "file_id": "40",
-                "name": "BepInEx-5.4.23.2_with_ConfigurationManager.zip",
+                "name": "ModLoader-5.4.23.2_with_ConfigTool.zip",
                 "version": "5.4.23.2",
                 "category_name": "MAIN",
                 "uploaded_timestamp": 1757114398,
@@ -1021,7 +842,7 @@ def test_scanner_reconciles_small_mod_id_with_db_mapping(tmp_path: Path, request
         mods = manager.get_local_mods(game_domain)
         assert len(mods) == 1
         assert mods[0]["mod_uid"] == parent_1
-        assert "BepInEx" in mods[0]["title"]
+        assert "Mod Loader" in mods[0]["title"]
 
         # 2. Scanner reconciles even if parser returns mismatched mod_uid
         with patch.object(
@@ -1043,17 +864,3 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )

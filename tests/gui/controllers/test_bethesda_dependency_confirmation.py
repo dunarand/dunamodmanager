@@ -22,9 +22,12 @@ from dunamodmanager.gui.utils.bethesda_confirmation import (  # noqa: E402
     BethesdaDependencyConfirmation,
     BethesdaDependencyConfirmationError,
 )
-from tests.integration.services.test_batch_disable_providers_and_events import (  # noqa: E402
-    batch_manager_env as batch_manager_env,
-)
+from tests.integration.services.batch_helpers import build_batch_manager_env  # noqa: E402
+
+
+@pytest.fixture
+def batch_manager_env(tmp_path, monkeypatch, request):
+    return build_batch_manager_env(tmp_path, monkeypatch, request)
 
 
 def _report():
@@ -247,7 +250,7 @@ def test_warning_releases_database_and_files_before_dialog_then_retries(
     monkeypatch, batch_manager_env, caplog
 ):
     from dunamodmanager.core.models.enums import ModStatus
-    from tests.unit.core.test_bethesda_header_parser import _build_tes4_record
+    from tests.test_doubles import build_tes4_record
 
     game, root, db, plugin, manager, add_mod = batch_manager_env
     plugin.deploy_order = DeployOrderConfig(
@@ -257,7 +260,7 @@ def test_warning_releases_database_and_files_before_dialog_then_retries(
         loadorder_txt_path=str(root / "loadorder.txt"),
     )
     item, _ = add_mod(
-        "Child", {"Data/Child.esp": _build_tes4_record(masters=["Absent.esm"])}, enabled=False
+        "Child", {"Data/Child.esp": build_tes4_record(masters=["Absent.esm"])}, enabled=False
     )
     manager.stage_mod(game, *item)
     parent = Gtk.Window()

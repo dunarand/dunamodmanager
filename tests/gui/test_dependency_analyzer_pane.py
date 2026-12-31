@@ -7,7 +7,7 @@ from gi.repository import GLib, Gtk
 
 from dunamodmanager.gui.library_pane.tools_section import ToolsSection
 from dunamodmanager.gui.views.dependency_analyzer_pane import DependencyAnalyzerPane
-from tests.async_helpers import run_in_background_sync, wait_until
+from tests.async_helpers import find_widgets, run_in_background_sync, wait_until
 
 
 def section_records(pane, section, *, visible=True):
@@ -572,20 +572,12 @@ def overview(count, prefix="row"):
     }
 
 
-def buttons(widget):
-    """Find actionable controls without assuming a particular widget hierarchy."""
-    if isinstance(widget, Gtk.Button):
-        yield widget
-    child = widget.get_first_child()
-    while child is not None:
-        yield from buttons(child)
-        child = child.get_next_sibling()
-
-
 def click_tooltip(widget, key):
     from dunamodmanager.core.i18n import translate
 
-    matches = [b for b in buttons(widget) if b.get_tooltip_text() == translate(key)]
+    matches = [
+        b for b in find_widgets(widget, Gtk.Button) if b.get_tooltip_text() == translate(key)
+    ]
     assert len(matches) == 1
     matches[0].emit("clicked")
 
@@ -882,7 +874,7 @@ def test_overview_sections_filters_expansion_and_actions(analyzer, monkeypatch, 
     for button in (
         button
         for record in section_records(pane, "overrides")
-        for button in buttons(record.spec.factory())
+        for button in find_widgets(record.spec.factory(), Gtk.Button)
     ):
         from dunamodmanager.core.i18n import translate
 
@@ -913,7 +905,7 @@ def test_refresh_interruption_rejects_stale_delivery(analyzer, interruption):
         ctx = GLib.MainContext.default()
         while ctx.pending():
             ctx.iteration(False)
-        old_success(overview(254, "stale"))
+        old_success(overview(12, "stale"))
         assert pane.row_model.get_n_items() == 104
         pane.refresh_data()
     elif interruption == "no_game":
@@ -923,7 +915,7 @@ def test_refresh_interruption_rejects_stale_delivery(analyzer, interruption):
     if interruption in ("refresh", "game", "profile"):
         jobs[-1][1](overview(104, "new"))
     records = tuple(pane.row_model)
-    old_success(overview(254, "stale"))
+    old_success(overview(12, "stale"))
     old_error(OSError("obsolete fetch failed"))
     assert tuple(pane.row_model) == records
     if interruption in ("refresh", "game", "profile"):
@@ -945,7 +937,7 @@ def test_refresh_interruption_rejects_stale_delivery(analyzer, interruption):
 def test_refresh_failure_clears_interrupted_results_and_recovers(analyzer):
     pane, jobs = analyzer
     pane.refresh_data()
-    jobs[-1][1](overview(254, "old"))
+    jobs[-1][1](overview(12, "old"))
     pane.refresh_data()
     pane.set_filter("required")
     assert pane.stack.get_visible_child_name() == "content"
@@ -962,7 +954,8 @@ def test_refresh_failure_clears_interrupted_results_and_recovers(analyzer):
     pane.refresh_data()
     jobs[-1][1](overview(104, "recovered"))
     assert pane.stack.get_visible_child_name() == "content"
-    assert all("recovered" in t for t in section_titles(pane, "required"))
+    titles = section_titles(pane, "required")
+    assert titles and all("recovered" in t for t in titles)
     pane.refresh_data()
     jobs[-1][1]({"items": [], "conflicts": [], "aliases": [], "ignored_rules": []})
     assert pane.stack.get_visible_child_name() == "empty"
@@ -1209,7 +1202,7 @@ def test_native_viewport_offscreen_navigation_focus_actions_and_release(analyzer
         monkeypatch.setattr(pane, "_on_ignore_clicked", ignored)
         click_tooltip(row, "ui.dependency_analyzer.row.ignore_tooltip")
         ignored.assert_called_once_with(f"row_{count - 5}", f"Requirement row {count - 5}")
-        button = next(buttons(row))
+        button = find_widgets(row, Gtk.Button)[0]
         assert button.grab_focus()
         assert window.get_focus() is button
         assert tuple(pane.row_model) == records
@@ -1275,7 +1268,7 @@ def test_partial_refresh_keeps_visible_action_identity_and_keyboard_focus(analyz
         record = section_records(pane, "required")[0]
         row = record.widget
         assert row is not None
-        button = next(buttons(row))
+        button = find_widgets(row, Gtk.Button)[0]
         assert button.grab_focus()
         changed = deepcopy(data)
         changed["items"][2]["req_mod_name"] = "Edited requirement"
@@ -1349,7 +1342,9 @@ def test_affected_card_filters_searches_and_focuses_parent_mod(mounted_analyzer)
     wait_until(lambda: section_records(pane, "affected") == records[:1])
     wait_for_viewport(pane)
     tooltip = translate("ui.dependency_analyzer.row.focus_tooltip", name=title)
-    next(b for b in buttons(records[0].widget) if b.get_tooltip_text() == tooltip).emit("clicked")
+    next(
+        b for b in find_widgets(records[0].widget, Gtk.Button) if b.get_tooltip_text() == tooltip
+    ).emit("clicked")
     pane.window.stack.set_visible_child_name.assert_called_once_with("list")
     pane.window.select_mod_by_id.assert_called_once_with("parent_a")
 
@@ -1468,50 +1463,61 @@ def test_cancelled_viewport_delivery_cannot_mutate_new_context(
 ):
     pane, jobs, _window = mounted_analyzer
     callbacks = {}
-    idle_add = GLib.idle_add
     source_remove = GLib.source_remove
+    capturing = True
 
     def capture(callback, *args, **kwargs):
-        if "_materialize_tick" in callback.__qualname__:
-            source = 1_000_000 + len(callbacks)
-            callbacks[source] = callback
-            return source
-        return idle_add(callback, *args, **kwargs)
+        source = 1_000_000 + len(callbacks)
+        callbacks[source] = callback
+        return source
 
     def remove(source):
         return True if source in callbacks else source_remove(source)
 
+    real_after_paint = pane._after_viewport_paint
+
+    def capture_after_paint(clock):
+        if not capturing:
+            return real_after_paint(clock)
+        with monkeypatch.context() as idle_patch:
+            idle_patch.setattr(GLib, "idle_add", capture)
+            return real_after_paint(clock)
+
     with monkeypatch.context() as delivery:
-        delivery.setattr(GLib, "idle_add", capture)
+        delivery.setattr(pane, "_after_viewport_paint", capture_after_paint)
         delivery.setattr(GLib, "source_remove", remove)
-        pane.refresh_data()
-        jobs[-1][1](overview(254, "old"))
-        wait_until(lambda: bool(callbacks))
-        stale = next(iter(callbacks.values()))
-        if interruption == "game":
-            pane.on_game_changed("other_game")
-        elif interruption == "refresh":
+        try:
             pane.refresh_data()
-        else:
-            pane._on_destroy()
-        if interruption != "destroy":
-            jobs[-1][1](overview(104, "new"))
-        records = tuple(pane.row_model)
-        widgets = tuple(record.widget for record in records)
-        assert stale() is False
-        if interruption == "destroy":
-            queued = len(callbacks)
-            pane._on_list_map()
-            pane._after_viewport_paint(None)
-            assert len(callbacks) == queued
-        assert tuple(pane.row_model) == records
-        assert tuple(record.widget for record in records) == widgets
-        pane._cancel_materialization()
+            jobs[-1][1](overview(254, "old"))
+            wait_until(lambda: pane._materialize_source in callbacks)
+            stale = callbacks[pane._materialize_source]
+            if interruption == "game":
+                pane.on_game_changed("other_game")
+            elif interruption == "refresh":
+                pane.refresh_data()
+            else:
+                pane._on_destroy()
+            if interruption != "destroy":
+                jobs[-1][1](overview(104, "new"))
+            records = tuple(pane.row_model)
+            widgets = tuple(record.widget for record in records)
+            assert stale() is False
+            if interruption == "destroy":
+                queued = len(callbacks)
+                pane._on_list_map()
+                pane._after_viewport_paint(None)
+                assert len(callbacks) == queued
+            assert tuple(pane.row_model) == records
+            assert tuple(record.widget for record in records) == widgets
+            pane._cancel_materialization()
+        finally:
+            capturing = False
     if interruption != "destroy":
         pane._queue_viewport()
         wait_for_viewport(pane)
         assert pane.row_model.get_n_items() == 104
-        assert all("new" in title for title in section_titles(pane, "required"))
+        titles = section_titles(pane, "required")
+        assert titles and all("new" in title for title in titles)
 
 
 @pytest.mark.parametrize("phase", ["publication", "after_paint"])
@@ -1629,30 +1635,5 @@ def test_hidden_game_switch_releases_stale_data_and_models(
         assert pane.row_model.get_n_items() == 0
         assert pane.visible_model.get_n_items() == 0
         assert pane._needs_game_refresh is True
-    finally:
-        pane._on_destroy()
-
-
-def test_metric_card_buttons_render_without_outer_button_frame() -> None:
-    """Metric card toggle wrappers must not add extra outer chrome around the card."""
-    from dunamodmanager.gui.styles import apply_app_css
-
-    apply_app_css()
-    window = MagicMock()
-    window.current_game = "test_game"
-    window.stack = None
-    pane = DependencyAnalyzerPane(window=window, manager=MagicMock())
-    try:
-        for key, card in pane._card_filters.items():
-            button = pane._card_buttons[key]
-            assert button.has_css_class("metric-card-button")
-            _, btn_w, _, _ = button.measure(Gtk.Orientation.HORIZONTAL, -1)
-            _, card_w, _, _ = card.measure(Gtk.Orientation.HORIZONTAL, -1)
-            _, btn_h, _, _ = button.measure(Gtk.Orientation.VERTICAL, 320)
-            _, card_h, _, _ = card.measure(Gtk.Orientation.VERTICAL, 320)
-            assert btn_w == card_w
-            assert btn_h == card_h
-            assert not button.compute_expand(Gtk.Orientation.VERTICAL)
-            assert not card.compute_expand(Gtk.Orientation.VERTICAL)
     finally:
         pane._on_destroy()

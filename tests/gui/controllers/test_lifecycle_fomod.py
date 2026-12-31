@@ -80,12 +80,11 @@ def dismiss(dialog, action, cancel_button):
     elif action == "close":
         dialog.close()
     else:
-        key = next(
-            item
+        assert any(
+            item.emit("key-pressed", Gdk.KEY_Escape, 0, Gdk.ModifierType(0))
             for item in dialog.observe_controllers()
             if isinstance(item, Gtk.EventControllerKey)
         )
-        assert key.emit("key-pressed", Gdk.KEY_Escape, 0, Gdk.ModifierType(0))
 
 
 def make_item(name):

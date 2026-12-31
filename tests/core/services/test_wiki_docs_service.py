@@ -637,6 +637,18 @@ def test_parse_sidebar_fallback_uses_localized_documentation_category_label(tmp_
 
 def test_repository_wiki_locales_pass_validation():
     repo_root = Path(__file__).resolve().parents[3]
-    reports = WikiDocsService.validate_localized_wiki(repo_root / "docs" / "wiki")
+    wiki_root = repo_root / "docs" / "wiki"
+    locales_root = wiki_root / "locales"
+    expected_locales = (
+        sorted(
+            entry.name
+            for entry in locales_root.iterdir()
+            if not entry.name.startswith(".") and (entry.is_dir() or entry.is_symlink())
+        )
+        if locales_root.is_dir()
+        else []
+    )
+    reports = WikiDocsService.validate_localized_wiki(wiki_root)
+    assert [report.locale for report in reports] == expected_locales
     for report in reports:
         assert report.errors == (), f"{report.locale} validation errors: {report.errors}"

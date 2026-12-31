@@ -10,7 +10,6 @@ from dunamodmanager.core.plugins.models import LaunchTarget
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.gui.menus import build_game_context_menu, build_mod_context_menu
 from dunamodmanager.gui.models import ModItem
-from dunamodmanager.gui.styles import apply_app_css
 from dunamodmanager.gui.views.mod_column_view import ModColumnView
 from tests.async_helpers import find_widgets, wait_until
 
@@ -20,7 +19,6 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 @pytest.fixture
 def menu_host():
-    apply_app_css()
     window = Gtk.Window(default_width=800, default_height=600)
     anchor = Gtk.Box()
     window.set_child(anchor)

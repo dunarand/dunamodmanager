@@ -10,30 +10,8 @@ from tests.integration.identity_helpers import arrange_mod_identity as _arrange_
 # ── get_known_games ──────────────────────────────────────────────────────────
 
 
-def test_delete_local_file_removes_archive(tmp_path: Path, request) -> None:
-    """delete_local_file unlinks the archive from disk."""
-    parent_1 = _fixture_uid("1")
-    dl_dir = tmp_path / "downloads"
-    dl_dir.mkdir()
-    archive = dl_dir / "mod_file.zip"
-    archive.write_bytes(b"dummy")
-
-    mock_config = MagicMock()
-    mock_config.db_path = tmp_path / "test.db"
-    mock_config.get_game_download_dir.return_value = dl_dir
-
-    with patch("dunamodmanager.core.manager.config", mock_config):
-        manager = ModManager()
-        request.addfinalizer(manager.close)
-        _arrange_identity(manager.db, parent_1, "other_game", "1")
-        manager.db.save_local_file("other_game", parent_1, "mod_file.zip", "Downloaded")
-        manager.delete_local_file("other_game", "mod_file.zip")
-
-    assert not archive.exists()
-
-
-def test_delete_local_file_removes_db_record(tmp_path: Path, request) -> None:
-    """delete_local_file removes the local_files DB row."""
+def test_delete_local_file_removes_archive_and_db_record(tmp_path: Path, request) -> None:
+    """delete_local_file unlinks the archive from disk and removes the local_files DB row."""
     parent_1 = _fixture_uid("1")
     dl_dir = tmp_path / "downloads"
     dl_dir.mkdir()
@@ -59,6 +37,8 @@ def test_delete_local_file_removes_db_record(tmp_path: Path, request) -> None:
                 ("other_game", "db_file.zip"),
             )
             assert cur.fetchone() is None
+
+    assert not archive.exists()
 
 
 def test_delete_local_file_is_safe_when_archive_missing(
@@ -259,6 +239,7 @@ def test_delete_other_versions_preserves_other_variants(
     delete_other_versions only deletes other versions of the specified variant.
     """
     parent_1 = _fixture_uid("5592")
+    other_uid = _fixture_uid("6001")
     provider_mod_id = "5592"
     import zipfile
 
@@ -271,6 +252,7 @@ def test_delete_other_versions_preserves_other_variants(
     fname_v1 = f"{mod_name}-{provider_mod_id}-1-0-1700000000.zip"
     fname_v2_old = f"{mod_name}-{provider_mod_id}-1-0-1700000060.zip"
     fname_v2_new = f"{mod_name}-{provider_mod_id}-2-0-1700000120.zip"
+    fname_other = "OtherMod-6001-1-0-1700000180.zip"
 
     dl_dir = tmp_path / "downloads" / game_domain
     dl_dir.mkdir(parents=True)
@@ -282,7 +264,7 @@ def test_delete_other_versions_preserves_other_variants(
     plugin = plugin_registry.get_plugin("Test Game")
     plugin.deployment_root = deploy_dir
 
-    for fn in (fname_v1, fname_v2_old, fname_v2_new):
+    for fn in (fname_v1, fname_v2_old, fname_v2_new, fname_other):
         with zipfile.ZipFile(dl_dir / fn, "w") as zf:
             zf.writestr("archive/pc/mod/test.archive", "content")
 
@@ -299,6 +281,7 @@ def test_delete_other_versions_preserves_other_variants(
         manager = ModManager()
         request.addfinalizer(manager.close)
         _arrange_identity(manager.db, parent_1, game_domain, "5592")
+        _arrange_identity(manager.db, other_uid, game_domain, "6001")
         manager.db.save_mod_metadata(
             game_domain,
             mod_uid,
@@ -334,6 +317,7 @@ def test_delete_other_versions_preserves_other_variants(
         manager.db.save_local_file(game_domain, mod_uid, fname_v1, "Downloaded")
         manager.db.save_local_file(game_domain, mod_uid, fname_v2_old, "Downloaded")
         manager.db.save_local_file(game_domain, mod_uid, fname_v2_new, "Downloaded")
+        manager.db.save_local_file(game_domain, other_uid, fname_other, "Downloaded")
 
         mods = manager.get_local_mods("Test Game")
         mod_v2 = next(m for m in mods if v2_name in m["title"])
@@ -344,8 +328,21 @@ def test_delete_other_versions_preserves_other_variants(
         assert deleted == [fname_v2_old]
         assert not (dl_dir / fname_v2_old).exists()
         assert (dl_dir / fname_v2_new).exists()
-        # Variant 1 file must NOT be deleted
+        # Variant 1 and unrelated mod files must NOT be deleted
         assert (dl_dir / fname_v1).exists()
+        assert (dl_dir / fname_other).exists()
+        with manager.db.get_connection() as conn:
+            rows = {
+                row["file_name"]: row["status"]
+                for row in conn.execute(
+                    "SELECT file_name, status FROM local_files WHERE game_id = ?", (game_domain,)
+                )
+            }
+        assert rows == {
+            fname_v1: "Downloaded",
+            fname_v2_new: "Downloaded",
+            fname_other: "Downloaded",
+        }
 
 
 def test_delete_other_versions_aborts_when_selected_archive_missing_or_symlinked(
@@ -626,17 +623,3 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )

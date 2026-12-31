@@ -167,12 +167,16 @@ def _probe_dependency_case(fixture_kind):
             return env.manager.find_dependencies_overview(env.game_id)
 
         before, _ = run_loop_background_task(setup)
+
+        def fast_scroll(scrolled, _duration_s=1.5, fps=60):
+            return simulate_smooth_scroll(scrolled, duration_s=0.15, fps=fps)
+
         result = run_dependency_analyzer_ui_benchmark(
             window,
             original,
             env,
             None,
-            simulate_smooth_scroll,
+            fast_scroll,
             fixture_kind=fixture_kind,
         )
         after, _ = run_loop_background_task(

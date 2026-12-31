@@ -1427,3 +1427,27 @@ def _restore_from_staging(
             from dunamodmanager.core.services.load_order_sync import sync_deployment_load_order
 
             sync_deployment_load_order(plugin, game_domain, db, manager, profile_id)
+
+
+def restore_saved_troubleshooting_session(
+    session_data: dict[str, Any],
+    bisector_data: dict[str, Any] | None,
+    game_id: str,
+    manager: Any,
+    *,
+    live_session: TroubleshootingSessionManager | None = None,
+) -> RestoreResult:
+    """Restore a persisted troubleshooting checkpoint and end matching live session state."""
+    from dunamodmanager.core.troubleshooting.bisector import BisectorEngine
+
+    mgr = TroubleshootingSessionManager.from_dict(session_data)
+    mgr.game_id = game_id
+    engine = (
+        BisectorEngine.from_dict(bisector_data, manager=manager)
+        if isinstance(bisector_data, dict) and bisector_data
+        else None
+    )
+    res = mgr.restore_checkpoint(engine, manager, game_id)
+    if res and getattr(res, "error_count", 0) == 0 and live_session is not None:
+        live_session.end_session(restore=False)
+    return res

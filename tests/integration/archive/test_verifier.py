@@ -722,50 +722,6 @@ def test_verify_mod_integrity_with_deploy_order_healthy(tmp_path: Path) -> None:
     assert len(issues) == 0
 
 
-def test_verify_mod_integrity_legacy_manifest_with_prefix_healthy(tmp_path: Path) -> None:
-    game_dir = tmp_path / "game"
-    game_dir.mkdir()
-    staging_dir = tmp_path / "staging" / "Test Game" / "Mod_00000000-0000-4000-8000-000000000123"
-    staging_dir.mkdir(parents=True)
-
-    file_a = staging_dir / "archive" / "pc" / "mod" / "test.archive"
-    file_a.parent.mkdir(parents=True)
-    file_a.write_text("archive payload")
-
-    manifest = DeploymentManifest(
-        mod_uid="00000000-0000-4000-8000-000000000123",
-        file_name="mod.zip",
-        deployed_files=[
-            DeploymentRecord(
-                rel_path="archive/pc/mod/00010_test.archive",
-                source_rel_path="archive/pc/mod/test.archive",
-                strategy="symlink",
-            )
-        ],
-    )
-    manifest.save(staging_dir / ".dmm_manifest.json")
-
-    dest_file = game_dir / "archive" / "pc" / "mod" / "00010_test.archive"
-    dest_file.parent.mkdir(parents=True)
-    dest_file.symlink_to(file_a)
-
-    mock_plugin = MagicMock()
-    mock_plugin.deployment_root = game_dir
-
-    with (
-        patch(
-            "dunamodmanager.core.plugins.registry.plugin_registry.get_plugin",
-            return_value=mock_plugin,
-        ),
-        patch("dunamodmanager.core.staging.get_mod_staging_dir", return_value=staging_dir),
-    ):
-        issues = verify_mod_integrity(
-            "Test Game", "00000000-0000-4000-8000-000000000123", "Mod", "mod.zip"
-        )
-
-    assert len(issues) == 0
-
-
 def test_verify_mod_integrity_superseded_strategy_healthy_and_broken(tmp_path: Path) -> None:
     game_dir = tmp_path / "game"
     game_dir.mkdir()

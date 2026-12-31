@@ -445,7 +445,10 @@ class NexusOAuthService:
             resp.close()
             raise OAuthAuthenticationError(f"Token exchange failed (HTTP {resp.status_code})")
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as err:
+            raise OAuthAuthenticationError("Token response was not valid JSON") from err
         if not isinstance(data, dict) or not isinstance(data.get("access_token"), str):
             raise OAuthAuthenticationError("Token response did not contain an access token")
         access_token = data["access_token"].strip()

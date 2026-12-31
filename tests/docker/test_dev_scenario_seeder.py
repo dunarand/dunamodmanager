@@ -2,17 +2,11 @@
 
 from __future__ import annotations
 
-# ruff: noqa: E402
 import argparse
-import sys
 import zipfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
-
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import pytest
 
@@ -31,6 +25,8 @@ from dunamodmanager.core.dev.catalog import (
     set_scenario_state,
 )
 from dunamodmanager.core.fomod import parse_fomod
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def test_apply_scenario_hooks(tmp_path: Path) -> None:

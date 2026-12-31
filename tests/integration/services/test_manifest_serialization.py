@@ -16,7 +16,6 @@ import pytest
 
 from dunamodmanager.core.metadata_limits import MetadataLimitError
 from dunamodmanager.core.plugins.base import BaseGamePlugin
-from dunamodmanager.core.plugins.models import DeployOrderConfig
 from dunamodmanager.core.services.manifest import (
     LsxManifestWriter,
     ManifestEntry,
@@ -29,6 +28,7 @@ from dunamodmanager.core.services.manifest import (
 )
 from dunamodmanager.core.services.manifest import metadata as manifest_metadata
 from dunamodmanager.core.services.manifest.lsx_writer import GUSTAV_X_UUID
+from tests.test_doubles import create_manifest_plugin
 
 
 @pytest.mark.parametrize(
@@ -100,19 +100,13 @@ def _create_test_plugin(
     output_filename: str = "loadorder.txt",
     mapping: dict | None = None,
 ) -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
+    return create_manifest_plugin(
+        target_dir,
         domain_name="test_domain",
-        display_name="Test Game",
-        deployment_root=target_dir,
+        strategy=strategy,
+        output_file=str(target_dir / output_filename),
+        entry_mapping=mapping or {},
         staging_root=target_dir / "staging",
-        deploy_order=DeployOrderConfig(
-            enabled=True,
-            strategy=strategy,
-            output_file=str(target_dir / output_filename),
-            backup_retention=3,
-            entry_mapping=mapping or {},
-        ),
     )
 
 

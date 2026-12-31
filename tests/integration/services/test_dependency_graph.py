@@ -7,6 +7,7 @@ import gi
 import pytest
 
 from tests.integration.identity_helpers import local_mod_identity
+from tests.test_doubles import mod_identity as _mod_identity
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -424,20 +425,6 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )
 
 
 def test_dependency_graph_window_ellipsization_and_webkit_teardown(monkeypatch):

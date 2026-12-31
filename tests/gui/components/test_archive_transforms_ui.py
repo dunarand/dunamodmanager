@@ -26,7 +26,12 @@ from dunamodmanager.core.services.staging_recipe_service import (
     ArchiveTransformReevaluationSummary,
     StagedModPreviewCandidate,
 )
-from tests.async_helpers import find_widgets, reclaim_weakrefs, run_in_background_sync
+from tests.async_helpers import (
+    BackgroundTaskQueue,
+    find_widgets,
+    reclaim_weakrefs,
+    run_in_background_sync,
+)
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -765,19 +770,9 @@ def test_game_config_view_game_switch_during_reevaluation_and_dispose_cancels_id
     plugin_b = replace(
         plugin_a, game_id="other_game", domain_name="other_game", display_name="Other"
     )
-    pending_reeval_jobs: list[tuple[Any, Any, Any]] = []
+    queue = BackgroundTaskQueue()
 
-    def _capture_bg(
-        task: Any, on_success: Any = None, on_error: Any = None, *_a: Any, **_kw: Any
-    ) -> None:
-        if task.__name__ == "_task" and task.__qualname__.startswith(
-            "GameConfigView._on_reevaluate_mods"
-        ):
-            pending_reeval_jobs.append((task, on_success, on_error))
-            return
-        run_in_background_sync(task, on_success, on_error)
-
-    monkeypatch.setattr(gc_view, "run_in_background", _capture_bg)
+    monkeypatch.setattr(gc_view, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(gc_widgets, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(at_widgets, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(
@@ -810,7 +805,9 @@ def test_game_config_view_game_switch_during_reevaluation_and_dispose_cancels_id
         view.setup_game(plugin_a)
         view.archive_transforms_group.reeval_btn.emit("clicked")
         assert len(captured_dialogs) == 1
-        captured_dialogs[0].emit("response", "reeval")
+        with monkeypatch.context() as scoped:
+            scoped.setattr(gc_view, "run_in_background", queue)
+            captured_dialogs[0].emit("response", "reeval")
 
         assert view._reevaluating is True
         assert view.archive_transforms_group.reeval_btn.get_sensitive() is False
@@ -819,7 +816,7 @@ def test_game_config_view_game_switch_during_reevaluation_and_dispose_cancels_id
         view._confirm_reset_defaults()
         view._execute_reset_defaults()
         assert view._saving is False
-        assert len(pending_reeval_jobs) == 1
+        assert len(queue) == 1
 
         # Switch to plugin_b while plugin_a re-evaluation is still in flight
         view.setup_game(plugin_b)
@@ -829,21 +826,21 @@ def test_game_config_view_game_switch_during_reevaluation_and_dispose_cancels_id
         # Start re-evaluation for plugin_b
         view.archive_transforms_group.reeval_btn.emit("clicked")
         assert len(captured_dialogs) == 2
-        captured_dialogs[1].emit("response", "reeval")
+        with monkeypatch.context() as scoped:
+            scoped.setattr(gc_view, "run_in_background", queue)
+            captured_dialogs[1].emit("response", "reeval")
         assert view._reevaluating is True
         assert view.archive_transforms_group.reeval_btn.get_sensitive() is False
-        assert len(pending_reeval_jobs) == 2
+        assert len(queue) == 2
 
         # Finish stale plugin_a job -> must NOT clobber plugin_b's _reevaluating or emit a toast
-        stale_task, stale_done, stale_err = pending_reeval_jobs[0]
-        run_in_background_sync(stale_task, stale_done, stale_err)
+        queue.run_next()
         assert view._reevaluating is True
         assert view.archive_transforms_group.reeval_btn.get_sensitive() is False
         assert toasts == []
 
         # Finish current plugin_b job -> restores button and emits toast
-        cur_task, cur_done, cur_err = pending_reeval_jobs[1]
-        run_in_background_sync(cur_task, cur_done, cur_err)
+        queue.run_next()
         assert view._reevaluating is False
         assert view.archive_transforms_group.reeval_btn.get_sensitive() is True
         assert len(toasts) == 1
@@ -860,85 +857,3 @@ def test_game_config_view_game_switch_during_reevaluation_and_dispose_cancels_id
         assert GLib.MainContext.default().find_source_by_id(idle_id) is None
     finally:
         host.destroy()
-
-
-def test_archive_transforms_group_renders_colored_status_icons_with_tooltips(
-    tmp_path: Path,
-) -> None:
-    """Bundled, modified, custom, and disabled rules render colored icons with tooltips."""
-    plugin = _make_plugin_with_transforms(tmp_path)
-    bundled_rules = list(plugin.archive_transforms)
-
-    bundled_unmodified = replace(bundled_rules[0])
-    bundled_modified = replace(
-        bundled_rules[1],
-        name="Second Rule (Edited)",
-    )
-    custom_rule = ArchiveTransformRule(
-        id="rule_custom",
-        name="Custom Rule",
-        when=ArchiveTransformCondition(has_any=["*.ini"], missing_all=["Content/**"]),
-        route=[ArchiveTransformMapping(match="*.ini", to="Content/Config")],
-    )
-    disabled_rule = ArchiveTransformRule(
-        id="rule_disabled",
-        name="Disabled Rule",
-        enabled=False,
-        when=ArchiveTransformCondition(has_any=["*.cfg"], missing_all=["Content/**"]),
-        route=[ArchiveTransformMapping(match="*.cfg", to="Content/Config")],
-    )
-
-    parent = Gtk.Window()
-    group = ArchiveTransformsGroup(
-        get_plugin=lambda: plugin,
-        get_parent_window=lambda: parent,
-    )
-    parent.set_child(group)
-    try:
-        group.set_rules(
-            [bundled_unmodified, bundled_modified, custom_rule, disabled_rule],
-            bundled_rules,
-            is_bundled_game=True,
-        )
-
-        # Text status pills must no longer be used for transform rule origins
-        pill_labels = [
-            lbl for lbl in find_widgets(group, Gtk.Label) if lbl.has_css_class("status-pill")
-        ]
-        assert pill_labels == []
-
-        expected = [
-            (
-                icons.TRANSFORM_BUNDLED,
-                "accent",
-                translate("ui.game_config.transforms.origin_bundled"),
-            ),
-            (
-                icons.TRANSFORM_MODIFIED,
-                "warning",
-                translate("ui.game_config.transforms.origin_modified"),
-            ),
-            (
-                icons.TRANSFORM_CUSTOM,
-                "success",
-                translate("ui.game_config.transforms.origin_custom"),
-            ),
-            (
-                icons.DISABLED,
-                "dim-label",
-                translate("ui.game_config.transforms.origin_disabled"),
-            ),
-        ]
-        rule_rows = [row for row in group.tracked_rows if isinstance(row, Adw.ActionRow)]
-        assert len(rule_rows) == 4
-        for row, (icon_name, color_class, expected_tip) in zip(rule_rows, expected, strict=True):
-            status_icons = [
-                img
-                for img in find_widgets(row, Gtk.Image)
-                if img.get_icon_name() == icon_name and img.get_tooltip_text() == expected_tip
-            ]
-            assert len(status_icons) == 1
-            assert status_icons[0].has_css_class(color_class)
-    finally:
-        group.dispose()
-        parent.destroy()

@@ -22,7 +22,7 @@ from dunamodmanager.core.plugins.models import (
     TargetRootConfig,
 )
 from dunamodmanager.core.services.game_removal import GameRemovalOptions
-from tests.async_helpers import find_widgets, run_in_background_sync
+from tests.async_helpers import BackgroundTaskQueue, find_widgets, run_in_background_sync
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -468,38 +468,29 @@ def test_remote_cover_save_confirms_after_preview_or_reports_size_limit(
 
     textures = MagicMock()
     save_cover = MagicMock(side_effect=CoverTooLargeError if oversized else None)
-    pending_jobs: list[tuple[Any, Any, Any]] = []
-
-    def _capture_bg(task: Any, on_success: Any, on_error: Any = None) -> None:
-        if task.__name__ == "_task":
-            pending_jobs.append((task, on_success, on_error))
-            return
-        run_in_background_sync(task, on_success, on_error)
 
     monkeypatch.setattr(game_config_view.texture_cache, "load_game_cover_async", textures)
     monkeypatch.setattr(game_config_view, "save_remote_game_cover", save_cover)
-    monkeypatch.setattr(game_config_view, "run_in_background", _capture_bg)
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(game_config_view.plugin_registry, "find_plugin", lambda _d: plugin)
 
     view = GameConfigView(window=window, manager=MagicMock())
     try:
         view.setup_game(plugin)
-        # Drain overlay metadata task if queued
-        while pending_jobs:
-            t, ok, err = pending_jobs.pop(0)
-            run_in_background_sync(t, ok, err)
         textures.reset_mock()
 
         view.cover_source_row.set_selected(1)
         view.cover_url_row.set_text("https://example.test/cover.png")
-        view.save_btn.emit("clicked")
+        queue = BackgroundTaskQueue()
+        with monkeypatch.context() as scoped:
+            scoped.setattr(game_config_view, "run_in_background", queue)
+            view.save_btn.emit("clicked")
 
         assert not view.save_btn.get_sensitive()
         assert toasts == []
-        assert len(pending_jobs) == 1
-        task, on_success, on_error = pending_jobs.pop(0)
-        run_in_background_sync(task, on_success, on_error)
+        assert len(queue) == 1
+        queue.run_next()
 
         assert save_cover.call_args.args[0].cover_url == "https://example.test/cover.png"
         if oversized:
@@ -767,15 +758,7 @@ def test_delete_profile_error_recovers_ui_state_and_surfaces_toast(
     window = MagicMock()
     window.show_toast.side_effect = lambda msg: toasts.append(msg)
 
-    pending_jobs: list[tuple[Any, Any, Any]] = []
-
-    def _capture_bg(task: Any, on_success: Any, on_error: Any = None) -> None:
-        if task.__name__ == "_task" and getattr(view, "removing_profile", False):
-            pending_jobs.append((task, on_success, on_error))
-            return
-        run_in_background_sync(task, on_success, on_error)
-
-    monkeypatch.setattr(game_config_view, "run_in_background", _capture_bg)
+    monkeypatch.setattr(game_config_view, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(game_config_widgets, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         game_config_view.texture_cache, "load_game_cover_async", lambda *a, **k: None
@@ -786,14 +769,17 @@ def test_delete_profile_error_recovers_ui_state_and_surfaces_toast(
     view = GameConfigView(window=window, manager=manager)
     try:
         view.setup_game(plugin)
-        view._execute_delete_profile(plugin, GameRemovalOptions())
+        queue = BackgroundTaskQueue()
+        with monkeypatch.context() as scoped:
+            scoped.setattr(game_config_view, "run_in_background", queue)
+            view._execute_delete_profile(plugin, GameRemovalOptions())
 
         assert view.removing_profile is True
         assert view.save_btn.get_sensitive() is False
         assert view._act_delete_profile.get_enabled() is False
 
-        task, on_success, on_error = pending_jobs.pop(0)
-        run_in_background_sync(task, on_success, on_error)
+        assert len(queue) == 1
+        queue.run_next()
 
         assert view.removing_profile is False
         assert view.save_btn.get_sensitive() is True
@@ -1143,27 +1129,21 @@ def test_game_config_view_create_mode_auto_suggests_template_without_overwriting
     unity_dir = tmp_path / "Synthetic Unity"
     (unity_dir / "Synthetic_Data").mkdir(parents=True)
 
-    pending: list[Any] = []
-
-    def _queue_bg(task: Any, on_success: Any, _on_error: Any = None) -> None:
-        result = task()
-        pending.append(lambda: on_success(result))
-
-    monkeypatch.setattr(game_config_view, "run_in_background", _queue_bg)
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr(game_config_view, "run_in_background", queue)
 
     view = GameConfigView(window=MagicMock(), manager=MagicMock())
     try:
         view.setup_new_game(initial_path=unity_dir)
         assert view.save_btn.get_sensitive() is False
-        pending.pop(0)()
+        queue.run_next()
         assert view.template_row.get_selected() == STARTER_TYPES.index("unity-bepinex")
         assert view.save_btn.get_sensitive() is True
 
         # Reset and pick a template before async detection finishes
         view.setup_new_game(initial_path=unity_dir)
         view.template_row.set_selected(STARTER_TYPES.index("unreal-engine"))
-        while pending:
-            pending.pop(0)()
+        queue.drain()
         assert view.template_row.get_selected() == STARTER_TYPES.index("unreal-engine")
     finally:
         view.dispose()

@@ -53,7 +53,7 @@ def _slugify(name: str) -> str:
 _BUNDLED_PATH_CACHE: dict[str, Path | None] = {}
 _BUNDLED_CANONICAL_PATH_CACHE: dict[str, Path | None] = {}
 _BUNDLED_INDEX_BUILT = False
-_BUNDLED_RAW_CACHE: dict[str, dict[str, Any] | None] = {}
+_BUNDLED_RAW_CACHE: dict[tuple[str, bool, bool], dict[str, Any] | None] = {}
 _BUNDLED_CACHE_LOCK = threading.Lock()
 
 
@@ -504,17 +504,18 @@ class PluginOverlayLoader:
         with self._lock:
             slug = _slugify(identifier)
             is_default_bundled = self.bundled_dir == DEFAULT_BUNDLED_PLUGINS_DIR
-            if is_default_bundled and not canonical_only:
+            cache_key = (slug, canonical_only, self.read_only)
+            if is_default_bundled:
                 with _BUNDLED_CACHE_LOCK:
-                    if slug in _BUNDLED_RAW_CACHE:
-                        cached = _BUNDLED_RAW_CACHE[slug]
+                    if cache_key in _BUNDLED_RAW_CACHE:
+                        cached = _BUNDLED_RAW_CACHE[cache_key]
                         return copy.deepcopy(cached) if cached is not None else None
 
             yaml_path = self.find_bundled_game_yaml(identifier, canonical_only=canonical_only)
             if not yaml_path:
-                if is_default_bundled and not canonical_only:
+                if is_default_bundled:
                     with _BUNDLED_CACHE_LOCK:
-                        _BUNDLED_RAW_CACHE[slug] = None
+                        _BUNDLED_RAW_CACHE[cache_key] = None
                 return None
             if self.read_only:
                 from dunamodmanager.core.observation import load_mapping
@@ -529,9 +530,11 @@ class PluginOverlayLoader:
                     logger.error("Failed to load bundled YAML %s: %s", yaml_path, e, exc_info=True)
                     data = None
 
-            if is_default_bundled and not canonical_only:
+            if is_default_bundled:
                 with _BUNDLED_CACHE_LOCK:
-                    _BUNDLED_RAW_CACHE[slug] = copy.deepcopy(data) if data is not None else None
+                    _BUNDLED_RAW_CACHE[cache_key] = (
+                        copy.deepcopy(data) if data is not None else None
+                    )
 
             return data
 

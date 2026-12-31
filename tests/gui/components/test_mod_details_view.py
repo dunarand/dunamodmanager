@@ -5,26 +5,22 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from dunamodmanager.core.i18n import translate
+from tests.async_helpers import run_in_background_sync
+
 
 @pytest.fixture(autouse=True)
 def synchronous_inspection(monkeypatch):
-    def dispatch(task, on_success=None, on_error=None):
-        try:
-            result = task()
-        except Exception as error:
-            if on_error is None:
-                raise
-            on_error(error)
-        else:
-            if on_success:
-                on_success(result)
-
     monkeypatch.setattr(
-        "dunamodmanager.gui.mod_details.configuration_section.run_in_background", dispatch
+        "dunamodmanager.gui.mod_details.configuration_section.run_in_background",
+        run_in_background_sync,
     )
-    monkeypatch.setattr("dunamodmanager.gui.mod_details.pane.run_in_background", dispatch)
     monkeypatch.setattr(
-        "dunamodmanager.gui.mod_details.staging_watcher.run_in_background", dispatch
+        "dunamodmanager.gui.mod_details.pane.run_in_background", run_in_background_sync
+    )
+    monkeypatch.setattr(
+        "dunamodmanager.gui.mod_details.staging_watcher.run_in_background",
+        run_in_background_sync,
     )
 
 
@@ -147,8 +143,11 @@ def test_mod_details_synchronous_0ms_fast_path():
     assert card.title_label.get_text() == "Core Dependency"
 
     # Verify file tree rendered immediately without showing "Scanning files…"
-    assert "2 file(s) in archive" in pane._tree_header.get_subtitle()
-    assert pane._tree_header.get_title() == "Archive structure"
+    assert (
+        translate("ui.mod_details.archive_structure_items", count=2)
+        in pane._tree_header.get_subtitle()
+    )
+    assert pane._tree_header.get_title() == translate("ui.mod_details.file_structure_header")
 
 
 def test_mod_details_update_requirements_in_place():
@@ -269,7 +268,7 @@ def test_mod_details_unpopulated_image_placeholder():
 
     assert pane.cover_frame.get_visible() is True
     assert pane.cover_stack.get_visible_child_name() == "placeholder"
-    assert pane.title_label.get_text() == "No mod selected"
+    assert pane.title_label.get_text() == translate("ui.mod_details.empty_title")
     assert pane._tags_cell_list.get_visible() is False
     assert pane._btn_toggle_tags.get_sensitive() is False
     assert pane.reqs_section.btn_sync.get_sensitive() is False
@@ -292,22 +291,9 @@ def test_mod_details_empty_tags_strip_hidden():
     pane.bind_item(item)
 
     assert pane._tags_total == 0
-    assert pane._tags_header.get_subtitle() == "No tags assigned"
+    assert pane._tags_header.get_subtitle() == translate("ui.mod_details.no_tags_assigned")
     assert pane._tags_cell_list.get_visible() is False
     assert pane._btn_toggle_tags.get_sensitive() is False
-
-
-def test_mod_details_standardized_cover_fit():
-    """Test that cover picture uses standardized Gtk.ContentFit.COVER."""
-    import gi
-
-    gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk  # type: ignore
-
-    from dunamodmanager.gui.mod_details import ModDetailsPane
-
-    pane = ModDetailsPane(is_popup=True)
-    assert pane.cover_picture.get_content_fit() == Gtk.ContentFit.CONTAIN
 
 
 def test_mod_details_staged_synchronous_resolution(tmp_path):
@@ -345,8 +331,11 @@ def test_mod_details_staged_synchronous_resolution(tmp_path):
     assert item.cached_staged_size > 0
     assert item.cached_file_entries is not None
     assert "test.txt" in item.cached_file_entries
-    assert "1 staged file(s)" in pane._tree_header.get_subtitle()
-    assert pane._tree_header.get_title() == "Staged files"
+    assert (
+        translate("ui.mod_details.staged_structure_items", count=1)
+        in pane._tree_header.get_subtitle()
+    )
+    assert pane._tree_header.get_title() == translate("ui.mod_details.staged_structure")
 
 
 def test_texture_cache_16_9_normalization(tmp_path):
@@ -479,9 +468,9 @@ def test_mod_details_multi_selection_size_summary():
         pane.bind_item(None, count=2, selected_mods=[item1, item2])
 
     markup = pane.subtitle_label.get_text()
-    assert "Archive Size: 1000 B" in markup
-    assert "Staged Size: 2 KB" in markup
-    assert "Total Size: 3 KB" in markup
+    assert translate("ui.mod_details.multi_archive_size", size="1000 B") in markup
+    assert translate("ui.mod_details.multi_staged_size", size="2 KB") in markup
+    assert translate("ui.mod_details.multi_total_size", size="3 KB") in markup
 
 
 def test_mod_details_view_switcher_tabs_and_badges():
@@ -516,15 +505,15 @@ def test_mod_details_view_switcher_tabs_and_badges():
     # 3. Dynamic Badge updates without duplicate counter in title string
     pane.update_reqs_badge(5)
     assert pane.page_reqs.get_badge_number() == 5
-    assert pane.page_reqs.get_title() == "Reqs"
+    assert pane.page_reqs.get_title() == translate("ui.mod_details.tabs.requirements")
 
     pane.update_reqs_badge(0)
     assert pane.page_reqs.get_badge_number() == 0
-    assert pane.page_reqs.get_title() == "Reqs"
+    assert pane.page_reqs.get_title() == translate("ui.mod_details.tabs.requirements")
 
     pane.update_files_badge(14)
     assert pane.page_files.get_badge_number() == 14
-    assert pane.page_files.get_title() == "Files"
+    assert pane.page_files.get_title() == translate("ui.mod_details.tabs.files")
 
 
 def test_mod_details_description_expander_and_read_full():
@@ -539,7 +528,9 @@ def test_mod_details_description_expander_and_read_full():
         provider_mod_id="404",
         title="Immersion Pack",
         author="ImmersionTeam",
-        description="Comprehensive immersion adjustments for night city.\n\nMore features inside.",
+        description=(
+            "Comprehensive immersion adjustments for sample world.\n\nMore features inside."
+        ),
     )
 
     pane.bind_item(item)
@@ -600,7 +591,7 @@ def test_mod_details_on_staging_settled_refreshes_issues_and_config(tmp_path: Pa
 
     with patch(
         "dunamodmanager.gui.mod_details.pane.run_in_background",
-        side_effect=lambda task, on_success, on_error: on_success(task()),
+        side_effect=run_in_background_sync,
     ):
         pane._on_staging_settled(staging_dir, item)
 
@@ -648,9 +639,7 @@ def test_mod_details_dependencies_updated_refreshes_requirements():
         patch.object(config, "get_active_game_id", return_value="test_game"),
         patch(
             "dunamodmanager.gui.mod_details.requirements_section.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *a, **kw: (
-                on_success(task(*a, **kw)) if on_success else task(*a, **kw)
-            ),
+            side_effect=run_in_background_sync,
         ),
     ):
         event_bus.publish(
@@ -694,8 +683,9 @@ def test_mod_details_tags_and_requirement_badges_use_available_row_width():
         req_list = card.get_parent()
         badges = card.pills_box
         for listing, flow in ((pane._tags_cell_list, tags), (req_list, badges)):
-            first = flow.get_first_child()
-            second = first.get_next_sibling()
+            flow_items = list(flow)
+            assert len(flow_items) >= 2
+            first, second = flow_items[0], flow_items[1]
 
             width = 320
             height = listing.measure(Gtk.Orientation.VERTICAL, width).natural
@@ -708,7 +698,7 @@ def test_mod_details_tags_and_requirement_badges_use_available_row_width():
             assert second_bounds.get_y() + second_bounds.get_height() <= height
 
             if flow is tags:
-                last = flow.get_last_child()
+                last = flow_items[-1]
                 last_ok, last_bounds = last.compute_bounds(listing)
                 assert last_ok
                 assert last_bounds.get_y() == first_bounds.get_y()
@@ -757,9 +747,7 @@ def test_mod_details_tags_section_filters_internal_tags():
     flow = pane._tags_cell_row.get_child()
     assert flow is not None
     # Verify the only chip rendered is the user tag
-    first_chip = flow.get_first_child()
-    assert first_chip is not None
-    assert first_chip.get_next_sibling() is None
+    assert len(list(flow)) == 1
 
     pane.cleanup()
 
@@ -802,12 +790,10 @@ def test_mod_details_tags_section_shows_adult_and_system_tags_in_normal_mode():
     assert pane._tags_total == 2
     flow = pane._tags_cell_row.get_child()
     assert flow is not None
-    chips = []
-    child = flow.get_first_child()
-    while child is not None:
-        chip = child.get_child() if hasattr(child, "get_child") else child
-        chips.append(getattr(chip, "tag_name", ""))
-        child = child.get_next_sibling()
+    chips = [
+        getattr(child.get_child() if hasattr(child, "get_child") else child, "tag_name", "")
+        for child in flow
+    ]
     assert "Adult" in chips
     assert "Deprecated" in chips
     assert "Always Include" not in chips
@@ -854,12 +840,10 @@ def test_mod_details_tags_section_scoping_mode_toggle():
 
     flow = pane._tags_cell_row.get_child()
     assert flow is not None
-    chips = []
-    child = flow.get_first_child()
-    while child is not None:
-        chip = child.get_child() if hasattr(child, "get_child") else child
-        chips.append(getattr(chip, "tag_name", ""))
-        child = child.get_next_sibling()
+    chips = [
+        getattr(child.get_child() if hasattr(child, "get_child") else child, "tag_name", "")
+        for child in flow
+    ]
     assert "Adult" in chips
     assert "Always Include" in chips
     assert "Exclude from Bisection" in chips
@@ -934,7 +918,8 @@ def test_mod_details_multi_select_summary_adapts_to_theme(monkeypatch):
 
     from dunamodmanager.gui.mod_details import ModDetailsPane
     from dunamodmanager.gui.models import ModItem
-    from tests.gui.test_theme_contrast import _hex_to_rgb, _wcag_contrast
+    from tests.gui.theme_helpers import hex_to_rgb as _hex_to_rgb
+    from tests.gui.theme_helpers import wcag_contrast as _wcag_contrast
 
     Adw.init()
     sm = Adw.StyleManager.get_default()

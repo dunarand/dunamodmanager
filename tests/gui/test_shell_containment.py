@@ -12,7 +12,7 @@ from dunamodmanager.gui.main_window import MainWindow, ModItem  # noqa: E402
 from tests.async_helpers import find_widgets, run_in_background_sync, wait_until  # noqa: E402
 
 
-@pytest.fixture(autouse=True, params=[96 * 1024, 144 * 1024])
+@pytest.fixture(params=[96 * 1024, 144 * 1024])
 def text_scale(request):
     settings = Gtk.Settings.get_default()
     original = settings.get_property("gtk-xft-dpi")
@@ -23,6 +23,7 @@ def text_scale(request):
         settings.set_property("gtk-xft-dpi", original)
 
 
+@pytest.mark.usefixtures("text_scale")
 @pytest.mark.parametrize("setup_visible", [False, True])
 @pytest.mark.parametrize("page", ["empty", "list"])
 def test_short_window_keeps_logs_reachable(monkeypatch, page, setup_visible):

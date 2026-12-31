@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from dunamodmanager.core.services.batch_mod_service import BatchResult
 from dunamodmanager.core.troubleshooting.bisector import (
     BisectorEngine,
@@ -307,8 +309,10 @@ def test_closure_restricts_prerequisites_to_initial_loadout():
     assert engine.compute_transitive_closure(set(), "test_game") == set()
 
 
-def test_bisection_single_candidate_immediate_isolation():
-    """Verify that if only 1 non-core candidate exists, it transitions to isolated verification."""
+@pytest.mark.parametrize("crashed", [True, False])
+def test_bisection_single_candidate_isolated_verification(crashed: bool):
+    """Verify isolated verification confirms a culprit or leaves clean runs undetermined."""
+    candidate_uid = "cef26d0b-bf85-5ad5-9b11-1cd592dfb5a5"
     mods = [
         {
             "mod_uid": "dc4faf50-71af-5290-ae37-98babb6463b7",
@@ -317,33 +321,40 @@ def test_bisection_single_candidate_immediate_isolation():
             "file_name": "c.zip",
         },
         {
-            "mod_uid": "cef26d0b-bf85-5ad5-9b11-1cd592dfb5a5",
-            "title": "The Only Mod",
+            "mod_uid": candidate_uid,
+            "title": "Candidate Mod",
             "is_enabled": True,
-            "file_name": "o.zip",
+            "file_name": "cand.zip",
         },
     ]
     mgr = _create_mock_manager(mods)
     dep_svc = dependency_service_mock()
     dep_svc.get_core_mod_uids.return_value = {"dc4faf50-71af-5290-ae37-98babb6463b7"}
+    dep_svc.get_dependency_status.return_value = []
+    dep_svc.is_notes_matching_optional.return_value = False
 
     engine = BisectorEngine(manager=mgr, dependency_service=dep_svc)
     engine.start_bisection("test_game")
 
     # Stage 0: Clean
     engine.record_outcome("test_game", crashed=False)
-    # Stage 1: Clean -> starts isolated verification of only_mod
+    # Stage 1: Clean -> starts isolated verification of the sole candidate
     verify_step = engine.record_outcome("test_game", crashed=False)
 
     assert verify_step.stage == BisectorStage.STAGE_ISOLATED_VERIFY
-    assert verify_step.culprit_mod_uid == "cef26d0b-bf85-5ad5-9b11-1cd592dfb5a5"
+    assert verify_step.culprit_mod_uid == candidate_uid
 
-    # Isolated verify crashes -> confirmed culprit
-    outcome = engine.record_outcome("test_game", crashed=True)
+    outcome = engine.record_outcome("test_game", crashed=crashed)
     assert outcome.stage == BisectorStage.COMPLETE
     assert outcome.is_terminal is True
-    assert outcome.culprit_mod_uid == "cef26d0b-bf85-5ad5-9b11-1cd592dfb5a5"
-    assert outcome.resolution_title == "Culprit Mod Isolated & Verified"
+    if crashed:
+        assert outcome.culprit_mod_uid == candidate_uid
+        assert outcome.resolution_title == "Culprit Mod Isolated & Verified"
+    else:
+        assert outcome.conflict_handoff is None
+        assert outcome.culprit_mod_uid is None
+        assert outcome.resolution_severity == TroubleshootSeverity.INFO
+        assert engine.get_current_step_info().culprit_mod_uid is None
 
 
 def test_bisection_skip_to_bisection():
@@ -607,7 +618,7 @@ def test_apply_deployment_never_enables_previously_disabled_mods():
         },
     ]
     mgr = _create_mock_manager(mods)
-    engine = BisectorEngine(manager=mgr)
+    engine = BisectorEngine(manager=mgr, auto_deploy=True)
     engine.start_bisection("test_game")
 
     # initial_active_ids is strictly {"00000000-0000-4000-8000-000000000001"}
@@ -623,11 +634,11 @@ def test_apply_deployment_never_enables_previously_disabled_mods():
         },
     )
 
-    # m2 was NOT enabled because it was not in initial_active_ids
-    if mgr.enable_mods_batch.called:
-        enabled_triples = mgr.enable_mods_batch.call_args[0][1]
-        enabled_ids = {t[0] for t in enabled_triples}
-        assert "00000000-0000-4000-8000-000000000002" not in enabled_ids
+    # Only M1 is enabled; M2 was disabled prior to bisection and must be excluded
+    mgr.enable_mods_batch.assert_called_once()
+    enabled_triples = mgr.enable_mods_batch.call_args[0][1]
+    enabled_ids = {t[0] for t in enabled_triples}
+    assert enabled_ids == {"00000000-0000-4000-8000-000000000001"}
 
 
 def test_bisector_delta_deployment_efficiency():
@@ -1096,47 +1107,6 @@ def test_bisection_conflict_check_only_on_first_batch():
     assert "Conflict Verification" not in step_round3.prompt_title
 
 
-def test_bisection_isolated_verification_clean_without_prior_crash():
-    """Verify that an entirely clean run leaves the cause undetermined."""
-    mods = [
-        {
-            "mod_uid": "dc4faf50-71af-5290-ae37-98babb6463b7",
-            "title": "Core Extender",
-            "is_enabled": True,
-            "file_name": "c.zip",
-        },
-        {
-            "mod_uid": "91cdd490-a501-5cfb-a754-05557c09ed91",
-            "title": "Candidate Mod",
-            "is_enabled": True,
-            "file_name": "cand.zip",
-        },
-    ]
-    mgr = _create_mock_manager(mods)
-    dep_svc = dependency_service_mock()
-    dep_svc.get_core_mod_uids.return_value = {"dc4faf50-71af-5290-ae37-98babb6463b7"}
-    dep_svc.get_dependency_status.return_value = []
-    dep_svc.is_notes_matching_optional.return_value = False
-
-    engine = BisectorEngine(manager=mgr, dependency_service=dep_svc)
-    engine.start_bisection("test_game")
-
-    # Stage 0: Clean
-    engine.record_outcome("test_game", crashed=False)
-    # Stage 1: Clean -> Starts isolated verification
-    step_verify = engine.record_outcome("test_game", crashed=False)
-    assert step_verify.stage == BisectorStage.STAGE_ISOLATED_VERIFY
-    assert step_verify.culprit_mod_uid == "91cdd490-a501-5cfb-a754-05557c09ed91"
-
-    outcome = engine.record_outcome("test_game", crashed=False)
-    assert outcome.stage == BisectorStage.COMPLETE
-    assert outcome.is_terminal is True
-    assert outcome.conflict_handoff is None
-    assert outcome.culprit_mod_uid is None
-    assert outcome.resolution_severity == TroubleshootSeverity.INFO
-    assert engine.get_current_step_info().culprit_mod_uid is None
-
-
 def test_sort_candidates_by_dependencies_linear_chain():
     """Verify topological sorting places dependencies before dependents in a linear chain."""
     dep_svc = dependency_service_mock()
@@ -1362,5 +1332,10 @@ def test_prerequisite_bisection_satisfies_dependencies():
 
     step_prereq = engine.start_prerequisite_bisection("test_game")
     assert step_prereq.stage == BisectorStage.STAGE_0_PREREQ_BISECT
-    if "a6cec7de-69d7-5543-bb28-2e50b5a1acf7" in step_prereq.deployed_mod_uids:
-        assert "13cca1cd-6282-520d-b3f2-86d0af8b0762" in step_prereq.deployed_mod_uids
+
+    # Step 1 removes the dependent first; reporting a boot failure advances to removing
+    # Prereq A while keeping Prereq B, verifying closure restores Prereq A.
+    step_with_b = engine.record_prerequisite_outcome("test_game", boots=False)
+    assert step_with_b.stage == BisectorStage.STAGE_0_PREREQ_BISECT
+    assert "a6cec7de-69d7-5543-bb28-2e50b5a1acf7" in step_with_b.deployed_mod_uids
+    assert "13cca1cd-6282-520d-b3f2-86d0af8b0762" in step_with_b.deployed_mod_uids

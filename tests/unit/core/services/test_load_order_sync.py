@@ -15,14 +15,12 @@ from dunamodmanager.core.services.load_order_sync import (
     sync_deployment_load_order,
     sync_order_manifest_files,
 )
+from tests.test_doubles import create_test_plugin
 
 
 def _plugin(tmp_path: Path, strategy: str, *, enabled: bool = True) -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=tmp_path,
+    return create_test_plugin(
+        tmp_path,
         deploy_order=DeployOrderConfig(
             enabled=enabled,
             strategy=strategy,

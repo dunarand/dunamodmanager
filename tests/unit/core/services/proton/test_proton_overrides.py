@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import errno
 import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -678,8 +680,6 @@ class TestProxyDllDetectorAndEnvironmentService:
     def test_set_dll_override_failed_write_preserves_prior_backup_generation(
         self, tmp_path: Path
     ) -> None:
-        import multiprocessing
-
         pfx = tmp_path / "pfx"
         pfx.mkdir()
         user_reg = pfx / "user.reg"
@@ -703,22 +703,29 @@ class TestProxyDllDetectorAndEnvironmentService:
         assert list(pfx.glob("*.tmp")) == []
 
         # Verify abrupt child exit before target publication leaves backup untouched and reconciles
-        def crash_before_publish(pfx_str: str) -> None:
-            svc = ProtonPrefixRegService()
-            with (
-                patch.object(svc, "is_prefix_busy", return_value=False),
-                patch(
-                    "dunamodmanager.core.services.proton.registry.os.replace",
-                    side_effect=lambda *_: os._exit(23),
-                ),
-            ):
-                svc.set_dll_override(Path(pfx_str), "version", "native,builtin")
-
-        ctx = multiprocessing.get_context("fork")
-        child = ctx.Process(target=crash_before_publish, args=(str(pfx),))
-        child.start()
-        child.join(timeout=5)
-        assert child.exitcode == 23
+        crash_script = (
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "from dunamodmanager.core.services.proton import ProtonPrefixRegService\n"
+            "svc = ProtonPrefixRegService()\n"
+            "with (\n"
+            "    patch.object(svc, 'is_prefix_busy', return_value=False),\n"
+            "    patch(\n"
+            "        'dunamodmanager.core.services.proton.registry.os.replace',\n"
+            "        side_effect=lambda *_: os._exit(23),\n"
+            "    ),\n"
+            "):\n"
+            "    svc.set_dll_override(Path(sys.argv[1]), 'version', 'native,builtin')\n"
+        )
+        child = subprocess.run(
+            [sys.executable, "-c", crash_script, str(pfx)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert child.returncode == 23, child.stderr
         assert user_reg.read_text(encoding="utf-8") == original
         assert backup.read_text(encoding="utf-8") == "OLDER_BACKUP_GEN_0\n"
         with patch.object(reg_svc, "is_prefix_busy", return_value=False):

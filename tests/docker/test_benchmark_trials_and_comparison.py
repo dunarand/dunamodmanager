@@ -569,225 +569,119 @@ class TestCompatibleBenchmarkComparison:
         assert op_comp["speedup"] == 2.0  # 0.050 / 0.025 = 2.0x
         assert op_comp["classification"] == "unreplicated_point_estimate"
 
-    def test_welch_t_test_significant_speedup(self) -> None:
+    @pytest.mark.parametrize(
+        (
+            "baseline_elapsed",
+            "baseline_samples",
+            "candidate_elapsed",
+            "candidate_samples",
+            "noise_threshold_pct",
+            "expected_classification",
+            "expected_pct",
+            "expect_significant",
+        ),
+        [
+            (
+                0.100,
+                [0.099, 0.100, 0.101],
+                0.050,
+                [0.049, 0.050, 0.051],
+                None,
+                "significant_speedup",
+                -50.0,
+                True,
+            ),
+            (
+                0.050,
+                [0.049, 0.050, 0.051],
+                0.100,
+                [0.099, 0.100, 0.101],
+                None,
+                "significant_regression",
+                100.0,
+                True,
+            ),
+            (
+                0.100,
+                [0.0999, 0.1000, 0.1001],
+                0.101,
+                [0.1009, 0.1010, 0.1011],
+                3.0,
+                "noise_or_indistinguishable",
+                None,
+                None,
+            ),
+            (
+                0.100,
+                [0.060, 0.100, 0.140],
+                0.090,
+                [0.050, 0.090, 0.130],
+                None,
+                "noise_or_indistinguishable",
+                None,
+                False,
+            ),
+        ],
+        ids=[
+            "significant-speedup",
+            "significant-regression",
+            "noise-threshold-indistinguishable",
+            "high-variance-indistinguishable",
+        ],
+    )
+    def test_welch_t_test_classification(
+        self,
+        baseline_elapsed: float,
+        baseline_samples: list[float],
+        candidate_elapsed: float,
+        candidate_samples: list[float],
+        noise_threshold_pct: float | None,
+        expected_classification: str,
+        expected_pct: float | None,
+        expect_significant: bool | None,
+    ) -> None:
         prov = get_benchmark_provenance(driver="benchmark_stress")
-        baseline = build_benchmark_envelope(
-            driver="benchmark_stress",
-            suite="core",
-            requested_count=10,
-            requested_mode="mock",
-            effective_mode="mock",
-            provenance=prov,
-            workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
-            operations={
-                "Batch Staging": {
-                    "count": 10,
-                    "elapsed_s": 0.100,
-                    "median_s": 0.100,
-                    "raw_elapsed_s": [0.099, 0.100, 0.101],
-                    "status": "completed",
-                }
-            },
-            operations_wall_s=0.100,
-            session_wall_s=0.200,
-            status="completed",
-        )
-        baseline["workload"]["trials"] = 3
-        candidate = build_benchmark_envelope(
-            driver="benchmark_stress",
-            suite="core",
-            requested_count=10,
-            requested_mode="mock",
-            effective_mode="mock",
-            provenance=prov,
-            workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
-            operations={
-                "Batch Staging": {
-                    "count": 10,
-                    "elapsed_s": 0.050,
-                    "median_s": 0.050,
-                    "raw_elapsed_s": [0.049, 0.050, 0.051],
-                    "status": "completed",
-                }
-            },
-            operations_wall_s=0.050,
-            session_wall_s=0.150,
-            status="completed",
-        )
-        candidate["workload"]["trials"] = 3
 
-        declare_synthetic_workload(baseline)
-        declare_synthetic_workload(candidate)
-        comparison = compare_benchmark_results(baseline, candidate)
+        def _make_run(elapsed: float, samples: list[float]) -> dict[str, Any]:
+            envelope = build_benchmark_envelope(
+                driver="benchmark_stress",
+                suite="core",
+                requested_count=10,
+                requested_mode="mock",
+                effective_mode="mock",
+                provenance=prov,
+                workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
+                operations={
+                    "Batch Staging": {
+                        "count": 10,
+                        "elapsed_s": elapsed,
+                        "median_s": elapsed,
+                        "raw_elapsed_s": samples,
+                        "status": "completed",
+                    }
+                },
+                operations_wall_s=elapsed,
+                session_wall_s=elapsed + 0.100,
+                status="completed",
+            )
+            envelope["workload"]["trials"] = 3
+            declare_synthetic_workload(envelope)
+            return envelope
+
+        baseline = _make_run(baseline_elapsed, baseline_samples)
+        candidate = _make_run(candidate_elapsed, candidate_samples)
+        kwargs = (
+            {"noise_threshold_pct": noise_threshold_pct} if noise_threshold_pct is not None else {}
+        )
+        comparison = compare_benchmark_results(baseline, candidate, **kwargs)
         op_comp = comparison["operations"]["Batch Staging"]
-        assert op_comp["classification"] == "significant_speedup"
-        assert op_comp["p_value"] is not None and op_comp["p_value"] < 0.05
-        assert op_comp["percent_change"] == pytest.approx(-50.0)
-
-    def test_welch_t_test_significant_regression(self) -> None:
-        prov = get_benchmark_provenance(driver="benchmark_stress")
-        baseline = build_benchmark_envelope(
-            driver="benchmark_stress",
-            suite="core",
-            requested_count=10,
-            requested_mode="mock",
-            effective_mode="mock",
-            provenance=prov,
-            workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
-            operations={
-                "Batch Staging": {
-                    "count": 10,
-                    "elapsed_s": 0.050,
-                    "median_s": 0.050,
-                    "raw_elapsed_s": [0.049, 0.050, 0.051],
-                    "status": "completed",
-                }
-            },
-            operations_wall_s=0.050,
-            session_wall_s=0.150,
-            status="completed",
-        )
-        baseline["workload"]["trials"] = 3
-        candidate = build_benchmark_envelope(
-            driver="benchmark_stress",
-            suite="core",
-            requested_count=10,
-            requested_mode="mock",
-            effective_mode="mock",
-            provenance=prov,
-            workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
-            operations={
-                "Batch Staging": {
-                    "count": 10,
-                    "elapsed_s": 0.100,
-                    "median_s": 0.100,
-                    "raw_elapsed_s": [0.099, 0.100, 0.101],
-                    "status": "completed",
-                }
-            },
-            operations_wall_s=0.100,
-            session_wall_s=0.200,
-            status="completed",
-        )
-        candidate["workload"]["trials"] = 3
-
-        declare_synthetic_workload(baseline)
-        declare_synthetic_workload(candidate)
-        comparison = compare_benchmark_results(baseline, candidate)
-        op_comp = comparison["operations"]["Batch Staging"]
-        assert op_comp["classification"] == "significant_regression"
-        assert op_comp["p_value"] is not None and op_comp["p_value"] < 0.05
-        assert op_comp["percent_change"] == pytest.approx(100.0)
-
-    def test_noise_threshold_indistinguishable(self) -> None:
-        prov = get_benchmark_provenance(driver="benchmark_stress")
-        baseline = build_benchmark_envelope(
-            driver="benchmark_stress",
-            suite="core",
-            requested_count=10,
-            requested_mode="mock",
-            effective_mode="mock",
-            provenance=prov,
-            workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
-            operations={
-                "Batch Staging": {
-                    "count": 10,
-                    "elapsed_s": 0.100,
-                    "median_s": 0.100,
-                    "raw_elapsed_s": [0.0999, 0.1000, 0.1001],
-                    "status": "completed",
-                }
-            },
-            operations_wall_s=0.100,
-            session_wall_s=0.200,
-            status="completed",
-        )
-        baseline["workload"]["trials"] = 3
-        # Candidate is only 1% slower (|delta| < 3.0%)
-        candidate = build_benchmark_envelope(
-            driver="benchmark_stress",
-            suite="core",
-            requested_count=10,
-            requested_mode="mock",
-            effective_mode="mock",
-            provenance=prov,
-            workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
-            operations={
-                "Batch Staging": {
-                    "count": 10,
-                    "elapsed_s": 0.101,
-                    "median_s": 0.101,
-                    "raw_elapsed_s": [0.1009, 0.1010, 0.1011],
-                    "status": "completed",
-                }
-            },
-            operations_wall_s=0.101,
-            session_wall_s=0.201,
-            status="completed",
-        )
-        candidate["workload"]["trials"] = 3
-
-        declare_synthetic_workload(baseline)
-        declare_synthetic_workload(candidate)
-        comparison = compare_benchmark_results(baseline, candidate, noise_threshold_pct=3.0)
-        op_comp = comparison["operations"]["Batch Staging"]
-        assert op_comp["classification"] == "noise_or_indistinguishable"
-
-    def test_high_variance_indistinguishable(self) -> None:
-        prov = get_benchmark_provenance(driver="benchmark_stress")
-        # Overlapping broad distributions with p >= 0.05
-        baseline = build_benchmark_envelope(
-            driver="benchmark_stress",
-            suite="core",
-            requested_count=10,
-            requested_mode="mock",
-            effective_mode="mock",
-            provenance=prov,
-            workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
-            operations={
-                "Batch Staging": {
-                    "count": 10,
-                    "elapsed_s": 0.100,
-                    "median_s": 0.100,
-                    "raw_elapsed_s": [0.060, 0.100, 0.140],
-                    "status": "completed",
-                }
-            },
-            operations_wall_s=0.100,
-            session_wall_s=0.200,
-            status="completed",
-        )
-        baseline["workload"]["trials"] = 3
-        candidate = build_benchmark_envelope(
-            driver="benchmark_stress",
-            suite="core",
-            requested_count=10,
-            requested_mode="mock",
-            effective_mode="mock",
-            provenance=prov,
-            workload_dimensions={"mods": 10, "files": 20, "actual_staged_bytes": 0},
-            operations={
-                "Batch Staging": {
-                    "count": 10,
-                    "elapsed_s": 0.090,
-                    "median_s": 0.090,
-                    "raw_elapsed_s": [0.050, 0.090, 0.130],
-                    "status": "completed",
-                }
-            },
-            operations_wall_s=0.090,
-            session_wall_s=0.190,
-            status="completed",
-        )
-        candidate["workload"]["trials"] = 3
-
-        declare_synthetic_workload(baseline)
-        declare_synthetic_workload(candidate)
-        comparison = compare_benchmark_results(baseline, candidate)
-        op_comp = comparison["operations"]["Batch Staging"]
-        # Because of high variance, p-value >= 0.05
-        assert op_comp["classification"] == "noise_or_indistinguishable"
-        assert op_comp["p_value"] is not None and op_comp["p_value"] >= 0.05
+        assert op_comp["classification"] == expected_classification
+        if expected_pct is not None:
+            assert op_comp["percent_change"] == pytest.approx(expected_pct)
+        if expect_significant is True:
+            assert op_comp["p_value"] is not None and op_comp["p_value"] < 0.05
+        elif expect_significant is False:
+            assert op_comp["p_value"] is not None and op_comp["p_value"] >= 0.05
 
     def test_preserves_source_change_comparisons(self) -> None:
         """Verify comparing source revisions succeeds when measurement boundaries match."""
@@ -1263,50 +1157,38 @@ class TestSamplingCountComparisonContract:
             return raw_runs[0]
         return build_multi_trial_envelope(raw_runs, warmup_count=warmup)
 
-    def test_single_and_single_comparison_succeeds(self) -> None:
-        """Verify baseline (1 trial) and candidate (1 trial) comparison succeeds."""
-        baseline = self._make_trial_run(trials=1, warmup=0, count=10, elapsed_base=0.05)
-        candidate = self._make_trial_run(trials=1, warmup=0, count=10, elapsed_base=0.03)
-
-        comp = compare_benchmark_results(baseline, candidate)
-        assert comp["status"] == "compared"
-        assert comp["compatible"] is True
-        assert comp["operations"]["Batch Staging"]["baseline_s"] == pytest.approx(0.05)
-        assert comp["operations"]["Batch Staging"]["candidate_s"] == pytest.approx(0.03)
-
-    def test_repeated_and_repeated_identical_trial_counts_succeeds(self) -> None:
-        """Verify baseline (3 trials) and candidate (3 trials) comparison succeeds."""
-        baseline = self._make_trial_run(trials=3, warmup=1, count=10, elapsed_base=0.05)
-        candidate = self._make_trial_run(trials=3, warmup=1, count=10, elapsed_base=0.03)
-
-        comp = compare_benchmark_results(baseline, candidate)
-        assert comp["status"] == "compared"
-        assert comp["compatible"] is True
-        assert comp["baseline_summary"]["trials"] == 3
-        assert comp["candidate_summary"]["trials"] == 3
-
-    def test_repeated_baseline_and_single_candidate_documented_sequence_succeeds(self) -> None:
-        """Verify documented sequence: repeated baseline (3 trials, 1 warmup) compared
-
-        against single candidate (1 trial, 0 warmup) succeeds with constant domain work.
-        """
-        baseline = self._make_trial_run(trials=3, warmup=1, count=10, elapsed_base=0.05)
-        candidate = self._make_trial_run(trials=1, warmup=0, count=10, elapsed_base=0.03)
-
-        compatible, reasons = check_benchmark_compatibility(baseline, candidate)
-        assert compatible, f"Expected compatibility, but got reasons: {reasons}"
-
-        comp = compare_benchmark_results(baseline, candidate)
-        assert comp["status"] == "compared"
-        assert comp["compatible"] is True
-        assert comp["baseline_summary"]["trials"] == 3
-        assert comp["candidate_summary"]["trials"] == 1
-        assert comp["operations"]["Batch Staging"]["speedup"] > 1.0
-
-    def test_single_baseline_and_repeated_candidate_succeeds(self) -> None:
-        """Verify single baseline (1 trial) vs repeated candidate (3 trials) succeeds."""
-        baseline = self._make_trial_run(trials=1, warmup=0, count=10, elapsed_base=0.05)
-        candidate = self._make_trial_run(trials=3, warmup=1, count=10, elapsed_base=0.03)
+    @pytest.mark.parametrize(
+        ("base_trials", "base_warmup", "cand_trials", "cand_warmup", "cand_elapsed"),
+        [
+            (1, 0, 1, 0, 0.03),
+            (3, 1, 3, 1, 0.03),
+            (3, 1, 1, 0, 0.03),
+            (1, 0, 3, 1, 0.03),
+            (3, 0, 5, 2, 0.04),
+        ],
+        ids=[
+            "single-vs-single",
+            "repeated-vs-repeated-equal",
+            "repeated-vs-single",
+            "single-vs-repeated",
+            "repeated-vs-repeated-differing",
+        ],
+    )
+    def test_compatible_sampling_counts_succeed(
+        self,
+        base_trials: int,
+        base_warmup: int,
+        cand_trials: int,
+        cand_warmup: int,
+        cand_elapsed: float,
+    ) -> None:
+        """Comparing runs with constant domain work succeeds across trial/warmup counts."""
+        baseline = self._make_trial_run(
+            trials=base_trials, warmup=base_warmup, count=10, elapsed_base=0.05
+        )
+        candidate = self._make_trial_run(
+            trials=cand_trials, warmup=cand_warmup, count=10, elapsed_base=cand_elapsed
+        )
 
         compatible, reasons = check_benchmark_compatibility(baseline, candidate)
         assert compatible, f"Expected compatibility, but got reasons: {reasons}"
@@ -1314,42 +1196,42 @@ class TestSamplingCountComparisonContract:
         comp = compare_benchmark_results(baseline, candidate)
         assert comp["status"] == "compared"
         assert comp["compatible"] is True
-        assert comp["baseline_summary"]["trials"] == 1
-        assert comp["candidate_summary"]["trials"] == 3
+        if base_trials > 1 or cand_trials > 1:
+            assert comp["baseline_summary"]["trials"] == base_trials
+            assert comp["candidate_summary"]["trials"] == cand_trials
+        else:
+            assert comp["operations"]["Batch Staging"]["baseline_s"] == pytest.approx(0.05)
+            assert comp["operations"]["Batch Staging"]["candidate_s"] == pytest.approx(cand_elapsed)
 
-    def test_differing_repeated_trial_counts_succeeds(self) -> None:
-        """Verify comparing 3-trial baseline against 5-trial candidate with constant work."""
-        baseline = self._make_trial_run(trials=3, warmup=0, count=10, elapsed_base=0.05)
-        candidate = self._make_trial_run(trials=5, warmup=2, count=10, elapsed_base=0.04)
-
-        compatible, reasons = check_benchmark_compatibility(baseline, candidate)
-        assert compatible, f"Expected compatibility, but got reasons: {reasons}"
-
-        comp = compare_benchmark_results(baseline, candidate)
-        assert comp["status"] == "compared"
-        assert comp["compatible"] is True
-        assert comp["baseline_summary"]["trials"] == 3
-        assert comp["candidate_summary"]["trials"] == 5
-
-    def test_rejects_varying_work_per_trial_in_baseline(self) -> None:
-        """Verify comparison rejects baseline when per-trial work varies across trials."""
-        baseline = self._make_trial_run(trials=3, warmup=0, count=10, varying_work=True)
-        candidate = self._make_trial_run(trials=1, warmup=0, count=10, varying_work=False)
+    @pytest.mark.parametrize(
+        ("base_kwargs", "cand_kwargs", "expected_reason_terms"),
+        [
+            (
+                {"trials": 3, "warmup": 0, "count": 10, "varying_work": True},
+                {"trials": 1, "warmup": 0, "count": 10, "varying_work": False},
+                ("varying work", "unavailable"),
+            ),
+            (
+                {"trials": 3, "warmup": 0, "count": 10, "varying_work": False},
+                {"trials": 3, "warmup": 0, "count": 10, "varying_work": True},
+                ("varying work", "unavailable"),
+            ),
+        ],
+        ids=["varying-work-baseline", "varying-work-candidate"],
+    )
+    def test_rejects_varying_work_per_trial(
+        self,
+        base_kwargs: dict[str, Any],
+        cand_kwargs: dict[str, Any],
+        expected_reason_terms: tuple[str, ...],
+    ) -> None:
+        """Verify comparison rejects runs when per-trial work varies across trials."""
+        baseline = self._make_trial_run(**base_kwargs)
+        candidate = self._make_trial_run(**cand_kwargs)
 
         compatible, reasons = check_benchmark_compatibility(baseline, candidate)
         assert not compatible
-        assert any("varying work" in r.lower() or "unavailable" in r.lower() for r in reasons)
-        with pytest.raises(IncompatibleBenchmarkError):
-            require_benchmark_compatibility(baseline, candidate)
-
-    def test_rejects_varying_work_per_trial_in_candidate(self) -> None:
-        """Verify comparison rejects candidate when per-trial work varies across trials."""
-        baseline = self._make_trial_run(trials=3, warmup=0, count=10, varying_work=False)
-        candidate = self._make_trial_run(trials=3, warmup=0, count=10, varying_work=True)
-
-        compatible, reasons = check_benchmark_compatibility(baseline, candidate)
-        assert not compatible
-        assert any("varying work" in r.lower() or "unavailable" in r.lower() for r in reasons)
+        assert any(term in reason.lower() for reason in reasons for term in expected_reason_terms)
         with pytest.raises(IncompatibleBenchmarkError):
             require_benchmark_compatibility(baseline, candidate)
 

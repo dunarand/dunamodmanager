@@ -2,19 +2,11 @@
 
 from uuid import uuid4
 
-from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
 from dunamodmanager.core.models.enums import ModSourceType
-from dunamodmanager.core.models.mod_identity import ModIdentity, ProviderModReference
+from dunamodmanager.core.models.mod_identity import ModIdentity
+from tests.test_doubles import mod_identity
 
-
-def mod_identity(database, game_domain: str, provider_id: str) -> str:
-    """Allocate a fixture parent through the real registry before dependent state."""
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )
+__all__ = ["arrange_mod_identity", "local_mod_identity", "mod_identity"]
 
 
 def arrange_mod_identity(database, mod_uid: str, game_domain: str, provider_id: str) -> None:

@@ -24,22 +24,6 @@ def isolate_proton_tempdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
 
 
-def test_dev_harness_mock_proton_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Flag evaluation via environment variable and runtime overrides."""
-    assert not dev_harness.mock_proton
-    assert not dev_harness.is_active
-
-    monkeypatch.setenv("DMM_DEV_MOCK_PROTON", "1")
-    assert dev_harness.mock_proton
-    assert dev_harness.is_active
-
-    dev_harness.set_override("mock_proton", False)
-    assert not dev_harness.mock_proton
-
-    dev_harness.set_override("mock_proton", True)
-    assert dev_harness.mock_proton
-
-
 def test_create_synthetic_steam_library(tmp_path: Path) -> None:
     """Synthetic Steam library fixture must create valid VDF, ACF, and Proton hierarchy."""
     app_id = "999999"

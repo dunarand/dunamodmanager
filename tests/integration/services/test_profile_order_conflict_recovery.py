@@ -29,6 +29,7 @@ from dunamodmanager.core.services.relink_transaction import (
     InterruptedRecoveryError,
 )
 from dunamodmanager.core.staging import get_mod_staging_dir, stage_mod
+from tests.test_doubles import create_test_plugin
 from tests.unit.identity_support import seed_identity
 
 
@@ -42,11 +43,8 @@ def _make_game_plugin(
     strategy: str = "copy",
     deploy_order_enabled: bool = True,
 ) -> BaseGamePlugin:
-    return BaseGamePlugin(
-        game_id="test_game",
-        domain_name="test_game",
-        display_name="Test Game",
-        deployment_root=game_dir,
+    return create_test_plugin(
+        game_dir,
         deployment_rules=[DeploymentRule(pattern="**", strategy=strategy)],
         deploy_order=DeployOrderConfig(
             enabled=deploy_order_enabled,

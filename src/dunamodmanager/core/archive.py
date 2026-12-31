@@ -865,6 +865,10 @@ def _extract_rar(archive_path: Path, target_dir: Path) -> bool:
             (m.filename, m.isdir() or m.filename.endswith(("/", "\\"))) for m in infolist
         )
         for member in infolist:
+            if member.is_symlink() is True or isinstance(
+                getattr(member, "file_redir", None), tuple
+            ):
+                raise ValueError(f"Archive contains unsupported link member: {member.filename}")
             if "\\" in member.filename:
                 has_backslashes = True
             dest = _safe_extract_path(member.filename, target_dir, resolved_target=resolved_target)
@@ -970,6 +974,9 @@ def extract_archive(archive_path: Path, target_dir: Path) -> None:
                     "Successfully extracted %s using fallback '%s'", archive_path.name, candidate
                 )
             return
+        except KeyboardInterrupt, SystemExit:
+            _clear_target_dir_contents(target_dir)
+            raise
         except Exception as error:
             _clear_target_dir_contents(target_dir)
             if isinstance(error, OSError) and error.errno is not None:

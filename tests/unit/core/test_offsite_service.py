@@ -456,9 +456,7 @@ class TestStagingAndRepairIntegration:
         archive_path = dl_root / "Neon_Katana.zip"
 
         with zipfile.ZipFile(archive_path, "w") as zf:
-            zf.writestr(
-                "bin/x64/plugins/cyber_engine_tweaks/mods/katana/init.lua", "print('katana')"
-            )
+            zf.writestr("plugins/script_loader/mods/sample_mod/init.lua", "print('sample')")
 
         staging_dir = extract_mod_to_staging(archive_path, "test_game", mod_uid, title)
         assert staging_dir.exists()
@@ -477,7 +475,7 @@ class TestStagingAndRepairIntegration:
         assert manifest.mod_uid == mod_uid
         assert manifest.file_name == archive_path.name
 
-        target_file = game_root / "bin/x64/plugins/cyber_engine_tweaks/mods/katana/init.lua"
+        target_file = game_root / "plugins/script_loader/mods/sample_mod/init.lua"
         assert target_file.exists()
 
         unstage_mod("test_game", mod_uid, title)

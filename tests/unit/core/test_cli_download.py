@@ -108,11 +108,14 @@ def test_download_watch_streams_ndjson_until_idle(
     server = DownloadProgressSocketServer(service, socket_path=short_socket_path)
     assert server.start() is True
 
+    stop_event = threading.Event()
+
     def _finish_soon() -> None:
         # Wait until the CLI client subscribes before emitting completion.
-        deadline = threading.Event()
-        while service.subscriber_count == 0:
-            deadline.wait(0.01)
+        while service.subscriber_count == 0 and not stop_event.is_set():
+            stop_event.wait(0.01)
+        if stop_event.is_set():
+            return
         service.publish_job_updated(
             _snap(
                 request_id="r1",
@@ -137,6 +140,7 @@ def test_download_watch_streams_ndjson_until_idle(
         assert lines[-1]["job"]["status"] == DownloadStatus.COMPLETED
         assert lines[-1]["summary"]["active_count"] == 0
     finally:
+        stop_event.set()
         worker.join(timeout=2.0)
         service.close()
         assert server.stop() is True
@@ -158,10 +162,13 @@ def test_download_watch_reconnect_recovers_when_server_starts(
             return
         raise KeyboardInterrupt
 
+    stop_event = threading.Event()
+
     def _stop_once_subscribed() -> None:
-        ev = threading.Event()
-        while not server.running or service.subscriber_count == 0:
-            ev.wait(0.01)
+        while (not server.running or service.subscriber_count == 0) and not stop_event.is_set():
+            stop_event.wait(0.01)
+        if stop_event.is_set():
+            return
         service.close()
 
     stopper = threading.Thread(target=_stop_once_subscribed, daemon=True)
@@ -183,6 +190,7 @@ def test_download_watch_reconnect_recovers_when_server_starts(
         shutdown_idx = events.index("shutdown")
         assert events[shutdown_idx:] == ["shutdown"]
     finally:
+        stop_event.set()
         stopper.join(timeout=2.0)
         service.close()
         assert server.stop() is True
@@ -204,10 +212,13 @@ def test_download_watch_reconnect_until_idle_waits_past_offline_and_shutdown(
         if sleeps == 1 and not server.running:
             assert server.start() is True
 
+    stop_event = threading.Event()
+
     def _complete_once_connected() -> None:
-        ev = threading.Event()
-        while not server.running or service.subscriber_count == 0:
-            ev.wait(0.01)
+        while (not server.running or service.subscriber_count == 0) and not stop_event.is_set():
+            stop_event.wait(0.01)
+        if stop_event.is_set():
+            return
         service.publish_job_updated(
             _snap(
                 request_id="r1",
@@ -235,6 +246,7 @@ def test_download_watch_reconnect_until_idle_waits_past_offline_and_shutdown(
         assert lines[-1]["event"] == "job_updated"
         assert lines[-1]["summary"]["active_count"] == 0
     finally:
+        stop_event.set()
         worker.join(timeout=2.0)
         service.close()
         assert server.stop() is True

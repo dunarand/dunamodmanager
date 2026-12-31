@@ -24,6 +24,7 @@ from dunamodmanager.core.plugins.models import (
 from dunamodmanager.core.plugins.registry import plugin_registry
 from dunamodmanager.core.services.mod_service import ModService
 from dunamodmanager.core.staging import get_mod_staging_dir
+from tests.test_doubles import mod_identity as _mod_identity
 
 
 @pytest.fixture
@@ -677,20 +678,6 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
-
-
-def _mod_identity(database, game_domain, provider_id):
-    """Allocate fixture parents through the real identity registry."""
-    from dunamodmanager.core.db.repositories.mod_identities_repo import ModIdentitiesRepository
-    from dunamodmanager.core.models.enums import ModSourceType
-    from dunamodmanager.core.models.mod_identity import ProviderModReference
-
-    connection = getattr(database, "conn_mgr", database)
-    return (
-        ModIdentitiesRepository(connection)
-        .get_or_create(ProviderModReference(game_domain, ModSourceType.NEXUS, provider_id))
-        .mod_uid
-    )
 
 
 def test_game_directory_tool_is_normalized_and_retains_saved_options(game_setup):

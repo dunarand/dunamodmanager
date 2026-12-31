@@ -316,7 +316,7 @@ def test_check_ownership_is_split_between_application_and_docker(monkeypatch, tm
     assert all("docker/run.sh" not in cmd for cmd in app)
     assert any("docker/run.sh" in cmd for cmd in docker)
     assert any("docker/" in cmd and "pyright" in cmd for cmd in docker)
-    [docker_tests] = [cmd for cmd in docker if "pytest" in cmd]
+    [docker_tests] = [cmd for cmd in docker if qa._is_pytest_command(cmd)]
     assert "--ignore=" + str(root / qa.IMAGE_TEST_MODULE) in docker_tests
     assert all("--extend-exclude" in cmd for cmd in app if "ruff" in cmd)
 

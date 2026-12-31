@@ -10,38 +10,20 @@ from unittest.mock import MagicMock
 import pytest
 from gi.repository import Adw, GLib, Gtk
 
+from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.models.enums import ModStatus, ToolDeploymentStrategy, ToolRunnerType
 from dunamodmanager.core.models.tool import Tool
 from dunamodmanager.core.services.tool_config_loader import ToolConfigLoader
 from dunamodmanager.gui.library_pane.tools_section import ToolsSection
 from dunamodmanager.gui.views.modding_tools_pane import ModdingToolsPane
-from tests.async_helpers import wait_until, widget_markup_label
-
-
-class Deferred:
-    """Separate dispatch, worker execution and main-loop delivery deterministically."""
-
-    def __init__(self):
-        self.jobs = []
-
-    def __call__(self, task, on_success=None, on_error=None):
-        self.jobs.append((task, on_success, on_error))
-
-    def finish(self, index=0):
-        task, success, error = self.jobs.pop(index)
-        try:
-            value = task()
-        except Exception as exc:
-            assert error is not None
-            error(exc)
-        else:
-            if success:
-                success(value)
-
-    def drain(self):
-        while self.jobs:
-            self.finish()
+from tests.async_helpers import (
+    BackgroundTaskQueue,
+    find_widgets,
+    run_in_background_sync,
+    wait_until,
+    widget_markup_label,
+)
 
 
 @pytest.fixture
@@ -77,9 +59,7 @@ def tools(tmp_path, monkeypatch, isolated_db, test_plugin):
     )
     monkeypatch.setattr(
         "dunamodmanager.gui.components.tools.tool_config_view.run_in_background",
-        lambda task, on_success=None, on_error=None, *, heavy=False: (
-            on_success(task()) if on_success else task()
-        ),
+        run_in_background_sync,
     )
     messages = []
     stack = Gtk.Stack()
@@ -88,13 +68,13 @@ def tools(tmp_path, monkeypatch, isolated_db, test_plugin):
         current_game=test_plugin.game_id, stack=stack, show_toast=messages.append
     )
     pane = ModdingToolsPane(window, manager)
-    deferred = Deferred()
-    monkeypatch.setattr("dunamodmanager.gui.views.modding_tools_pane.run_in_background", deferred)
+    queue = BackgroundTaskQueue()
+    monkeypatch.setattr("dunamodmanager.gui.views.modding_tools_pane.run_in_background", queue)
     try:
-        yield pane, manager, test_plugin, deferred, messages
+        yield pane, manager, test_plugin, queue, messages
     finally:
         pane._on_destroy(pane)
-        deferred.drain()
+        queue.drain()
         manager.tool_runner_service.close(terminate=True)
 
 
@@ -112,22 +92,22 @@ def test_load_and_form_queries_are_deferred_and_manual_scan_stays_explicit(tools
     pane.load_tools()
     assert pane.stack.get_visible_child_name() == "pending"
     assert not pane.add_btn.get_sensitive()
-    queue.finish()
+    queue.run_next()
     assert pane.stack.get_visible_child_name() == "content"
     assert pane.add_btn.get_sensitive()
     assert len(pane._recommended_rows) == 1
     assert scans == []
     pane.load_tools()
     assert pane.stack.get_visible_child_name() == "content"
-    queue.finish()
+    queue.run_next()
     pane._open_add_dialog()
     assert pane.main_stack.get_visible_child_name() == "list"
-    queue.finish()
+    queue.run_next()
     assert pane.main_stack.get_visible_child_name() == "form"
     pane._on_form_closed()
     pane._scan_installed_mods()
     assert scans == []
-    queue.finish()
+    queue.run_next()
     assert scans == [plugin.game_id]
 
 
@@ -188,17 +168,17 @@ def test_errors_are_visible_and_retry_recovers(tools, monkeypatch):
 
     monkeypatch.setattr(manager, "get_registered_tools", denied)
     pane.load_tools()
-    queue.finish()
+    queue.run_next()
     assert pane.stack.get_visible_child_name() == "error"
     assert pane.feedback_banner.get_revealed()
     monkeypatch.setattr(manager, "get_registered_tools", original)
     pane.load_tools()
-    queue.finish()
+    queue.run_next()
     assert pane.stack.get_visible_child_name() == "content"
     assert not pane.feedback_banner.get_revealed()
     monkeypatch.setattr(manager, "discover_all_staged_tools", denied)
     pane._scan_installed_mods()
-    queue.finish()
+    queue.run_next()
     assert pane.feedback_banner.get_revealed()
     assert pane.scan_btn.get_sensitive()
 
@@ -220,7 +200,10 @@ def test_old_game_load_scan_and_form_cannot_publish_after_game_change(tools, mon
     assert pane.current_game == "other_game"
     assert not pane._discovered_rows
     assert pane.main_stack.get_visible_child_name() == "list"
-    assert pane.stack.get_visible_child_name() != "content" or hidden
+    if hidden:
+        assert pane.stack.get_visible_child_name() == "pending"
+    else:
+        assert pane.stack.get_visible_child_name() != "content"
 
 
 def test_destroyed_pane_ignores_queued_completions_and_errors(tools, monkeypatch):
@@ -253,9 +236,9 @@ def test_source_aware_scan_and_repeat_registration_reconcile_rows(
     manager.save_tool(first)
     monkeypatch.setattr(manager, "discover_all_staged_tools", lambda game: [first, second, second])
     pane.load_tools()
-    queue.finish()
+    queue.run_next()
     pane._scan_installed_mods()
-    queue.finish()
+    queue.run_next()
     assert len(pane._discovered_rows) == 1
     pane._register_candidate(second)
     pane._register_candidate(second)
@@ -275,8 +258,8 @@ def test_late_scan_cannot_reintroduce_saved_candidate(tools, monkeypatch):
     monkeypatch.setattr(manager, "discover_all_staged_tools", lambda game: [tool])
     pane._scan_installed_mods()
     pane._register_candidate(tool)
-    queue.finish(1)
-    queue.finish(0)
+    queue.run_next(1)
+    queue.run_next(0)
     queue.drain()
     assert manager.get_registered_tools(plugin.game_id)[0].tool_id == tool.tool_id
     assert not pane._discovered_rows
@@ -286,14 +269,14 @@ def test_save_failure_keeps_form_and_does_not_persist(tools, monkeypatch):
     pane, manager, plugin, queue, _ = tools
     tool = Tool("new", plugin.game_id, "New", "/tmp/editor")
     pane._open_edit_dialog(tool)
-    queue.finish()
+    queue.run_next()
 
     def full(tool):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(manager, "save_tool", full)
     pane._on_tool_saved(tool)
-    queue.finish()
+    queue.run_next()
     assert pane.main_stack.get_visible_child_name() == "form"
     assert pane.tool_config_view.save_btn.get_sensitive()
     assert pane.tool_config_view.banner.get_revealed()
@@ -313,10 +296,10 @@ def test_downloaded_and_builtin_unregistered_presets_stay_configurable(
         ],
     )
     pane.load_tools()
-    queue.finish()
+    queue.run_next()
     assert len(pane._recommended_rows) == 1
     pane._recommended_rows[0].config_btn.emit("clicked")
-    queue.finish()
+    queue.run_next()
     assert pane.main_stack.get_visible_child_name() == "form"
     assert pane.tool_config_view.exe_row.get_text() == "bin/editor.exe"
     pane._on_form_closed()
@@ -324,10 +307,10 @@ def test_downloaded_and_builtin_unregistered_presets_stay_configurable(
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"MZ" + bytes(128))
     pane.load_tools()
-    queue.finish()
+    queue.run_next()
     assert len(pane._recommended_rows) == 1
     pane._recommended_rows[0].config_btn.emit("clicked")
-    queue.finish()
+    queue.run_next()
     collected = pane.tool_config_view._collect_tool()
     assert collected is not None and collected.mod_uid is None
     assert collected.executable_path == str(binary)
@@ -404,16 +387,16 @@ def test_mod_actions_lifecycle_warning_offers_tool_registration(
     )
     monkeypatch.setattr(
         "dunamodmanager.gui.controllers.mod_actions.lifecycle.run_in_background",
-        lambda task, on_success=None, on_error=None, *, heavy=False: (
-            on_success(task()) if on_success else task()
-        ),
+        run_in_background_sync,
     )
 
     win._check_structure_and_enable("Test Game", [item])
 
     assert len(captured_dialog) == 1
     dlg = captured_dialog[0]
-    assert "Executable Modding Tool Detected" in dlg.get_heading()
+    assert dlg.get_heading() == translate(
+        "ui.controllers.mod_actions.lifecycle.dialogs.tool_detected_heading"
+    )
     assert "Test Tool" in dlg.get_body()
     assert dlg.get_default_response() == "cancel"
     assert dlg.get_close_response() == "cancel"
@@ -425,7 +408,9 @@ def test_mod_actions_lifecycle_warning_offers_tool_registration(
     mock_manager.save_tool.assert_called_with(tool)
     assert item.active_status == ModStatus.ACTIVE_TOOL
     assert win.opened_tools is True
-    assert any("Registered" in t for t in win.toasts)
+    assert win.toasts == [
+        translate("ui.controllers.mod_actions.lifecycle.registered_tool", name="Test Tool")
+    ]
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -434,7 +419,7 @@ def test_old_save_cannot_close_or_change_replacement_form(tools, monkeypatch, fa
     first = Tool("first", plugin.game_id, "First", "/tmp/first")
     second = replace(first, tool_id="second", name="Second", executable_path="/tmp/second")
     pane._open_edit_dialog(first)
-    queue.finish()
+    queue.run_next()
     if failure:
 
         def denied(tool):
@@ -445,9 +430,9 @@ def test_old_save_cannot_close_or_change_replacement_form(tools, monkeypatch, fa
     assert not pane.tool_config_view.save_btn.get_sensitive()
     pane._on_form_closed()
     pane._open_edit_dialog(second)
-    queue.finish(1)
+    queue.run_next(1)
     assert pane.tool_config_view.save_btn.get_sensitive()
-    queue.finish(0)
+    queue.run_next(0)
     queue.drain()
     assert pane.main_stack.get_visible_child_name() == "form"
     assert pane.tool_config_view._collect_tool().tool_id == second.tool_id
@@ -459,13 +444,13 @@ def test_new_game_form_is_saveable_after_previous_game_save(tools):
     pane, _, plugin, queue, _ = tools
     first = Tool("first", plugin.game_id, "First", "/tmp/first")
     pane._open_edit_dialog(first)
-    queue.finish()
+    queue.run_next()
     pane._on_tool_saved(first)
     pane.on_game_changed("other_game", reload=False)
     pane._open_add_dialog()
-    queue.finish(1)
+    queue.run_next(1)
     assert pane.tool_config_view.save_btn.get_sensitive()
-    queue.finish()
+    queue.run_next()
     assert pane.main_stack.get_visible_child_name() == "form"
     assert pane.tool_config_view.current_game == "other_game"
 
@@ -476,17 +461,17 @@ def test_reopened_registration_cannot_overlap_save_or_delete(tools):
     newer = replace(first, name="New settings", executable_path="/opt/test/second")
     manager.save_tool(first)
     pane._open_edit_dialog(first)
-    queue.finish()
+    queue.run_next()
     pane._on_tool_saved(first)
     pane._on_form_closed()
     pane._open_edit_dialog(first)
-    queue.finish(1)
+    queue.run_next(1)
     pane.tool_config_view.name_row.set_text(newer.name)
     pane.tool_config_view.exe_row.set_text(newer.executable_path)
     pane._on_tool_saved(pane.tool_config_view._collect_tool())
     pane._delete_tool(first)
     assert len(queue.jobs) == 1
-    queue.finish()
+    queue.run_next()
     queue.drain()
     assert manager.get_tool(plugin.game_id, first.tool_id).executable_path == first.executable_path
     assert pane.main_stack.get_visible_child_name() == "form"
@@ -518,7 +503,7 @@ def test_navigation_keeps_mutation_exclusion_until_stale_completion(tools, monke
     pane._on_tool_saved(newer)
     pane._delete_tool(first)
     assert len(queue.jobs) == 1
-    queue.finish()
+    queue.run_next()
     assert manager.get_tool(plugin.game_id, first.tool_id).name == first.name
 
     monkeypatch.setattr(manager, "save_tool", save)
@@ -544,9 +529,9 @@ def test_reload_cannot_replace_newer_scan_results(tools, monkeypatch):
     monkeypatch.setattr(manager, "discover_all_staged_tools", lambda game: [tool])
     pane._scan_installed_mods()
     pane.load_tools()
-    queue.finish(0)
+    queue.run_next(0)
     assert len(pane._discovered_rows) == 1
-    queue.finish(0)
+    queue.run_next(0)
     assert len(pane._discovered_rows) == 1
     pane._register_candidate(tool)
     queue.drain()
@@ -563,7 +548,7 @@ def test_repeated_launch_retains_observer_until_failure(tools, monkeypatch):
     tool = Tool("run", plugin.game_id, "Run", "/tmp/run")
     manager.save_tool(tool)
     pane.load_tools()
-    queue.finish()
+    queue.run_next()
     row = pane._registered_rows[0]
     state = ProcessSnapshot("run", ProcessState.RUNNING, Path("/tmp/log"), pid=321)
     monkeypatch.setattr(
@@ -577,7 +562,7 @@ def test_repeated_launch_retains_observer_until_failure(tools, monkeypatch):
     pane._launch_tool(tool)
     assert len(queue.jobs) == 1
     assert not row.launch_btn.get_sensitive()
-    queue.finish()
+    queue.run_next()
     event_bus.publish(
         ToolProcessChanged(
             plugin.game_id,
@@ -607,7 +592,7 @@ def test_tool_delete_button_requires_confirmation_dialog(tools, monkeypatch):
     tool = Tool("confirm_del", plugin.game_id, "Confirm Tool", "/tmp/confirm_tool")
     manager.save_tool(tool)
     pane.load_tools()
-    queue.finish()
+    queue.run_next()
 
     assert len(pane._registered_rows) == 1
     row = pane._registered_rows[0]
@@ -646,7 +631,10 @@ def test_load_error_escapes_markup(tools, monkeypatch):
     pane.load_tools()
     dispatcher.drain()
     assert pane.stack.get_visible_child_name() == "error"
-    assert "&lt;&gt;&amp;" in pane.error_status.get_description()
+    assert any(
+        "&lt;&gt;&amp;" in (label.get_label() or "")
+        for label in find_widgets(pane.error_status, Gtk.Label)
+    )
 
 
 def test_view_tool_log_uses_tool_game_id(tools, tmp_path, monkeypatch):
@@ -684,32 +672,19 @@ def test_view_tool_log_uses_tool_game_id(tools, tmp_path, monkeypatch):
 def test_language_refresh_supersedes_pending_load_without_discarding_form(tools):
     pane, _, _, queue, _ = tools
     pane.load_tools()
-    queue.finish()
+    queue.run_next()
     pane._open_add_dialog()
-    queue.finish()
+    queue.run_next()
     pane.tool_config_view.name_row.set_text("Uncommitted")
     pane.load_tools()
-    _, _, late_failure = queue.jobs.pop()
+    late_job = queue.jobs.pop()
     pane.refresh_language()
-    queue.finish()
-    late_failure(OSError("obsolete"))
+    queue.run_next()
+    assert late_job.on_error is not None
+    late_job.on_error(OSError("obsolete"))
     assert pane.stack.get_visible_child_name() == "content"
     assert pane.main_stack.get_visible_child_name() == "form"
     assert pane.tool_config_view.name_row.get_text() == "Uncommitted"
-
-
-def _iter_labels(widget: Gtk.Widget) -> list[Gtk.Label]:
-    labels: list[Gtk.Label] = []
-    stack = [widget]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, Gtk.Label):
-            labels.append(current)
-        child = current.get_first_child()
-        while child is not None:
-            stack.append(child)
-            child = child.get_next_sibling()
-    return labels
 
 
 def test_tool_config_refresh_language_escapes_group_titles(tools):
@@ -717,11 +692,10 @@ def test_tool_config_refresh_language_escapes_group_titles(tools):
     view = pane.tool_config_view
     view.refresh_language()
     title = widget_markup_label(view.group_exec, "title")
-    assert "Execution" in title
-    assert "Deployment" in title
+    expected_title = translate("ui.tool_config.deploy_group")
     assert "&amp;" in title
-    rendered_texts = [label.get_text() for label in _iter_labels(view.group_exec)]
-    assert any("Execution & Deployment" in text for text in rendered_texts)
+    rendered_texts = [label.get_text() for label in find_widgets(view.group_exec, Gtk.Label)]
+    assert any(expected_title in text for text in rendered_texts)
     assert view.group_identity.get_title()
     assert view.group_runtime.get_title()
     for row in (
@@ -764,10 +738,10 @@ def test_load_error_renders_single_escaped_description_and_plain_banner(tools, m
     pane.load_tools()
     queue.drain()
     assert pane.stack.get_visible_child_name() == "error"
-    description = pane.error_status.get_description()
+    description = widget_markup_label(pane.error_status, "description")
     assert description == "a &amp; b &lt; c"
     assert "&amp;amp;" not in description
     assert "&amp;lt;" not in description
-    rendered_texts = [label.get_text() for label in _iter_labels(pane.error_status)]
+    rendered_texts = [label.get_text() for label in find_widgets(pane.error_status, Gtk.Label)]
     assert any(message in text for text in rendered_texts)
     assert message in pane.feedback_banner.get_title()

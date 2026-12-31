@@ -9,27 +9,28 @@ gi.require_version("Adw", "1")
 gi.require_version("GLib", "2.0")
 from gi.repository import Adw, GLib, Gtk  # type: ignore # noqa: E402
 
+from dunamodmanager.core.config import config  # noqa: E402
+from dunamodmanager.core.i18n import translate, translate_plural  # noqa: E402
+from dunamodmanager.core.plugins.registry import plugin_registry  # noqa: E402
 from dunamodmanager.gui.main_window import MainWindow, ModItem  # noqa: E402
 from dunamodmanager.gui.views.status_cell import apply_status_css, get_next_status  # noqa: E402
-from tests.async_helpers import run_in_background_sync  # noqa: E402
+from tests.async_helpers import (  # noqa: E402
+    find_widgets,
+    run_in_background_sync,
+    widget_markup_label,
+)
+from tests.test_doubles import create_test_plugin  # noqa: E402
 
 
-def test_main_window_launch_game_button() -> None:
+def test_main_window_launch_game_button(sync_background) -> None:
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
     mock_manager.get_local_mods.return_value = []
+    sync_background("dunamodmanager.gui.utils.async_helpers.run_in_background")
 
-    with (
-        patch(
-            "dunamodmanager.gui.main_window.ModManager",
-            return_value=mock_manager,
-        ),
-        patch(
-            "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
+    with patch(
+        "dunamodmanager.gui.main_window.ModManager",
+        return_value=mock_manager,
     ):
         win = MainWindow()
         win.on_launch_game_clicked(None)
@@ -57,50 +58,29 @@ def test_clear_dependent_filter_action() -> None:
         assert not win.filter_panel.has_active_filters
 
 
-def test_main_window_game_context_menu_actions(tmp_path: Path) -> None:
-    from gi.repository import GLib  # type: ignore[attr-defined]
-
+def test_main_window_game_context_menu_actions(tmp_path: Path, sync_background) -> None:
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
     mock_manager.get_local_mods.return_value = []
 
     game_dir = tmp_path / "game_dir"
     game_dir.mkdir()
-    dl_dir = tmp_path / "downloads"
-    dl_dir.mkdir()
-
-    mock_plugin = MagicMock()
-    mock_plugin.deployment_root = game_dir
-    mock_plugin.domain_name = "test_game"
-    mock_plugin.get_storefront_url.side_effect = lambda sf: (
-        "https://www.nexusmods.com/test_game" if sf == "nexus" else None
+    plugin = create_test_plugin(
+        game_dir,
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="Test Game",
+        domains={"nexus": "test_game"},
     )
-
-    mock_config = MagicMock()
-    mock_config.ui_state = {}
-    mock_config.active_game_id = "test_game"
-    mock_config.get_game_download_dir.return_value = dl_dir
+    plugin_registry.register(plugin)
+    config.state.set_active_game_id("test_game", auto_save=False)
+    dl_dir = config.get_game_download_dir("test_game")
+    sync_background("dunamodmanager.gui.utils.async_helpers.run_in_background")
 
     with (
         patch(
             "dunamodmanager.gui.main_window.ModManager",
             return_value=mock_manager,
-        ),
-        patch(
-            "dunamodmanager.gui.main_window.plugin_registry.get_plugin",
-            return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.game_launcher.plugin_registry.find_plugin",
-            return_value=mock_plugin,
-        ),
-        patch("dunamodmanager.core.config.config", mock_config),
-        patch("dunamodmanager.gui.main_window.config", mock_config),
-        patch(
-            "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
         ),
         patch("subprocess.Popen") as mock_popen,
         patch("dunamodmanager.gui.controllers.game_launcher.reveal_in_file_manager") as mock_reveal,
@@ -130,7 +110,7 @@ def test_main_window_game_context_menu_actions(tmp_path: Path) -> None:
         mock_popen.assert_any_call(["xdg-open", "https://www.nexusmods.com/test_game"])
 
 
-def test_main_window_verification_and_warning_status() -> None:
+def test_main_window_verification_and_warning_status(sync_background) -> None:
     from dunamodmanager.core.services.conflict_service import DeploymentHealthReport
     from dunamodmanager.core.verifier import (
         GameScanReport,
@@ -183,28 +163,15 @@ def test_main_window_verification_and_warning_status() -> None:
         is_healthy=True,
     )
 
-    mock_config = MagicMock()
-    mock_config.ui_state = {}
-    mock_config.active_game_id = "test_game"
-    mock_config.get_active_game_id.return_value = "test_game"
+    config.state.set_active_game_id("test_game", auto_save=False)
+    sync_background(
+        "dunamodmanager.gui.views.deployment_health_view.run_in_background",
+        "dunamodmanager.gui.utils.async_helpers.run_in_background",
+    )
 
-    with (
-        patch(
-            "dunamodmanager.gui.main_window.ModManager",
-            return_value=mock_manager,
-        ),
-        patch("dunamodmanager.core.config.config", mock_config),
-        patch("dunamodmanager.gui.main_window.config", mock_config),
-        patch(
-            "dunamodmanager.gui.views.deployment_health_view.run_in_background",
-            side_effect=run_in_background_sync,
-        ),
-        patch(
-            "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
+    with patch(
+        "dunamodmanager.gui.main_window.ModManager",
+        return_value=mock_manager,
     ):
         win = MainWindow()
         win.refresh_mods()
@@ -217,9 +184,12 @@ def test_main_window_verification_and_warning_status() -> None:
         verify.activate(GLib.Variant.new_string("test_game"))
         assert item.needs_repair is True
         assert win.stack.get_visible_child_name() == "deployment_health"
-        repair_rows = win.deployment_health_pane._repair_rows
+        repair_rows = find_widgets(
+            win.deployment_health_pane,
+            Adw.ActionRow,
+            predicate=lambda row: "mods/broken.bin" in widget_markup_label(row, "title"),
+        )
         assert len(repair_rows) == 1
-        assert "mods/broken.bin" in repair_rows[0].get_title()
 
         # 2. Clicking primary on warning button triggers repair
         with patch.object(win, "on_repair_mod") as mock_repair_click:
@@ -245,7 +215,7 @@ def test_main_window_verification_and_warning_status() -> None:
             mock_verify.assert_called_once()
 
 
-def test_batch_enable_skip_unrecognized_and_enable_safe() -> None:
+def test_batch_enable_skip_unrecognized_and_enable_safe(sync_background) -> None:
     """Choosing skip in structure warning enables only safe mods."""
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
@@ -274,6 +244,7 @@ def test_batch_enable_skip_unrecognized_and_enable_safe() -> None:
     item_safe2 = ModItem(
         mod_uid="94f26dd3-4401-5923-b7f7-0b13d7e9218a", title="Safe 2", active_file_name="safe2.zip"
     )
+    sync_background("dunamodmanager.gui.utils.async_helpers.run_in_background")
 
     with (
         patch(
@@ -283,12 +254,6 @@ def test_batch_enable_skip_unrecognized_and_enable_safe() -> None:
         patch(
             "dunamodmanager.gui.controllers.mod_actions.lifecycle.Adw.AlertDialog.new"
         ) as mock_dialog_cls,
-        patch(
-            "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
     ):
         mock_dialog = MagicMock()
         mock_dialog_cls.return_value = mock_dialog
@@ -309,7 +274,10 @@ def test_batch_enable_skip_unrecognized_and_enable_safe() -> None:
             win._check_structure_and_enable("test_game", [item_safe1, item_bad, item_safe2])
 
             # Dialog created with "skip" option
-            mock_dialog.add_response.assert_any_call("skip", "Skip & Enable Safe")
+            mock_dialog.add_response.assert_any_call(
+                "skip",
+                translate("ui.controllers.mod_actions.lifecycle.dialogs.buttons.skip_enable_safe"),
+            )
             assert response_cb is not None
 
             # Trigger "skip" response
@@ -319,12 +287,13 @@ def test_batch_enable_skip_unrecognized_and_enable_safe() -> None:
             mock_do_enable.assert_called_once_with("test_game", [item_safe1, item_safe2])
 
 
-def test_browse_staged_multifile_mod_target_isolation(tmp_path: Path, monkeypatch) -> None:
+def test_browse_staged_multifile_mod_target_isolation(
+    tmp_path: Path, monkeypatch, sync_background
+) -> None:
     """Browse staged files opens exact directory matching group_id."""
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
 
-    from dunamodmanager.core.config import config
     from dunamodmanager.core.staging import get_mod_staging_dir
 
     monkeypatch.setattr(config, "staging_root", tmp_path / "staging")
@@ -349,21 +318,12 @@ def test_browse_staged_multifile_mod_target_isolation(tmp_path: Path, monkeypatc
         }
         for title, file_name in ((main_title, "main.zip"), (optional_title, "motel.zip"))
     ]
+    sync_background("dunamodmanager.gui.utils.async_helpers.run_in_background")
 
     with (
         patch(
             "dunamodmanager.gui.main_window.ModManager",
             return_value=mock_manager,
-        ),
-        patch(
-            "dunamodmanager.core.config.config.staging_root",
-            tmp_path / "staging",
-        ),
-        patch(
-            "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
         ),
         patch("subprocess.Popen") as mock_popen,
     ):
@@ -529,7 +489,7 @@ def test_get_staged_entries_dynamic_and_ignores_markers(tmp_path: Path) -> None:
     assert "r6/scripts/test2.reds" in updated_entries
 
 
-def test_open_update_urls_triggers_nmm() -> None:
+def test_open_update_urls_triggers_nmm(sync_background) -> None:
     """_open_update_urls appends &nmm=1 to trigger Mod Manager NXM flow."""
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
@@ -545,6 +505,7 @@ def test_open_update_urls_triggers_nmm() -> None:
         update_file_id="456",
         is_outdated=True,
     )
+    sync_background("dunamodmanager.gui.controllers.update_checker.run_in_background")
 
     with (
         patch(
@@ -552,12 +513,6 @@ def test_open_update_urls_triggers_nmm() -> None:
             return_value=mock_manager,
         ),
         patch("subprocess.Popen") as mock_popen,
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.run_in_background",
-            side_effect=lambda task, success=None, error=None, *, heavy=False: (
-                success(task()) if success else task()
-            ),
-        ),
     ):
         win = MainWindow()
         win._open_update_urls([item])
@@ -570,7 +525,7 @@ def test_open_update_urls_triggers_nmm() -> None:
         )
 
 
-def test_main_window_variant_deletion_ui_update_and_no_auto_selection() -> None:
+def test_main_window_variant_deletion_ui_update_and_no_auto_selection(sync_background) -> None:
     """
     Deleting one variant immediately removes it from list_store and does not
     auto-select the remaining variants with the same mod_uid.
@@ -578,18 +533,11 @@ def test_main_window_variant_deletion_ui_update_and_no_auto_selection() -> None:
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
     mock_manager.get_local_mods.return_value = []
+    sync_background("dunamodmanager.gui.utils.async_helpers.run_in_background")
 
-    with (
-        patch(
-            "dunamodmanager.gui.main_window.ModManager",
-            return_value=mock_manager,
-        ),
-        patch(
-            "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
+    with patch(
+        "dunamodmanager.gui.main_window.ModManager",
+        return_value=mock_manager,
     ):
         win = MainWindow()
         mock_manager.get_local_mods.return_value = [
@@ -655,7 +603,7 @@ def test_main_window_apply_status_css_caching() -> None:
     assert not btn.has_css_class("mod-status-enabled")
 
 
-def test_check_structure_and_enable_blocks_no_deployable_files() -> None:
+def test_check_structure_and_enable_blocks_no_deployable_files(sync_background) -> None:
     """Mods with 0 deployable files trigger the no deployable files dialog."""
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
@@ -666,18 +614,13 @@ def test_check_structure_and_enable_blocks_no_deployable_files() -> None:
         "unrecognized_items": ["archive/pc/mod/Palette_Colors/blue.archive"],
         "has_deployable_files": False,
     }
+    sync_background("dunamodmanager.gui.utils.async_helpers.run_in_background")
 
     with (
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
         patch(
             "dunamodmanager.gui.controllers.mod_actions.lifecycle.Adw.AlertDialog.new"
         ) as mock_dialog_cls,
-        patch(
-            "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
     ):
         mock_dialog = MagicMock()
         mock_dialog_cls.return_value = mock_dialog
@@ -700,7 +643,7 @@ def test_check_structure_and_enable_blocks_no_deployable_files() -> None:
         mock_dialog.present.assert_called_once()
 
 
-def test_on_enable_mod_forces_recheck_and_enables_after_staging_modified() -> None:
+def test_on_enable_mod_forces_recheck_and_enables_after_staging_modified(sync_background) -> None:
     """When a mod previously had issues, enabling it forces a fresh issues check."""
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
@@ -722,16 +665,9 @@ def test_on_enable_mod_forces_recheck_and_enables_after_staging_modified() -> No
         "unrecognized_items": [],
         "has_deployable_files": True,
     }
+    sync_background("dunamodmanager.gui.utils.async_helpers.run_in_background")
 
-    with (
-        patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
-        patch(
-            "dunamodmanager.gui.utils.async_helpers.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-    ):
+    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
         win = MainWindow()
         win._do_enable_items = MagicMock()
         win.refresh_mods()
@@ -892,36 +828,50 @@ def test_main_window_set_active_version_noop_guard() -> None:
 
 
 def test_main_window_batch_fetch_and_remove_requirements() -> None:
-    """Test batch fetch and remove requirements actions in MainWindow."""
+    """Test batch fetch and remove requirements actions and failure surfacing in MainWindow."""
     from dunamodmanager.gui.main_window import MainWindow
     from dunamodmanager.gui.models import ModItem
+
+    synced_uid = "08a14791-9e48-57c1-98f4-efb2b6df2c25"
+    unsynced_uid = "7de77ab8-a9ad-530a-a2d0-6818cd9293c6"
+    failing_uid = "9f10b7d1-2b4d-56b1-9431-5ab3f97498c0"
 
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
     mock_manager.get_local_mods.return_value = []
-    mock_manager.has_mod_requirements_synced.side_effect = lambda _g, m: (
-        m == "08a14791-9e48-57c1-98f4-efb2b6df2c25"
-    )
+    mock_manager.get_synced_mod_uids.return_value = {synced_uid}
+    mock_manager.fetch_and_store_mod_requirements.return_value = {"requirements": []}
 
     with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
         win = MainWindow()
 
     item1 = ModItem(
-        mod_uid="08a14791-9e48-57c1-98f4-efb2b6df2c25",
+        mod_uid=synced_uid,
         source="nexus",
         provider_mod_id="101",
         title="Synced Mod",
     )
+    item1.has_requirements_synced = True
     item2 = ModItem(
-        mod_uid="7de77ab8-a9ad-530a-a2d0-6818cd9293c6",
+        mod_uid=unsynced_uid,
         source="nexus",
         provider_mod_id="102",
         title="Unsynced Mod",
     )
+    item2.has_requirements_synced = False
+    item3 = ModItem(
+        mod_uid=failing_uid,
+        source="nexus",
+        provider_mod_id="103",
+        title="Failing Mod",
+    )
+    item3.has_requirements_synced = False
+
     win._get_selected_mods = MagicMock(return_value=[item1, item2])
     win.show_toast = MagicMock()
+    win.finish_batch_task = MagicMock()
 
-    # 1. Test batch fetch (only item2 unsynced)
+    # 1. Batch fetch (only item2 unsynced)
     with (
         patch(
             "dunamodmanager.gui.controllers.mod_actions.dependencies.run_in_background",
@@ -932,13 +882,58 @@ def test_main_window_batch_fetch_and_remove_requirements() -> None:
             side_effect=lambda fn, *args: fn(*args),
         ),
     ):
-        action_param = MagicMock()
-        action_param.get_string.return_value = "BATCH"
+        action_param = GLib.Variant.new_string("BATCH")
         win.on_fetch_requirements_mod(MagicMock(), action_param)
         mock_bg.assert_called_once()
-        win.show_toast.assert_any_call("Fetching requirements for 'Unsynced Mod'…")
+        mock_manager.fetch_and_store_mod_requirements.assert_called_once_with(
+            "test_game", unsynced_uid, overwrite_overrides=False
+        )
+        expected_fetch_toast = translate(
+            "ui.controllers.mod_actions.dependencies.fetching_single",
+            title=item2.title,
+        )
+        expected_done_toast = translate(
+            "ui.controllers.mod_actions.dependencies.fetch_success_single",
+            title=item2.title,
+        )
+        win.show_toast.assert_any_call(expected_fetch_toast)
+        win.show_toast.assert_any_call(expected_done_toast)
+        win.finish_batch_task.assert_called_once_with("requirements", expected_done_toast, True)
+        assert item2.has_requirements_synced is True
 
-    # 2. Test batch remove (only item1 synced)
+    # 2. Batch fetch failure path surfaces error without marking item synced
+    win._get_selected_mods = MagicMock(return_value=[item3])
+    win.show_toast.reset_mock()
+    win.finish_batch_task.reset_mock()
+    mock_manager.fetch_and_store_mod_requirements.reset_mock()
+    mock_manager.fetch_and_store_mod_requirements.side_effect = RuntimeError("backend error")
+    with (
+        patch(
+            "dunamodmanager.gui.controllers.mod_actions.dependencies.run_in_background",
+            side_effect=run_in_background_sync,
+        ),
+        patch(
+            "dunamodmanager.gui.controllers.mod_actions.dependencies.GLib.idle_add",
+            side_effect=lambda fn, *args: fn(*args),
+        ),
+    ):
+        win.on_fetch_requirements_mod(MagicMock(), GLib.Variant.new_string("BATCH"))
+        mock_manager.fetch_and_store_mod_requirements.assert_called_once_with(
+            "test_game", failing_uid, overwrite_overrides=False
+        )
+        expected_partial = translate(
+            "ui.controllers.mod_actions.dependencies.fetch_success_multiple",
+            success=0,
+            total=1,
+        )
+        win.finish_batch_task.assert_called_once_with("requirements", expected_partial, False)
+        win.show_toast.assert_any_call(expected_partial)
+        assert item3.has_requirements_synced is False
+
+    # 3. Batch remove (only item1 synced)
+    win._get_selected_mods = MagicMock(return_value=[item1, item2])
+    win.show_toast.reset_mock()
+    mock_manager.fetch_and_store_mod_requirements.side_effect = None
     with (
         patch(
             "dunamodmanager.gui.controllers.mod_actions.dependencies.run_in_background",
@@ -949,11 +944,48 @@ def test_main_window_batch_fetch_and_remove_requirements() -> None:
             side_effect=lambda fn, *args: fn(*args),
         ),
     ):
-        action_param = MagicMock()
-        action_param.get_string.return_value = "BATCH"
+        action_param = GLib.Variant.new_string("BATCH")
         win.on_remove_requirements_mod(MagicMock(), action_param)
         mock_run_bg.assert_called_once()
-        win.show_toast.assert_any_call("Removing requirements records for 'Synced Mod'…")
+        mock_manager.delete_mod_requirements_batch.assert_called_once_with(
+            "test_game", [synced_uid]
+        )
+        expected_remove_toast = translate(
+            "ui.controllers.mod_actions.dependencies.removing_single",
+            title=item1.title,
+        )
+        expected_removed_toast = translate(
+            "ui.controllers.mod_actions.dependencies.remove_success_single",
+            title=item1.title,
+        )
+        win.show_toast.assert_any_call(expected_remove_toast)
+        win.show_toast.assert_any_call(expected_removed_toast)
+        assert item1.has_requirements_synced is False
+
+    # 4. Batch remove failure path surfaces error toast and preserves synced flag
+    item1.has_requirements_synced = True
+    win._get_selected_mods = MagicMock(return_value=[item1])
+    win.show_toast.reset_mock()
+    mock_manager.delete_mod_requirements_batch.reset_mock()
+    mock_manager.delete_mod_requirements_batch.side_effect = OSError("disk error")
+    with (
+        patch(
+            "dunamodmanager.gui.controllers.mod_actions.dependencies.run_in_background",
+            side_effect=run_in_background_sync,
+        ),
+        patch(
+            "dunamodmanager.gui.controllers.mod_actions.dependencies.GLib.idle_add",
+            side_effect=lambda fn, *args: fn(*args),
+        ),
+    ):
+        win.on_remove_requirements_mod(MagicMock(), GLib.Variant.new_string("BATCH"))
+        mock_manager.delete_mod_requirements_batch.assert_called_once_with(
+            "test_game", [synced_uid]
+        )
+        win.show_toast.assert_any_call(
+            translate("ui.controllers.mod_actions.dependencies.remove_failed")
+        )
+        assert item1.has_requirements_synced is True
 
 
 def test_main_window_batch_tag_assignment_and_removal_cache_sync() -> None:
@@ -1049,7 +1081,13 @@ def test_main_window_batch_tag_assignment_and_removal_cache_sync() -> None:
     assert "gameplay" not in item1.search_index
     assert "gameplay" not in item2.search_index
     assert "gameplay" not in item3.search_index
-    win.show_toast.assert_called_with("Removed tag 'Gameplay' from 3 mods")
+    win.show_toast.assert_called_with(
+        translate_plural(
+            "ui.controllers.mod_actions.tags.removed_tag_from_mods",
+            3,
+            tag="Gameplay",
+        )
+    )
 
 
 def test_main_window_language_switching_action() -> None:
@@ -1080,7 +1118,7 @@ def test_main_window_language_switching_action() -> None:
         mock_save.assert_called_once()
 
 
-def test_main_window_launch_game_warns_on_missing_overrides() -> None:
+def test_main_window_launch_game_warns_on_missing_overrides(sync_background) -> None:
     from dunamodmanager.core.models.enums import OverrideStatus, ProtonPrefixState
     from dunamodmanager.core.plugins.models import ProxyOverrideRule
     from dunamodmanager.core.services.proton.environment import OverrideEvaluationResult
@@ -1102,15 +1140,10 @@ def test_main_window_launch_game_warns_on_missing_overrides() -> None:
     )
     mock_plugin = MagicMock()
     mock_plugin.proxy_overrides = [mock_rule]
+    sync_background("dunamodmanager.gui.controllers.game_launcher.run_in_background")
 
     with (
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
-        patch(
-            "dunamodmanager.gui.controllers.game_launcher.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None, *, heavy=False: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
         patch(
             "dunamodmanager.gui.controllers.game_launcher.plugin_registry.find_plugin",
             return_value=mock_plugin,
@@ -1173,7 +1206,6 @@ def test_game_launcher_missing_overrides_dialog_responses() -> None:
 
 
 def test_on_fetch_requirements_offsite_and_mixed() -> None:
-    from dunamodmanager.core.i18n import translate
     from dunamodmanager.gui.main_window import MainWindow
     from dunamodmanager.gui.models import ModItem
 
@@ -1182,35 +1214,41 @@ def test_on_fetch_requirements_offsite_and_mixed() -> None:
     mock_manager.get_local_mods.return_value = []
     mock_manager.get_synced_mod_uids.return_value = set()
     mock_manager.has_mod_requirements_synced.return_value = False
+    mock_manager.fetch_and_store_mod_requirements.return_value = {"requirements": []}
 
     with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
         win = MainWindow()
 
     offsite_item = ModItem(mod_uid="de3ffe9a-9ef4-5206-9d35-645db6ea8976", title="Offsite Tool")
+    offsite_item.has_requirements_synced = False
     nexus_item = ModItem(
         mod_uid="f91bd76e-ebf1-52d2-b4a3-6e16cdd22b07",
         source="nexus",
         provider_mod_id="202",
         title="Nexus Mod",
     )
+    nexus_item.has_requirements_synced = False
 
     # 1. Sole offsite mod selected -> shows offsite toast, no fetch started
     win._get_selected_mods = MagicMock(return_value=[offsite_item])
     win.show_toast = MagicMock()
+    win.finish_batch_task = MagicMock()
     with patch(
         "dunamodmanager.gui.controllers.mod_actions.dependencies.run_in_background"
     ) as mock_bg:
-        action_param = MagicMock()
-        action_param.get_string.return_value = "BATCH"
+        action_param = GLib.Variant.new_string("BATCH")
         win.on_fetch_requirements_mod(MagicMock(), action_param)
         mock_bg.assert_not_called()
+        mock_manager.fetch_and_store_mod_requirements.assert_not_called()
+        win.finish_batch_task.assert_not_called()
         win.show_toast.assert_called_with(
             translate("ui.controllers.mod_actions.dependencies.no_nexus_mods_to_fetch")
         )
 
-    # 2. Mixed offsite + Nexus mod selected -> only Nexus mod fetched
+    # 2. Mixed offsite + Nexus mod selected -> only Nexus mod fetched and completed
     win._get_selected_mods = MagicMock(return_value=[offsite_item, nexus_item])
     win.show_toast = MagicMock()
+    win.finish_batch_task = MagicMock()
     with (
         patch(
             "dunamodmanager.gui.controllers.mod_actions.dependencies.run_in_background",
@@ -1221,16 +1259,55 @@ def test_on_fetch_requirements_offsite_and_mixed() -> None:
             side_effect=lambda fn, *args: fn(*args),
         ),
     ):
-        action_param = MagicMock()
-        action_param.get_string.return_value = "BATCH"
+        action_param = GLib.Variant.new_string("BATCH")
         win.on_fetch_requirements_mod(MagicMock(), action_param)
         mock_bg.assert_called_once()
+        mock_manager.fetch_and_store_mod_requirements.assert_called_once_with(
+            "test_game", nexus_item.mod_uid, overwrite_overrides=False
+        )
+        expected_done_toast = translate(
+            "ui.controllers.mod_actions.dependencies.fetch_success_single",
+            title=nexus_item.title,
+        )
         win.show_toast.assert_any_call(
             translate(
                 "ui.controllers.mod_actions.dependencies.fetching_single",
                 title=nexus_item.title,
             )
         )
+        win.show_toast.assert_any_call(expected_done_toast)
+        win.finish_batch_task.assert_called_once_with("requirements", expected_done_toast, True)
+        assert nexus_item.has_requirements_synced is True
+        assert offsite_item.has_requirements_synced is False
+
+    # 3. Backend failure surfaces unsuccessful completion instead of marking synced
+    nexus_item.has_requirements_synced = False
+    win.show_toast.reset_mock()
+    win.finish_batch_task.reset_mock()
+    mock_manager.fetch_and_store_mod_requirements.reset_mock()
+    mock_manager.fetch_and_store_mod_requirements.return_value = {"error": "upstream unavailable"}
+    with (
+        patch(
+            "dunamodmanager.gui.controllers.mod_actions.dependencies.run_in_background",
+            side_effect=run_in_background_sync,
+        ),
+        patch(
+            "dunamodmanager.gui.controllers.mod_actions.dependencies.GLib.idle_add",
+            side_effect=lambda fn, *args: fn(*args),
+        ),
+    ):
+        win.on_fetch_requirements_mod(MagicMock(), GLib.Variant.new_string("BATCH"))
+        mock_manager.fetch_and_store_mod_requirements.assert_called_once_with(
+            "test_game", nexus_item.mod_uid, overwrite_overrides=False
+        )
+        expected_partial = translate(
+            "ui.controllers.mod_actions.dependencies.fetch_success_multiple",
+            success=0,
+            total=1,
+        )
+        win.finish_batch_task.assert_called_once_with("requirements", expected_partial, False)
+        win.show_toast.assert_any_call(expected_partial)
+        assert nexus_item.has_requirements_synced is False
 
 
 def test_github_mod_ingestion_preferences_and_context_menu(tmp_path) -> None:
@@ -1289,30 +1366,24 @@ def test_github_mod_ingestion_preferences_and_context_menu(tmp_path) -> None:
         local_zip.write_bytes(b"PK")
         dlg.set_local_path(local_zip)
         assert dlg.confirm_btn.get_label() == translate("ui.dialogs.add_github_mod.add_local_btn")
-        with patch(
-            "dunamodmanager.gui.dialogs.provider_mod_dialog.run_in_background",
-            side_effect=run_in_background_sync,
-        ):
-            dlg._on_confirm_clicked()
-            mock_ctrl.manager.ingest_github_mod_from_path.assert_called_once()
+        assert dlg.confirm_btn.get_sensitive() is True
+        dlg.confirm_btn.emit("clicked")
+        mock_ctrl.manager.ingest_github_mod_from_path.assert_called_once()
 
         dlg.destroy()
         dlg = AddGitHubModDialog(controller=mock_ctrl, game_id="test_game")
         dlg.url_row.set_text("https://github.com/owner/repo")
         dlg.apply_fetched_summary(summary)
         assert dlg.confirm_btn.get_label() == translate("ui.dialogs.add_github_mod.download_btn")
-        with patch(
-            "dunamodmanager.gui.dialogs.provider_mod_dialog.run_in_background",
-            side_effect=run_in_background_sync,
-        ):
-            dlg._on_confirm_clicked()
-            mock_ctrl.manager.download_github_release_asset.assert_called_once_with(
-                "test_game",
-                "https://github.com/owner/repo",
-                asset_id="gh_asset_100",
-                custom_name="Repo Mod",
-                custom_version="v1.2.0",
-            )
+        assert dlg.confirm_btn.get_sensitive() is True
+        dlg.confirm_btn.emit("clicked")
+        mock_ctrl.manager.download_github_release_asset.assert_called_once_with(
+            "test_game",
+            "https://github.com/owner/repo",
+            asset_id="gh_asset_100",
+            custom_name="Repo Mod",
+            custom_version="v1.2.0",
+        )
 
         dlg.destroy()
         dlg = AddGitHubModDialog(controller=mock_ctrl, game_id="test_game")
@@ -1377,19 +1448,15 @@ def test_github_mod_ingestion_preferences_and_context_menu(tmp_path) -> None:
         assert dlg.release_combo.get_selected() == 0
         assert dlg.available_assets[0].asset_id == "gh_asset_200"
 
-        # Select the older release (index 1)
-        dlg.release_combo.set_selected(1)
-        assert dlg.available_assets[0].asset_id == "gh_asset_100"
-        assert dlg.get_selected_version() == "1.0.0"
-
-        # Confirm download with the selected older release
+        # Verify already-downloaded guard runs when selecting the older release.
         mock_ctrl.manager.reset_mock()
-        # Verify already-downloaded guard uses the existing registry parent.
         mock_ctrl.manager.db.identities.get_by_provider.return_value = SimpleNamespace(
             mod_uid="a52110dc-2a16-5883-8b8f-980c9b427dd3"
         )
         mock_ctrl.manager.is_github_asset_downloaded.return_value = "repo-mod-1.0.0.zip"
-        dlg._update_confirm_state()
+        dlg.release_combo.set_selected(1)
+        assert dlg.available_assets[0].asset_id == "gh_asset_100"
+        assert dlg.get_selected_version() == "1.0.0"
         assert dlg.confirm_btn.get_sensitive() is False
         assert dlg.confirm_btn.get_label() == translate(
             "ui.dialogs.add_github_mod.already_downloaded_btn"
@@ -1398,22 +1465,20 @@ def test_github_mod_ingestion_preferences_and_context_menu(tmp_path) -> None:
 
         # When switching to an asset/release that is not downloaded, button is re-enabled
         mock_ctrl.manager.is_github_asset_downloaded.return_value = None
-        dlg._update_confirm_state()
+        dlg.release_combo.set_selected(0)
+        assert dlg.confirm_btn.get_sensitive() is True
+        dlg.release_combo.set_selected(1)
         assert dlg.confirm_btn.get_sensitive() is True
         assert dlg.confirm_btn.get_label() == translate("ui.dialogs.add_github_mod.download_btn")
         assert dlg.asset_combo.get_subtitle() == ""
-        with patch(
-            "dunamodmanager.gui.dialogs.provider_mod_dialog.run_in_background",
-            side_effect=run_in_background_sync,
-        ):
-            dlg._on_confirm_clicked()
-            mock_ctrl.manager.download_github_release_asset.assert_called_once_with(
-                "test_game",
-                "https://github.com/owner/repo",
-                asset_id="gh_asset_100",
-                custom_name="Repo Mod",
-                custom_version="1.0.0",
-            )
+        dlg.confirm_btn.emit("clicked")
+        mock_ctrl.manager.download_github_release_asset.assert_called_once_with(
+            "test_game",
+            "https://github.com/owner/repo",
+            asset_id="gh_asset_100",
+            custom_name="Repo Mod",
+            custom_version="1.0.0",
+        )
     finally:
         dlg.destroy()
 
@@ -1489,19 +1554,15 @@ def test_github_mod_ingestion_preferences_and_context_menu(tmp_path) -> None:
                     )
 
                 config.open_github_updates_in_browser = False
-                with patch(
-                    "dunamodmanager.gui.controllers.update_checker.run_in_background",
-                    side_effect=lambda task, ok, err: ok(task()) if ok else task(),
-                ):
-                    win.update_checker._open_update_urls([gh_item])
-                    mock_manager.download_github_release_asset.assert_called_once()
+                win.update_checker._open_update_urls([gh_item])
+                mock_manager.download_github_release_asset.assert_called_once()
             finally:
                 config.open_github_updates_in_browser = old_gh_pref
         finally:
             win.destroy()
 
 
-def test_main_window_launch_target_selection() -> None:
+def test_main_window_launch_target_selection(sync_background) -> None:
     from dunamodmanager.core.plugins.models import LaunchTarget
 
     mock_manager = MagicMock()
@@ -1517,6 +1578,7 @@ def test_main_window_launch_target_selection() -> None:
         LaunchTarget(id="loader", name="Custom Loader", runner="proton", executable="loader.exe"),
         LaunchTarget(id="vanilla", name="Steam Vanilla", runner="steam"),
     ]
+    sync_background("dunamodmanager.gui.controllers.game_launcher.run_in_background")
 
     with (
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
@@ -1527,15 +1589,6 @@ def test_main_window_launch_target_selection() -> None:
         patch(
             "dunamodmanager.gui.controllers.game_launcher.plugin_registry.save_plugin"
         ) as mock_save,
-        patch(
-            "dunamodmanager.gui.controllers.game_launcher.run_in_background",
-            side_effect=lambda task, on_success=None, on_error=None: (
-                on_success(task()) if on_success else task()
-            ),
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.UpdateCheckController.check_for_dmm_updates_async"
-        ),
     ):
         win = MainWindow()
         try:
@@ -1550,7 +1603,7 @@ def test_main_window_launch_target_selection() -> None:
             win.destroy()
 
 
-def test_main_window_launch_with_target() -> None:
+def test_main_window_launch_with_target(sync_background) -> None:
     mock_manager = MagicMock()
     mock_manager.get_known_games.return_value = ["test_game"]
     mock_manager.get_local_mods.return_value = []
@@ -1559,19 +1612,13 @@ def test_main_window_launch_with_target() -> None:
     mock_plugin.domain_name = "test_game"
     mock_plugin.game_id = "test_game"
     mock_plugin.proxy_overrides = []
+    sync_background("dunamodmanager.gui.controllers.game_launcher.run_in_background")
 
     with (
         patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
         patch(
             "dunamodmanager.gui.controllers.game_launcher.plugin_registry.find_plugin",
             return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.game_launcher.run_in_background",
-            side_effect=lambda task, ok, err: ok(task()),
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.UpdateCheckController.check_for_dmm_updates_async"
         ),
     ):
         win = MainWindow()
@@ -1611,9 +1658,11 @@ def test_game_config_view_launch_method_and_target() -> None:
         domain_name="testgame",
         display_name="test_game",
         launch_method="proton",
-        active_launch_target="skse",
+        active_launch_target="loader",
         launch_targets=[
-            LaunchTarget(id="skse", name="SKSE", runner="proton", executable="skse.exe"),
+            LaunchTarget(
+                id="loader", name="Script Loader", runner="proton", executable="loader.exe"
+            ),
             LaunchTarget(id="vanilla", name="Vanilla", runner="steam"),
         ],
     )
@@ -1640,32 +1689,24 @@ def test_rebuild_launch_target_menu_and_context_menu() -> None:
     mock_manager.get_known_games.return_value = ["test_game"]
     mock_manager.get_local_mods.return_value = []
 
-    mock_plugin = MagicMock()
-    mock_plugin.domain_name = "test_game"
-    mock_plugin.game_id = "test_game"
-    mock_plugin.display_name = "test_game"
-    mock_plugin.active_launch_target = "loader"
-    mock_plugin.deployment_root = None
-    mock_plugin.steam_app_id = "12345"
-    mock_plugin.get_effective_launch_targets.return_value = [
-        LaunchTarget(id="loader", name="Custom Loader", runner="proton", executable="loader.exe"),
-        LaunchTarget(id="vanilla", name="Steam Vanilla", runner="steam"),
-    ]
+    plugin = create_test_plugin(
+        deployment_root=None,
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="test_game",
+        active_launch_target="loader",
+        steam_app_id="12345",
+        launch_targets=[
+            LaunchTarget(
+                id="loader", name="Custom Loader", runner="proton", executable="loader.exe"
+            ),
+            LaunchTarget(id="vanilla", name="Steam Vanilla", runner="steam"),
+        ],
+    )
+    plugin_registry.register(plugin)
+    config.state.set_active_game_id("test_game", auto_save=False)
 
-    with (
-        patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
-        patch(
-            "dunamodmanager.gui.main_window.plugin_registry.find_plugin",
-            return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.core.plugins.registry.plugin_registry.find_plugin",
-            return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.UpdateCheckController.check_for_dmm_updates_async"
-        ),
-    ):
+    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
         win = MainWindow()
         try:
             win._rebuild_launch_target_menu("test_game")
@@ -1694,13 +1735,8 @@ def test_rebuild_launch_target_menu_and_context_menu() -> None:
 
                 assert len(targets) == 1
                 assert targets[0].get_string() == "test_game"
-                with (
-                    patch(
-                        "dunamodmanager.gui.main_window.config.get_active_game_id",
-                        return_value="other_game",
-                    ),
-                    patch.object(ProfilesDialog, "open") as open_profiles,
-                ):
+                config.state.set_active_game_id("other_game", auto_save=False)
+                with patch.object(ProfilesDialog, "open") as open_profiles:
                     assert popover.activate_action("win.manage_game_profiles", targets[0])
                 assert open_profiles.call_args.kwargs["game_name"] == "test_game"
                 current_page = win.stack.get_visible_child_name()
@@ -1708,7 +1744,7 @@ def test_rebuild_launch_target_menu_and_context_menu() -> None:
                     win.game_switcher_pane.game_config_view, "confirm_delete_profile"
                 ) as confirm:
                     assert popover.activate_action(delete_action, targets[0])
-                confirm.assert_called_once_with(mock_plugin)
+                confirm.assert_called_once_with(plugin)
                 assert win.stack.get_visible_child_name() == current_page
             finally:
                 popover.unparent()
@@ -1724,50 +1760,18 @@ def test_header_bar_declutter_and_sidebar_actions() -> None:
     mock_manager.get_active_profile.return_value = {"profile_id": "default", "name": "Default"}
     mock_manager.get_profiles.return_value = [{"profile_id": "default", "name": "Default"}]
 
-    mock_plugin = MagicMock()
-    mock_plugin.domain_name = "test_game"
-    mock_plugin.game_id = "test_game"
-    mock_plugin.display_name = "test_game"
-    mock_plugin.active_launch_target = "vanilla"
-    mock_plugin.deployment_root = None
-    mock_plugin.steam_app_id = "12345"
-    mock_plugin.get_effective_launch_targets.return_value = []
+    plugin = create_test_plugin(
+        deployment_root=None,
+        game_id="test_game",
+        domain_name="test_game",
+        display_name="test_game",
+        active_launch_target="vanilla",
+        steam_app_id="12345",
+    )
+    plugin_registry.register(plugin)
+    config.state.set_active_game_id("test_game", auto_save=False)
 
-    with (
-        patch("dunamodmanager.core.config.config.get_active_game_id", return_value="test_game"),
-        patch(
-            "dunamodmanager.gui.main_window.config.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager),
-        patch(
-            "dunamodmanager.gui.main_window.plugin_registry.find_plugin",
-            return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.gui.main_window.plugin_registry.get_plugin",
-            return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.game_launcher.plugin_registry.find_plugin",
-            return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.core.plugins.registry.plugin_registry.find_plugin",
-            return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.core.plugins.registry.plugin_registry.get_plugin",
-            return_value=mock_plugin,
-        ),
-        patch(
-            "dunamodmanager.gui.library_pane.games_section.config.get_active_game_id",
-            return_value="test_game",
-        ),
-        patch(
-            "dunamodmanager.gui.controllers.update_checker.UpdateCheckController.check_for_dmm_updates_async"
-        ),
-    ):
+    with patch("dunamodmanager.gui.main_window.ModManager", return_value=mock_manager):
         win = MainWindow()
         try:
             # 1. Header Bar Left-most Overflow Menu
@@ -1808,21 +1812,9 @@ def provider_dialog_workers(monkeypatch):
     from dunamodmanager.gui.controllers.mod_actions import ingestion
     from dunamodmanager.gui.dialogs import provider_mod_dialog
 
-    def run(task, on_success=None, on_error=None, *, heavy=False):
-        try:
-            result = task()
-        except Exception as error:
-            if on_error:
-                on_error(error)
-            else:
-                raise
-        else:
-            if on_success:
-                on_success(result)
-
-    monkeypatch.setattr(ingestion, "run_in_background", run)
-    monkeypatch.setattr(provider_mod_dialog, "run_in_background", run)
-    monkeypatch.setattr(update_checker, "run_in_background", run)
+    monkeypatch.setattr(ingestion, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(provider_mod_dialog, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(update_checker, "run_in_background", run_in_background_sync)
     monkeypatch.setattr(
         update_checker.UpdateCheckController,
         "check_for_dmm_updates_async",

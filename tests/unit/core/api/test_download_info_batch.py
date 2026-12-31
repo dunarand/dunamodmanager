@@ -9,8 +9,10 @@ import requests
 
 from dunamodmanager.core.api.client import NexusAPIClient
 from dunamodmanager.core.api.transport import RateLimitError
-from tests.unit.core.api.test_mod_metadata_batch import metadata, rest_metadata
-from tests.unit.core.api.test_requirements_batch import mod_result, requirement
+from tests.nexus_payloads import graphql_metadata as metadata
+from tests.nexus_payloads import requirement_node as requirement
+from tests.nexus_payloads import requirements_mod_result as mod_result
+from tests.nexus_payloads import rest_metadata
 
 
 def complete(mid):

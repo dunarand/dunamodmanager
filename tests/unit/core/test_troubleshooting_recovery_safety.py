@@ -189,6 +189,7 @@ def test_same_profile_out_of_band_edit_preserves_extra_mod_on_restore(
         assert has_saved_troubleshooting_session(plugin.game_id)
 
 
+@pytest.mark.gui
 def test_startup_recovery_close_defers_and_discard_is_scoped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -590,6 +591,7 @@ def test_contradictory_checkpoints_preserved_and_legitimate_empty_or_legacy_allo
         assert (game_root / "mods" / "B.txt").read_text(encoding="utf-8") == "B"
 
 
+@pytest.mark.gui
 def test_startup_dialog_distinguishes_cleanup_pending_and_restore_pending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -659,6 +661,7 @@ def test_startup_dialog_distinguishes_cleanup_pending_and_restore_pending(
     assert cleanup_dlg.close_response == "defer"
 
 
+@pytest.mark.gui
 def test_drifted_step_view_disables_apply_and_outcome_controls() -> None:
     from dunamodmanager.core.troubleshooting.bisector import BisectorStage, BisectorStepInfo
     from dunamodmanager.gui.components.troubleshooting.bisector_step_view import BisectorStepView
