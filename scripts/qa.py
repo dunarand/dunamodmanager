@@ -513,7 +513,7 @@ def build_steps(
     """One check selection contract used by local and reusable CI jobs."""
     steps: list[tuple[str, list[list[str]]]] = []
     if xvfb is None:
-        xvfb = profile in APPLICATION_PROFILES
+        xvfb = profile in (APPLICATION_PROFILES | DOCKER_ENVIRONMENT_PROFILES)
     pytest_command = [
         python,
         "-m",
@@ -1103,7 +1103,7 @@ def main() -> int:
         "--xvfb",
         action="store_true",
         default=None,
-        help="Run tests with isolated Xvfb (default for application profiles)",
+        help="Run tests with isolated Xvfb (default for application and Docker environment profiles)",
     )
     display.add_argument(
         "--broadway",
@@ -1173,7 +1173,7 @@ def main() -> int:
     ):
         parser.error("--xvfb/--broadway requires an application or Docker environment profile")
     if args.xvfb is None:
-        args.xvfb = args.profile in APPLICATION_PROFILES
+        args.xvfb = args.profile in (APPLICATION_PROFILES | DOCKER_ENVIRONMENT_PROFILES)
     if test_args and args.profile not in TEST_PROFILES:
         parser.error("pytest arguments require a profile that runs tests")
     root = Path(__file__).resolve().parent.parent
