@@ -48,6 +48,11 @@
     <name>dunarand</name>
   </developer>
   <releases>
+    <release type="development" version="0.3.2" date="2026-12-31">
+      <description>
+        <p>Safer RAR extraction and mod description parsing; improved archive handling across 13 bundled game plugins (including Hades, Hades II, Baldur's Gate 3, Slay the Spire 1 &amp; 2, Dark Souls III, Monster Hunter: World, Sekiro, Risk of Rain 2, and The Sims 4); reliability fixes for FOMOD installers, mod recipes, Game Config ignore rules, database setup, interrupted extractions, and Nexus sign-in errors; and faster configuration and plugin loading.</p>
+      </description>
+    </release>
     <release type="development" version="0.3.1" date="2026-12-29">
       <description>
         <p>Live download progress streaming over a local Unix socket with new CLI status and watch commands; resolved local cover image and icon paths in CLI game inspection; and cleaner user settings that retire internal diagnostic and policy overrides while preserving environment-based diagnostics.</p>

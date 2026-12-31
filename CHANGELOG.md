@@ -9,6 +9,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-31
+
+### Security
+
+- **Safer RAR archive handling**: Blocked unsafe link entries when extracting RAR archives.
+- **Smoother, safer mod description parsing**: Prevented crafted or malformed BBCode formatting in
+  mod descriptions from slowing down or stalling the app.
+
+### Fixed
+
+- **Better game plugin archive handling**: Improved how mod archives are unpacked and laid out for
+  Hades, Hades II, American Truck Simulator, Divinity: Original Sin 2, Mount & Blade II: Bannerlord,
+  Slay the Spire, Slay the Spire 2, Dark Souls III, Monster Hunter: World, Sekiro, Baldur's Gate 3,
+  Risk of Rain 2, and The Sims 4 — including direct `Content/` overrides for Hades and Hades II,
+  keeping multi-variant folders intact for Baldur's Gate 3, ignoring stray project files, and fixing
+  rule ordering.
+- **Staging, FOMODs, and recipes**: Handled unconfigured FOMOD installers and macOS metadata files
+  more reliably, and kept folders whose names contain dots treated as folders when applying mod
+  recipes.
+- **Game Config ignore rules**: Kept catch-all ignore rules below deployment rules when saving from
+  the Game Config view.
+- **Database, extraction, and sign-in reliability**: Cleaned up properly if database setup fails or
+  an extraction is interrupted, and reported clearer sign-in errors when Nexus Mods returns an
+  unexpected response.
+
+### Changed
+
+- **Faster loading**: Sped up reading configuration files and bundled game plugins.
+
 ## [0.3.1] - 2026-12-29
 
 ### Added
