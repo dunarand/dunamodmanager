@@ -1,6 +1,7 @@
 """Connection reuse must preserve transaction, thread and teardown boundaries."""
 
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -107,4 +108,45 @@ def test_close_all_attempts_all_handles_before_reraising_first_error(
             manager.close_all()
     finally:
         monkeypatch.setattr(_ThreadConnection, "close", orig_close)
+        manager.close_all()
+
+
+def test_shrink_memory_shrinks_idle_connections_and_skips_active_scopes(tmp_path: Path) -> None:
+    """shrink_memory runs PRAGMA shrink_memory on idle handles without blocking active ones."""
+    manager = ConnectionManager(tmp_path / "shrink_memory.sqlite")
+    entered = threading.Event()
+    release_scope = threading.Event()
+    exited_scope = threading.Event()
+    finish_worker = threading.Event()
+
+    def hold_active_scope() -> None:
+        with manager.get_connection() as conn:
+            conn.execute("SELECT 1")
+            entered.set()
+            assert release_scope.wait(timeout=10)
+        exited_scope.set()
+        assert finish_worker.wait(timeout=10)
+
+    try:
+        # Open an idle handle on this thread.
+        with manager.get_connection() as conn:
+            conn.execute("SELECT 1")
+
+        worker = threading.Thread(target=hold_active_scope)
+        worker.start()
+        try:
+            assert entered.wait(timeout=10)
+            # Only the idle main-thread handle should be shrunk; the locked worker is skipped.
+            assert manager.shrink_memory() == 1
+
+            release_scope.set()
+            assert exited_scope.wait(timeout=10)
+            # Once the worker scope exits (while the worker thread still holds its idle handle),
+            # both idle handles are shrunk.
+            assert manager.shrink_memory() == 2
+        finally:
+            release_scope.set()
+            finish_worker.set()
+            worker.join(timeout=10)
+    finally:
         manager.close_all()

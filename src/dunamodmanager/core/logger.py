@@ -6,6 +6,7 @@ import stat
 import sys
 import threading
 import tracemalloc
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime
 from io import TextIOWrapper
@@ -117,20 +118,40 @@ memory_filter = MemoryLogFilter()
 
 class GUILogHandler(logging.Handler):
     """
-    A custom logging handler that routes log messages
-    to registered callbacks (like GTK widgets).
+    A custom logging handler that routes log messages to registered callbacks
+    while retaining a bounded session ring buffer for lazy-loaded log views.
     """
 
-    def __init__(self) -> None:
+    DEFAULT_BUFFER_LINES = 5000
+
+    def __init__(self, *, max_buffer_lines: int = DEFAULT_BUFFER_LINES) -> None:
         super().__init__()
         self.callbacks: list[Callable[[str], None]] = []
         self._callbacks_lock = threading.Lock()
+        self._buffer: deque[str] = deque(maxlen=max_buffer_lines)
 
     def register_callback(self, callback: Callable[[str], None]) -> None:
         """Register a log callback without duplicating existing registrations."""
         with self._callbacks_lock:
             if callback not in self.callbacks:
                 self.callbacks.append(callback)
+
+    def register_callback_with_history(self, callback: Callable[[str], None]) -> list[str]:
+        """Register a log callback and return buffered history atomically."""
+        with self._callbacks_lock:
+            if callback not in self.callbacks:
+                self.callbacks.append(callback)
+            return list(self._buffer)
+
+    def get_buffered_messages(self) -> list[str]:
+        """Return a snapshot of buffered session log messages."""
+        with self._callbacks_lock:
+            return list(self._buffer)
+
+    def clear_buffer(self) -> None:
+        """Clear buffered session log messages."""
+        with self._callbacks_lock:
+            self._buffer.clear()
 
     def unregister_callback(self, callback: Callable[[str], None]) -> None:
         """Unregister a previously registered log callback idempotently."""
@@ -146,6 +167,7 @@ class GUILogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         msg = self.format(record)
         with self._callbacks_lock:
+            self._buffer.append(msg)
             callbacks = tuple(self.callbacks)
         for cb in callbacks:
             cb(msg)

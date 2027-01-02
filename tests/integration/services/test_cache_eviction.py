@@ -172,3 +172,45 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
+
+
+def test_mod_manager_evict_game_memory_clears_previous_game_caches(isolated_db, monkeypatch):
+    """evict_game_memory clears conflict, log-diagnostic, vanilla-dir, and DB repo caches."""
+    from unittest.mock import MagicMock
+
+    from dunamodmanager.core.manager import ModManager
+
+    mgr = ModManager(db=isolated_db)
+    try:
+        mgr.db.mods.memory_cache.set("mod_summaries:game_a", [{"id": 1}])
+        mgr.db.mods.memory_cache.set("mod_summaries:game_b", [{"id": 2}])
+        mgr.db.requirements.queries._cache.set("reqs:game_a:1", ["r1"])
+        mgr.db.requirements.queries._cache.set("reqs:game_b:2", ["r2"])
+        mgr._vanilla_dirs_cache["game_a"] = {"data"}
+        mgr._vanilla_dirs_cache["game_b"] = {"bin"}
+        mgr.conflict_service._active_profile_cache["game_a"] = "default"
+        mgr.conflict_service._active_profile_cache["game_b"] = "default"
+        mgr.log_diagnostic_service._report_cache[("game_a", "latest")] = MagicMock()
+
+        mgr.evict_game_memory("game_a")
+
+        assert mgr.db.mods.memory_cache.get("mod_summaries:game_a") is None
+        assert mgr.db.mods.memory_cache.get("mod_summaries:game_b") == [{"id": 2}]
+        assert mgr.db.requirements.queries._cache.get("reqs:game_a:1") is None
+        assert mgr.db.requirements.queries._cache.get("reqs:game_b:2") == ["r2"]
+        assert "game_a" not in mgr._vanilla_dirs_cache
+        assert mgr._vanilla_dirs_cache["game_b"] == {"bin"}
+        assert "game_a" not in mgr.conflict_service._active_profile_cache
+        assert mgr.conflict_service._active_profile_cache["game_b"] == "default"
+        assert mgr.log_diagnostic_service._report_cache == {}
+    finally:
+        mgr.close()
+
+
+def test_downloader_does_not_invoke_gc_collect_from_worker_thread():
+    """DownloadManager uses trim_native_heap rather than trim_memory to avoid off-main GC."""
+    import dunamodmanager.core.downloader as downloader_mod
+    from dunamodmanager.core.config import trim_native_heap
+
+    assert downloader_mod.trim_native_heap is trim_native_heap
+    assert not hasattr(downloader_mod, "trim_memory")

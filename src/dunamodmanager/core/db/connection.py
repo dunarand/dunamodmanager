@@ -279,6 +279,24 @@ class ConnectionManager:
         if first_error is not None:
             raise first_error
 
+    def shrink_memory(self) -> int:
+        """Ask idle thread-local SQLite connections to release unused page-cache memory."""
+        with self._connections_lock:
+            states = list(self._connections)
+        shrunk = 0
+        for state in states:
+            if not state.lock.acquire(blocking=False):
+                continue
+            try:
+                if state.connection is not None and state.depth == 0:
+                    state.connection.execute("PRAGMA shrink_memory;")
+                    shrunk += 1
+            except sqlite3.Error as exc:
+                logger.debug("PRAGMA shrink_memory failed on %s: %s", self.db_path, exc)
+            finally:
+                state.lock.release()
+        return shrunk
+
     def vacuum(self) -> None:
         """Run VACUUM on the database safely."""
         try:

@@ -174,8 +174,11 @@ class LogsPane(Gtk.Box):
 
         self.append(self.scroll)
 
-        # Register callback
-        gui_handler.register_callback(self.on_log_message)
+        # Register callback and hydrate any logs emitted before this pane existed
+        buffered = gui_handler.register_callback_with_history(self.on_log_message)
+        if buffered:
+            with self._pending_lock:
+                self._pending_logs.extend(buffered)
         self.connect("destroy", LogsPane._on_destroy)
 
     def _on_destroy(self) -> None:
@@ -247,6 +250,9 @@ class LogsPane(Gtk.Box):
                 self._style_manager.disconnect(self._hc_handler_id)
             self._hc_handler_id = 0
         gui_handler.unregister_callback(self.on_log_message)
+        self._raw_lines.clear()
+        self._filtered_lines.clear()
+        self.text_view.get_buffer().set_text("")
 
     def on_log_message(self, msg: str) -> None:
         with self._pending_lock:

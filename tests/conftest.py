@@ -395,6 +395,7 @@ def isolate_test_environment(
                     logger_module = sys.modules.get("dunamodmanager.core.logger")
                     if logger_module is not None:
                         cleanup.callback(logger_module.gui_handler.clear_callbacks)
+                        cleanup.callback(logger_module.gui_handler.clear_buffer)
                     cleanup.callback(_reset_background_services)
                     _drain_background_work()
                     image_cache = sys.modules.get("dunamodmanager.core.image_cache")

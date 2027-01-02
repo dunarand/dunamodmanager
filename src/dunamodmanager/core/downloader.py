@@ -25,7 +25,7 @@ from dunamodmanager.core.archive import (
     validate_archive_integrity,
 )
 from dunamodmanager.core.archive_publication import publish_archive, validate_archive_filename
-from dunamodmanager.core.config import config, trim_memory
+from dunamodmanager.core.config import config, trim_native_heap
 from dunamodmanager.core.constants import USER_AGENT
 from dunamodmanager.core.constants.network import (
     DOWNLOAD_STREAM_TIMEOUT,
@@ -1615,7 +1615,7 @@ class DownloadManager:
                 try:
                     stack.close()
                 finally:
-                    trim_memory()
+                    trim_native_heap()
 
 
 downloader = DownloadManager()

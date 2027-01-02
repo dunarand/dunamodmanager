@@ -546,16 +546,7 @@ class FilterPanel(Gtk.Box):
             if group in self.category_search_entries
         }
 
-        while child := self.filter_groups_box.get_first_child():
-            self.filter_groups_box.remove(child)
-
-        self._count_badges.clear()
-        self._filter_item_rows = []
-        self._filter_expanders = []
-        self._deferred_filter_populators = {}
-        self._facet_searchers = {}
-        self.category_search_entries.clear()
-        self.dep_search_entry = None
+        self._clear_filter_groups_widgets()
 
         def add_filter_group(
             title: str,
@@ -1686,6 +1677,18 @@ class FilterPanel(Gtk.Box):
         for search_fn in self._facet_searchers.values():
             search_fn()
 
+    def _clear_filter_groups_widgets(self) -> None:
+        """Remove dynamic filter accordion widgets and release row/searcher references."""
+        while child := self.filter_groups_box.get_first_child():
+            self.filter_groups_box.remove(child)
+        self._count_badges.clear()
+        self._filter_item_rows = []
+        self._filter_expanders = []
+        self._deferred_filter_populators = {}
+        self._facet_searchers = {}
+        self.category_search_entries.clear()
+        self.dep_search_entry = None
+
     def refresh_filter_ids(self) -> None:
         """Load dependency, tier, maintenance and tag metadata off the main loop."""
         if self._destroyed:
@@ -1708,6 +1711,10 @@ class FilterPanel(Gtk.Box):
             self._cached_excluded_dependent_mod_uids.clear()
             if prev_game_id is not None:
                 self._dependency_mod_cache.clear()
+                if self.get_root() is not None and not self.get_mapped():
+                    self._clear_filter_groups_widgets()
+                    self._content_dirty = True
+                    self._counts_dirty = True
             self._available_tags = []
             self._filter_cached_sets = None
 

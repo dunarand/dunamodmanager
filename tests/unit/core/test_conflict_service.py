@@ -1456,3 +1456,59 @@ def test_get_manifest_strict_reuses_valid_entry_and_rejects_tampering(temp_env, 
             service.get_manifest_strict(path)
     finally:
         service.close()
+
+
+def test_conflict_service_evict_game_cache_isolates_target_game(tmp_path: Path, monkeypatch):
+    """evict_game_cache removes provider/profile/manifest caches only for the target game."""
+    plugin_a = BaseGamePlugin(
+        game_id="game_a",
+        domain_name="game_a",
+        display_name="Game A",
+        deployment_root=tmp_path / "deploy_a",
+        staging_root=tmp_path / "staging_a",
+    )
+    plugin_b = BaseGamePlugin(
+        game_id="game_b",
+        domain_name="game_b",
+        display_name="Game B",
+        deployment_root=tmp_path / "deploy_b",
+        staging_root=tmp_path / "staging_b",
+    )
+    plugins = {"game_a": plugin_a, "game_b": plugin_b}
+    monkeypatch.setattr(plugin_registry, "find_plugin", lambda key: plugins.get(key))
+
+    manifest_a_path = tmp_path / "staging_a" / "mod_a" / ".dmm_manifest.json"
+    manifest_b_path = tmp_path / "staging_b" / "mod_b" / ".dmm_manifest.json"
+    manifest_a_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_b_path.parent.mkdir(parents=True, exist_ok=True)
+    DeploymentManifest(
+        mod_uid="153ecf59-97ac-5c42-9fa9-29638db9b038",
+        file_name="mod_a.zip",
+        deployed_files=[],
+    ).save(manifest_a_path)
+    DeploymentManifest(
+        mod_uid="26434c48-2304-57b7-9f3a-5b7d3dc85fbd",
+        file_name="mod_b.zip",
+        deployed_files=[],
+    ).save(manifest_b_path)
+
+    service = ConflictService(None)
+    try:
+        service._active_profile_cache["game_a"] = "default"
+        service._active_profile_cache["game_b"] = "default"
+        service._providers_index_cache[("game_a", "default")] = MagicMock()
+        service._providers_index_cache[("game_b", "default")] = MagicMock()
+        assert service.get_manifest_strict(manifest_a_path) is not None
+        assert service.get_manifest_strict(manifest_b_path) is not None
+
+        service.evict_game_cache("game_a", clear_manifests=True)
+
+        assert "game_a" not in service._active_profile_cache
+        assert ("game_a", "default") not in service._providers_index_cache
+        assert manifest_a_path not in service._manifest_cache
+
+        assert service._active_profile_cache["game_b"] == "default"
+        assert ("game_b", "default") in service._providers_index_cache
+        assert manifest_b_path in service._manifest_cache
+    finally:
+        service.close()

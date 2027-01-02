@@ -510,6 +510,77 @@ class ConflictService:
                     self._remove_sibling_from_manifest_index_locked(index, sibling_resolved)
                     index.dirty_dirs[sibling_resolved] = sibling
 
+    def evict_game_cache(self, game_name: str, *, clear_manifests: bool = True) -> None:
+        """Evict cached provider indexes, profile markers, and manifests for one game."""
+        game_domain = self._domain(game_name)
+        staging_root: Path | None = None
+        deployment_root: Path | None = None
+        if clear_manifests:
+            plugin = self._plugin(game_name)
+            if plugin is not None:
+                raw_staging = getattr(plugin, "staging_root", None)
+                if isinstance(raw_staging, Path):
+                    try:
+                        staging_root = raw_staging.resolve()
+                    except OSError:
+                        staging_root = raw_staging
+                raw_deploy = getattr(plugin, "deployment_root", None)
+                if isinstance(raw_deploy, Path):
+                    try:
+                        deployment_root = raw_deploy.resolve()
+                    except OSError:
+                        deployment_root = raw_deploy
+        with self._cache_lock:
+            self._active_profile_cache.pop(game_domain, None)
+            to_remove = [k for k in self._providers_index_cache if k[0] == game_domain]
+            for key in to_remove:
+                self._providers_index_cache.pop(key, None)
+            if not clear_manifests:
+                return
+            if staging_root is None and deployment_root is None:
+                if self._manifest_index_scope_depth == 0:
+                    self._manifest_cache.clear()
+                    self._sibling_manifest_indices.clear()
+                return
+            stale_manifests: list[Path] = []
+            stale_parent_dirs: set[Path] = set()
+            for manifest_path, (_version, manifest) in self._manifest_cache.items():
+                matches = False
+                if staging_root is not None:
+                    try:
+                        matches = manifest_path.resolve().is_relative_to(staging_root)
+                    except OSError:
+                        matches = manifest_path.is_relative_to(staging_root)
+                if not matches and deployment_root is not None and manifest.deployment_root:
+                    try:
+                        matches = Path(manifest.deployment_root).resolve() == deployment_root
+                    except OSError:
+                        matches = Path(manifest.deployment_root) == deployment_root
+                if matches:
+                    stale_manifests.append(manifest_path)
+                    parent_dir = manifest_path.parent.parent
+                    stale_parent_dirs.add(parent_dir)
+                    try:
+                        resolved_parent = parent_dir.resolve()
+                    except OSError:
+                        resolved_parent = parent_dir
+                    stale_parent_dirs.add(resolved_parent)
+            for manifest_path in stale_manifests:
+                self._manifest_cache.pop(manifest_path, None)
+            if self._manifest_index_scope_depth == 0:
+                stale_indices = []
+                for parent_key in self._sibling_manifest_indices:
+                    matches = parent_key in stale_parent_dirs
+                    if not matches and staging_root is not None:
+                        try:
+                            matches = parent_key.resolve().is_relative_to(staging_root)
+                        except OSError:
+                            matches = parent_key.is_relative_to(staging_root)
+                    if matches:
+                        stale_indices.append(parent_key)
+                for parent_key in stale_indices:
+                    self._sibling_manifest_indices.pop(parent_key, None)
+
     def clear_cache(self, clear_manifests: bool = False) -> None:
         """Clear cached provider indexes, and optionally cached manifests."""
         with self._cache_lock:

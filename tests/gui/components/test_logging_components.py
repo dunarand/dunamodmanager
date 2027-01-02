@@ -515,3 +515,43 @@ def test_logs_pane_cleanup_idempotently_unregisters_gui_log_callback() -> None:
         assert pane.on_log_message not in gui_handler.callbacks
     finally:
         pane.cleanup()
+
+
+def test_logs_pane_replays_buffered_logs_across_lazy_init_and_recreation() -> None:
+    """Logs emitted before LogsPane exists or after teardown appear when LogsPane opens."""
+    import logging
+
+    from dunamodmanager.core.logger import gui_handler
+
+    gui_handler.clear_buffer()
+    prev_formatter = gui_handler.formatter
+    gui_handler.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
+    try:
+        gui_handler.handle(
+            logging.LogRecord("test", logging.INFO, __file__, 1, "startup-line", (), None)
+        )
+        pane1 = LogsPane()
+        try:
+            pane1._drain_logs(keep_position=True)
+            assert list(pane1._raw_lines) == ["[INFO] startup-line"]
+        finally:
+            pane1.cleanup()
+            assert list(pane1._raw_lines) == []
+            assert list(pane1._filtered_lines) == []
+
+        gui_handler.handle(
+            logging.LogRecord("test", logging.WARNING, __file__, 1, "while-torn-down", (), None)
+        )
+
+        pane2 = LogsPane()
+        try:
+            pane2._drain_logs(keep_position=True)
+            assert list(pane2._raw_lines) == [
+                "[INFO] startup-line",
+                "[WARNING] while-torn-down",
+            ]
+        finally:
+            pane2.cleanup()
+    finally:
+        gui_handler.setFormatter(prev_formatter)
+        gui_handler.clear_buffer()
