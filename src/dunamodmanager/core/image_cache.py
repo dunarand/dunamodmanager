@@ -19,6 +19,7 @@ import requests
 from dunamodmanager.core.config import config
 from dunamodmanager.core.models.mod_identity import normalize_mod_uid
 from dunamodmanager.core.utils.fs import atomic_write_bytes
+from dunamodmanager.core.webp_decoder import is_webp_bytes, validate_webp_bytes
 
 logger = logging.getLogger(__name__)
 COVER_EXTENSIONS = (".jpg", ".png", ".jpeg", ".webp")
@@ -188,9 +189,19 @@ def is_valid_image(target: Path | bytes | str) -> bool:
             if file_size == 0 or file_size > MAX_COVER_BYTES:
                 return False
             with path.open("rb") as source:
-                header = source.read(12)
+                header = source.read(32)
             if not _has_supported_image_signature(header):
                 return False
+            if is_webp_bytes(header):
+                webp_data = _read_bounded_image(path)
+                webp_ok = validate_webp_bytes(
+                    webp_data,
+                    max_dimension=MAX_COVER_DIMENSION,
+                    max_pixels=MAX_COVER_PIXELS,
+                    max_validate_dim=_VALIDATION_DECODE_MAX_DIM,
+                )
+                if webp_ok is not None:
+                    return webp_ok
             image_format, width, height = GdkPixbuf.Pixbuf.get_file_info(str(path))
             if (
                 image_format is None
@@ -222,6 +233,16 @@ def is_valid_image(target: Path | bytes | str) -> bool:
                 or hdr_w * hdr_h > MAX_COVER_PIXELS
             ):
                 return False
+
+        if is_webp_bytes(data):
+            webp_ok = validate_webp_bytes(
+                data,
+                max_dimension=MAX_COVER_DIMENSION,
+                max_pixels=MAX_COVER_PIXELS,
+                max_validate_dim=_VALIDATION_DECODE_MAX_DIM,
+            )
+            if webp_ok is not None:
+                return webp_ok
 
         loader = GdkPixbuf.PixbufLoader()
         rejected = False

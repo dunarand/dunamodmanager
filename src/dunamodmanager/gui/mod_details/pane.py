@@ -52,6 +52,7 @@ from dunamodmanager.gui.mod_details.staging_watcher import StagingWatcher
 from dunamodmanager.gui.mod_details.utils import (
     format_iso_time,
     get_archive_contents,
+    get_effective_scale_factor,
     get_staged_entries_and_size,
 )
 from dunamodmanager.gui.models import ModItem
@@ -1875,7 +1876,12 @@ class ModDetailsPane(Gtk.Box):
             cancel = getattr(prev_task, "cancel", None)
             if callable(cancel):
                 cancel()
-        self._cover_task = texture_cache.load_cover_async(mod_uid, pic_url, loaded, 346, 194)
+        # Size cover pixels to the active display scale factor: cover_frame is 140px tall
+        # (~249x140 logical), so 346x194 at 1x (268 KB) and 512x288 at 2x (589 KB) stay crisp
+        # while avoiding unnecessary 4x texture and Vulkan VRAM overhead.
+        scale = get_effective_scale_factor(self)
+        req_w, req_h = (173, 97) if scale <= 1 else (256, 144)
+        self._cover_task = texture_cache.load_cover_async(mod_uid, pic_url, loaded, req_w, req_h)
 
     @property
     def is_scoping_mode(self) -> bool:

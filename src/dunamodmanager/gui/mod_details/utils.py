@@ -123,6 +123,32 @@ def get_staged_entries(staging_dir: Path) -> list[str]:
     return entries
 
 
+def get_effective_scale_factor(widget: object) -> int:
+    """Return display scale factor (1 or 2), checking parent/root when unrealized."""
+    scales: list[int] = []
+    for candidate in (widget,):
+        fn = getattr(candidate, "get_scale_factor", None)
+        if callable(fn):
+            val = fn()
+            if isinstance(val, int) and val > 0:
+                scales.append(val)
+    realized_fn = getattr(widget, "get_realized", None)
+    is_realized = bool(realized_fn()) if callable(realized_fn) else True
+    if not is_realized:
+        for parent_attr in ("get_transient_for", "get_root"):
+            parent_fn = getattr(widget, parent_attr, None)
+            parent = parent_fn() if callable(parent_fn) else None
+            if parent is not None and parent is not widget:
+                p_scale_fn = getattr(parent, "get_scale_factor", None)
+                if callable(p_scale_fn):
+                    val = p_scale_fn()
+                    if isinstance(val, int) and val > 0:
+                        scales.append(val)
+    if not scales:
+        return 2
+    return max(1, min(2, max(scales)))
+
+
 __all__ = [
     "format_iso_time",
     "format_archive_tree",
@@ -132,5 +158,6 @@ __all__ = [
     "get_archive_contents",
     "get_staged_entries_and_size",
     "get_staged_entries",
+    "get_effective_scale_factor",
     "_get_cached_archive_contents",
 ]

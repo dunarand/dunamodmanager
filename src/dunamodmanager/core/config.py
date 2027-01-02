@@ -1163,13 +1163,34 @@ def get_active_game_id(default: str = "") -> str:
     return __getattr__("config").get_active_game_id(default)
 
 
+_libc_lock = threading.Lock()
+_libc_loaded = False
+_malloc_trim_fn: Any = None
+
+
+def trim_native_heap() -> None:
+    """Release freed glibc malloc arena pages back to the OS."""
+    global _libc_loaded, _malloc_trim_fn
+    if not _libc_loaded:
+        with _libc_lock:
+            if not _libc_loaded:
+                try:
+                    import ctypes
+
+                    libc = ctypes.CDLL("libc.so.6")
+                    trim_fn = libc.malloc_trim
+                    trim_fn.argtypes = [ctypes.c_size_t]
+                    trim_fn.restype = ctypes.c_int
+                    _malloc_trim_fn = trim_fn
+                except (OSError, AttributeError) as e:
+                    logger.debug("malloc_trim(0) unavailable or failed: %s", e)
+                    _malloc_trim_fn = None
+                _libc_loaded = True
+    if _malloc_trim_fn is not None:
+        _malloc_trim_fn(0)
+
+
 def trim_memory() -> None:
     """Trigger garbage collection and release heap pages back to the OS."""
     gc.collect()
-    try:
-        import ctypes
-
-        libc = ctypes.CDLL("libc.so.6")
-        libc.malloc_trim(0)
-    except (OSError, AttributeError) as e:
-        logger.debug("malloc_trim(0) unavailable or failed: %s", e)
+    trim_native_heap()

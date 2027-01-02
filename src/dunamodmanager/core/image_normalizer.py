@@ -18,6 +18,7 @@ from dunamodmanager.core.image_cache import (
     parse_image_header_dimensions,
 )
 from dunamodmanager.core.utils.atomic_io import atomic_write_bytes
+from dunamodmanager.core.webp_decoder import decode_webp_rgba_scaled, is_webp_bytes
 
 if TYPE_CHECKING:
     from gi.repository import GdkPixbuf
@@ -242,6 +243,17 @@ def _decode_bytes_scaled(
     return loader.get_pixbuf()
 
 
+def _rgba_to_pixbuf(width: int, height: int, rgba: bytes) -> GdkPixbuf.Pixbuf | None:
+    """Wrap RGBA pixel bytes in a GLib-owned GdkPixbuf."""
+    gdk_pixbuf = load_gdk_pixbuf()
+    from gi.repository import GLib
+
+    gbytes = GLib.Bytes.new(rgba)
+    return gdk_pixbuf.Pixbuf.new_from_bytes(
+        gbytes, gdk_pixbuf.Colorspace.RGB, True, 8, width, height, width * 4
+    )
+
+
 def normalize_image_from_file(
     image_path: Path | str,
     target_w: int = DEFAULT_BANNER_WIDTH,
@@ -259,6 +271,38 @@ def normalize_image_from_file(
         file_size = p.stat().st_size
         if file_size == 0 or file_size > MAX_COVER_BYTES:
             return None
+
+        # Fast path for WebP: native streaming scaled decode via libwebp avoids
+        # gdk-pixbuf/glycin full-resolution intermediate allocations.
+        with p.open("rb") as fh:
+            header = fh.read(32)
+            if is_webp_bytes(header) and "webp" in allowed_formats:
+                hdr_info = parse_image_header_dimensions(header)
+                if hdr_info is not None and not _dimensions_within_limits(hdr_info[1], hdr_info[2]):
+                    logger.debug(
+                        "Rejected image %s outside decode limits (%dx%d)",
+                        p,
+                        hdr_info[1],
+                        hdr_info[2],
+                    )
+                    return None
+                rest = fh.read(MAX_COVER_BYTES + 1 - len(header))
+                raw_data = header + rest
+                if len(raw_data) > MAX_COVER_BYTES:
+                    return None
+                decoded = decode_webp_rgba_scaled(
+                    raw_data,
+                    target_w,
+                    target_h,
+                    max_dimension=MAX_COVER_DIMENSION,
+                    max_pixels=MAX_COVER_PIXELS,
+                    fit="contain",
+                )
+                if decoded is False:
+                    return None
+                if decoded is not None:
+                    return _rgba_to_pixbuf(*decoded)
+
         gdk_pixbuf = load_gdk_pixbuf()
         image_format, width, height = gdk_pixbuf.Pixbuf.get_file_info(str(p))
         fmt_name = image_format.get_name() if image_format is not None else None
@@ -288,6 +332,19 @@ def normalize_image_from_bytes(
     if target_w <= 0 or target_h <= 0:
         return None
     try:
+        if is_webp_bytes(data):
+            decoded = decode_webp_rgba_scaled(
+                data,
+                target_w,
+                target_h,
+                max_dimension=MAX_COVER_DIMENSION,
+                max_pixels=MAX_COVER_PIXELS,
+                fit=fit,
+            )
+            if decoded is False:
+                return None
+            if decoded is not None:
+                return _rgba_to_pixbuf(*decoded)
         src = _decode_bytes_scaled(data, target_w, target_h, fit=fit)
         if not src:
             return None

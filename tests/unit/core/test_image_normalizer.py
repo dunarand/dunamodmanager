@@ -261,3 +261,171 @@ def test_oversized_png_header_rejected_before_pixbuf_loader_decode(
 
     assert is_valid_image(bomb_header) is False
     assert normalize_image_from_bytes(bomb_header, 160, 90) is None
+
+
+# Synthetic 16x8 opaque lossless WebP (RGBA #CC2244FF)
+_SYNTHETIC_WEBP_16X8 = (
+    b"RIFF\x1e\x00\x00\x00WEBPVP8L\x11\x00\x00\x00"
+    b"/\x0f\xc0\x01\x00\x07P\x912\x97\xa8\xff\x81\x88\xe8\x7f\x00\x00"
+)
+
+
+def test_native_webp_decoder_contain_cover_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Still WebP files and bytes decode via native libwebp without invoking GdkPixbuf loaders."""
+    from dunamodmanager.core.image_cache import is_valid_image
+    from dunamodmanager.core.webp_decoder import decode_webp_rgba_scaled, validate_webp_bytes
+
+    assert (
+        validate_webp_bytes(_SYNTHETIC_WEBP_16X8, max_dimension=8192, max_pixels=32 * 1024 * 1024)
+        is True
+    )
+    assert (
+        validate_webp_bytes(
+            _SYNTHETIC_WEBP_16X8[:20], max_dimension=8192, max_pixels=32 * 1024 * 1024
+        )
+        is False
+    )
+    assert (
+        validate_webp_bytes(_SYNTHETIC_WEBP_16X8, max_dimension=8, max_pixels=32 * 1024 * 1024)
+        is False
+    )
+    assert validate_webp_bytes(b"not a webp", max_dimension=8192, max_pixels=1024) is None
+
+    # Contain mode: 16x8 (2:1) inside 32x32 -> scaled to 32x16 centered vertically with alpha=0 bars
+    contained = decode_webp_rgba_scaled(
+        _SYNTHETIC_WEBP_16X8,
+        32,
+        32,
+        max_dimension=8192,
+        max_pixels=32 * 1024 * 1024,
+        fit="contain",
+    )
+    assert contained is not None
+    cw, ch, cbytes = contained
+    assert (cw, ch) == (32, 32)
+    assert len(cbytes) == 32 * 32 * 4
+    # Top padding row must be transparent
+    assert cbytes[3] == 0
+    # Center pixel must be opaque red-ish (#CC2244FF)
+    center_off = (16 * 32 + 16) * 4
+    assert cbytes[center_off] > 180 and cbytes[center_off + 3] == 255
+
+    # Cover mode: 16x8 inside 32x32 -> center-cropped with no transparent padding
+    covered = decode_webp_rgba_scaled(
+        _SYNTHETIC_WEBP_16X8,
+        32,
+        32,
+        max_dimension=8192,
+        max_pixels=32 * 1024 * 1024,
+        fit="cover",
+    )
+    assert covered is not None
+    assert covered[:2] == (32, 32)
+    assert covered[2][3] == 255
+
+    # Verify normalize_image_from_file / bytes / is_valid_image bypass GdkPixbuf loaders for WebP
+    webp_file = tmp_path / "cover.webp"
+    webp_file.write_bytes(_SYNTHETIC_WEBP_16X8)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("GdkPixbuf file/loader decode should be bypassed for still WebP")
+
+    monkeypatch.setattr(GdkPixbuf.Pixbuf, "get_file_info", staticmethod(forbidden))
+    monkeypatch.setattr(GdkPixbuf.Pixbuf, "new_from_file_at_scale", staticmethod(forbidden))
+    monkeypatch.setattr(GdkPixbuf, "PixbufLoader", forbidden)
+
+    assert is_valid_image(webp_file) is True
+    assert is_valid_image(_SYNTHETIC_WEBP_16X8) is True
+    pix_file = normalize_image_from_file(webp_file, target_w=32, target_h=32)
+    assert pix_file is not None and (pix_file.get_width(), pix_file.get_height()) == (32, 32)
+    pix_bytes = normalize_image_from_bytes(_SYNTHETIC_WEBP_16X8, target_w=32, target_h=32)
+    assert pix_bytes is not None and (pix_bytes.get_width(), pix_bytes.get_height()) == (32, 32)
+
+    # Corrupt still WebP must be rejected directly without falling through to GdkPixbuf
+    corrupt_webp = _SYNTHETIC_WEBP_16X8[:20]
+    corrupt_file = tmp_path / "corrupt.webp"
+    corrupt_file.write_bytes(corrupt_webp)
+    assert is_valid_image(corrupt_file) is False
+    assert is_valid_image(corrupt_webp) is False
+    assert normalize_image_from_file(corrupt_file, target_w=32, target_h=32) is None
+    assert normalize_image_from_bytes(corrupt_webp, target_w=32, target_h=32) is None
+
+    # Target dimensions outside bounds are rejected cleanly
+    assert (
+        decode_webp_rgba_scaled(
+            _SYNTHETIC_WEBP_16X8,
+            10000,
+            10000,
+            max_dimension=8192,
+            max_pixels=32 * 1024 * 1024,
+            fit="contain",
+        )
+        is False
+    )
+
+
+def test_webp_fallback_when_libwebp_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When native libwebp is unavailable, WebP validation and decoding fall back to GdkPixbuf."""
+    from dunamodmanager.core import webp_decoder
+    from dunamodmanager.core.image_cache import is_valid_image
+
+    monkeypatch.setattr(webp_decoder, "_get_libwebp", lambda: None)
+
+    webp_file = tmp_path / "fallback.webp"
+    webp_file.write_bytes(_SYNTHETIC_WEBP_16X8)
+
+    assert is_valid_image(webp_file) is True
+    assert is_valid_image(_SYNTHETIC_WEBP_16X8) is True
+    pix_file = normalize_image_from_file(webp_file, target_w=32, target_h=32)
+    assert pix_file is not None and (pix_file.get_width(), pix_file.get_height()) == (32, 32)
+    pix_bytes = normalize_image_from_bytes(_SYNTHETIC_WEBP_16X8, target_w=32, target_h=32)
+    assert pix_bytes is not None and (pix_bytes.get_width(), pix_bytes.get_height()) == (32, 32)
+
+
+def test_trim_native_heap_handles_missing_libc_without_repeated_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+
+    from dunamodmanager.core import config as config_mod
+
+    calls = 0
+
+    def missing_cdll(_name: str):
+        nonlocal calls
+        calls += 1
+        raise OSError("libc unavailable")
+
+    monkeypatch.setattr(config_mod, "_libc_loaded", False)
+    monkeypatch.setattr(config_mod, "_malloc_trim_fn", None)
+    monkeypatch.setattr(ctypes, "CDLL", missing_cdll)
+
+    config_mod.trim_native_heap()
+    config_mod.trim_native_heap()
+    assert calls == 1
+
+
+def test_get_effective_scale_factor_uses_transient_parent_when_unrealized() -> None:
+    from types import SimpleNamespace
+
+    from dunamodmanager.gui.mod_details.utils import get_effective_scale_factor
+
+    parent = SimpleNamespace(get_scale_factor=lambda: 2)
+    unrealized_win = SimpleNamespace(
+        get_scale_factor=lambda: 1,
+        get_realized=lambda: False,
+        get_transient_for=lambda: parent,
+        get_root=lambda: None,
+    )
+    assert get_effective_scale_factor(unrealized_win) == 2
+
+    realized_1x = SimpleNamespace(
+        get_scale_factor=lambda: 1,
+        get_realized=lambda: True,
+        get_transient_for=lambda: parent,
+    )
+    assert get_effective_scale_factor(realized_1x) == 1

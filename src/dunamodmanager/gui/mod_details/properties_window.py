@@ -554,10 +554,15 @@ class ModPropertiesWindow(Adw.Window):
 
         request = self._banner.begin(mod_uid)
 
+        from dunamodmanager.gui.mod_details.utils import get_effective_scale_factor
+
+        scale = get_effective_scale_factor(self)
+        req_w, req_h = (240, 135) if scale <= 1 else (480, 270)
+
         cached = texture_cache.get_cached_cover(mod_uid)
         if isinstance(cached, tuple) and len(cached) == 4:
             _cached_path, cached_tex, cached_w, cached_h = cached
-            if cached_w >= 480 and cached_h >= 270:
+            if cached_w >= req_w and cached_h >= req_h:
                 self._banner.complete(request, cached_tex)
                 return
             self._banner.set_preview(request, cached_tex)
@@ -566,7 +571,7 @@ class ModPropertiesWindow(Adw.Window):
             if self._load_generation == gen and self.item is item:
                 self._banner.complete(request, texture)
 
-        self._banner_task = texture_cache.load_cover_async(mod_uid, pic_url, loaded, 480, 270)
+        self._banner_task = texture_cache.load_cover_async(mod_uid, pic_url, loaded, req_w, req_h)
 
     @property
     def _suppress_deps_event(self) -> bool:

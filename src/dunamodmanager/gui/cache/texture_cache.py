@@ -33,8 +33,8 @@ from dunamodmanager.gui.utils.image_helpers import pixbuf_to_texture
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_TEXTURE_ITEMS = 24
-DEFAULT_MAX_TEXTURE_BYTES = 16 * 1024 * 1024
+DEFAULT_MAX_TEXTURE_ITEMS = 8
+DEFAULT_MAX_TEXTURE_BYTES = 4 * 1024 * 1024
 
 
 def _estimate_texture_bytes(texture: Gdk.Texture) -> int:

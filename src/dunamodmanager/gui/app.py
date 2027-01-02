@@ -301,11 +301,14 @@ class DunaModManagerApp(Adw.Application):
                 self.win.handle_protocol_url(file.get_uri())
 
     def _collect_cyclic_garbage(self) -> bool:
-        """Run cyclic GC strictly on the GTK main thread to avoid off-thread widget unrefs."""
+        """Run cyclic GC and return freed heap pages strictly on the GTK main thread."""
         if self._runtime_stopped:
             self._gc_source = 0
             return GLib.SOURCE_REMOVE
         gc.collect()
+        from dunamodmanager.core.config import trim_native_heap
+
+        trim_native_heap()
         return GLib.SOURCE_CONTINUE
 
     def do_startup(self) -> None:
