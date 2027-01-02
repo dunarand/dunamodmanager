@@ -77,24 +77,29 @@ class AnalyticsThemeSelection(GObject.Object):
     def _refresh_artwork_palette(self, *, selection_changed: bool = False) -> None:
         self._extraction_generation += 1
         generation = self._extraction_generation
-        self._artwork_palette = None
-        self._update_palette(selection_changed=selection_changed)
         pixbuf = self._artwork
         if _OPTIONS[self.selected] != _ARTWORK or pixbuf is None:
+            self._artwork_palette = None
+            self._update_palette(selection_changed=selection_changed)
             return
+        if selection_changed:
+            self._update_palette(selection_changed=True)
 
         def extract() -> CardTheme | None:
             colors = PaletteExtractor.extract_from_pixbuf(pixbuf)
             return PaletteExtractor.generate_theme_from_palette(colors) if colors else None
 
         def extracted(palette: CardTheme | None) -> None:
-            if generation == self._extraction_generation and palette is not None:
+            if generation == self._extraction_generation:
                 self._artwork_palette = palette
                 self._update_palette()
 
         def failed(error: Exception) -> None:
             if generation == self._extraction_generation:
                 logger.debug("Failed deriving analytics palette from artwork: %s", error)
+                if self._artwork_palette is not None:
+                    self._artwork_palette = None
+                    self._update_palette()
 
         run_in_background(extract, extracted, failed)
 
