@@ -11,7 +11,7 @@ import pytest
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 from dunamodmanager.core.config import config  # noqa: E402
 from dunamodmanager.core.plugins.base import BaseGamePlugin  # noqa: E402
@@ -825,17 +825,27 @@ def test_hidden_dirty_deploy_order_is_not_reloaded_for_another_games_profile(
         deploy = win.get_mounted_pane("deploy_order")
         assert deploy is not None
         deploy.current_game = "dirty_deploy_a"
+        deploy._items = [{"mod_uid": "mod_1", "order_index": 1}]
+        deploy._entry_drafts["mod_1"] = "2"
         deploy._is_dirty = True
         win.stack.set_visible_child_name("list")
 
         win.on_game_selected("dirty_deploy_b")
+        ctx = GLib.MainContext.default()
+        while ctx.pending():
+            ctx.iteration(False)
+
         assert win.get_mounted_pane("deploy_order") is deploy
         assert deploy.current_game == "dirty_deploy_a"
+        assert deploy._is_dirty is True
+        assert deploy._entry_drafts == {"mod_1": "2"}
+        assert deploy._items == [{"mod_uid": "mod_1", "order_index": 1}]
 
         reloads: list[str] = []
         monkeypatch.setattr(deploy, "load_orders", lambda: reloads.append(deploy.current_game))
         win._on_return_to_active_profile()
         assert reloads == []
+        assert deploy._entry_drafts == {"mod_1": "2"}
     finally:
         win.destroy()
 
@@ -925,5 +935,350 @@ def test_onboarding_custom_game_save_completes_even_if_onboarding_was_evicted(
 
         assert selected_games == ["Custom Saved Game"]
         assert win.stack.get_visible_child_name() == "list"
+    finally:
+        win.destroy()
+
+
+def test_download_history_remove_confirmation_survives_history_refresh_and_guards_teardown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Confirming Remove still deletes after a history rebuild, but skips after pane teardown."""
+    from uuid import NAMESPACE_DNS, uuid5
+
+    from dunamodmanager.core.downloader import DownloadStatus, downloader
+    from dunamodmanager.gui.downloads import pane as downloads_pane_mod
+    from tests.async_helpers import run_in_background_sync
+
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "dl_confirm_game")
+    monkeypatch.setattr(downloads_pane_mod, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(downloader, "get_jobs", lambda: [])
+
+    dialogs: list[Adw.AlertDialog] = []
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda dlg, _parent=None: dialogs.append(dlg))
+
+    win = MainWindow()
+    try:
+        deleted_db: list[tuple[str, str, str]] = []
+        removed_jobs: list[tuple[str, str, str]] = []
+        monkeypatch.setattr(
+            win.manager.db,
+            "delete_downloaded_archive_by_id",
+            lambda game_id, mod_uid, file_id: deleted_db.append((game_id, mod_uid, file_id)),
+        )
+        monkeypatch.setattr(
+            downloader,
+            "remove_job",
+            lambda mod_uid, file_id, game_domain: removed_jobs.append(
+                (game_domain, mod_uid, file_id)
+            ),
+        )
+
+        win.stack.set_visible_child_name("downloads")
+        pane = win.get_mounted_pane("downloads")
+        assert pane is not None
+
+        first_uid = str(uuid5(NAMESPACE_DNS, "dl-confirm-first"))
+        second_uid = str(uuid5(NAMESPACE_DNS, "dl-confirm-second"))
+        row_record = {
+            "game_id": "dl_confirm_game",
+            "mod_uid": first_uid,
+            "file_id": "10",
+            "file_size": 128,
+            "title": "Sample Archive",
+            "file_name": "sample.zip",
+            "downloaded_timestamp": 1000,
+            "status": DownloadStatus.COMPLETED,
+        }
+        pane._apply_history_rows([row_record])
+        key = f"dl_confirm_game_{first_uid}_10"
+        original_row = pane.history_rows[key]
+
+        original_row._on_trash_clicked(original_row.trash_btn)
+        assert len(dialogs) == 1
+
+        # Another download finishing rebuilds history rows and disposes the original row.
+        pane._apply_history_rows(
+            [
+                row_record,
+                {
+                    **row_record,
+                    "mod_uid": second_uid,
+                    "file_id": "20",
+                    "title": "Second Archive",
+                    "file_name": "second.zip",
+                    "downloaded_timestamp": 2000,
+                },
+            ]
+        )
+        assert original_row.on_delete is None
+        assert pane.history_rows[key] is not original_row
+
+        dialogs[0].emit("response", "remove")
+        assert key not in pane.history_rows
+        assert deleted_db == [("dl_confirm_game", first_uid, "10")]
+        assert removed_jobs == [("dl_confirm_game", first_uid, "10")]
+
+        # Pane-lifetime guard: confirming Remove after the pane is torn down is a no-op.
+        second_key = f"dl_confirm_game_{second_uid}_20"
+        second_row = pane.history_rows[second_key]
+        second_row._on_trash_clicked(second_row.trash_btn)
+        assert len(dialogs) == 2
+
+        win.stack.set_visible_child_name("list")
+        assert win._pane_lifecycle.teardown_pane("downloads", force=False) is True
+        dialogs[1].emit("response", "remove")
+        assert deleted_db == [("dl_confirm_game", first_uid, "10")]
+        assert removed_jobs == [("dl_confirm_game", first_uid, "10")]
+    finally:
+        win.destroy()
+
+
+def test_game_config_teardown_blocked_during_reeval_and_reset_and_released_after_stale_completion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Teardown blocks during reeval/reset, releases on stale completion, and isolates ops."""
+    from types import SimpleNamespace
+
+    from dunamodmanager.gui.game_switcher import game_config_view as gcv_mod
+    from tests.async_helpers import QueuedBackgroundJob
+
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "cfg_guard_a")
+    plugin_b = BaseGamePlugin(
+        game_id="cfg_guard_b",
+        domain_name="cfg_guard_b",
+        display_name="Game cfg_guard_b",
+        deployment_root=tmp_path / "deploy_cfg_guard_b",
+        staging_root=tmp_path / "staging_cfg_guard_b",
+    )
+    plugin_b.deployment_root.mkdir(parents=True, exist_ok=True)
+    plugin_b.staging_root.mkdir(parents=True, exist_ok=True)
+    plugin_registry.register(plugin_b)
+
+    queued_jobs: list[QueuedBackgroundJob] = []
+
+    def _capture_bg(
+        task,
+        on_success=None,
+        on_error=None,
+        *args,
+        heavy=False,
+        **_kwargs,
+    ) -> None:
+        queued_jobs.append(
+            QueuedBackgroundJob(
+                task=task,
+                on_success=on_success,
+                on_error=on_error,
+                args=args,
+                heavy=heavy,
+            )
+        )
+
+    dialogs: list[Adw.AlertDialog] = []
+    monkeypatch.setattr(gcv_mod, "run_in_background", _capture_bg)
+    monkeypatch.setattr(Adw.AlertDialog, "present", lambda dlg, _parent=None: dialogs.append(dlg))
+
+    win = MainWindow()
+    try:
+        reeval_summary = SimpleNamespace(
+            evaluated=2, updated=1, unchanged=1, skipped_missing_archive=0, failed=0
+        )
+        win.manager.staging_recipe_service = SimpleNamespace(
+            reevaluate_auto_transformed_mods=lambda _domain: reeval_summary
+        )
+
+        win.stack.set_visible_child_name("game_switcher")
+        switcher = win.get_mounted_pane("game_switcher")
+        assert switcher is not None
+        switcher.open_game_config("cfg_guard_a")
+        gcv = switcher._game_config_view
+        assert gcv is not None
+        assert gcv.is_dirty() is False
+
+        # Start reevaluation on a clean form, then leave the pane.
+        queued_jobs.clear()
+        gcv._on_reevaluate_mods()
+        assert len(dialogs) == 1
+        dialogs[-1].emit("response", "reeval")
+        assert len(queued_jobs) == 1
+        reeval_job_a = queued_jobs.pop()
+
+        win.stack.set_visible_child_name("list")
+        assert win._pane_lifecycle.teardown_pane("game_switcher", force=False) is False
+
+        # Returning to the grid invalidates the clean editor while work is still running.
+        switcher.show_grid()
+        assert win._pane_lifecycle.teardown_pane("game_switcher", force=False) is False
+
+        # Stale completion must release the reevaluation guard so teardown succeeds.
+        reeval_job_a.run()
+        assert gcv._reevaluating is False
+        assert gcv.has_active_operations is False
+
+        # Verify an older stale completion cannot clear a newer operation's guard.
+        switcher.open_game_config("cfg_guard_a")
+        queued_jobs.clear()
+        gcv._on_reevaluate_mods()
+        dialogs[-1].emit("response", "reeval")
+        old_reeval = queued_jobs.pop()
+
+        switcher.open_game_config("cfg_guard_b")
+        queued_jobs.clear()
+        gcv._on_reevaluate_mods()
+        dialogs[-1].emit("response", "reeval")
+        new_reeval = queued_jobs.pop()
+
+        old_reeval.run()
+        assert gcv._reevaluating is True
+        assert gcv.has_active_operations is True
+        win.stack.set_visible_child_name("list")
+        assert win._pane_lifecycle.teardown_pane("game_switcher", force=False) is False
+
+        new_reeval.run()
+        assert gcv._reevaluating is False
+        assert gcv.has_active_operations is False
+
+        # Reset-to-defaults on a clean form also blocks teardown and releases on stale completion.
+        switcher.open_game_config("cfg_guard_a")
+        monkeypatch.setattr(
+            plugin_registry.overlay_loader,
+            "load_bundled_raw",
+            lambda _domain: None,
+        )
+        queued_jobs.clear()
+        gcv._execute_reset_defaults()
+        assert len(queued_jobs) == 1
+        reset_job = queued_jobs.pop()
+        switcher.show_grid()
+        win.stack.set_visible_child_name("list")
+        assert win._pane_lifecycle.teardown_pane("game_switcher", force=False) is False
+
+        reset_job.run()
+        assert gcv._saving is False
+        assert gcv.has_active_operations is False
+        assert win._pane_lifecycle.teardown_pane("game_switcher", force=False) is True
+    finally:
+        win.destroy()
+
+
+def test_dependency_analyzer_teardown_guard_and_cache_invalidation_after_writes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Analyzer blocks idle teardown during writes and invalidates caches even if destroyed."""
+    from dunamodmanager.gui.views import dependency_analyzer_pane as analyzer_mod
+    from tests.async_helpers import QueuedBackgroundJob
+
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "analyzer_write_game")
+
+    queued_jobs: list[QueuedBackgroundJob] = []
+
+    def _capture_bg(
+        task,
+        on_success=None,
+        on_error=None,
+        *args,
+        heavy=False,
+        **_kwargs,
+    ) -> None:
+        queued_jobs.append(
+            QueuedBackgroundJob(
+                task=task,
+                on_success=on_success,
+                on_error=on_error,
+                args=args,
+                heavy=heavy,
+            )
+        )
+
+    monkeypatch.setattr(analyzer_mod, "run_in_background", _capture_bg)
+
+    win = MainWindow()
+    try:
+        invalidations: list[str] = []
+        details_refreshes: list[bool] = []
+
+        class _FakeItem:
+            def invalidate_requirements_cache(self) -> None:
+                invalidations.append("mod_item")
+
+        class _FakeListStore:
+            def get_n_items(self) -> int:
+                return 1
+
+            def get_item(self, idx: int) -> _FakeItem | None:
+                return _FakeItem() if idx == 0 else None
+
+        monkeypatch.setattr(win, "list_store", _FakeListStore())
+        monkeypatch.setattr(
+            win.details_pane,
+            "refresh_requirements",
+            lambda: details_refreshes.append(True),
+        )
+        monkeypatch.setattr(
+            win.manager,
+            "set_ignored_dependency_for_all",
+            lambda *_args, **_kwargs: None,
+        )
+
+        win.stack.set_visible_child_name("dependency_analyzer")
+        pane = win.get_mounted_pane("dependency_analyzer")
+        assert pane is not None
+        pane.current_game = "analyzer_write_game"
+        win.current_game = "analyzer_write_game"
+
+        # An in-flight ignore write blocks normal teardown until completion.
+        queued_jobs.clear()
+        pane._on_ignore_clicked("req:1", "Req One")
+        assert len(queued_jobs) == 1
+        ignore_job = queued_jobs.pop()
+
+        win.stack.set_visible_child_name("list")
+        assert win._pane_lifecycle.teardown_pane("dependency_analyzer", force=False) is False
+
+        ignore_job.run()
+        assert invalidations == ["mod_item"]
+        assert details_refreshes == [True]
+        assert win._pane_lifecycle.teardown_pane("dependency_analyzer", force=False) is True
+
+        # Even if forcibly torn down mid-write, cache invalidation still runs for the same game.
+        invalidations.clear()
+        details_refreshes.clear()
+        win.stack.set_visible_child_name("dependency_analyzer")
+        pane2 = win.get_mounted_pane("dependency_analyzer")
+        assert pane2 is not None
+        pane2.current_game = "analyzer_write_game"
+        queued_jobs.clear()
+        pane2._on_ignore_clicked("req:2", "Req Two")
+        assert len(queued_jobs) == 1
+        forced_job = queued_jobs.pop()
+
+        win.stack.set_visible_child_name("list")
+        assert win._pane_lifecycle.teardown_pane("dependency_analyzer", force=True) is True
+        assert pane2._destroyed is True
+
+        forced_job.run()
+        assert invalidations == ["mod_item"]
+        assert details_refreshes == [True]
+
+        # If the window switched to another game before completion, skip stale invalidation.
+        invalidations.clear()
+        details_refreshes.clear()
+        win.stack.set_visible_child_name("dependency_analyzer")
+        pane3 = win.get_mounted_pane("dependency_analyzer")
+        assert pane3 is not None
+        pane3.current_game = "analyzer_write_game"
+        queued_jobs.clear()
+        pane3._on_ignore_clicked("req:3", "Req Three")
+        stale_game_job = queued_jobs.pop()
+
+        win.stack.set_visible_child_name("list")
+        assert win._pane_lifecycle.teardown_pane("dependency_analyzer", force=True) is True
+        win.current_game = "other_game"
+        stale_game_job.run()
+        assert invalidations == []
+        assert details_refreshes == []
     finally:
         win.destroy()

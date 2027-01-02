@@ -286,22 +286,25 @@ def test_downloader_worker_trims_native_heap_without_gc_collect(monkeypatch):
     )
 
     manager = downloader_mod.DownloadManager()
-    monkeypatch.setattr(manager, "_persist_job_status", lambda *_args, **_kwargs: None)
-    job = downloader_mod.DownloadJob(
-        game_domain="test_game",
-        mod_uid=_fixture_uid("worker-trim"),
-        file_id="1",
-        url="https://example.invalid/mod.zip",
-    )
+    try:
+        monkeypatch.setattr(manager, "_persist_job_status", lambda *_args, **_kwargs: None)
+        job = downloader_mod.DownloadJob(
+            game_domain="test_game",
+            mod_uid=_fixture_uid("worker-trim"),
+            file_id="1",
+            url="https://example.invalid/mod.zip",
+        )
 
-    thread = threading.Thread(target=manager._download_worker, args=(job,))
-    thread.start()
-    thread.join(timeout=5)
-    assert not thread.is_alive()
+        thread = threading.Thread(target=manager._download_worker, args=(job,))
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
 
-    assert job.status == downloader_mod.DownloadStatus.ERROR
-    assert "stop worker before network access" in job.error_msg
-    assert trim_threads == [thread.ident]
-    assert trim_threads[0] != main_tid
-    assert gc_calls == []
-    assert trim_memory_calls == []
+        assert job.status == downloader_mod.DownloadStatus.ERROR
+        assert "stop worker before network access" in job.error_msg
+        assert trim_threads == [thread.ident]
+        assert trim_threads[0] != main_tid
+        assert gc_calls == []
+        assert trim_memory_calls == []
+    finally:
+        manager.stop()

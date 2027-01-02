@@ -499,6 +499,13 @@ class DeployOrderPane(Gtk.Box):
             return True
         return False
 
+    def _has_unsaved_or_active_changes(self) -> bool:
+        return (
+            bool(getattr(self, "_is_dirty", False))
+            or bool(getattr(self, "_entry_drafts", None))
+            or bool(getattr(self, "_applying_in_progress", False))
+        )
+
     def _on_game_selected_evt(self, game_id: str) -> None:
         if self._is_destroyed:
             return
@@ -507,6 +514,8 @@ class DeployOrderPane(Gtk.Box):
             and self.window.stack
             and self.window.stack.get_visible_child_name() != "deploy_order"
         ):
+            if self._has_unsaved_or_active_changes():
+                return
             self._load_request_id += 1
             self.current_game = game_id
             self._active_game_domain = get_game_domain(game_id)

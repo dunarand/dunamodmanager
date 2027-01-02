@@ -383,7 +383,8 @@ class DownloadRow(Gtk.ListBoxRow):
             downloader.pause_job(self.job.mod_uid, self.job.file_id, self.job.game_domain)
 
     def _on_cancel_clicked(self, _btn: Gtk.Button) -> None:
-        title = sanitize_display_text(self.job.title or self.job.expected_filename or "")
+        job = self.job
+        title = sanitize_display_text(job.title or job.expected_filename or "")
         dialog = Adw.AlertDialog.new(
             translate("ui.downloads.row.cancel_confirm_heading"),
             translate("ui.downloads.row.cancel_confirm_body", title=title),
@@ -397,9 +398,7 @@ class DownloadRow(Gtk.ListBoxRow):
         def _on_response(_dlg: Adw.AlertDialog, response: str) -> None:
             if response == "confirm_cancel":
                 run_in_background(
-                    lambda: downloader.cancel_job(
-                        self.job.mod_uid, self.job.file_id, self.job.game_domain
-                    )
+                    lambda: downloader.cancel_job(job.mod_uid, job.file_id, job.game_domain)
                 )
 
         dialog.connect("response", _on_response)
@@ -408,9 +407,11 @@ class DownloadRow(Gtk.ListBoxRow):
         dialog.present(parent)
 
     def _on_trash_clicked(self, _btn: Gtk.Button) -> None:
-        if not self.on_delete:
+        on_delete = self.on_delete
+        if not on_delete:
             return
-        title = sanitize_display_text(self.job.title or self.job.expected_filename or "")
+        job = self.job
+        title = sanitize_display_text(job.title or job.expected_filename or "")
         dialog = Adw.AlertDialog.new(
             translate("ui.downloads.row.remove_history_confirm_heading"),
             translate("ui.downloads.row.remove_history_confirm_body", title=title),
@@ -422,8 +423,8 @@ class DownloadRow(Gtk.ListBoxRow):
         dialog.set_close_response("cancel")
 
         def _on_response(_dlg: Adw.AlertDialog, response: str) -> None:
-            if response == "remove" and self.on_delete:
-                self.on_delete(self.job)
+            if response == "remove":
+                on_delete(job)
 
         dialog.connect("response", _on_response)
         root = self.get_root()

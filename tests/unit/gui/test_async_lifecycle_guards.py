@@ -1,7 +1,7 @@
 """Lifecycle boundaries for asynchronous GUI work."""
 
 import threading
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -60,21 +60,31 @@ def test_dependency_worker_captures_game_and_ignores_stale_completion(monkeypatc
     pane = SimpleNamespace(
         current_game="test_game",
         _destroyed=False,
+        _active_mutations=0,
+        window=SimpleNamespace(current_game="test_game"),
         manager=manager,
         _show_toast=Mock(),
         refresh_data=Mock(),
         _invalidate_window_mod_caches=Mock(),
     )
+    pane._run_mutation = MethodType(dependency.DependencyAnalyzerPane._run_mutation, pane)
+    pane._invalidate_window_mod_caches_for_game = MethodType(
+        dependency.DependencyAnalyzerPane._invalidate_window_mod_caches_for_game, pane
+    )
     dependency.DependencyAnalyzerPane._on_ignore_clicked(pane, "req", "Mod")
+    assert pane._active_mutations == 1
     pane.current_game = "other_game"
+    pane.window.current_game = "other_game"
     task, success, error = pending[0]
     task()
     manager.set_ignored_dependency_for_all.assert_called_once_with(
         "test_game", "req", is_ignored=True
     )
     success(None)
+    assert pane._active_mutations == 0
     error(RuntimeError("failure"))
     pane._show_toast.assert_not_called()
+    pane._invalidate_window_mod_caches.assert_not_called()
 
 
 def test_queued_start_cannot_resurrect_removed_task(monkeypatch):

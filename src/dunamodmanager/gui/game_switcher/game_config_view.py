@@ -204,6 +204,12 @@ class GameConfigView(Gtk.Box):
         self._setting_up = False
         self._saving = False
         self._reevaluating = False
+        self._save_op_seq = 0
+        self._active_save_op_id: int | None = None
+        self._in_flight_save_ops: set[int] = set()
+        self._reeval_op_seq = 0
+        self._active_reeval_op_id: int | None = None
+        self._in_flight_reeval_ops: set[int] = set()
         self._prompting_discard = False
         self._prompting_removal = False
         self._removing_profile = False
@@ -224,6 +230,44 @@ class GameConfigView(Gtk.Box):
     def removing_profile(self) -> bool:
         """Whether game removal confirmation or execution is still active."""
         return self._removing_profile or self._prompting_removal
+
+    @property
+    def has_active_operations(self) -> bool:
+        """Whether any save, reset, delete, or reevaluation operation is currently in flight."""
+        return (
+            self._saving
+            or self._reevaluating
+            or bool(self._in_flight_save_ops)
+            or bool(self._in_flight_reeval_ops)
+        )
+
+    def _start_save_op(self) -> int:
+        self._save_op_seq += 1
+        op_id = self._save_op_seq
+        self._active_save_op_id = op_id
+        self._in_flight_save_ops.add(op_id)
+        self._saving = True
+        return op_id
+
+    def _finish_save_op(self, op_id: int) -> None:
+        self._in_flight_save_ops.discard(op_id)
+        if self._active_save_op_id == op_id:
+            self._active_save_op_id = None
+            self._saving = False
+
+    def _start_reeval_op(self) -> int:
+        self._reeval_op_seq += 1
+        op_id = self._reeval_op_seq
+        self._active_reeval_op_id = op_id
+        self._in_flight_reeval_ops.add(op_id)
+        self._reevaluating = True
+        return op_id
+
+    def _finish_reeval_op(self, op_id: int) -> None:
+        self._in_flight_reeval_ops.discard(op_id)
+        if self._active_reeval_op_id == op_id:
+            self._active_reeval_op_id = None
+            self._reevaluating = False
 
     def invalidate(self) -> None:
         """Invalidate pending async work belonging to a previous game or closed form."""
@@ -260,6 +304,12 @@ class GameConfigView(Gtk.Box):
         self.invalidate()
         self._prompting_removal = False
         self._prompting_discard = False
+        self._active_save_op_id = None
+        self._active_reeval_op_id = None
+        self._in_flight_save_ops.clear()
+        self._in_flight_reeval_ops.clear()
+        self._saving = False
+        self._reevaluating = False
         self._disconnect_capability_handlers()
         for row in self._capability_rows:
             self.capabilities_group.remove(row)
@@ -991,6 +1041,7 @@ class GameConfigView(Gtk.Box):
         """Open the tabbed editor in create mode for a new custom game configuration."""
         self.invalidate()
         self._setting_up = True
+        self._active_save_op_id = None
         self._saving = False
         self._creating = True
         self._on_created_cb = on_created_cb
@@ -1026,6 +1077,7 @@ class GameConfigView(Gtk.Box):
         self._is_bundled = False
         self._has_user_overrides = False
         self._overlay_error = None
+        self._active_reeval_op_id = None
         self._reevaluating = False
 
         self.banner.set_revealed(False)
@@ -1377,6 +1429,7 @@ class GameConfigView(Gtk.Box):
         """Load a game plugin into the tabbed editor."""
         self.invalidate()
         self._setting_up = True
+        self._active_save_op_id = None
         self._saving = False
         self._creating = False
         self._on_created_cb = None
@@ -1390,6 +1443,7 @@ class GameConfigView(Gtk.Box):
         self._is_bundled = False
         self._has_user_overrides = False
         self._overlay_error = None
+        self._active_reeval_op_id = None
         self._reevaluating = False
 
         self.banner.set_revealed(False)
@@ -2293,7 +2347,7 @@ class GameConfigView(Gtk.Box):
 
         generation = self._generation
         manager = self.manager
-        self._saving = True
+        save_op_id = self._start_save_op()
         self.save_btn.set_sensitive(False)
         self.banner.set_revealed(False)
         self._rebuild_overflow_menu()
@@ -2367,9 +2421,9 @@ class GameConfigView(Gtk.Box):
             return updated
 
         def _finish_saving() -> bool:
+            self._finish_save_op(save_op_id)
             if self._disposed or generation != self._generation:
                 return False
-            self._saving = False
             self._update_save_button_sensitivity()
             self._rebuild_overflow_menu()
             return True
@@ -2479,7 +2533,11 @@ class GameConfigView(Gtk.Box):
             else:
                 _after_cover()
 
-        run_in_background(_task, _on_saved, _on_error)
+        try:
+            run_in_background(_task, _on_saved, _on_error)
+        except Exception:
+            _finish_saving()
+            raise
 
     def _close_immediately(self) -> None:
         self.invalidate()
@@ -2627,15 +2685,15 @@ class GameConfigView(Gtk.Box):
                 return
             if self._reevaluating or self._saving:
                 return
-            self._reevaluating = True
+            reeval_op_id = self._start_reeval_op()
             self.archive_transforms_group.reeval_btn.set_sensitive(False)
             self.save_btn.set_sensitive(False)
             self._rebuild_overflow_menu()
 
             def _finish_reeval() -> bool:
+                self._finish_reeval_op(reeval_op_id)
                 if self._disposed or generation != self._generation:
                     return False
-                self._reevaluating = False
                 self.archive_transforms_group.reeval_btn.set_sensitive(True)
                 self.save_btn.set_sensitive(not self._saving)
                 self._rebuild_overflow_menu()
@@ -2674,7 +2732,11 @@ class GameConfigView(Gtk.Box):
                 logger.warning("Failed re-evaluating staged mods for %s: %s", domain, err)
                 self._show_toast(translate("ui.game_config.transforms.reeval_failed_toast"))
 
-            run_in_background(_task, _done, _error)
+            try:
+                run_in_background(_task, _done, _error)
+            except Exception:
+                _finish_reeval()
+                raise
 
         dialog.connect("response", _on_response)
         dialog.present(self._parent_window())
@@ -2744,7 +2806,7 @@ class GameConfigView(Gtk.Box):
         keep_dep_root = self._plugin.deployment_root
         keep_stg_root = self._plugin.staging_root
         generation = self._generation
-        self._saving = True
+        reset_op_id = self._start_save_op()
         self.save_btn.set_sensitive(False)
         self._rebuild_overflow_menu()
 
@@ -2763,9 +2825,9 @@ class GameConfigView(Gtk.Box):
             return plugin_registry.find_plugin(domain) or restored
 
         def _done(restored: BaseGamePlugin | None) -> None:
+            self._finish_save_op(reset_op_id)
             if self._disposed or generation != self._generation:
                 return
-            self._saving = False
             self.save_btn.set_sensitive(True)
             if restored is None:
                 self._rebuild_overflow_menu()
@@ -2779,15 +2841,22 @@ class GameConfigView(Gtk.Box):
             )
 
         def _error(err: Exception) -> None:
+            self._finish_save_op(reset_op_id)
             if self._disposed or generation != self._generation:
                 return
-            self._saving = False
             self.save_btn.set_sensitive(True)
             self._rebuild_overflow_menu()
             logger.error("Failed resetting %s to bundled defaults: %s", domain, err)
             self._show_toast(translate("ui.game_config.save_failed_toast"))
 
-        run_in_background(_task, _done, _error)
+        try:
+            run_in_background(_task, _done, _error)
+        except Exception:
+            self._finish_save_op(reset_op_id)
+            if not self._disposed and generation == self._generation:
+                self.save_btn.set_sensitive(True)
+                self._rebuild_overflow_menu()
+            raise
 
     def confirm_delete_profile(self, plugin: BaseGamePlugin | None = None) -> None:
         """Prompt for game configuration removal from either game menu."""
@@ -2887,7 +2956,7 @@ class GameConfigView(Gtk.Box):
         domain = plugin.domain_name
         task_id = f"remove-game:{domain}"
         self._removing_profile = True
-        self._saving = True
+        delete_op_id = self._start_save_op()
         self.save_btn.set_sensitive(False)
         self._rebuild_overflow_menu()
         if hasattr(window, "start_batch_task"):
@@ -2910,7 +2979,7 @@ class GameConfigView(Gtk.Box):
 
         def _done(cleanup_complete: bool) -> None:
             self._removing_profile = False
-            self._saving = False
+            self._finish_save_op(delete_op_id)
             message = (
                 translate("ui.game_config.deleted_profile_toast", name=plugin.display_name)
                 if cleanup_complete
@@ -2938,7 +3007,7 @@ class GameConfigView(Gtk.Box):
 
         def _error(err: Exception) -> None:
             self._removing_profile = False
-            self._saving = False
+            self._finish_save_op(delete_op_id)
             if isinstance(err, GameDownloadInProgressError):
                 message = translate("ui.game_config.delete_downloads_busy")
             else:
@@ -2951,4 +3020,12 @@ class GameConfigView(Gtk.Box):
             self._rebuild_overflow_menu()
             self._show_toast(message)
 
-        run_in_background(_task, _done, _error)
+        try:
+            run_in_background(_task, _done, _error)
+        except Exception:
+            self._removing_profile = False
+            self._finish_save_op(delete_op_id)
+            if not self._disposed:
+                self.save_btn.set_sensitive(True)
+                self._rebuild_overflow_menu()
+            raise

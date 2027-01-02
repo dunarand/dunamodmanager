@@ -258,6 +258,7 @@ class DependencyAnalyzerPane(Gtk.Box):
         self._opt_toggle_btn: Gtk.Button | None = None
         self._override_actions: list[tuple[Gio.SimpleAction, int]] = []
         self._refresh_request_id: int = 0
+        self._active_mutations: int = 0
         self._destroyed = False
         self._loading = False
         self._filter_buttons: dict[str, Any] = {}
@@ -760,6 +761,8 @@ class DependencyAnalyzerPane(Gtk.Box):
 
     def _invalidate_window_mod_caches(self) -> None:
         """Invalidate cached requirements across MainWindow's mod list and refresh Details pane."""
+        if getattr(self.window, "_subscriptions_cleaned", False):
+            return
         list_store = getattr(self.window, "list_store", None)
         if list_store is not None and hasattr(list_store, "get_n_items"):
             try:
@@ -775,6 +778,40 @@ class DependencyAnalyzerPane(Gtk.Box):
         details_pane = getattr(self.window, "details_pane", None)
         if details_pane is not None and hasattr(details_pane, "refresh_requirements"):
             details_pane.refresh_requirements()
+
+    def _invalidate_window_mod_caches_for_game(self, target_game: str) -> None:
+        """Invalidate window mod requirement caches when the window still targets this game."""
+        if getattr(self.window, "_subscriptions_cleaned", False):
+            return
+        if not self._destroyed and self.current_game != target_game:
+            return
+        window_game = getattr(self.window, "current_game", None)
+        if isinstance(window_game, str) and window_game and window_game != target_game:
+            return
+        self._invalidate_window_mod_caches()
+
+    def _run_mutation(
+        self,
+        task: Callable[[], Any],
+        on_success: Callable[[Any], None],
+        on_error: Callable[[Exception], None],
+    ) -> None:
+        """Run a background write while tracking in-flight mutations for pane teardown safety."""
+        self._active_mutations += 1
+
+        def _wrapped_success(res: Any) -> None:
+            self._active_mutations = max(0, self._active_mutations - 1)
+            on_success(res)
+
+        def _wrapped_error(err: Exception) -> None:
+            self._active_mutations = max(0, self._active_mutations - 1)
+            on_error(err)
+
+        try:
+            run_in_background(task, _wrapped_success, _wrapped_error)
+        except Exception:
+            self._active_mutations = max(0, self._active_mutations - 1)
+            raise
 
     def on_game_changed(self, game_name: str) -> None:
         """Called when the active game changes in MainWindow."""
@@ -1850,14 +1887,14 @@ class DependencyAnalyzerPane(Gtk.Box):
                 return False
 
             def _success(enabled: bool) -> None:
-                if self._destroyed or self.current_game != target_game:
-                    return
                 if not enabled:
+                    return
+                self._invalidate_window_mod_caches_for_game(target_game)
+                if self._destroyed or self.current_game != target_game:
                     return
                 self._show_toast(
                     translate("ui.dependency_analyzer.toasts.enabled_success", name=name)
                 )
-                self._invalidate_window_mod_caches()
                 self.refresh_data()
 
             def _error(err: Exception) -> None:
@@ -1871,7 +1908,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                     )
                 )
 
-            run_in_background(_task, _success, _error)
+            self._run_mutation(_task, _success, _error)
 
     def _on_enable_all_clicked(self) -> None:
         """Batch enable all downloaded but disabled dependencies."""
@@ -1899,6 +1936,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                     self.manager.enable_mod(target_game, target_id, title, fname)
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(
@@ -1906,7 +1944,6 @@ class DependencyAnalyzerPane(Gtk.Box):
                     "ui.dependency_analyzer.toasts.enabled_batch_success", count=len(downloaded)
                 )
             )
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -1919,7 +1956,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 )
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_focus_in_library(self, mod_uid: str, name: str) -> None:
         """Focus mod in mod list if downloaded/installed."""
@@ -1954,9 +1991,9 @@ class DependencyAnalyzerPane(Gtk.Box):
         )
 
     def _on_override_saved(self, game: str) -> None:
+        self._invalidate_window_mod_caches_for_game(game)
         if self._destroyed or self.current_game != game:
             return
-        self._invalidate_window_mod_caches()
         self.refresh_data()
 
     def _open_alias_dialog(self, alias: dict[str, Any] | None = None) -> None:
@@ -2046,6 +2083,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 )
 
             def _success(_res: Any) -> None:
+                self._invalidate_window_mod_caches_for_game(target_game)
                 if self._destroyed or self.current_game != target_game:
                     return
                 self._show_toast(
@@ -2055,7 +2093,6 @@ class DependencyAnalyzerPane(Gtk.Box):
                         target=target_name,
                     )
                 )
-                self._invalidate_window_mod_caches()
                 self.refresh_data()
 
             def _error(err: Exception) -> None:
@@ -2065,7 +2102,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                     translate("ui.dependency_analyzer.toasts.alias_failed", error=str(err))
                 )
 
-            run_in_background(_task, _success, _error)
+            self._run_mutation(_task, _success, _error)
 
         def _open_picker(picker_items: list[dict[str, str]]) -> None:
             if self._destroyed or self.current_game != target_game:
@@ -2091,12 +2128,12 @@ class DependencyAnalyzerPane(Gtk.Box):
             self.manager.set_ignored_dependency_for_all(target_game, req_id, is_ignored=True)
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(
                 translate("ui.dependency_analyzer.toasts.ignored_success", name=mod_name)
             )
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -2106,7 +2143,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 translate("ui.dependency_analyzer.toasts.ignore_failed", error=str(err))
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_optional_clicked(self, req_id: str, mod_name: str) -> None:
         """Mark requirement optional across all parent mods."""
@@ -2119,12 +2156,12 @@ class DependencyAnalyzerPane(Gtk.Box):
             self.manager.set_optional_dependency_for_all(target_game, req_id, True)
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(
                 translate("ui.dependency_analyzer.toasts.marked_optional_success", name=mod_name)
             )
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -2134,7 +2171,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 translate("ui.dependency_analyzer.toasts.optional_failed", error=str(err))
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_remove_alias(
         self,
@@ -2159,10 +2196,10 @@ class DependencyAnalyzerPane(Gtk.Box):
             )
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(translate("ui.dependency_analyzer.toasts.override_removed"))
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -2172,7 +2209,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 translate("ui.dependency_analyzer.toasts.override_remove_failed", error=str(err))
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_remove_ignored(self, req_id: str) -> None:
         """Remove an ignored dependency override across all parents."""
@@ -2185,10 +2222,10 @@ class DependencyAnalyzerPane(Gtk.Box):
             self.manager.set_ignored_dependency_for_all(target_game, req_id, is_ignored=False)
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(translate("ui.dependency_analyzer.toasts.override_removed"))
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -2198,7 +2235,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 translate("ui.dependency_analyzer.toasts.override_remove_failed", error=str(err))
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_open_dep_graph(self) -> None:
         """Open or activate the dependency graph."""

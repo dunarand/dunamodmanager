@@ -343,8 +343,12 @@ def _can_teardown_activity(_window: MainWindow, pane: Any) -> bool:
 def _can_teardown_game_switcher(_window: MainWindow, pane: Any) -> bool:
     config_view = getattr(pane, "_game_config_view", None)
     if config_view is not None:
-        if getattr(config_view, "removing_profile", False) or getattr(
-            config_view, "_delete_dialog_open", False
+        if (
+            getattr(config_view, "removing_profile", False)
+            or getattr(config_view, "_delete_dialog_open", False)
+            or getattr(config_view, "_saving", False)
+            or getattr(config_view, "_reevaluating", False)
+            or getattr(config_view, "has_active_operations", False)
         ):
             return False
         is_dirty = getattr(config_view, "is_dirty", None)
@@ -395,6 +399,10 @@ def _can_teardown_deployment_health(_window: MainWindow, pane: Any) -> bool:
     return not bool(getattr(pane, "_is_scanning", False)) and not bool(
         getattr(pane, "_active_mutations", 0)
     )
+
+
+def _can_teardown_dependency_analyzer(_window: MainWindow, pane: Any) -> bool:
+    return not bool(getattr(pane, "_active_mutations", 0))
 
 
 def _can_teardown_modding_tools(_window: MainWindow, pane: Any) -> bool:
@@ -634,7 +642,7 @@ class PaneLifecycleManager:
                     attr_name="_dependency_analyzer_pane",
                     factory=_build_dependency_analyzer,
                     cleanup=_cleanup_via_on_destroy,
-                    can_teardown=_can_teardown_always,
+                    can_teardown=_can_teardown_dependency_analyzer,
                     game_scoped=True,
                 ),
                 PaneSpec(

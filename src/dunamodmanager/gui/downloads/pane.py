@@ -619,6 +619,8 @@ class DownloadsPane(Gtk.Box):
             self.history_listbox.append(row_widget)
 
     def _on_row_delete(self, job: DownloadJob) -> None:
+        if self._closed:
+            return
         key = self._get_job_key(job)
         if key in self.queue_rows:
             row = self.queue_rows.pop(key)
