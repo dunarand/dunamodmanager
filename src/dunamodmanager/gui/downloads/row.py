@@ -479,6 +479,7 @@ class DownloadRow(Gtk.ListBoxRow):
             manager = get_manager()
             if manager is None:
                 return False, "", {}
+            getattr(manager, "post_download_scheduler", None)
             updates: dict[str, Any] = {}
             if needs_db:
                 updates["database"] = manager.db

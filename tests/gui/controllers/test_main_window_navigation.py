@@ -372,9 +372,11 @@ def test_preferences_close_reschedules_only_while_main_window_is_open(
     context = GLib.MainContext.default()
     initial_timer = win.update_checker._scheduled_update_source_id
     assert initial_timer is not None and context.find_source_by_id(initial_timer)
-    monkeypatch.setattr(main_window.PreferencesWindow, "_instance", prefs)
+    from dunamodmanager.gui.preferences import PreferencesWindow
+
+    monkeypatch.setattr(PreferencesWindow, "_instance", prefs)
     mock_open = MagicMock(return_value=prefs)
-    monkeypatch.setattr(main_window.PreferencesWindow, "open", mock_open)
+    monkeypatch.setattr(PreferencesWindow, "open", mock_open)
     # Drive the real close-request signal even when Broadway has not mapped the window.
     monkeypatch.setattr(prefs, "close", lambda: prefs.emit("close-request"))
     schedule = MagicMock(wraps=win._setup_scheduled_updates)
@@ -383,7 +385,7 @@ def test_preferences_close_reschedules_only_while_main_window_is_open(
 
     def close_preferences(_window):
         timers_at_preferences_close.append(context.find_source_by_id(initial_timer))
-        main_window.PreferencesWindow._instance = None
+        PreferencesWindow._instance = None
         return False
 
     prefs.connect("close-request", close_preferences)

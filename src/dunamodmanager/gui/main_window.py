@@ -53,6 +53,7 @@ from dunamodmanager.core.exceptions import GameDownloadInProgressError
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.i18n import (
     get_available_locales,
+    get_locale,
     get_locale_display_name,
     translate,
     translate_markup,
@@ -976,13 +977,15 @@ class MainWindow(
 
     def _rebuild_launch_target_menu(self, game_id: str | None = None) -> None:
         """Populates the header launch button menu model with effective launch targets."""
+        current_locale = get_locale()
         target_game = (
             (self.current_game or config.get_active_game_id()) if game_id is None else game_id
         )
         if not target_game:
-            if getattr(self, "_launch_target_menu_sig", None) == ("empty",):
+            empty_sig = ("empty", current_locale)
+            if getattr(self, "_launch_target_menu_sig", None) == empty_sig:
                 return
-            self._launch_target_menu_sig = ("empty",)
+            self._launch_target_menu_sig = empty_sig
             empty_menu = Gio.Menu.new()
             default_tip = translate("ui.navigation.header.launch_game_tooltip")
             if hasattr(self, "launch_game_btn") and self.launch_game_btn:
@@ -1011,6 +1014,7 @@ class MainWindow(
             )
         )
         menu_sig = (
+            current_locale,
             domain_str,
             active_id,
             plugin.display_name,
@@ -1976,13 +1980,11 @@ class MainWindow(
             return
         self._language_generation += 1
         self._subscriptions_cleaned = True
-        prefs_window = None
-        if self._preferences_close_handler is not None:
-            prefs_window = self._preferences_close_handler[0]
-        else:
-            prefs_cls = globals().get("PreferencesWindow")
-            if prefs_cls is not None:
-                prefs_window = prefs_cls._instance
+        prefs_window = (
+            self._preferences_close_handler[0]
+            if self._preferences_close_handler is not None
+            else None
+        )
         if prefs_window is not None:
             try:
                 prefs_window.close()
@@ -3556,12 +3558,3 @@ class MainWindow(
 
     def show_toast(self, message: str) -> None:
         self.toast_overlay.add_toast(make_plain_toast(message))
-
-
-def __getattr__(name: str) -> Any:
-    if name == "PreferencesWindow":
-        from dunamodmanager.gui.preferences import PreferencesWindow
-
-        globals()[name] = PreferencesWindow
-        return PreferencesWindow
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

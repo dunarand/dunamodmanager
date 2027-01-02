@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import keyring
 import pytest
 import requests
 
@@ -144,9 +145,9 @@ def keyring_store(monkeypatch):
         store.pop(name, None)
 
     monkeypatch.setenv("DMM_DEV_PLAINTEXT_KEYRING", "0")
-    monkeypatch.setattr(auth.keyring, "get_password", lambda _service, name: store.get(name))
-    monkeypatch.setattr(auth.keyring, "set_password", set_password)
-    monkeypatch.setattr(auth.keyring, "delete_password", delete_password)
+    monkeypatch.setattr(keyring, "get_password", lambda _service, name: store.get(name))
+    monkeypatch.setattr(keyring, "set_password", set_password)
+    monkeypatch.setattr(keyring, "delete_password", delete_password)
     return store
 
 
@@ -426,14 +427,14 @@ def test_transport_401_does_not_loop_refresh_and_fails_closed(
 def test_keyring_rolls_back_when_refresh_token_write_fails(monkeypatch, keyring_store):
     auth.set_oauth_tokens("old-access", "old-refresh", expires_at=1.0)
     before = auth.get_oauth_tokens()
-    write = auth.keyring.set_password
+    write = keyring.set_password
 
     def fail_refresh(service, name, value):
         if name == auth.KEYRING_OAUTH_REFRESH_TOKEN:
             raise OSError("backend rejected write")
         write(service, name, value)
 
-    monkeypatch.setattr(auth.keyring, "set_password", fail_refresh)
+    monkeypatch.setattr(keyring, "set_password", fail_refresh)
     with pytest.raises(OSError):
         auth.set_oauth_tokens("new-access", "new-refresh", expires_at=2.0)
     auth.clear_cached_credentials()

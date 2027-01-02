@@ -86,14 +86,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def __getattr__(name: str) -> Any:
-    if name == "NexusAPIClient":
-        from dunamodmanager.core.api.client import NexusAPIClient
-
-        return NexusAPIClient
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 class ModManager:
     """
     High-level manager handling DB queries, file operations, and API calls.
@@ -119,13 +111,9 @@ class ModManager:
         self._vanilla_dirs_cache: dict[str, set[str]] = {}
         self._api = None
         if own_nexus_client:
-            client_cls = globals().get("NexusAPIClient")
-            if client_cls is None:
-                from dunamodmanager.core.api.client import NexusAPIClient
+            from dunamodmanager.core.api.client import NexusAPIClient
 
-                client_cls = NexusAPIClient
-
-            self._owned_nexus_client = client_cls()
+            self._owned_nexus_client = NexusAPIClient()
         else:
             self._owned_nexus_client = None
         self._config = None
@@ -726,6 +714,7 @@ class ModManager:
         Parses an nxm:// URL, validates if the file needs downloading,
         fetches metadata/links, and starts the download.
         """
+        _ = self.post_download_scheduler
         if self._defer_nexus_download_info:
             self.configure_nexus_fetch_queue()
         return self.nxm_service.handle_nxm_url(
@@ -1487,6 +1476,7 @@ class ModManager:
         on_queued: Any = None,
     ) -> str:
         """Download a release archive asset from GitHub and register the mod."""
+        _ = self.post_download_scheduler
         return self.github_service.download_release_asset(
             game_id=game_name,
             github_url=github_url,
@@ -1570,6 +1560,7 @@ class ModManager:
         on_queued: Any = None,
     ) -> str:
         """Download a package archive from Thunderstore and register the mod."""
+        _ = self.post_download_scheduler
         return self.thunderstore_service.download_package(
             game_id=game_name,
             url_or_slug=url_or_slug,
@@ -1593,6 +1584,7 @@ class ModManager:
         on_queued: Any = None,
     ) -> str | None:
         """Parses a ror2mm:// URL, resolves package/community, and downloads the package."""
+        _ = self.post_download_scheduler
         return self.thunderstore_service.handle_ror2mm_url(
             ror2mm_url,
             game_name=game_name,
@@ -2629,6 +2621,7 @@ class ModManager:
             )
             url = links[0].get("URI") if links else None
         if url:
+            _ = self.post_download_scheduler
             if self._defer_nexus_download_info:
                 self.configure_nexus_fetch_queue()
             queue = self.nexus_fetch_queue

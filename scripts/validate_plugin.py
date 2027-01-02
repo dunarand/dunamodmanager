@@ -90,7 +90,10 @@ def validate_plugin_dir(plugin_dir: Path) -> list[str]:
 def validate_bundled_index(plugins_dir: Path = PLUGINS_DIR) -> list[str]:
     """Verify that the bundled plugin alias index matches all bundled game.yaml files."""
     index_path = plugins_dir / BUNDLED_INDEX_FILENAME
-    expected = build_bundled_plugin_index(plugins_dir)
+    try:
+        expected = build_bundled_plugin_index(plugins_dir)
+    except (OSError, yaml.YAMLError) as exc:
+        return [f"Failed to build bundled plugin index for {plugins_dir}: {exc}"]
     if not index_path.is_file():
         return [
             f"Missing bundled plugin index {index_path}. "

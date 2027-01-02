@@ -57,18 +57,18 @@ class CoverTooLargeError(CoverDownloadError):
     """A remote cover exceeded the encoded download limit."""
 
 
-def _get_requests() -> Any:
-    mod = globals().get("requests")
-    if mod is None:
-        import requests as mod
+_cover_session_cls: type[Any] | None = None
 
-        globals()["requests"] = mod
-    return mod
+
+def _get_requests() -> Any:
+    import requests
+
+    return requests
 
 
 def _get_cover_session_cls() -> type[Any]:
-    cls = globals().get("_CoverSession")
-    if cls is None:
+    global _cover_session_cls
+    if _cover_session_cls is None:
         req = _get_requests()
 
         class _CoverSession(req.Session):
@@ -77,19 +77,14 @@ def _get_cover_session_cls() -> type[Any]:
                 # while preparing Response.next. Inspect and follow redirects ourselves.
                 return None
 
-        globals()["_CoverSession"] = _CoverSession
-        cls = _CoverSession
-    return cls
+        _cover_session_cls = _CoverSession
+    return _cover_session_cls
 
 
 def _get_user_agent() -> str:
-    ua = globals().get("USER_AGENT")
-    if ua is None:
-        from dunamodmanager.core.constants import USER_AGENT
+    from dunamodmanager.core.constants import USER_AGENT
 
-        ua = USER_AGENT
-        globals()["USER_AGENT"] = ua
-    return ua
+    return USER_AGENT
 
 
 def _download_cover(session: requests.Session, url: str) -> bytes:
@@ -534,13 +529,3 @@ def reset_game_cover(plugin: BaseGamePlugin) -> Path | None:
     result = get_game_cover_path(plugin)
     _notify_cover_updated(plugin)
     return result
-
-
-def __getattr__(name: str) -> Any:
-    if name == "requests":
-        return _get_requests()
-    if name == "_CoverSession":
-        return _get_cover_session_cls()
-    if name == "USER_AGENT":
-        return _get_user_agent()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -56,13 +56,6 @@ class GamePluginRegistry:
     def _plugins(self) -> dict[str, BaseGamePlugin]:
         return self._plugins_map
 
-    @_plugins.setter
-    def _plugins(self, value: dict[str, BaseGamePlugin]) -> None:
-        with self._lock:
-            self._plugins_map = value
-            self._all_loaded = True
-            self._reload_generation += 1
-
     def _load_plugin_from_domain(self, domain: str) -> BaseGamePlugin | None:
         """Load and validate one resolved plugin from bundled defaults + user overlay."""
         data = self.overlay_loader.load_resolved_plugin_data(domain)
@@ -80,6 +73,20 @@ class GamePluginRegistry:
                 translate("cli.inspect.invalid_configuration"),
                 {"plugin": domain},
             )
+        if "domain_name" not in data:
+            game_id = data.get("game_id")
+            if isinstance(game_id, str) and game_id.strip():
+                bundled = self.overlay_loader.load_bundled_raw(game_id)
+                if bundled is not None and isinstance(bundled.get("domain_name"), str):
+                    resolved_domain = bundled["domain_name"]
+                    if self.overlay_loader.find_user_overlay_path(resolved_domain) is not None:
+                        resolved_data = self.overlay_loader.load_resolved_plugin_data(
+                            resolved_domain
+                        )
+                        if resolved_data is not None:
+                            data = resolved_data
+                    else:
+                        data = self.overlay_loader.merge_bundled_and_overlay(bundled, data)
         if "domain_name" not in data:
             return None
         plugin = BaseGamePlugin.from_dict(data)
@@ -104,6 +111,8 @@ class GamePluginRegistry:
                         plugin.domain_name.lower() != domain.lower()
                         and self.overlay_loader.load_bundled_raw(domain, canonical_only=True)
                         is None
+                        and self.overlay_loader.find_user_overlay_path(plugin.domain_name)
+                        is not None
                     ):
                         merged_plugin = self._load_plugin_from_domain(plugin.domain_name)
                         if merged_plugin is not None:
@@ -199,7 +208,7 @@ class GamePluginRegistry:
             self._clear_domain_cache()
 
     @staticmethod
-    def _match_loaded_plugins(plugins: list[BaseGamePlugin], key: str) -> BaseGamePlugin | None:
+    def _match_loaded_primary(plugins: list[BaseGamePlugin], key: str) -> BaseGamePlugin | None:
         for p in plugins:
             if (
                 p.display_name.lower() == key
@@ -207,10 +216,28 @@ class GamePluginRegistry:
                 or p.domain_name.lower() == key
             ):
                 return p
+        return None
+
+    @staticmethod
+    def _match_loaded_storefront(plugins: list[BaseGamePlugin], key: str) -> BaseGamePlugin | None:
         for p in plugins:
             if any(slug and slug.lower() == key for slug in p.domains.values()):
                 return p
         return None
+
+    @classmethod
+    def _match_loaded_plugins(
+        cls, plugins: list[BaseGamePlugin], key: str
+    ) -> BaseGamePlugin | None:
+        return cls._match_loaded_primary(plugins, key) or cls._match_loaded_storefront(plugins, key)
+
+    @classmethod
+    def _plugin_matches_identifier(
+        cls, plugin: BaseGamePlugin, key: str, *, bundled_dir: str | None = None
+    ) -> bool:
+        if bundled_dir is not None and bundled_dir.lower() == key:
+            return True
+        return cls._match_loaded_plugins([plugin], key) is not None
 
     def find_plugin(self, identifier: str) -> BaseGamePlugin | None:
         """Find a registered plugin by game_id, domain_name, or display_name without fallback."""
@@ -225,32 +252,51 @@ class GamePluginRegistry:
             all_loaded = self._all_loaded
             gen = self._reload_generation
 
-        matched = self._match_loaded_plugins(plugins, key)
-        if matched is not None or all_loaded:
-            return matched
+        primary_match = self._match_loaded_primary(plugins, key)
+        if primary_match is not None:
+            return primary_match
+
+        storefront_match = self._match_loaded_storefront(plugins, key)
+        if all_loaded:
+            return storefront_match
 
         resolved, bundled_domain = self.overlay_loader.resolve_bundled_domain(identifier)
         if resolved:
             if bundled_domain is None:
-                return None
+                return storefront_match
             try:
                 loaded = self._load_plugin_from_domain(bundled_domain)
             except Exception as err:
                 logger.error("Failed to load plugin for %s: %s", bundled_domain, err, exc_info=True)
-                return None
+                return storefront_match
             if loaded is None:
-                return None
+                return storefront_match
             with self._lock:
                 if self._reload_generation == gen:
                     existing = self._plugins_map.get(loaded.domain_name.lower())
-                    if existing is not None:
-                        return existing
-                    self._index_plugin(self._plugins_map, loaded)
-                    return loaded
+                    if existing is None:
+                        self._index_plugin(self._plugins_map, loaded)
+                        candidate = loaded
+                    else:
+                        candidate = existing
+                    if self._plugin_matches_identifier(candidate, key, bundled_dir=bundled_domain):
+                        if (
+                            storefront_match is None
+                            or bundled_domain.lower() == key
+                            or self._match_loaded_primary([candidate], key) is not None
+                        ):
+                            return candidate
+                    return storefront_match
                 fresh = self._plugins_map.get(key)
                 if fresh is not None:
                     return fresh
-                return self._match_loaded_plugins(self._unique_plugins(), key)
+                fresh_plugins = self._unique_plugins()
+                matched = self._match_loaded_plugins(fresh_plugins, key)
+                if matched is not None:
+                    return matched
+                if bundled_domain.lower() == key:
+                    return self._plugins_map.get(loaded.domain_name.lower())
+                return None
 
         self._ensure_all_loaded()
         with self._lock:
@@ -265,11 +311,11 @@ class GamePluginRegistry:
 
         Returns a GenericGamePlugin fallback if not found.
         """
+        found = self.find_plugin(identifier)
+        if found is not None:
+            return found
         with self._lock:
-            found = self.find_plugin(identifier)
-            if found is not None:
-                return found
-            generic = self._plugins.get("generic")
+            generic = self._plugins_map.get("generic")
 
         # Fallback to generic template
         logger.warning("No specific plugin found for '%s', using generic", identifier)

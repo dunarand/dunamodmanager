@@ -27,19 +27,15 @@ logger = logging.getLogger(__name__)
 
 
 def _get_keyring() -> Any:
-    kr = globals().get("keyring")
-    if kr is None:
-        import keyring as kr
-    return kr
+    import keyring
+
+    return keyring
 
 
 def _get_password_delete_error() -> type[Exception]:
-    err_cls = globals().get("PasswordDeleteError")
-    if err_cls is None:
-        from keyring.errors import PasswordDeleteError
+    from keyring.errors import PasswordDeleteError
 
-        return PasswordDeleteError
-    return err_cls
+    return PasswordDeleteError
 
 
 _KEYRING_THREAD_LOCK = threading.RLock()
@@ -561,15 +557,3 @@ def has_valid_credentials() -> bool:
         return True
     tokens = get_oauth_tokens()
     return bool(tokens and tokens.get("access_token"))
-
-
-def __getattr__(name: str) -> Any:
-    if name == "keyring":
-        import keyring
-
-        return keyring
-    if name == "PasswordDeleteError":
-        from keyring.errors import PasswordDeleteError
-
-        return PasswordDeleteError
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -273,13 +273,9 @@ class DmmUpdateService:
         if current_version is not None:
             self.current_version = current_version
         self.repo = repo
-        stage = globals().get("APP_RELEASE_STAGE")
-        if stage is None:
-            from dunamodmanager.core.constants.app import APP_RELEASE_STAGE
+        from dunamodmanager.core.constants.app import APP_RELEASE_STAGE
 
-            stage = APP_RELEASE_STAGE
-
-        self._include_prereleases = stage.is_prerelease
+        self._include_prereleases = APP_RELEASE_STAGE.is_prerelease
         cache_name = (
             "dmm_prerelease_update_cache.json"
             if self._include_prereleases
@@ -298,13 +294,9 @@ class DmmUpdateService:
         try:
             return version(APP_NAME)
         except PackageNotFoundError:
-            app_version = globals().get("APP_VERSION")
-            if app_version is None:
-                from dunamodmanager.core.constants.app import APP_VERSION
+            from dunamodmanager.core.constants.app import APP_VERSION
 
-                app_version = APP_VERSION
-
-            return app_version
+            return APP_VERSION
 
     @staticmethod
     def _resolve_app_root() -> Path:
@@ -2001,11 +1993,3 @@ def recover_interrupted_swap_on_startup() -> bool:
     except OSError as err:
         logger.warning("Startup update swap recovery failed: %s", err)
         return False
-
-
-def __getattr__(name: str) -> object:
-    if name in ("APP_VERSION", "APP_RELEASE_STAGE"):
-        from dunamodmanager.core.constants import app as app_constants
-
-        return getattr(app_constants, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

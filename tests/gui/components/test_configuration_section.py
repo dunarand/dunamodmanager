@@ -263,7 +263,7 @@ def test_configuration_section_recipe_summary_and_button_rows(mock_manager, mock
     )
 
     with patch(
-        "dunamodmanager.gui.mod_details.configuration_section.get_mod_staging_dir",
+        "dunamodmanager.core.staging.get_mod_staging_dir",
         return_value=staging_dir,
     ):
         section = ModConfigurationSection(
@@ -328,7 +328,7 @@ def test_configuration_section_variants_visible_for_mod_with_variants_and_deploy
     staging_dir.mkdir()
 
     with patch(
-        "dunamodmanager.gui.mod_details.configuration_section.get_mod_staging_dir",
+        "dunamodmanager.core.staging.get_mod_staging_dir",
         return_value=staging_dir,
     ):
         section = ModConfigurationSection(

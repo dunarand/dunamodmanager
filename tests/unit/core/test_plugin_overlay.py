@@ -700,6 +700,35 @@ def test_default_bundled_index_resolves_single_plugin_and_missing_without_full_s
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On-demand lookups against default bundled plugins parse at most one YAML."""
+    import builtins
+
+    from dunamodmanager.core.plugins import overlay as overlay_mod
+
+    monkeypatch.setattr(overlay_mod, "_BUNDLED_PATH_CACHE", {})
+    monkeypatch.setattr(overlay_mod, "_BUNDLED_CANONICAL_PATH_CACHE", {})
+    monkeypatch.setattr(overlay_mod, "_BUNDLED_INDEX_BUILT", False)
+    monkeypatch.setattr(overlay_mod, "_BUNDLED_INDEX_DATA", None)
+    monkeypatch.setattr(overlay_mod, "_BUNDLED_INDEX_LOADED", False)
+    monkeypatch.setattr(overlay_mod, "_BUNDLED_RAW_CACHE", {})
+
+    bundled_root = overlay_mod.DEFAULT_BUNDLED_PLUGINS_DIR.resolve()
+    bundled_yaml_reads: list[Path] = []
+    orig_open = builtins.open
+
+    def tracking_open(file, *args, **kwargs):
+        if isinstance(file, (str, Path)):
+            path = Path(file)
+            if path.name == "game.yaml":
+                try:
+                    resolved = path.resolve()
+                    if resolved.is_relative_to(bundled_root):
+                        bundled_yaml_reads.append(resolved)
+                except OSError:
+                    pass
+        return orig_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", tracking_open)
+
     loader = PluginOverlayLoader(user_dir=tmp_path / "user")
     loaded_domains: list[str] = []
     orig_load = loader.load_resolved_plugin_data
@@ -711,12 +740,15 @@ def test_default_bundled_index_resolves_single_plugin_and_missing_without_full_s
     monkeypatch.setattr(loader, "load_resolved_plugin_data", tracking_load)
     registry = GamePluginRegistry(overlay_loader=loader)
 
+    assert bundled_yaml_reads == []
     assert loaded_domains == []
     assert registry.find_plugin("definitely_nonexistent_game_xyz") is None
+    assert bundled_yaml_reads == []
     assert loaded_domains == []
 
     first_domain = loader.discover_bundled_domain_names()[0]
     found = registry.find_plugin(first_domain)
     assert found is not None
     assert found.domain_name.lower() == first_domain.lower()
+    assert len(bundled_yaml_reads) == 1
     assert loaded_domains == [first_domain]

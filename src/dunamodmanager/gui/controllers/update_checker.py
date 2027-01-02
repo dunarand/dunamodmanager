@@ -591,13 +591,9 @@ class UpdateCheckController(BaseController):
         known_activity_keys = self.manager.get_known_activity_keys(game_name)
         manager_client = getattr(self.manager, "nexus_client", None)
         shared_client = manager_client if isinstance(manager_client, NexusAPIClient) else None
-        parse_fn = globals().get("parse_and_fetch_mods")
-        if parse_fn is None:
-            from dunamodmanager.core.services.mod_metadata_sync import (
-                parse_and_fetch_mods as parse_fn,
-            )
+        from dunamodmanager.core.services.mod_metadata_sync import parse_and_fetch_mods
 
-        outcomes = parse_fn(
+        outcomes = parse_and_fetch_mods(
             game_name,
             force_fetch=True,
             mod_uids=mod_uids,
@@ -1152,10 +1148,10 @@ class UpdateCheckController(BaseController):
 
 
 def __getattr__(name: str) -> Any:
-    if name in ("ModCheckStatus", "parse_and_fetch_mods"):
-        from dunamodmanager.core.services import mod_metadata_sync
+    if name == "ModCheckStatus":
+        from dunamodmanager.core.services.mod_metadata_sync import ModCheckStatus
 
-        return getattr(mod_metadata_sync, name)
+        return ModCheckStatus
     if name == "APP_VERSION":
         from dunamodmanager.core.constants.app import APP_VERSION
 

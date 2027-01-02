@@ -22,7 +22,7 @@ def test_manager_context_closes_owned_resources(monkeypatch, injected_db):
     monkeypatch.setattr("dunamodmanager.core.manager.DatabaseManager", lambda _: db)
     client = MagicMock()
     shared_client = MagicMock()
-    monkeypatch.setattr("dunamodmanager.core.manager.NexusAPIClient", lambda: client)
+    monkeypatch.setattr("dunamodmanager.core.api.client.NexusAPIClient", lambda: client)
     monkeypatch.setattr("dunamodmanager.core.api.nexus_client", shared_client)
 
     try:
@@ -112,6 +112,7 @@ def test_manager_rebinds_services_to_replacement_database_and_api(tmp_path, monk
 
 def test_manager_defers_optional_services_until_accessed(tmp_path):
     db = DatabaseManager(tmp_path / "lazy.db")
+    replacement = DatabaseManager(tmp_path / "lazy_replacement.db")
     try:
         with ModManager(db) as manager:
             assert manager.active_post_download_scheduler is None
@@ -120,13 +121,15 @@ def test_manager_defers_optional_services_until_accessed(tmp_path):
             assert manager._conflict_service is None
             assert manager._dmm_update_service is None
             # Rebinding db must not eagerly construct untouched services.
-            manager.db = db
+            manager.db = replacement
+            assert manager.db is replacement
             assert manager._github_service is None
             assert manager._conflict_service is None
         # Closing must not instantiate untouched services either.
         assert manager.active_post_download_scheduler is None
         assert manager._github_service is None
     finally:
+        replacement.close()
         db.close()
 
 

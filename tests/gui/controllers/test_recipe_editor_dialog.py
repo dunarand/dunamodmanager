@@ -226,7 +226,7 @@ def test_mod_configuration_section_component_grouped_selection(tmp_path: Path, m
         staging_dir = tmp_path / "staging_456"
         staging_dir.mkdir(parents=True)
         with patch(
-            "dunamodmanager.gui.mod_details.configuration_section.get_mod_staging_dir",
+            "dunamodmanager.core.staging.get_mod_staging_dir",
             return_value=staging_dir,
         ):
             pane.current_item = item

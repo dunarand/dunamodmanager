@@ -40,7 +40,9 @@ def update_checker_env(monkeypatch, sync_background):
 
     parse_mock = MagicMock(return_value={})
     log_limits_mock = MagicMock()
-    monkeypatch.setattr(update_checker, "parse_and_fetch_mods", parse_mock)
+    monkeypatch.setattr(
+        "dunamodmanager.core.services.mod_metadata_sync.parse_and_fetch_mods", parse_mock
+    )
     monkeypatch.setattr("dunamodmanager.core.api.nexus_client.log_api_limits", log_limits_mock)
 
     presented_dialogs: list[Adw.MessageDialog] = []

@@ -397,13 +397,9 @@ class ModConfigurationSection(Gtk.Box):
             file_name=act_file,
         )
 
-        get_staging = globals().get("get_mod_staging_dir")
-        if get_staging is None:
-            from dunamodmanager.core.staging import get_mod_staging_dir
+        from dunamodmanager.core.staging import get_mod_staging_dir
 
-            get_staging = get_mod_staging_dir
-
-        staging_dir = get_staging(g_name, mod_uid, title, file_name=act_file)
+        staging_dir = get_mod_staging_dir(g_name, mod_uid, title, file_name=act_file)
 
         has_fomod_dir = staging_dir.exists() and (
             (staging_dir / ".dmm_fomod").is_dir() or (staging_dir / "fomod").is_dir()
@@ -857,11 +853,3 @@ class ModConfigurationSection(Gtk.Box):
 
         dialog.connect("response", _on_response)
         dialog.present(win)
-
-
-def __getattr__(name: str) -> Any:
-    if name == "get_mod_staging_dir":
-        from dunamodmanager.core.staging import get_mod_staging_dir
-
-        return get_mod_staging_dir
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

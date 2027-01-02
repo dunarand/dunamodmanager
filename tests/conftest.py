@@ -208,7 +208,14 @@ class _IsolatedPluginMapping(MutableMapping[str, Any]):
             return repr(self._materialized)
 
 
-plugin_registry._plugins = _IsolatedPluginMapping()  # type: ignore[assignment]
+def _install_isolated_plugin_snapshot() -> None:
+    with plugin_registry._lock:
+        plugin_registry._plugins_map = _IsolatedPluginMapping()  # type: ignore[assignment]
+        plugin_registry._all_loaded = True
+        plugin_registry._reload_generation += 1
+
+
+_install_isolated_plugin_snapshot()
 
 
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -300,12 +307,12 @@ def reset_plugin_registry() -> Generator[None, None, None]:
     """Restore pristine in-memory snapshot of game plugins before each test."""
     from dunamodmanager.core.parser import clear_game_domain_cache
 
-    plugin_registry._plugins = _IsolatedPluginMapping()  # type: ignore[assignment]
+    _install_isolated_plugin_snapshot()
     clear_game_domain_cache()
     try:
         yield
     finally:
-        plugin_registry._plugins = _IsolatedPluginMapping()  # type: ignore[assignment]
+        _install_isolated_plugin_snapshot()
         clear_game_domain_cache()
 
 
