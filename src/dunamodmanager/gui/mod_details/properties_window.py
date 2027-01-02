@@ -13,7 +13,7 @@ from gi.repository import Adw, Gio, Gtk, Pango
 from dunamodmanager.core.config import config
 from dunamodmanager.core.events import DependenciesUpdated, event_bus
 from dunamodmanager.core.i18n import translate
-from dunamodmanager.core.image_cache import local_cover_update
+from dunamodmanager.core.image_cache import get_cover_revision, local_cover_update
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.models import ModIdentity, ModSourceType, ModStatus, ModTier
 from dunamodmanager.core.parser import get_game_domain
@@ -559,16 +559,30 @@ class ModPropertiesWindow(Adw.Window):
         scale = get_effective_scale_factor(self)
         req_w, req_h = (240, 135) if scale <= 1 else (480, 270)
 
+        try:
+            preview_revision: int | None = get_cover_revision(mod_uid)
+        except TypeError, ValueError:
+            preview_revision = None
         cached = texture_cache.get_cached_cover(mod_uid)
+        preview_tex: Any = None
         if isinstance(cached, tuple) and len(cached) == 4:
             _cached_path, cached_tex, cached_w, cached_h = cached
             if cached_w >= req_w and cached_h >= req_h:
                 self._banner.complete(request, cached_tex)
                 return
-            self._banner.set_preview(request, cached_tex)
+            if self._banner.set_preview(request, cached_tex):
+                preview_tex = cached_tex
 
         def loaded(_path: Path | None, texture: Any) -> None:
             if self._load_generation == gen and self.item is item:
+                if (
+                    texture is None
+                    and preview_tex is not None
+                    and preview_revision is not None
+                    and get_cover_revision(mod_uid) == preview_revision
+                ):
+                    self._banner.complete(request, preview_tex)
+                    return
                 self._banner.complete(request, texture)
 
         self._banner_task = texture_cache.load_cover_async(mod_uid, pic_url, loaded, req_w, req_h)

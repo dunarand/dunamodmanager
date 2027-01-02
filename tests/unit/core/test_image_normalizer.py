@@ -254,13 +254,19 @@ def test_oversized_png_header_rejected_before_pixbuf_loader_decode(
         + b"\x00\x00\x00\x00"
     )
 
+    loader_calls = 0
+
     def forbidden_loader(*_args, **_kwargs):
+        nonlocal loader_calls
+        loader_calls += 1
         raise AssertionError("PixbufLoader should not be invoked for oversized headers")
 
     monkeypatch.setattr(GdkPixbuf, "PixbufLoader", forbidden_loader)
 
     assert is_valid_image(bomb_header) is False
+    assert loader_calls == 0
     assert normalize_image_from_bytes(bomb_header, 160, 90) is None
+    assert loader_calls == 0
 
 
 # Synthetic 16x8 opaque lossless WebP (RGBA #CC2244FF)
@@ -275,7 +281,14 @@ def test_native_webp_decoder_contain_cover_and_validation(
 ) -> None:
     """Still WebP files and bytes decode via native libwebp without invoking GdkPixbuf loaders."""
     from dunamodmanager.core.image_cache import is_valid_image
-    from dunamodmanager.core.webp_decoder import decode_webp_rgba_scaled, validate_webp_bytes
+    from dunamodmanager.core.webp_decoder import (
+        _get_libwebp,
+        decode_webp_rgba_scaled,
+        validate_webp_bytes,
+    )
+
+    if _get_libwebp() is None:
+        pytest.skip("native libwebp is unavailable")
 
     assert (
         validate_webp_bytes(_SYNTHETIC_WEBP_16X8, max_dimension=8192, max_pixels=32 * 1024 * 1024)

@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 # Global thread pool for background tasks
 _executor = ThreadPoolExecutor(max_workers=4)
 _heavy_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="DMM-Heavy")
+_cover_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="DMM-Cover")
 _task_lock = threading.RLock()
 _pending_tasks: set[Future[None]] = set()
 _pending_callbacks: dict[
@@ -47,6 +48,7 @@ def shutdown_background_tasks(timeout: float = 5.0) -> bool:
         pending = tuple(_pending_tasks)
     _executor.shutdown(wait=False, cancel_futures=True)
     _heavy_executor.shutdown(wait=False, cancel_futures=True)
+    _cover_executor.shutdown(wait=False, cancel_futures=True)
     # An executor may cancel queued futures without notifying wait() directly.
     _, unfinished = wait([future for future in pending if not future.done()], timeout=timeout)
     with _task_lock:
@@ -116,6 +118,7 @@ def run_in_background(
     on_error: Callable[[Exception], None] | None = None,
     *args: Any,
     heavy: bool = False,
+    cover: bool = False,
     **kwargs: Any,
 ) -> BackgroundTaskHandle:
     """
@@ -126,7 +129,12 @@ def run_in_background(
     """
     global _callback_seq
 
-    executor = _heavy_executor if heavy else _executor
+    if cover:
+        executor = _cover_executor
+    elif heavy:
+        executor = _heavy_executor
+    else:
+        executor = _executor
     with _task_lock:
         if not _accepting_tasks:
             return BackgroundTaskHandle(cancelled=True)

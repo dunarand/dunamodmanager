@@ -281,27 +281,30 @@ class TextureCache:
         """
         p = Path(image_path)
 
-        def _worker() -> tuple[str, GdkPixbuf.Pixbuf | None] | None:
+        def _worker() -> tuple[str, GdkPixbuf.Pixbuf | None, Gdk.Texture | None] | None:
             try:
                 stat = p.stat()
                 cache_key = f"{p.resolve()}_{stat.st_mtime_ns}_{stat.st_size}_{max_w}_{max_h}"
-                if self.get(cache_key) is not None:
-                    return cache_key, None
+                cached_tex = self.get(cache_key)
+                if cached_tex is not None:
+                    return cache_key, None, cached_tex
                 scaled_pix = normalize_and_scale_pixbuf(p, target_w=max_w * 2, target_h=max_h * 2)
                 if scaled_pix:
-                    return cache_key, scaled_pix
+                    return cache_key, scaled_pix, None
                 return None
             except Exception as e:
                 logger.debug("Background texture decode failed for %s: %s", p, e)
                 return None
 
-        def _on_success(result: tuple[str, GdkPixbuf.Pixbuf | None] | None) -> None:
+        def _on_success(
+            result: tuple[str, GdkPixbuf.Pixbuf | None, Gdk.Texture | None] | None,
+        ) -> None:
             if result is None:
                 callback(None)
                 return
-            cache_key, pixbuf = result
+            cache_key, pixbuf, cached_tex = result
             try:
-                texture = self.get(cache_key)
+                texture = cached_tex if cached_tex is not None else self.get(cache_key)
                 if texture is None and pixbuf is not None:
                     texture = pixbuf_to_texture(pixbuf)
                     if texture is not None:
@@ -327,7 +330,7 @@ class TextureCache:
     ) -> BackgroundTaskHandle:
         """Resolve and decode a game thumbnail in a single worker hop."""
 
-        def _worker() -> tuple[str, GdkPixbuf.Pixbuf | None] | None:
+        def _worker() -> tuple[str, GdkPixbuf.Pixbuf | None, Gdk.Texture | None] | None:
             data = get_steam_card_artwork(plugin)
             image_fit: Literal["contain", "cover"] = "cover" if data else fit
             if not data:
@@ -340,19 +343,22 @@ class TextureCache:
                 return None
             suffix = f":{image_fit}" if image_fit != "contain" else ""
             key = f"game:{hashlib.sha256(data).hexdigest()}:{max_w}:{max_h}{suffix}"
-            if self.get(key) is not None:
-                return key, None
+            cached_tex = self.get(key)
+            if cached_tex is not None:
+                return key, None, cached_tex
             pixbuf = normalize_image_from_bytes(
                 data, target_w=max_w * 2, target_h=max_h * 2, fit=image_fit
             )
-            return (key, pixbuf) if pixbuf else None
+            return (key, pixbuf, None) if pixbuf else None
 
-        def _loaded(result: tuple[str, GdkPixbuf.Pixbuf | None] | None) -> None:
+        def _loaded(
+            result: tuple[str, GdkPixbuf.Pixbuf | None, Gdk.Texture | None] | None,
+        ) -> None:
             if result is None:
                 callback(None)
                 return
-            key, pixbuf = result
-            texture = self.get(key)
+            key, pixbuf, cached_tex = result
+            texture = cached_tex if cached_tex is not None else self.get(key)
             if texture is None and pixbuf is not None:
                 texture = pixbuf_to_texture(pixbuf)
                 if texture is not None:
@@ -383,7 +389,7 @@ class TextureCache:
                 callback(cached_path, cached_tex)
                 return None
 
-        def _worker() -> tuple[int, Path, str, GdkPixbuf.Pixbuf | None] | None:
+        def _worker() -> tuple[int, Path, str, GdkPixbuf.Pixbuf | None, Gdk.Texture | None] | None:
             revision, path = resolve_cover_image(norm_uid, picture_url, validate_cached=False)
             if path is None:
                 return None
@@ -403,13 +409,14 @@ class TextureCache:
                 return None
             stat_key = (stat.st_mtime_ns, stat.st_size)
             cache_key = f"{path.resolve()}_{stat.st_mtime_ns}_{stat.st_size}_{max_w}_{max_h}"
-            if self.get(cache_key) is not None:
-                return revision, path, cache_key, None
+            cached_tex = self.get(cache_key)
+            if cached_tex is not None:
+                return revision, path, cache_key, None, cached_tex
 
             pixbuf = normalize_and_scale_pixbuf(path, target_w=max_w * 2, target_h=max_h * 2)
             if pixbuf is not None:
                 mark_cover_validated(path, stat_key)
-                return revision, path, cache_key, pixbuf
+                return revision, path, cache_key, pixbuf, None
 
             # Cached file failed decode (corrupt/truncated): fall back to validated heal path.
             revision, healed_path = resolve_cover_image(norm_uid, picture_url, validate_cached=True)
@@ -420,25 +427,26 @@ class TextureCache:
             except OSError:
                 return None
             cache_key = f"{healed_path.resolve()}_{stat.st_mtime_ns}_{stat.st_size}_{max_w}_{max_h}"
-            if self.get(cache_key) is not None:
-                return revision, healed_path, cache_key, None
+            cached_tex = self.get(cache_key)
+            if cached_tex is not None:
+                return revision, healed_path, cache_key, None, cached_tex
             pixbuf = normalize_and_scale_pixbuf(healed_path, target_w=max_w * 2, target_h=max_h * 2)
             if pixbuf is None:
                 return None
-            return revision, healed_path, cache_key, pixbuf
+            return revision, healed_path, cache_key, pixbuf, None
 
         def _on_success(
-            result: tuple[int, Path, str, GdkPixbuf.Pixbuf | None] | None,
+            result: tuple[int, Path, str, GdkPixbuf.Pixbuf | None, Gdk.Texture | None] | None,
         ) -> None:
             if result is None:
                 callback(None, None)
                 return
-            revision, path, cache_key, pixbuf = result
+            revision, path, cache_key, pixbuf, cached_tex = result
             if get_cover_revision(norm_uid) != revision:
                 callback(None, None)
                 return
             try:
-                texture = self.get(cache_key)
+                texture = cached_tex if cached_tex is not None else self.get(cache_key)
                 if texture is None and pixbuf is not None:
                     texture = pixbuf_to_texture(pixbuf)
                     if texture is not None:
@@ -456,6 +464,7 @@ class TextureCache:
             _worker,
             on_success=_on_success,
             on_error=lambda _: callback(None, None),
+            cover=True,
         )
 
     def clear(self) -> None:

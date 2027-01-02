@@ -33,6 +33,7 @@ MAX_COVER_DIMENSION = 8192
 MAX_COVER_PIXELS = 32 * 1024 * 1024
 MAX_COVER_REDIRECTS = 5
 _lock = threading.RLock()
+_revision_lock = threading.Lock()
 _revisions: dict[str, int] = {}
 _cover_executor: ThreadPoolExecutor | None = None
 _cover_condition = threading.Condition()
@@ -63,7 +64,7 @@ def shutdown_cover_executor(timeout: float = 5.0) -> bool:
 def get_cover_revision(mod_uid: str) -> int:
     """Return the current in-memory revision counter for a parent cover (zero disk I/O)."""
     mod_uid = normalize_mod_uid(mod_uid)
-    with _lock:
+    with _revision_lock:
         return _revisions.get(mod_uid, 0)
 
 
@@ -359,7 +360,8 @@ def invalidate_cover_image(mod_uid: str) -> int:
     """Remove all cover formats and cancel pending writes for this parent."""
     mod_uid = normalize_mod_uid(mod_uid)
     with _lock:
-        _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
+        with _revision_lock:
+            _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
         paths = [_cover_path(mod_uid, ext) for ext in COVER_EXTENSIONS]
         removed = 0
         for path in paths:
@@ -414,7 +416,8 @@ def save_cover_image_bytes(mod_uid: str, data: bytes, suffix: str = ".jpg") -> P
         target = paths[ext]
         with _backup_existing_covers(list(paths.values())) as backups:
             atomic_write_bytes(target, data)
-            _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
+            with _revision_lock:
+                _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
             removed = []
             try:
                 for other_ext, path in paths.items():
@@ -447,7 +450,8 @@ def local_cover_update(mod_uid: str, source_image: Path | str) -> Iterator[Path]
             try:
                 yield save_local_cover_image(mod_uid, source_image)
             except Exception:
-                _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
+                with _revision_lock:
+                    _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
                 _restore_cover_backups(paths, backups)
                 raise
 
@@ -482,13 +486,16 @@ def resolve_cover_image(
     revision = 0
     try:
         with _lock:
-            revision = _revisions.get(mod_uid, 0)
+            with _revision_lock:
+                revision = _revisions.get(mod_uid, 0)
             result = get_cached_cover_path(mod_uid)
         needs_validation = False
         if result is not None and validate_cached:
             with _lock:
-                if _revisions.get(mod_uid, 0) != revision:
-                    revision = _revisions.get(mod_uid, 0)
+                with _revision_lock:
+                    current_revision = _revisions.get(mod_uid, 0)
+                if current_revision != revision:
+                    revision = current_revision
                     result = get_cached_cover_path(mod_uid)
                 else:
                     info = result.stat()
@@ -502,8 +509,10 @@ def resolve_cover_image(
             result = None
         elif result is not None and needs_validation:
             with _lock:
-                if _revisions.get(mod_uid, 0) != revision:
-                    revision = _revisions.get(mod_uid, 0)
+                with _revision_lock:
+                    current_revision = _revisions.get(mod_uid, 0)
+                if current_revision != revision:
+                    revision = current_revision
                     result = get_cached_cover_path(mod_uid)
                 else:
                     _remember_validated_cover(result)
@@ -535,11 +544,14 @@ def resolve_cover_image(
             else:
                 data, ext = _fetch_remote_image(resolved_url)
             with _lock:
-                if _revisions.get(mod_uid, 0) == revision:
+                with _revision_lock:
+                    current_revision = _revisions.get(mod_uid, 0)
+                if current_revision == revision:
                     result = save_cover_image_bytes(mod_uid, data, ext)
-                    revision = _revisions.get(mod_uid, 0)
+                    with _revision_lock:
+                        revision = _revisions.get(mod_uid, 0)
                 else:
-                    revision = _revisions.get(mod_uid, 0)
+                    revision = current_revision
                     result = get_cached_cover_path(mod_uid)
     except FileNotFoundError:
         result = None

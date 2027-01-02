@@ -156,7 +156,7 @@ class ModDetailsPane(Gtk.Box):
         self._tag_chip_pool: list[Any] = []
         self._rendered_tags_sig: tuple[tuple[str, str, str], ...] | None = None
         self._last_desc_text: str | None = None
-        self._tier_cache: dict[tuple[str, str, str, str, str], str | None] = {}
+        self._tier_cache: dict[tuple[str, str, str, str, str], str] = {}
         self._pending_item: ModItem | None = None
         self._pending_count: int = 0
         self._pending_selected_mods: list[ModItem] | None = None
@@ -2029,7 +2029,7 @@ class ModDetailsPane(Gtk.Box):
         def _classify() -> str | None:
             return manager.classify_mod_tiers(game_name, local_mods=[summary]).get(mod_uid)
 
-        def _apply(tier: str | None) -> None:
+        def _apply(tier: str | None, *, cache_result: bool = True) -> None:
             pane = pane_ref()
             if (
                 pane is None
@@ -2040,13 +2040,16 @@ class ModDetailsPane(Gtk.Box):
                 return
             pane._tier_loading_delay.cancel()
             pane._tier_displayed_for = tier_key
-            if len(pane._tier_cache) >= 256:
-                pane._tier_cache.clear()
-            pane._tier_cache[tier_cache_key] = tier
+            if cache_result and tier is not None:
+                if len(pane._tier_cache) >= 256:
+                    pane._tier_cache.clear()
+                pane._tier_cache[tier_cache_key] = tier
             configure_label_overflow(pane._lbl_tier, _format_tier_label(tier), max_width_chars=28)
 
         self._cancel_task("_tier_task")
-        self._tier_task = run_in_background(_classify, _apply, lambda _error: _apply(None))
+        self._tier_task = run_in_background(
+            _classify, _apply, lambda _error: _apply(None, cache_result=False)
+        )
 
     def cleanup(self) -> None:
         """Idempotently clean up handlers, child sections, subscriptions, and watchers."""

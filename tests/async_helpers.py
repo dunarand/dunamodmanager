@@ -26,6 +26,7 @@ def run_in_background_sync(
     on_error: Callable[[Exception], None] | None = None,
     *args: Any,
     heavy: bool = False,
+    cover: bool = False,
     **kwargs: Any,
 ) -> None:
     """Run a task and deliver its result or error inline."""
@@ -112,10 +113,13 @@ class BackgroundTaskQueue:
         on_error: Callable[[Exception], None] | None = None,
         *args: Any,
         heavy: bool = False,
+        cover: bool = False,
         **kwargs: Any,
     ) -> None:
         if self._predicate is not None and not self._predicate(task):
-            run_in_background_sync(task, on_success, on_error, *args, heavy=heavy, **kwargs)
+            run_in_background_sync(
+                task, on_success, on_error, *args, heavy=heavy, cover=cover, **kwargs
+            )
             return
         self.jobs.append(QueuedBackgroundJob(task, on_success, on_error, args, kwargs, heavy))
 

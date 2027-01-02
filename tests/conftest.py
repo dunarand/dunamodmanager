@@ -401,7 +401,8 @@ def isolate_test_environment(
                     if image_cache is not None:
                         with image_cache._lock:
                             image_cache._validated_covers.clear()
-                            image_cache._revisions.clear()
+                            with image_cache._revision_lock:
+                                image_cache._revisions.clear()
             finally:
                 if not was_tracing and tracemalloc.is_tracing():
                     tracemalloc.stop()
