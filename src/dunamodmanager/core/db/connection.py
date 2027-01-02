@@ -279,20 +279,31 @@ class ConnectionManager:
         if first_error is not None:
             raise first_error
 
-    def shrink_memory(self) -> int:
-        """Ask idle thread-local SQLite connections to release unused page-cache memory."""
+    def shrink_memory(self, *, close_idle: bool = False) -> int:
+        """Release memory held by idle thread-local SQLite connections.
+
+        When ``close_idle`` is True and the database is file-backed, idle handles
+        are closed so SQLite page caches, prepared statement caches, and CPython's
+        per-connection cursor weakref lists are fully released (re-opening on the
+        next query). In-memory databases always fall back to ``PRAGMA shrink_memory``.
+        """
         with self._connections_lock:
             states = list(self._connections)
+        can_close = close_idle and not _is_memory_db_path(self.db_path)
         shrunk = 0
         for state in states:
             if not state.lock.acquire(blocking=False):
                 continue
             try:
                 if state.connection is not None and state.depth == 0:
-                    state.connection.execute("PRAGMA shrink_memory;")
+                    if can_close:
+                        state.connection.close()
+                        state.connection = None
+                    else:
+                        state.connection.execute("PRAGMA shrink_memory;")
                     shrunk += 1
             except sqlite3.Error as exc:
-                logger.debug("PRAGMA shrink_memory failed on %s: %s", self.db_path, exc)
+                logger.debug("SQLite memory shrink failed on %s: %s", self.db_path, exc)
             finally:
                 state.lock.release()
         return shrunk

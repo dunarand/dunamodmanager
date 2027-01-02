@@ -18,12 +18,15 @@ logger = logging.getLogger(__name__)
 _REGISTERED_APPDIR_SANDBOX_PATHS: set[str] = set()
 
 
-def _ensure_appimage_sandbox_path() -> None:
-    """Register the AppImage mount directory once before WebKit spawns subprocesses."""
+def _ensure_appimage_sandbox_path(web_context: WebKit.WebContext | None = None) -> None:
+    """Register the AppImage mount directory before WebKit spawns subprocesses."""
     appdir = os.environ.get("APPDIR")
     if not appdir:
         return
     resolved = str(Path(appdir).resolve())
+    if web_context is not None:
+        web_context.add_path_to_sandbox(resolved, True)
+        return
     if resolved in _REGISTERED_APPDIR_SANDBOX_PATHS:
         return
     WebKit.WebContext.get_default().add_path_to_sandbox(resolved, True)
@@ -60,9 +63,14 @@ class DependencyGraphView(Gtk.Box):
         self.set_hexpand(True)
         self.set_vexpand(True)
 
-        _ensure_appimage_sandbox_path()
+        self._web_context: WebKit.WebContext | None = WebKit.WebContext.new()
+        _ensure_appimage_sandbox_path(self._web_context)
+        self._network_session: WebKit.NetworkSession | None = WebKit.NetworkSession.new_ephemeral()
 
-        self.webview: WebKit.WebView | None = WebKit.WebView()
+        self.webview: WebKit.WebView | None = WebKit.WebView(
+            web_context=self._web_context,
+            network_session=self._network_session,
+        )
         self.webview.set_hexpand(True)
         self.webview.set_vexpand(True)
 
@@ -144,6 +152,8 @@ class DependencyGraphView(Gtk.Box):
                 webview.unparent()
         except Exception as e:
             logger.debug("Error detaching WebKit view: %s", e)
+        self._web_context = None
+        self._network_session = None
 
     def _on_load_changed(self, _view: WebKit.WebView, event: WebKit.LoadEvent) -> None:
         if getattr(self, "webview", None) is None:

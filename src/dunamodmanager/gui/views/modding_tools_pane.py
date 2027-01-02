@@ -26,6 +26,7 @@ from dunamodmanager.gui.constants import LOADING_INDICATOR_DELAY_MS, SPACING_COM
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer, run_in_background
 from dunamodmanager.gui.utils.desktop import open_path, open_url
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup_escape
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,8 @@ class ModdingToolsPane(Gtk.Box):
 
     def __init__(self, window: Any, manager: Any, **kwargs: Any) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
-        self.window = window
-        self.manager = manager
+        self.window: Any = window
+        self.manager: Any = manager
         win_game = getattr(window, "current_game", None)
         active_gid = (
             win_game
@@ -79,6 +80,9 @@ class ModdingToolsPane(Gtk.Box):
         self._disposed = True
         self._generation += 1
         self._loading_delay.cancel()
+        self._dispose_rows(self.discovered_group, self._discovered_rows)
+        self._dispose_rows(self.tools_group, self._registered_rows)
+        self._dispose_rows(self.recommended_expander, self._recommended_rows)
         self.tool_config_view.dispose()
         self.tool_config_view.on_save_cb = None
         self.tool_config_view.on_close_cb = None
@@ -86,9 +90,13 @@ class ModdingToolsPane(Gtk.Box):
             launch.dispose()
         self._launches.clear()
         self._launch_busy.clear()
+        self._operations.clear()
+        self._candidates = "[]"
         if self._unsub_game:
             self._unsub_game()
             self._unsub_game = None
+        self.window = None
+        self.manager = None
 
     def _on_game_selected_evt(self, event: GameSelected) -> None:
         if self._disposed:
@@ -141,10 +149,27 @@ class ModdingToolsPane(Gtk.Box):
         )
         self.feedback_banner.set_revealed(True)
 
+    def _dispose_rows(self, container: Any, rows: list[Gtk.Widget]) -> None:
+        if not rows:
+            return
+        root = self.get_root()
+        win_root = root if isinstance(root, Gtk.Window) else None
+        focus = win_root.get_focus() if win_root is not None else None
+        for row in rows:
+            if (
+                win_root is not None
+                and focus is not None
+                and (focus is row or focus.is_ancestor(row))
+            ):
+                win_root.set_focus(None)
+                focus = None
+            container.remove(row)
+            if row.get_parent() is None:
+                dispose_detached_subtree(row)
+        rows.clear()
+
     def _clear_discovered(self) -> None:
-        for row in self._discovered_rows:
-            self.discovered_group.remove(row)
-        self._discovered_rows.clear()
+        self._dispose_rows(self.discovered_group, self._discovered_rows)
         self.discovered_group.set_visible(False)
 
     def _build_ui(self) -> None:
@@ -319,12 +344,8 @@ class ModdingToolsPane(Gtk.Box):
         self._candidates = "[]"
         self._clear_discovered()
         if not reload:
-            for row in self._registered_rows:
-                self.tools_group.remove(row)
-            self._registered_rows.clear()
-            for row in self._recommended_rows:
-                self.recommended_expander.remove(row)
-            self._recommended_rows.clear()
+            self._dispose_rows(self.tools_group, self._registered_rows)
+            self._dispose_rows(self.recommended_expander, self._recommended_rows)
             self.recommended_group.set_visible(False)
             self.tools_group.set_visible(False)
         self.tool_config_view.invalidate()
@@ -465,12 +486,8 @@ class ModdingToolsPane(Gtk.Box):
             self.readiness_banner.set_title(translate("ui.modding_tools.protontricks_missing"))
             self.readiness_banner.set_revealed(not health.get("protontricks_available", False))
             self.flatpak_banner.set_revealed(health.get("flatpak_steam", False))
-            for row in self._registered_rows:
-                self.tools_group.remove(row)
-            self._registered_rows.clear()
-            for row in self._recommended_rows:
-                self.recommended_expander.remove(row)
-            self._recommended_rows.clear()
+            self._dispose_rows(self.tools_group, self._registered_rows)
+            self._dispose_rows(self.recommended_expander, self._recommended_rows)
             for item in data["registered"]:
                 row = self._create_tool_row(Tool(**item))
                 self.tools_group.add(row)

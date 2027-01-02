@@ -13,6 +13,10 @@ logger = logging.getLogger(__name__)
 # In GTK 4.18+, "gl" no longer selects the legacy renderer. Explicit
 # GSK_RENDERER overrides remain available for driver troubleshooting.
 
+from dunamodmanager.core.config import configure_native_allocator
+
+configure_native_allocator()
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -313,8 +317,10 @@ class DunaModManagerApp(Adw.Application):
 
     def do_startup(self) -> None:
         """Called once at application startup before any window is shown."""
+        from dunamodmanager.core.config import configure_native_allocator
         from dunamodmanager.core.logger import setup_logging
 
+        configure_native_allocator()
         setup_logging(self._verbose, file_logging=True)
         self._runtime_started = True
         if not self._gc_source and gc.isenabled():

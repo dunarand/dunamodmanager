@@ -122,7 +122,7 @@ class DatabaseManager:
 
         LocalFilesRepo._clear_scope_cache(self.conn_mgr, resolved_scope)
         RequirementsQueryService._clear_scope_cache(self.conn_mgr, resolved_scope)
-        self.conn_mgr.shrink_memory()
+        self.conn_mgr.shrink_memory(close_idle=True)
 
     def close(self) -> None:
         """Release cached connections after database workers have stopped."""

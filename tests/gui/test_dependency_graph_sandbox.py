@@ -32,23 +32,65 @@ def reset_preflight(monkeypatch):
 
 
 def test_appdir_sandbox_path_registered_only_once_across_reopens(monkeypatch, tmp_path: Path):
-    """Reopening the dependency graph must not re-add sandbox paths after subprocess spawn."""
+    """Each view registers APPDIR on its own context; default registration stays idempotent."""
     appdir = tmp_path / "mount_appimage"
     appdir.mkdir()
     monkeypatch.setenv("APPDIR", str(appdir))
     monkeypatch.setattr(graph_view, "_REGISTERED_APPDIR_SANDBOX_PATHS", set())
     monkeypatch.setattr(WebKit.WebView, "load_uri", lambda *args: None)
 
-    fake_context = MagicMock()
-    monkeypatch.setattr(WebKit.WebContext, "get_default", lambda: fake_context)
+    created_contexts: list[WebKit.WebContext] = []
+    created_sessions: list[WebKit.NetworkSession] = []
+    orig_new_ctx = WebKit.WebContext.new
+    orig_new_ephemeral = WebKit.NetworkSession.new_ephemeral
+
+    def _track_ctx() -> WebKit.WebContext:
+        ctx = orig_new_ctx()
+        created_contexts.append(ctx)
+        return ctx
+
+    def _track_session() -> WebKit.NetworkSession:
+        sess = orig_new_ephemeral()
+        created_sessions.append(sess)
+        return sess
+
+    sandbox_calls: list[tuple[object, str, bool]] = []
+    orig_add_path = WebKit.WebContext.add_path_to_sandbox
+
+    def _spy_add_path(self_ctx: WebKit.WebContext, path: str, read_only: bool) -> None:
+        sandbox_calls.append((self_ctx, path, read_only))
+        orig_add_path(self_ctx, path, read_only)
+
+    monkeypatch.setattr(WebKit.WebContext, "new", _track_ctx)
+    monkeypatch.setattr(WebKit.NetworkSession, "new_ephemeral", _track_session)
+    monkeypatch.setattr(WebKit.WebContext, "add_path_to_sandbox", _spy_add_path)
 
     first = graph_view.DependencyGraphView()
+    assert first._web_context is created_contexts[0]
+    assert first._network_session is created_sessions[0]
+    assert first._network_session.is_ephemeral()
     first.cleanup()
+    assert first._web_context is None
+    assert first._network_session is None
 
     second = graph_view.DependencyGraphView()
+    assert second._web_context is created_contexts[1]
+    assert second._web_context is not created_contexts[0]
+    assert second._network_session is created_sessions[1]
     second.cleanup()
 
-    fake_context.add_path_to_sandbox.assert_called_once_with(str(appdir.resolve()), True)
+    resolved = str(appdir.resolve())
+    assert sandbox_calls == [
+        (created_contexts[0], resolved, True),
+        (created_contexts[1], resolved, True),
+    ]
+
+    # Default-context helper used by preflight remains idempotent across calls.
+    fake_default = MagicMock()
+    monkeypatch.setattr(WebKit.WebContext, "get_default", lambda: fake_default)
+    graph_view._ensure_appimage_sandbox_path()
+    graph_view._ensure_appimage_sandbox_path()
+    fake_default.add_path_to_sandbox.assert_called_once_with(resolved, True)
 
 
 def test_sandbox_preflight_respects_explicit_sandbox_override(monkeypatch):

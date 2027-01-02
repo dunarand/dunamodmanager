@@ -390,3 +390,226 @@ def test_dispose_detached_subtree_preserves_adw_template_rows() -> None:
     refs = _build_and_dispose()
     reclaim_weakrefs(*refs)
     assert all(ref() is None for ref in refs)
+
+
+def test_populated_secondary_panes_and_rows_are_collected_on_teardown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Populated secondary panes release child rows, cards, sections, and pickers on teardown."""
+    import weakref
+
+    from dunamodmanager.core.models.enums import (
+        ToolDeploymentStrategy,
+        ToolRunnerType,
+    )
+    from dunamodmanager.core.models.tool import Tool
+    from dunamodmanager.core.models.tool_config import PreconfiguredTool, ToolMatchRule
+    from dunamodmanager.gui.downloads.pane import DownloadsPane
+    from dunamodmanager.gui.downloads.row import DownloadRow
+    from dunamodmanager.gui.game_switcher.pane import GameSwitcherPane
+    from dunamodmanager.gui.views.dependency_analyzer_pane import DependencyAnalyzerPane
+    from dunamodmanager.gui.views.modding_tools_pane import ModdingToolsPane
+    from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
+    from tests.async_helpers import reclaim_weakrefs
+
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "populated_teardown_game")
+
+    win = MainWindow()
+    try:
+        # 1. Populated DownloadsPane with active + completed DownloadRows (off-tree action buttons).
+        def _build_downloads() -> tuple[weakref.ReferenceType[object], ...]:
+            pane = DownloadsPane(manager=win.manager)
+            pane.window = win
+            pane._apply_history_rows(
+                [
+                    {
+                        "mod_uid": "00000000-0000-0000-0000-000000000001",
+                        "file_id": "101",
+                        "title": "Sample Archive A",
+                        "file_name": "sample_a.zip",
+                        "game_id": "populated_teardown_game",
+                        "status": "completed",
+                        "file_size": 1024,
+                        "downloaded_timestamp": 1700000000,
+                    },
+                    {
+                        "mod_uid": "00000000-0000-0000-0000-000000000002",
+                        "file_id": "102",
+                        "title": "Sample Archive B",
+                        "file_name": "sample_b.zip",
+                        "game_id": "populated_teardown_game",
+                        "status": "error",
+                        "file_size": 2048,
+                        "downloaded_timestamp": 1700000100,
+                    },
+                ]
+            )
+            rows = [r for r in list(pane.history_rows.values()) if isinstance(r, DownloadRow)]
+            assert len(rows) == 2
+            refs = (
+                weakref.ref(pane),
+                *(weakref.ref(r) for r in rows),
+                *(weakref.ref(r.retry_btn) for r in rows),
+                *(weakref.ref(r.cancel_btn) for r in rows),
+            )
+            pane.stop_polling()
+            pane._on_destroy()
+            dispose_detached_subtree(pane)
+            return refs
+
+        dl_refs = _build_downloads()
+        reclaim_weakrefs(*dl_refs)
+        assert all(r() is None for r in dl_refs), "Populated DownloadsPane or rows leaked"
+
+        # 2. Populated GameSwitcherPane with GameCards (AspectFrame, actions, off-tree list row).
+        def _build_game_switcher() -> tuple[weakref.ReferenceType[object], ...]:
+            from tests.async_helpers import wait_until
+
+            pane = GameSwitcherPane(win)
+            pane.reload()
+            wait_until(lambda: len(pane._cards) >= 1, timeout=5.0)
+            cards = list(pane._cards)
+            assert len(cards) >= 1
+            refs = (weakref.ref(pane), *(weakref.ref(c) for c in cards))
+            pane._on_destroy()
+            dispose_detached_subtree(pane)
+            return refs
+
+        gs_refs = _build_game_switcher()
+        reclaim_weakrefs(*gs_refs)
+        assert all(r() is None for r in gs_refs), "Populated GameSwitcherPane or GameCards leaked"
+
+        # 3. Populated ModdingToolsPane (PreferencesPage, ExpanderRow, BreakpointBin, picker).
+        def _build_modding_tools() -> tuple[weakref.ReferenceType[object], ...]:
+            pane = ModdingToolsPane(win, win.manager)
+            tool = Tool(
+                tool_id="tool_sample",
+                game_id="populated_teardown_game",
+                name="Sample Utility",
+                executable_path="bin/sample.exe",
+                runner_type=ToolRunnerType.NATIVE,
+                deployment_strategy=ToolDeploymentStrategy.ISOLATED,
+            )
+            preset = PreconfiguredTool(
+                id="preset_sample",
+                name="Preset Utility",
+                description="Sample description",
+                match=ToolMatchRule(exe_names=["sample.exe"]),
+            )
+            reg_row = pane._create_tool_row(tool)
+            pane.tools_group.add(reg_row)
+            pane._registered_rows.append(reg_row)
+            rec_row = pane._create_recommended_tool_row(preset, ["staged"], None)
+            pane.recommended_expander.add_row(rec_row)
+            pane._recommended_rows.append(rec_row)
+            refs = (
+                weakref.ref(pane),
+                weakref.ref(pane.tool_config_view),
+                weakref.ref(pane.tool_config_view.mod_picker_row),
+                weakref.ref(reg_row),
+                weakref.ref(rec_row),
+            )
+            pane._on_destroy(pane)
+            dispose_detached_subtree(pane)
+            return refs
+
+        mt_refs = _build_modding_tools()
+        reclaim_weakrefs(*mt_refs)
+        assert all(r() is None for r in mt_refs), "Populated ModdingToolsPane or rows leaked"
+
+        # 4. Populated DependencyAnalyzerPane (AnalyzerSections, materialized rows, override menu).
+        def _build_dependency_analyzer() -> tuple[weakref.ReferenceType[object], ...]:
+            pane = DependencyAnalyzerPane(win, win.manager)
+            pane._data = {
+                "items": [
+                    {
+                        "req_mod_uid": "req_1",
+                        "provider_mod_id": "101",
+                        "req_mod_name": "Sample Requirement",
+                        "is_optional": False,
+                        "is_downloaded": False,
+                        "required_by": [{"mod_uid": "mod_1", "title": "Sample Consumer"}],
+                    }
+                ],
+                "affected_mods": [],
+                "conflicts": [],
+                "aliases": [],
+                "ignored_rules": [],
+            }
+            pane._update_metrics(pane._data)
+            pane._populate_rows()
+            # Force materialization of the first logical record to verify row disposal.
+            first_record = pane.row_model.get_item(0)
+            assert first_record is not None and first_record.spec is not None
+            first_record.widget = first_record.spec.factory()
+            sections = list(pane._sections_by_key().values())
+            refs = (
+                weakref.ref(pane),
+                weakref.ref(first_record.widget),
+                *(weakref.ref(sec) for sec in sections),
+            )
+            pane._on_destroy(pane)
+            dispose_detached_subtree(pane)
+            return refs
+
+        da_refs = _build_dependency_analyzer()
+        reclaim_weakrefs(*da_refs)
+        assert all(r() is None for r in da_refs), (
+            "Populated DependencyAnalyzerPane or AnalyzerSections leaked"
+        )
+    finally:
+        win.destroy()
+
+
+def test_filter_panel_rebuild_disposes_replaced_accordion_widgets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Rebuilding FilterPanel groups disposes detached accordion widgets with zero retention."""
+    import weakref
+
+    from dunamodmanager.gui.library_pane.filter_panel import FilterPanel
+    from dunamodmanager.gui.models import ModItem
+    from tests.async_helpers import reclaim_weakrefs
+
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "filter_rebuild_game")
+
+    win = MainWindow()
+    panel = FilterPanel(win)
+    try:
+
+        def _populate_and_replace() -> tuple[weakref.ReferenceType[object], ...]:
+            win.list_store.append(
+                ModItem(
+                    mod_uid="mod_1",
+                    title="Sample Mod A",
+                    author="Author A",
+                    category="Category A",
+                )
+            )
+            panel.build_filter_panel_content(refresh_metadata=False)
+            old_children = []
+            child = panel.filter_groups_box.get_first_child()
+            while child is not None:
+                old_children.append(child)
+                child = child.get_next_sibling()
+            assert old_children
+            refs = tuple(weakref.ref(c) for c in old_children)
+            win.list_store.append(
+                ModItem(
+                    mod_uid="mod_2",
+                    title="Sample Mod B",
+                    author="Author B",
+                    category="Category B",
+                )
+            )
+            panel.build_filter_panel_content(refresh_metadata=False)
+            return refs
+
+        old_refs = _populate_and_replace()
+        reclaim_weakrefs(*old_refs)
+        assert all(r() is None for r in old_refs), "Replaced FilterPanel accordion widgets leaked"
+    finally:
+        panel.cleanup()
+        win.destroy()

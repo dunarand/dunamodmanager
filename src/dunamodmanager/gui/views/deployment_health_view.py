@@ -60,8 +60,8 @@ class DeploymentHealthPane(Gtk.Box):
 
     def __init__(self, window: Any, manager: Any, **kwargs: Any) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0, **kwargs)
-        self.window = window
-        self.manager = manager
+        self.window: Any = window
+        self.manager: Any = manager
         self._current_game: str = ""
         self._needs_game_refresh: bool = False
 
@@ -465,12 +465,22 @@ class DeploymentHealthPane(Gtk.Box):
         self._is_scanning = False
         self._cancel_progressive_render()
         self._status_debounce.cancel()
+        self._current_report = None
+        self._collision_rows.clear()
+        self._variant_rows.clear()
+        self._repair_rows.clear()
+        self._collision_row_map.clear()
+        self._collision_group_row_map.clear()
+        self._variant_row_map.clear()
+        self._variant_group_row_map.clear()
         for unsub in self._unsub_callbacks:
             try:
                 unsub()
             except Exception as e:
                 logger.debug("Failed unsubscribing from event bus: %s", e)
         self._unsub_callbacks.clear()
+        self.window = None
+        self.manager = None
 
     def _toggle_section(self, section: str) -> None:
         if section == "collisions":

@@ -1025,3 +1025,51 @@ def test_game_staging_dir_namespaces_when_plugin_staging_equals_global_root(
     resolved = cfg.get_game_staging_dir("sample_game", create=False)
     assert resolved != global_staging
     assert resolved.resolve().is_relative_to(global_staging.resolve())
+
+
+def test_configure_native_allocator_applies_mallopt_and_respects_env_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """configure_native_allocator applies defaults once and skips explicitly overridden env vars."""
+    import ctypes
+    from unittest.mock import MagicMock
+
+    import dunamodmanager.core.config as cfg_mod
+
+    calls: list[tuple[int, int]] = []
+
+    class _FakeMallopt:
+        argtypes: list[object] = []
+        restype: object = None
+
+        def __call__(self, param: int, value: int) -> int:
+            calls.append((param, value))
+            return 1
+
+    fake_libc = MagicMock()
+    fake_libc.mallopt = _FakeMallopt()
+
+    monkeypatch.setattr(cfg_mod, "_allocator_configured", False)
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    monkeypatch.delenv("MALLOC_MMAP_THRESHOLD_", raising=False)
+    monkeypatch.delenv("MALLOC_TRIM_THRESHOLD_", raising=False)
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: fake_libc)
+
+    assert cfg_mod.configure_native_allocator() is True
+    assert calls == [
+        (cfg_mod._M_ARENA_MAX, cfg_mod._DEFAULT_NATIVE_ARENA_MAX),
+        (cfg_mod._M_MMAP_THRESHOLD, cfg_mod._DEFAULT_NATIVE_MMAP_THRESHOLD),
+        (cfg_mod._M_TRIM_THRESHOLD, cfg_mod._DEFAULT_NATIVE_TRIM_THRESHOLD),
+    ]
+
+    # Repeated calls are no-ops once configured.
+    calls.clear()
+    assert cfg_mod.configure_native_allocator() is True
+    assert calls == []
+
+    # Explicit user environment overrides suppress the matching mallopt calls.
+    monkeypatch.setattr(cfg_mod, "_allocator_configured", False)
+    monkeypatch.setenv("MALLOC_ARENA_MAX", "4")
+    monkeypatch.setenv("MALLOC_TRIM_THRESHOLD_", "262144")
+    assert cfg_mod.configure_native_allocator() is True
+    assert calls == [(cfg_mod._M_MMAP_THRESHOLD, cfg_mod._DEFAULT_NATIVE_MMAP_THRESHOLD)]

@@ -605,7 +605,7 @@ class MainWindow(
         self._pane_lifecycle = PaneLifecycleManager(
             self,
             create_page_with_header=create_page_with_header,
-            on_reclaimed=self._schedule_memory_reclaim,
+            on_reclaimed=self._on_idle_panes_reclaimed,
         )
         self._pane_lifecycle.register_placeholders()
         self._last_visible_stack_name: str | None = self.stack.get_visible_child_name()
@@ -941,6 +941,23 @@ class MainWindow(
     @analytics_pane.setter
     def analytics_pane(self, value: ModAnalyticsPane | None) -> None:
         self._pane_lifecycle.set_mounted("analytics", value)
+
+    def _on_idle_panes_reclaimed(self) -> None:
+        """Close idle SQLite handles off-main-thread before trimming after idle pane eviction."""
+        if getattr(self, "_subscriptions_cleaned", False):
+            return
+        db = getattr(getattr(self, "manager", None), "db", None)
+        conn_mgr = getattr(db, "conn_mgr", None)
+        from dunamodmanager.core.db.connection import ConnectionManager
+
+        if isinstance(conn_mgr, ConnectionManager):
+            run_in_background(
+                lambda: conn_mgr.shrink_memory(close_idle=True),
+                lambda _result: self._schedule_memory_reclaim(),
+                lambda _err: self._schedule_memory_reclaim(),
+            )
+            return
+        self._schedule_memory_reclaim()
 
     def _schedule_memory_reclaim(self) -> None:
         """Coalesce main-thread cyclic GC + native heap trimming after view/game eviction."""
@@ -1524,6 +1541,9 @@ class MainWindow(
                 from dunamodmanager.gui.cache.texture_cache import texture_cache
 
                 texture_cache.evict_aggressive(trim=False)
+                details_pane = getattr(self, "details_pane", None)
+                if details_pane is not None and hasattr(details_pane, "_tier_cache"):
+                    details_pane._tier_cache.clear()
                 manager = getattr(self, "manager", None)
                 if manager is not None and hasattr(manager, "evict_game_memory"):
                     run_in_background(

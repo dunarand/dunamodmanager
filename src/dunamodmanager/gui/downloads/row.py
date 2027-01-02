@@ -58,14 +58,19 @@ class DownloadRow(Gtk.ListBoxRow):
         self._get_manager = get_manager
         self._on_retry_succeeded = on_retry_succeeded
         self._destroyed = False
-        self.connect("destroy", self._on_row_destroy)
+        self._cleaned_up = False
+        self._signal_connections: list[tuple[Any, int]] = []
+        self._column_groups: tuple[Gtk.SizeGroup, ...] = ()
+        self._columns: tuple[Gtk.Widget, ...] = ()
+        self._attached_to_size_groups = False
+        self._connect_signal(self, "destroy", self._on_row_destroy)
         self.set_focusable(True)
         self.set_activatable(True)
-        self.connect("activate", self._on_row_activated)
+        self._connect_signal(self, "activate", self._on_row_activated)
 
         # Pointer click on row to navigate
         click_gesture = Gtk.GestureClick.new()
-        click_gesture.connect("released", self._on_row_clicked)
+        self._connect_signal(click_gesture, "released", self._on_row_clicked)
         self.add_controller(click_gesture)
 
         grid = Gtk.Grid(column_spacing=12)
@@ -91,7 +96,7 @@ class DownloadRow(Gtk.ListBoxRow):
         self.title_lbl.set_cursor_from_name("pointer")
 
         title_click = Gtk.GestureClick.new()
-        title_click.connect("released", self._on_title_clicked)
+        self._connect_signal(title_click, "released", self._on_title_clicked)
         self.title_lbl.add_controller(title_click)
 
         title_box.append(self.title_lbl)
@@ -196,12 +201,12 @@ class DownloadRow(Gtk.ListBoxRow):
         pause_label = translate("ui.downloads.row.pause_download")
         self.pause_resume_btn.set_tooltip_text(pause_label)
         self.pause_resume_btn.update_property([Gtk.AccessibleProperty.LABEL], [pause_label])
-        self.pause_resume_btn.connect("clicked", self._on_pause_resume_clicked)
+        self._connect_signal(self.pause_resume_btn, "clicked", self._on_pause_resume_clicked)
 
         self.retry_btn = icons.create_symbolic_button(
             icons.RERUN, tooltip_text=translate("ui.downloads.row.retry_download")
         )
-        self.retry_btn.connect("clicked", self._on_retry_clicked)
+        self._connect_signal(self.retry_btn, "clicked", self._on_retry_clicked)
 
         # Slot 2: Primary button (Cancel or Trash)
         self.slot2_bin = Adw.Bin()
@@ -212,12 +217,12 @@ class DownloadRow(Gtk.ListBoxRow):
         self.cancel_btn = icons.create_symbolic_button(
             icons.STOP, tooltip_text=translate("ui.downloads.row.cancel_download")
         )
-        self.cancel_btn.connect("clicked", self._on_cancel_clicked)
+        self._connect_signal(self.cancel_btn, "clicked", self._on_cancel_clicked)
 
         self.trash_btn = icons.create_symbolic_button(
             icons.REMOVE_ENTRY, tooltip_text=translate("ui.downloads.row.remove_history")
         )
-        self.trash_btn.connect("clicked", self._on_trash_clicked)
+        self._connect_signal(self.trash_btn, "clicked", self._on_trash_clicked)
 
         grid.attach(actions_grid, 4, 0, 1, 1)
 
@@ -231,7 +236,11 @@ class DownloadRow(Gtk.ListBoxRow):
                 self.slot1_bin,
                 self.slot2_bin,
             )
-            self.connect("notify::parent", self._sync_column_groups, column_groups, columns)
+            self._column_groups = column_groups
+            self._columns = columns
+            self._connect_signal(
+                self, "notify::parent", self._sync_column_groups, column_groups, columns
+            )
 
         self._prev_status: str | None = None
         self._prev_title: str | None = None
@@ -264,8 +273,54 @@ class DownloadRow(Gtk.ListBoxRow):
             text = ""
         self.information_pending_lbl.set_text(text)
 
-    def _on_row_destroy(self, *_args: Any) -> None:
+    def _connect_signal(self, owner: Any, signal_name: str, callback: Any, *args: Any) -> int:
+        handler_id = owner.connect(signal_name, callback, *args)
+        self._signal_connections.append((owner, handler_id))
+        return handler_id
+
+    def cleanup(self) -> None:
+        """Disconnect handlers, release SizeGroups, and dispose detached action buttons."""
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
         self._destroyed = True
+
+        connections = self._signal_connections
+        self._signal_connections = []
+        for owner, handler_id in connections:
+            try:
+                if handler_id and owner.handler_is_connected(handler_id):
+                    owner.disconnect(handler_id)
+            except Exception as err:
+                logger.debug("Failed disconnecting DownloadRow signal %s: %s", handler_id, err)
+
+        if self._attached_to_size_groups:
+            self._attached_to_size_groups = False
+            for group, column in zip(self._column_groups, self._columns, strict=True):
+                try:
+                    group.remove_widget(column)
+                except Exception as err:
+                    logger.debug("Failed removing DownloadRow widget from SizeGroup: %s", err)
+        self._column_groups = ()
+        self._columns = ()
+
+        for bin_attr in ("slot1_bin", "slot2_bin"):
+            slot_bin = getattr(self, bin_attr, None)
+            if slot_bin is not None:
+                slot_bin.set_child(None)
+
+        for btn_attr in ("pause_resume_btn", "retry_btn", "cancel_btn", "trash_btn"):
+            btn = getattr(self, btn_attr, None)
+            if btn is not None and btn.get_parent() is None:
+                btn.run_dispose()
+
+        self.on_delete = None
+        self.on_click = None
+        self._get_manager = None
+        self._on_retry_succeeded = None
+
+    def _on_row_destroy(self, *_args: Any) -> None:
+        self.cleanup()
 
     def _sync_column_groups(
         self,
@@ -275,6 +330,9 @@ class DownloadRow(Gtk.ListBoxRow):
         columns: tuple[Gtk.Widget, ...],
     ) -> None:
         attached = self.get_parent() is not None
+        if attached == self._attached_to_size_groups:
+            return
+        self._attached_to_size_groups = attached
         for group, column in zip(groups, columns, strict=True):
             if attached:
                 group.add_widget(column)

@@ -150,3 +150,67 @@ def test_shrink_memory_shrinks_idle_connections_and_skips_active_scopes(tmp_path
             worker.join(timeout=10)
     finally:
         manager.close_all()
+
+
+def test_shrink_memory_close_idle_closes_idle_handles_and_preserves_in_memory_db(
+    tmp_path: Path,
+) -> None:
+    """close_idle=True closes idle file-backed handles, skips active scopes, and keeps :memory:."""
+    manager = ConnectionManager(tmp_path / "close_idle.sqlite")
+    entered = threading.Event()
+    release_scope = threading.Event()
+    exited_scope = threading.Event()
+    finish_worker = threading.Event()
+    worker_handles: list[sqlite3.Connection] = []
+
+    def hold_active_scope() -> None:
+        with manager.get_connection() as conn:
+            worker_handles.append(conn)
+            conn.execute("SELECT 1")
+            entered.set()
+            assert release_scope.wait(timeout=10)
+        exited_scope.set()
+        assert finish_worker.wait(timeout=10)
+
+    try:
+        with manager.get_connection() as main_conn:
+            main_conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+            main_conn.execute("INSERT INTO items VALUES (42)")
+
+        worker = threading.Thread(target=hold_active_scope)
+        worker.start()
+        try:
+            assert entered.wait(timeout=10)
+            # Only the idle main-thread handle closes; the active worker scope stays open.
+            assert manager.shrink_memory(close_idle=True) == 1
+            with pytest.raises(sqlite3.ProgrammingError):
+                main_conn.execute("SELECT 1")
+
+            # Next checkout transparently reopens a fresh handle with persisted data.
+            with manager.get_connection() as reopened:
+                assert reopened is not main_conn
+                assert [r[0] for r in reopened.execute("SELECT id FROM items")] == [42]
+
+            release_scope.set()
+            assert exited_scope.wait(timeout=10)
+            assert manager.shrink_memory(close_idle=True) == 2
+            with pytest.raises(sqlite3.ProgrammingError):
+                worker_handles[0].execute("SELECT 1")
+        finally:
+            release_scope.set()
+            finish_worker.set()
+            worker.join(timeout=10)
+    finally:
+        manager.close_all()
+
+    # In-memory databases must not drop their sole handle when close_idle=True is requested.
+    mem_manager = ConnectionManager(Path(":memory:"))
+    try:
+        with mem_manager.get_connection() as conn:
+            conn.execute("CREATE TABLE ephem (v INTEGER)")
+            conn.execute("INSERT INTO ephem VALUES (7)")
+        assert mem_manager.shrink_memory(close_idle=True) == 1
+        with mem_manager.get_connection() as conn:
+            assert [r[0] for r in conn.execute("SELECT v FROM ephem")] == [7]
+    finally:
+        mem_manager.close_all()

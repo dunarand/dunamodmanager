@@ -17,6 +17,7 @@ from gi.repository import Adw, GLib, Gtk
 from dunamodmanager.gui.components.adaptive_actions import AdaptiveActions
 from dunamodmanager.gui.components.adaptive_row import AdaptiveActionRow
 from dunamodmanager.gui.components.compact_wrap_box import CompactWrapBox
+from dunamodmanager.gui.components.search_picker import SearchPickerRow
 
 if TYPE_CHECKING:
     from dunamodmanager.gui.main_window import MainWindow
@@ -25,11 +26,21 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PANE_IDLE_TIMEOUT_SECONDS = 60.0
 
+_REMOVE_CONTAINERS: tuple[type[Gtk.Widget], ...] = (
+    Gtk.Box,
+    Gtk.Stack,
+    Gtk.ListBox,
+    Gtk.FlowBox,
+    Adw.ViewStack,
+    Gtk.Grid,
+    *((Adw.WrapBox,) if hasattr(Adw, "WrapBox") else ()),
+)
+
 
 def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
     """Detach direct user children via public GTK4/Libadwaita container APIs."""
     children: list[Gtk.Widget] = []
-    if isinstance(widget, (Gtk.Box, Gtk.Stack, Gtk.ListBox, Gtk.FlowBox, Adw.ViewStack, Gtk.Grid)):
+    if isinstance(widget, _REMOVE_CONTAINERS):
         while (child := widget.get_first_child()) is not None:
             widget.remove(child)
             children.append(child)
@@ -88,6 +99,54 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
                         widget.remove(sub)
                         children.append(sub)
                 cur = nxt
+    elif isinstance(widget, Adw.ExpanderRow):
+        pending_exp: list[Gtk.Widget | None] = [widget.get_first_child()]
+        while pending_exp:
+            cur = pending_exp.pop()
+            while cur is not None:
+                if isinstance(cur, Gtk.ListBox) and cur.has_css_class("nested"):
+                    while (row := cur.get_first_child()) is not None:
+                        widget.remove(row)
+                        children.append(row)
+                elif isinstance(cur, Adw.ActionRow) and cur.has_css_class("header"):
+                    header_box = cur.get_first_child()
+                    if isinstance(header_box, Gtk.Box):
+                        h_cur = header_box.get_first_child()
+                        while h_cur is not None:
+                            h_nxt = h_cur.get_next_sibling()
+                            if isinstance(h_cur, Gtk.Box) and h_cur.has_css_class("prefixes"):
+                                inner = h_cur.get_first_child()
+                                if isinstance(inner, Gtk.Box):
+                                    while (sub := inner.get_first_child()) is not None:
+                                        widget.remove(sub)
+                                        children.append(sub)
+                            elif isinstance(h_cur, Gtk.Box) and h_cur.has_css_class("suffixes"):
+                                s_cur = h_cur.get_first_child()
+                                while s_cur is not None:
+                                    s_nxt = s_cur.get_next_sibling()
+                                    if isinstance(s_cur, Gtk.Box) and s_cur.has_css_class(
+                                        "suffixes"
+                                    ):
+                                        while (sub := s_cur.get_first_child()) is not None:
+                                            widget.remove(sub)
+                                            children.append(sub)
+                                    s_cur = s_nxt
+                            h_cur = h_nxt
+                elif isinstance(cur, (Gtk.Box, Gtk.ListBox, Gtk.Revealer)):
+                    pending_exp.append(cur.get_first_child())
+                cur = cur.get_next_sibling()
+    elif isinstance(widget, Adw.PreferencesPage):
+        pending_page: list[Gtk.Widget | None] = [widget.get_first_child()]
+        while pending_page:
+            cur = pending_page.pop()
+            while cur is not None:
+                nxt = cur.get_next_sibling()
+                if isinstance(cur, Adw.PreferencesGroup):
+                    widget.remove(cur)
+                    children.append(cur)
+                elif isinstance(cur, (Gtk.ScrolledWindow, Gtk.Viewport, Adw.Clamp, Gtk.Box)):
+                    pending_page.append(cur.get_first_child())
+                cur = nxt
     elif isinstance(widget, Adw.PreferencesGroup):
         suffix = widget.get_header_suffix()
         if suffix is not None:
@@ -109,9 +168,13 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
         (
             Gtk.Viewport,
             Gtk.Frame,
+            Gtk.AspectFrame,
             Gtk.Expander,
             Gtk.Revealer,
+            Gtk.FlowBoxChild,
+            Gtk.Button,
             AdaptiveActionRow,
+            SearchPickerRow,
             Adw.Bin,
             Adw.Clamp,
             Adw.BreakpointBin,
@@ -182,6 +245,8 @@ def dispose_detached_subtree(root: Gtk.Widget) -> None:
         if wid in seen:
             continue
         seen.add(wid)
+        if isinstance(widget, SearchPickerRow):
+            widget.cleanup()
         queue.extend(_detach_public_children(widget))
         detached.append(widget)
     for widget in detached:

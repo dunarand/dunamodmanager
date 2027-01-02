@@ -77,8 +77,8 @@ class DeployOrderPane(Gtk.Box):
 
     def __init__(self, window: Any, manager: Any, **kwargs: Any) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
-        self.window = window
-        self.manager = manager
+        self.window: Any = window
+        self.manager: Any = manager
         win_game = getattr(window, "current_game", None)
         active_gid = (
             win_game
@@ -457,9 +457,7 @@ class DeployOrderPane(Gtk.Box):
         self._entry_drafts.clear()
         self._item_records.clear()
         for picker in (self.head_search_row, self.tail_search_row):
-            picker.on_item_selected = None
-            picker.clear()
-            picker.set_items([])
+            picker.cleanup()
         if hasattr(self, "_sections") and self._sections:
             from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
@@ -467,6 +465,8 @@ class DeployOrderPane(Gtk.Box):
                 if section.get_parent() is None:
                     dispose_detached_subtree(section)
             self._sections.clear()
+        if hasattr(self, "_section_records"):
+            self._section_records.clear()
         if hasattr(self, "_search_debounce_timer"):
             self._search_debounce_timer.cancel()
         self._load_request_id += 1
@@ -794,6 +794,12 @@ class DeployOrderPane(Gtk.Box):
             if row.get_parent() is row_box:
                 row_box.remove(row)
             row._row_box = None
+        from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
+
+        if row.get_parent() is None:
+            dispose_detached_subtree(row)
+        if row_box is not None and row_box.get_parent() is None:
+            dispose_detached_subtree(row_box)
 
     def _materialize_cell(
         self,

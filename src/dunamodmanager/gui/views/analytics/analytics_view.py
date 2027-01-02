@@ -44,8 +44,8 @@ class ModAnalyticsPane(Gtk.Box):
 
     def __init__(self, window: Any, manager: Any, **kwargs: Any) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
-        self.window = window
-        self.manager = manager
+        self.window: Any = window
+        self.manager: Any = manager
         self.collector = AnalyticsCollector(manager.db.conn_mgr)
 
         self.current_game_id: str = config.get_active_game_id()
@@ -54,6 +54,7 @@ class ModAnalyticsPane(Gtk.Box):
         self._load_generation = 0
         self._loading_generation: int | None = None
         self._loading_request: tuple[str, bool, int] | None = None
+        self._load_task: Any = None
         self._pending_force_refresh = False
         self._cache_generation = 0
         self._reports_cache: dict[str, ModlistAnalyticsReport] = {}
@@ -226,6 +227,12 @@ class ModAnalyticsPane(Gtk.Box):
         self._current_report = None
         self._loading_generation = None
         self._loading_request = None
+        load_task = getattr(self, "_load_task", None)
+        if load_task is not None:
+            self._load_task = None
+            cancel = getattr(load_task, "cancel", None)
+            if callable(cancel):
+                cancel()
         if hasattr(self, "card_studio") and hasattr(self.card_studio, "_on_destroy"):
             self.card_studio._on_destroy()
         if hasattr(self, "tech_analytics") and self.tech_analytics is not None:
@@ -234,6 +241,8 @@ class ModAnalyticsPane(Gtk.Box):
             if hasattr(self, "view_stack") and self.tech_analytics.get_parent() is self.view_stack:
                 self.view_stack.remove(self.tech_analytics)
         self._theme_selection.close()
+        self.window = None
+        self.manager = None
 
     def _on_modlist_invalidated(self, event: Any) -> None:
         """Invalidate analytics cache on modlist, deployment, or status updates."""
@@ -309,6 +318,7 @@ class ModAnalyticsPane(Gtk.Box):
             return collector.collect_game_report(gid)
 
         def _finish() -> None:
+            self._load_task = None
             self._loading_generation = None
             self._loading_request = None
             self.spinner.stop()
@@ -330,7 +340,7 @@ class ModAnalyticsPane(Gtk.Box):
             if not self._is_destroyed:
                 _finish()
 
-        run_in_background(_worker, _on_success, _on_error, heavy=True)
+        self._load_task = run_in_background(_worker, _on_success, _on_error, heavy=True)
 
     def _on_scope_toggled(self, btn: Gtk.ToggleButton) -> None:
         self._is_library_scope = not self.btn_scope_game.get_active()

@@ -24,6 +24,7 @@ from dunamodmanager.gui.downloads.row import DownloadRow
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_toast
 from dunamodmanager.gui.utils.paned_touch import configure_touch_safe_paned
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,13 @@ def _remove_widget(widget: Gtk.Widget) -> None:
     parent = widget.get_parent()
     if isinstance(parent, (Gtk.Box, Gtk.ListBox)):
         parent.remove(widget)
+
+
+def _dispose_download_row(row: DownloadRow) -> None:
+    _remove_widget(row)
+    row.cleanup()
+    if row.get_parent() is None:
+        dispose_detached_subtree(row)
 
 
 class DownloadsPane(Gtk.Box):
@@ -55,6 +63,7 @@ class DownloadsPane(Gtk.Box):
         self._fetch_timer_id: int = 0
         self._user_adjusted_split: bool = False
         self._programmatic_split: bool = False
+        self._signal_connections: list[tuple[Any, int]] = []
 
         self.header_bar = Adw.HeaderBar()
         self.header_bar.set_show_start_title_buttons(False)
@@ -71,8 +80,8 @@ class DownloadsPane(Gtk.Box):
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
         configure_touch_safe_paned(self.paned)
         self.paned.set_vexpand(True)
-        self.paned.connect("notify::position", self._on_paned_position_changed)
-        self.paned.connect("notify::max-position", self._on_paned_bounds_changed)
+        self._connect_signal(self.paned, "notify::position", self._on_paned_position_changed)
+        self._connect_signal(self.paned, "notify::max-position", self._on_paned_bounds_changed)
 
         # -----------------------------
         # Top Pane: Downloads Queue
@@ -179,7 +188,7 @@ class DownloadsPane(Gtk.Box):
         self.clear_history_btn = icons.create_symbolic_button(
             icons.CLEAR_LIST, tooltip_text=translate("ui.downloads.clear_history_tooltip")
         )
-        self.clear_history_btn.connect("clicked", self._on_clear_history)
+        self._connect_signal(self.clear_history_btn, "clicked", self._on_clear_history)
         header_box_h.append(self.clear_history_btn)
         history_box.append(header_box_h)
 
@@ -205,13 +214,18 @@ class DownloadsPane(Gtk.Box):
 
         self._map_handler_id = self.connect("map", self._on_map)
         self._unmap_handler_id = self.connect("unmap", self._on_unmap)
-        self.connect("destroy", self._on_destroy)
+        self._connect_signal(self, "destroy", self._on_destroy)
         self._plugins_unsub = event_bus.subscribe(
             GamePluginsChanged, self._on_game_plugins_changed, dispatch_to_ui=True
         )
         self.start_polling()
         if self.get_mapped():
             self._on_map()
+
+    def _connect_signal(self, owner: Any, signal_name: str, callback: Any) -> int:
+        handler_id = owner.connect(signal_name, callback)
+        self._signal_connections.append((owner, handler_id))
+        return handler_id
 
     def _on_game_plugins_changed(self, event: GamePluginsChanged) -> None:
         if self._closed or not event.removed:
@@ -221,8 +235,8 @@ class DownloadsPane(Gtk.Box):
             for key, row in list(rows_map.items()):
                 row_domain = normalize_game_domain(getattr(row.job, "game_domain", ""))
                 if target_domain is None or row_domain == target_domain:
-                    _remove_widget(row)
                     del rows_map[key]
+                    _dispose_download_row(row)
         self.reload_history()
         self._schedule_stats_update()
 
@@ -230,19 +244,34 @@ class DownloadsPane(Gtk.Box):
         with self._manager_lock:
             self._closed = True
             manager = self.manager if self._owns_manager else None
-            if self._owns_manager:
-                self.manager = None
-                self._owns_manager = False
+            self.manager = None
+            self._owns_manager = False
         for handler_attr in ("_map_handler_id", "_unmap_handler_id"):
             handler_id = getattr(self, handler_attr, 0)
             if handler_id and self.handler_is_connected(handler_id):
                 self.disconnect(handler_id)
             setattr(self, handler_attr, 0)
+        connections = self._signal_connections
+        self._signal_connections = []
+        for owner, handler_id in connections:
+            try:
+                if handler_id and owner.handler_is_connected(handler_id):
+                    owner.disconnect(handler_id)
+            except Exception as err:
+                logger.debug("Failed disconnecting DownloadsPane signal %s: %s", handler_id, err)
         unsub = getattr(self, "_plugins_unsub", None)
         if unsub is not None:
             self._plugins_unsub = None
             unsub()
         self.stop_polling()
+        for rows_map in (self.queue_rows, self.history_rows):
+            rows = list(rows_map.values())
+            rows_map.clear()
+            for row in rows:
+                _dispose_download_row(row)
+        self._queue_columns = ()
+        self._history_columns = ()
+        self.window = None
         if hasattr(self, "fetch_banner"):
             self.fetch_banner.close()
         if manager is not None:
@@ -485,7 +514,10 @@ class DownloadsPane(Gtk.Box):
                     if v is last_child:
                         del self.history_rows[k]
                         break
-                self.history_listbox.remove(last_child)
+                if isinstance(last_child, DownloadRow):
+                    _dispose_download_row(last_child)
+                else:
+                    self.history_listbox.remove(last_child)
 
         self._schedule_stats_update()
 
@@ -532,7 +564,10 @@ class DownloadsPane(Gtk.Box):
             child = self.history_listbox.get_first_child()
             if not child:
                 break
-            self.history_listbox.remove(child)
+            if isinstance(child, DownloadRow):
+                _dispose_download_row(child)
+            else:
+                self.history_listbox.remove(child)
         self.history_rows.clear()
 
         for row in history_rows:
@@ -581,14 +616,12 @@ class DownloadsPane(Gtk.Box):
     def _on_row_delete(self, job: DownloadJob) -> None:
         key = self._get_job_key(job)
         if key in self.queue_rows:
-            row = self.queue_rows[key]
-            _remove_widget(row)
-            del self.queue_rows[key]
+            row = self.queue_rows.pop(key)
+            _dispose_download_row(row)
 
         if key in self.history_rows:
-            row = self.history_rows[key]
-            _remove_widget(row)
-            del self.history_rows[key]
+            row = self.history_rows.pop(key)
+            _dispose_download_row(row)
 
         def _delete_archive() -> None:
             manager = self._get_manager()
@@ -648,17 +681,15 @@ class DownloadsPane(Gtk.Box):
             else:
                 # Job transitioned to Completed, Cancelled, or Error
                 if key in self.queue_rows:
-                    row = self.queue_rows[key]
-                    _remove_widget(row)
-                    del self.queue_rows[key]
+                    row = self.queue_rows.pop(key)
+                    _dispose_download_row(row)
                     self._add_completed_to_history(job)
 
         # Clean up queue rows that are no longer active
         stale_queue_keys = [k for k in self.queue_rows if k not in active_job_keys]
         for key in stale_queue_keys:
-            row = self.queue_rows[key]
-            _remove_widget(row)
-            del self.queue_rows[key]
+            row = self.queue_rows.pop(key)
+            _dispose_download_row(row)
 
         # Update queue stats label
         total_speed = downloader.get_total_speed()

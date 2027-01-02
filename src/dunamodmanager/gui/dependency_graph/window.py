@@ -34,6 +34,7 @@ from dunamodmanager.gui.dependency_graph.view import DependencyGraphView
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup, sanitize_display_text
 from dunamodmanager.gui.utils.window_sizing import set_clamped_default_size
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +245,7 @@ class DependencyGraphWindow(Adw.Window):
         DependencyGraphWindow._instance = self
         self._closed: bool = False
         self._refresh_generation = 0
+        self._refresh_task: Any = None
         self._sync_in_progress = False
         self._close_request_handler_id: int = self.connect("close-request", self._on_window_close)
         self._destroy_handler_id: int = self.connect("destroy", self._on_window_close)
@@ -804,6 +806,12 @@ class DependencyGraphWindow(Adw.Window):
         if self._refresh_debounce_id != 0:
             GLib.source_remove(self._refresh_debounce_id)
             self._refresh_debounce_id = 0
+        refresh_task = getattr(self, "_refresh_task", None)
+        if refresh_task is not None:
+            self._refresh_task = None
+            cancel = getattr(refresh_task, "cancel", None)
+            if callable(cancel):
+                cancel()
 
         def _do_refresh():
             self._refresh_debounce_id = 0
@@ -885,7 +893,13 @@ class DependencyGraphWindow(Adw.Window):
             self.loading_box.set_visible(False)
             self.show_toast(translate("ui.dependency_graph.load_failed", error=str(err)))
 
-        run_in_background(_worker, on_success=_on_done, on_error=_on_err)
+        prev_task = getattr(self, "_refresh_task", None)
+        if prev_task is not None:
+            self._refresh_task = None
+            cancel = getattr(prev_task, "cancel", None)
+            if callable(cancel):
+                cancel()
+        self._refresh_task = run_in_background(_worker, on_success=_on_done, on_error=_on_err)
 
     def close(self) -> None:
         """Override close to ensure cleanup executes even if window was unmapped."""
@@ -909,6 +923,12 @@ class DependencyGraphWindow(Adw.Window):
         if self._refresh_debounce_id != 0:
             GLib.source_remove(self._refresh_debounce_id)
             self._refresh_debounce_id = 0
+        refresh_task = getattr(self, "_refresh_task", None)
+        if refresh_task is not None:
+            self._refresh_task = None
+            cancel = getattr(refresh_task, "cancel", None)
+            if callable(cancel):
+                cancel()
 
         for unsub in self._event_unsubscribers:
             try:
@@ -932,6 +952,10 @@ class DependencyGraphWindow(Adw.Window):
             except Exception as e:
                 logger.debug("Error removing key controller: %s", e)
 
+        manager = getattr(self, "manager", None)
+        parent_window = getattr(self, "parent_window", None)
+        content = self.get_content()
+
         try:
             self.set_focus(None)
         except Exception as e:
@@ -940,6 +964,11 @@ class DependencyGraphWindow(Adw.Window):
             self.set_content(None)
         except Exception as e:
             logger.debug("Error detaching window content: %s", e)
+        if isinstance(content, Gtk.Widget) and content.get_parent() is None:
+            try:
+                dispose_detached_subtree(content)
+            except Exception as e:
+                logger.debug("Error disposing dependency graph content subtree: %s", e)
         try:
             self.set_application(None)
         except Exception as e:
@@ -971,4 +1000,39 @@ class DependencyGraphWindow(Adw.Window):
 
         if DependencyGraphWindow._instance is self:
             DependencyGraphWindow._instance = None
+
+        self._schedule_post_close_reclaim(manager, parent_window)
         return False
+
+    @staticmethod
+    def _schedule_post_close_reclaim(manager: Any, parent_window: Any) -> None:
+        """Close idle DB connections and schedule main-thread GC + native heap trimming."""
+
+        def _trigger_ui_trim(_result: Any = None) -> None:
+            schedule_fn = getattr(parent_window, "_schedule_memory_reclaim", None)
+            if callable(schedule_fn) and not getattr(
+                parent_window, "_subscriptions_cleaned", False
+            ):
+                schedule_fn()
+                return
+
+            def _reclaim() -> bool:
+                from dunamodmanager.core.config import trim_memory
+
+                trim_memory()
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_reclaim, priority=GLib.PRIORITY_LOW)
+
+        from dunamodmanager.core.db.connection import ConnectionManager
+
+        db = getattr(manager, "db", None)
+        conn_mgr = getattr(db, "conn_mgr", None)
+        if isinstance(conn_mgr, ConnectionManager):
+            run_in_background(
+                lambda: conn_mgr.shrink_memory(close_idle=True),
+                _trigger_ui_trim,
+                lambda _err: _trigger_ui_trim(),
+            )
+        else:
+            _trigger_ui_trim()

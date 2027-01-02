@@ -42,9 +42,9 @@ class ToolLaunchFeedback:
         on_feedback: Callable[[str], None],
         on_busy: Callable[[bool], None],
     ) -> None:
-        self.manager = manager
-        self.on_feedback = on_feedback
-        self.on_busy = on_busy
+        self.manager: Any = manager
+        self.on_feedback: Callable[[str], None] = on_feedback
+        self.on_busy: Callable[[bool], None] = on_busy
         self._generation = 0
         self._unsubscribe: Callable[[], None] | None = None
         self._disposed = False
@@ -54,11 +54,15 @@ class ToolLaunchFeedback:
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
-        self.on_busy(False)
+        if callable(self.on_busy):
+            self.on_busy(False)
 
     def dispose(self) -> None:
         self.invalidate()
         self._disposed = True
+        self.manager = None
+        self.on_feedback = None  # type: ignore[assignment]
+        self.on_busy = None  # type: ignore[assignment]
 
     def launch(self, tool: Tool, *, override: bool = False) -> None:
         if self._disposed:

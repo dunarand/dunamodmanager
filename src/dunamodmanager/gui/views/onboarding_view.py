@@ -75,7 +75,17 @@ class FirstRunOnboardingView(Gtk.Box):
         self._destroyed = True
         self._scan_generation += 1
         self._clear_cards()
-        self.breakpoint_bin.disconnect(self._breakpoint_handler)
+        if self._breakpoint_handler and self.breakpoint_bin.handler_is_connected(
+            self._breakpoint_handler
+        ):
+            self.breakpoint_bin.disconnect(self._breakpoint_handler)
+        self._breakpoint_handler = 0
+        for bp in list(self._breakpoints):
+            try:
+                self.breakpoint_bin.remove_breakpoint(bp)
+            except Exception as err:
+                logger.debug("Failed removing onboarding breakpoint: %s", err)
+        self._breakpoints.clear()
 
     def _on_breakpoint_changed(self, _bin: Adw.BreakpointBin, _property: Any) -> None:
         current = self.breakpoint_bin.get_current_breakpoint()

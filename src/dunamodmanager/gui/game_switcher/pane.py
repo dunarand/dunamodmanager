@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,9 +35,10 @@ from dunamodmanager.gui.game_switcher.add_game_view import AddGameView
 from dunamodmanager.gui.game_switcher.game_config_view import GameConfigView
 from dunamodmanager.gui.game_switcher.layout import CARD_SPACING, CARD_WIDTHS, GRID_SIDE_MARGIN
 from dunamodmanager.gui.menus import build_game_context_menu
-from dunamodmanager.gui.utils.async_helpers import run_in_background
+from dunamodmanager.gui.utils.async_helpers import BackgroundTaskHandle, run_in_background
 from dunamodmanager.gui.utils.markup import make_plain_action_row, safe_markup_escape
 from dunamodmanager.gui.utils.paned_touch import has_active_modal_dialog, is_interactive_target
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 if TYPE_CHECKING:
     from dunamodmanager.gui.main_window import MainWindow
@@ -62,15 +64,17 @@ class GameCard(Gtk.Box):
         load_cover: bool = True,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.pane = pane
+        self.pane: GameSwitcherPane | None = pane
         self.game_id = game_id
         self._destroyed = False
+        self._signal_connections: list[tuple[Any, int]] = []
         self._stats_generation = 0
+        self._stats_task: BackgroundTaskHandle | None = None
         self._list_row: Adw.ActionRow | None = None
         self._list_icon: GameIcon | None = None
         self.mod_count: int | None = None
         self._card_width = card_width
-        self.connect("destroy", GameCard._on_destroy)
+        self._connect_signal(self, "destroy", GameCard._on_destroy)
         self.display_name = display_name
         self.set_cursor_from_name("pointer")
         self.set_focusable(True)
@@ -165,14 +169,14 @@ class GameCard(Gtk.Box):
         btn_box.append(self.btn_icon)
         btn_box.append(self.btn_label)
         self.action_btn.set_child(btn_box)
-        self.action_btn.connect("clicked", self._on_action_clicked)
+        self._connect_signal(self.action_btn, "clicked", self._on_action_clicked)
         actions_row.append(self.action_btn)
 
         self.favorite_btn = Gtk.ToggleButton(child=icons.create_symbolic_icon(icons.STAR))
         self.favorite_btn.add_css_class("flat")
         self.favorite_btn.set_active(self.domain in favorites)
         self._update_favorite_button()
-        self.favorite_btn.connect("toggled", self._on_favorite_toggled)
+        self._connect_signal(self.favorite_btn, "toggled", self._on_favorite_toggled)
         actions_row.append(self.favorite_btn)
 
         self.config_btn = icons.create_symbolic_button(
@@ -181,7 +185,7 @@ class GameCard(Gtk.Box):
             tooltip_text=translate("ui.game_switcher.configure_game_tooltip"),
         )
         self.config_btn.set_valign(Gtk.Align.CENTER)
-        self.config_btn.connect("clicked", self._on_config_clicked)
+        self._connect_signal(self.config_btn, "clicked", self._on_config_clicked)
         actions_row.append(self.config_btn)
 
         info_box.append(actions_row)
@@ -190,36 +194,61 @@ class GameCard(Gtk.Box):
         # Gestures & keyboard: Left click activates; right/long-press/Menu opens context menu
         left_click = Gtk.GestureClick.new()
         left_click.set_button(1)
-        left_click.connect("released", self._on_card_left_clicked)
+        self._connect_signal(left_click, "released", self._on_card_left_clicked)
         self.add_controller(left_click)
-        self._left_click = left_click
+        self._left_click: Gtk.GestureClick | None = left_click
 
         right_click = Gtk.GestureClick.new()
         right_click.set_button(3)
-        right_click.connect("pressed", self._on_card_right_clicked)
+        self._connect_signal(right_click, "pressed", self._on_card_right_clicked)
         self.add_controller(right_click)
 
         long_press = Gtk.GestureLongPress(touch_only=True)
-        long_press.connect("begin", self._on_card_long_press_begin)
-        long_press.connect("pressed", self._on_card_long_pressed)
+        self._connect_signal(long_press, "begin", self._on_card_long_press_begin)
+        self._connect_signal(long_press, "pressed", self._on_card_long_pressed)
         self.add_controller(long_press)
         long_press.group(left_click)
 
         key_controller = Gtk.EventControllerKey.new()
-        key_controller.connect("key-pressed", self._on_card_key_pressed)
+        self._connect_signal(key_controller, "key-pressed", self._on_card_key_pressed)
         self.add_controller(key_controller)
 
         if load_cover:
             self._load_cover_async()
         self._load_stats_async()
 
+    def _connect_signal(self, owner: Any, signal_name: str, callback: Any) -> int:
+        handler_id = owner.connect(signal_name, callback)
+        self._signal_connections.append((owner, handler_id))
+        return handler_id
+
     def _on_destroy(self) -> None:
+        if self._destroyed:
+            return
         self._destroyed = True
+        self._stats_generation += 1
+        if self._stats_task is not None:
+            self._stats_task.cancel()
+            self._stats_task = None
+        connections = self._signal_connections
+        self._signal_connections = []
+        for owner, handler_id in connections:
+            try:
+                if handler_id and owner.handler_is_connected(handler_id):
+                    owner.disconnect(handler_id)
+            except Exception as err:
+                logger.debug("Failed disconnecting GameCard signal %s: %s", handler_id, err)
         self._cover.reset()
         if self._list_icon is not None:
             self._list_icon.reset()
             self._list_icon = None
+        list_row = self._list_row
         self._list_row = None
+        if list_row is not None and list_row.get_parent() is None:
+            dispose_detached_subtree(list_row)
+        self._left_click = None
+        self.pane = None
+        self.plugin = None
 
     def _is_active_game(self) -> bool:
         active_id = config.get_active_game_id() or config.active_game_id
@@ -263,10 +292,12 @@ class GameCard(Gtk.Box):
             return
 
         request = self._cover.begin(self.domain)
+        card_ref = weakref.ref(self)
 
         def _success(tex: Gdk.Texture | None) -> None:
-            if not self._destroyed:
-                self._cover.complete(request, tex)
+            card = card_ref()
+            if card is not None and not card._destroyed:
+                card._cover.complete(request, tex)
 
         texture_cache.load_game_cover_async(
             self.plugin,
@@ -291,7 +322,7 @@ class GameCard(Gtk.Box):
         row.set_title_lines(1)
         row.set_subtitle_lines(1)
         row.set_activatable(True)
-        row.connect("activated", self._on_action_clicked)
+        self._connect_signal(row, "activated", self._on_action_clicked)
 
         self._list_icon = GameIcon()
         row.add_prefix(self._list_icon)
@@ -314,7 +345,7 @@ class GameCard(Gtk.Box):
             tooltip_text=translate("ui.game_switcher.game_actions", name=self.display_name),
         )
         more.set_valign(Gtk.Align.CENTER)
-        more.connect("clicked", self._on_list_actions_clicked)
+        self._connect_signal(more, "clicked", self._on_list_actions_clicked)
         row.add_suffix(more)
         self._list_row = row
         return row
@@ -324,7 +355,7 @@ class GameCard(Gtk.Box):
             self._list_icon.load(self.plugin)
 
     def _on_list_actions_clicked(self, button: Gtk.Button) -> None:
-        if not button.get_mapped():
+        if not button.get_mapped() or self.pane is None:
             return
         favorite_item = Gio.MenuItem.new(self._favorite_label(), None)
         favorite_item.set_action_and_target_value(
@@ -341,10 +372,17 @@ class GameCard(Gtk.Box):
     def _load_stats_async(self) -> None:
         self._stats_generation += 1
         generation = self._stats_generation
+        if self._stats_task is not None:
+            self._stats_task.cancel()
+            self._stats_task = None
+        pane = self.pane
+        if pane is None or pane.manager is None:
+            return
+        manager = pane.manager
+        domain = self.domain
+        card_ref = weakref.ref(self)
 
         def _task():
-            domain = self.domain
-            manager = self.pane.manager
             try:
                 metrics = manager.db.get_game_loadout_metrics(domain)
             except Exception as e:
@@ -368,33 +406,37 @@ class GameCard(Gtk.Box):
             return 0, 0
 
         def _success(res: tuple[int, int]) -> None:
-            if self._destroyed or self._stats_generation != generation:
+            card = card_ref()
+            if card is None or card._destroyed or card._stats_generation != generation:
                 return
+            card._stats_task = None
             total, active = res
-            previous_count = self.mod_count
-            self.mod_count = total
+            previous_count = card.mod_count
+            card.mod_count = total
             if total == 0:
-                self.stats_lbl.set_label(translate("ui.game_switcher.no_mods_installed"))
+                card.stats_lbl.set_label(translate("ui.game_switcher.no_mods_installed"))
             else:
-                self.stats_lbl.set_label(
+                card.stats_lbl.set_label(
                     translate_plural(
                         "ui.game_switcher.installed_mods_active",
                         total,
                         active=active,
                     )
                 )
-            if self._list_row is not None:
-                self._list_row.set_subtitle(self.stats_lbl.get_text())
-            if total != previous_count:
-                self.pane.on_card_mod_count_changed(self)
+            if card._list_row is not None:
+                card._list_row.set_subtitle(card.stats_lbl.get_text())
+            if total != previous_count and card.pane is not None:
+                card.pane.on_card_mod_count_changed(card)
 
-        run_in_background(_task, _success, lambda _err: None)
+        self._stats_task = run_in_background(_task, _success, lambda _err: None)
 
     def _on_action_clicked(self, _widget: Gtk.Widget) -> None:
-        self.pane.select_game(self.game_id)
+        if self.pane is not None:
+            self.pane.select_game(self.game_id)
 
     def _on_config_clicked(self, _btn: Gtk.Button) -> None:
-        self.pane.open_game_config(self.game_id, return_to_view=None)
+        if self.pane is not None:
+            self.pane.open_game_config(self.game_id, return_to_view=None)
 
     def _favorite_label(self) -> str:
         if self.favorite_btn.get_active():
@@ -412,16 +454,18 @@ class GameCard(Gtk.Box):
 
     def _on_favorite_toggled(self, button: Gtk.ToggleButton) -> None:
         self._update_favorite_button()
-        self.pane.set_game_favorite(self.domain, button.get_active())
+        if self.pane is not None:
+            self.pane.set_game_favorite(self.domain, button.get_active())
 
     def _on_card_left_clicked(
         self, _gesture: Gtk.GestureClick, _n_press: int, _x: float, _y: float
     ) -> None:
-        self.pane.select_game(self.game_id)
+        if self.pane is not None:
+            self.pane.select_game(self.game_id)
 
     def _show_context_menu(self, coords: tuple[float, float] | None = None) -> None:
         # A reload or relayout can detach the card before a gesture callback runs.
-        if not self.get_mapped():
+        if not self.get_mapped() or self.pane is None:
             return
         self.pane.open_game_context_menu(
             self.game_id,
@@ -452,7 +496,8 @@ class GameCard(Gtk.Box):
                 return
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             # Grouped gestures share the claim, so cancel the pending click explicitly.
-            self._left_click.reset()
+            if self._left_click is not None:
+                self._left_click.reset()
         self._show_context_menu(coords=(x, y))
 
     def _on_card_key_pressed(
@@ -474,13 +519,14 @@ class GameSwitcherPane(Gtk.Box):
 
     def __init__(self, window: MainWindow) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.window = window
+        self.window: MainWindow = window
         self.manager: ModManager = window.manager
         self.add_css_class("background")
         self._destroyed = False
         self._reload_generation = 0
         self._sources: set[int] = set()
         self._unsubscribers: list[Any] = []
+        self._signal_connections: list[tuple[Any, int]] = []
         self._cards: list[GameCard] = []
         self._columns = 1
         self._breakpoints: dict[Adw.Breakpoint, int] = {}
@@ -538,7 +584,7 @@ class GameSwitcherPane(Gtk.Box):
             css_classes=["header-icon-btn"],
             tooltip_text=translate("ui.game_switcher.back_tooltip"),
         )
-        self.back_btn.connect("clicked", self._on_back_clicked)
+        self._connect_signal(self.back_btn, "clicked", self._on_back_clicked)
         self.header.pack_start(self.back_btn)
 
         self.title_widget = Adw.WindowTitle(
@@ -553,7 +599,7 @@ class GameSwitcherPane(Gtk.Box):
             tooltip_text=translate("ui.game_switcher.add_game_tooltip"),
         )
         self.add_game_btn.remove_css_class("flat")
-        self.add_game_btn.connect("clicked", self._on_add_game_clicked)
+        self._connect_signal(self.add_game_btn, "clicked", self._on_add_game_clicked)
         self.header.pack_end(self.add_game_btn)
         self._setup_view_controls()
 
@@ -581,7 +627,7 @@ class GameSwitcherPane(Gtk.Box):
         self._search_clamp = Adw.Clamp()
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text(translate("ui.game_switcher.search_placeholder"))
-        self.search_entry.connect("search-changed", self._on_search_changed)
+        self._connect_signal(self.search_entry, "search-changed", self._on_search_changed)
         self._search_clamp.set_child(self.search_entry)
         content_box.append(self._search_clamp)
 
@@ -612,12 +658,12 @@ class GameSwitcherPane(Gtk.Box):
         self.empty_add_btn = Gtk.Button(child=empty_btn_box)
         self.empty_add_btn.add_css_class("suggested-action")
         self.empty_add_btn.set_halign(Gtk.Align.CENTER)
-        self.empty_add_btn.connect("clicked", self._on_add_game_clicked)
+        self._connect_signal(self.empty_add_btn, "clicked", self._on_add_game_clicked)
 
         self.view_stack.add_named(self.empty_status, "empty")
 
-        self._breakpoint_handler = self.breakpoint_bin.connect(
-            "notify::current-breakpoint", self._on_breakpoint_changed
+        self._breakpoint_handler = self._connect_signal(
+            self.breakpoint_bin, "notify::current-breakpoint", self._on_breakpoint_changed
         )
         self._update_breakpoints()
         self._relayout()
@@ -646,22 +692,29 @@ class GameSwitcherPane(Gtk.Box):
             GameCoverArtUpdated, self._on_cover_updated, dispatch_to_ui=True
         )
         self._unsubscribers.extend([unsub_game, unsub_plugins, unsub_cover])
-        self.connect("destroy", self._on_destroy)
+        self._connect_signal(self, "destroy", self._on_destroy)
         self._needs_refresh = True
-        self.connect_after("map", lambda _widget: self.reload(refresh_covers=False))
+        self._signal_connections.append(
+            (self, self.connect_after("map", lambda _widget: self.reload(refresh_covers=False)))
+        )
+
+    def _connect_signal(self, owner: Any, signal_name: str, callback: Any) -> int:
+        handler_id = owner.connect(signal_name, callback)
+        self._signal_connections.append((owner, handler_id))
+        return handler_id
 
     def _setup_view_controls(self) -> None:
         actions = Gio.SimpleActionGroup()
         self.insert_action_group("games_view", actions)
         toggle_favorite = Gio.SimpleAction.new("toggle_favorite", GLib.VariantType.new("s"))
-        toggle_favorite.connect("activate", self._on_toggle_favorite)
+        self._connect_signal(toggle_favorite, "activate", self._on_toggle_favorite)
         actions.add_action(toggle_favorite)
 
         def choices(name: str, value: str, items: list[tuple[str, str]]) -> Gio.Menu:
             action = Gio.SimpleAction.new_stateful(
                 name, GLib.VariantType.new("s"), GLib.Variant.new_string(value)
             )
-            action.connect("change-state", self._on_view_setting_changed)
+            self._connect_signal(action, "change-state", self._on_view_setting_changed)
             actions.add_action(action)
             menu = Gio.Menu()
             for target, label in items:
@@ -917,8 +970,25 @@ class GameSwitcherPane(Gtk.Box):
         self._destroyed = True
         self._reload_generation += 1
         self._release_game_context_menu()
+        self.insert_action_group("games_view", None)
+        connections = self._signal_connections
+        self._signal_connections = []
+        for owner, handler_id in connections:
+            try:
+                if handler_id and owner.handler_is_connected(handler_id):
+                    owner.disconnect(handler_id)
+            except Exception as err:
+                logger.debug("Failed disconnecting GameSwitcherPane signal %s: %s", handler_id, err)
+        self._breakpoint_handler = 0
+        for bp in list(self._breakpoints):
+            try:
+                self.breakpoint_bin.remove_breakpoint(bp)
+            except Exception as err:
+                logger.debug("Failed removing GameSwitcherPane breakpoint: %s", err)
+        self._breakpoints.clear()
         if self._game_config_view is not None:
             self._game_config_view.dispose()
+            self._game_config_view = None
         if self._add_game_view is not None:
             self._add_game_view.dispose()
             self._add_game_view = None
@@ -927,15 +997,28 @@ class GameSwitcherPane(Gtk.Box):
             if context.find_source_by_id(source_id) is not None:
                 GLib.source_remove(source_id)
         self._sources.clear()
-        for card in self._cards:
+        cards = list(self._cards)
+        self._cards.clear()
+        for card in cards:
+            parent = card.get_parent()
+            if isinstance(parent, Gtk.Box):
+                parent.remove(card)
             card._on_destroy()
+            if card.get_parent() is None:
+                dispose_detached_subtree(card)
+        if (
+            getattr(self, "empty_add_btn", None) is not None
+            and self.empty_add_btn.get_parent() is None
+        ):
+            dispose_detached_subtree(self.empty_add_btn)
         for unsub in self._unsubscribers:
             try:
                 unsub()
             except Exception as e:
                 logger.debug("Failed unsubscribing switcher event: %s", e)
         self._unsubscribers.clear()
-        self._cards.clear()
+        self.window = None  # type: ignore[assignment]
+        self.manager = None  # type: ignore[assignment]
 
     def _row_width(self, columns: int) -> int:
         return CARD_WIDTHS[self._card_size] * columns + CARD_SPACING * (columns - 1)
@@ -1115,7 +1198,12 @@ class GameSwitcherPane(Gtk.Box):
                 cards.append(card)
 
             for card in existing_cards.values():
+                parent = card.get_parent()
+                if isinstance(parent, Gtk.Box):
+                    parent.remove(card)
                 card._on_destroy()
+                if card.get_parent() is None:
+                    dispose_detached_subtree(card)
             if cards != self._cards:
                 self._cards = cards
                 self._relayout()
