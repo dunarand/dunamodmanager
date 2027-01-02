@@ -1,6 +1,9 @@
 """Application-wide CSS provider for dunamodmanager."""
 
+from __future__ import annotations
+
 import re
+from typing import TYPE_CHECKING
 
 import gi
 
@@ -9,7 +12,8 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, GObject, Gtk
 
-from dunamodmanager.core.appearance import InterfacePalette
+if TYPE_CHECKING:
+    from dunamodmanager.core.appearance import InterfacePalette
 
 _HAS_COLOR_VARIABLES = Gtk.check_version(4, 16, 0) is None and Adw.get_minor_version() >= 6
 _NAMED_COLOR = re.compile(r"@([a-z][a-z0-9_]*_color)\b")

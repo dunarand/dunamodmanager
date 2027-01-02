@@ -6,7 +6,6 @@ from dataclasses import replace
 
 from gi.repository import Adw, Gdk, GObject, Gtk
 
-from dunamodmanager.core.analytics.color_extractor import PaletteExtractor
 from dunamodmanager.core.analytics.models import RGBA
 from dunamodmanager.core.appearance import (
     ARTWORK_THEME,
@@ -18,9 +17,7 @@ from dunamodmanager.core.appearance import (
 )
 from dunamodmanager.core.config import AppConfig
 from dunamodmanager.core.events import GameCoverArtUpdated, event_bus
-from dunamodmanager.core.image_normalizer import load_gdk_pixbuf
 from dunamodmanager.core.parser import get_game_domain
-from dunamodmanager.core.plugins.assets import get_game_cover_bytes
 from dunamodmanager.gui.styles import add_palette_provider
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 
@@ -28,6 +25,9 @@ logger = logging.getLogger(__name__)
 
 
 def _load_artwork_accent(game_id: str) -> str | None:
+    from dunamodmanager.core.analytics.color_extractor import PaletteExtractor
+    from dunamodmanager.core.image_normalizer import load_gdk_pixbuf
+    from dunamodmanager.core.plugins.assets import get_game_cover_bytes
     from dunamodmanager.core.plugins.registry import plugin_registry
 
     plugin = plugin_registry.find_plugin(game_id)

@@ -143,6 +143,9 @@ cp LICENSE THIRD_PARTY_LICENSES.md "$share/doc/dunamodmanager/"
 gcc -shared -fPIC -O2 -Wall -Wextra \
     -o "$lib/libdmm_webkit_reloc.so" \
     "$recipe_dir/webkit_reloc_shim.c" -ldl
+# Precompile Python bytecode for the read-only AppImage filesystem so cold
+# launches do not re-parse and compile every Python module from source.
+"$app/usr/bin/python3.14" -I -m compileall -q -j 0 "$lib/python3.14"
 # Exercise the relocated runtime and verify no dev/build packages were bundled,
 # and that localized catalogs, aliases, and offline Help assets are present.
 "$app/usr/bin/python3.14" -I -c "
@@ -156,6 +159,7 @@ import dunamodmanager
 pkg_root = pathlib.Path(dunamodmanager.__file__).resolve().parent
 assert (pkg_root / 'translations' / 'en-US.json').is_file(), 'Missing app en-US.json'
 assert (pkg_root / 'translations' / '.metadata' / 'aliases.json').is_file(), 'Missing legacy aliases.json'
+assert (pkg_root / 'configs' / 'plugins' / 'index.json').is_file(), 'Missing bundled plugin index.json'
 assert list((pkg_root / 'configs' / 'plugins').rglob('translations/en-US.json')), 'Missing nested plugin translations'
 wiki_root = pathlib.Path(sys.prefix) / 'share' / 'doc' / 'dunamodmanager' / 'wiki'
 for page in ('Home.md', '_Sidebar.md', 'Glossary.md'):

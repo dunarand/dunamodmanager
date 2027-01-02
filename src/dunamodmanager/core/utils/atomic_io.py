@@ -17,8 +17,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, TypeGuard
 
-import yaml
-
 from dunamodmanager.core.utils.timing import timed
 
 logger = logging.getLogger(__name__)
@@ -628,6 +626,8 @@ def atomic_write_yaml(
     mode: int | None = None,
 ) -> None:
     """Atomically write YAML data to target_path with fsync guarantees."""
+    import yaml
+
     _atomic_write_file(
         target_path,
         lambda f: yaml.safe_dump(data, f, sort_keys=False, default_flow_style=False),

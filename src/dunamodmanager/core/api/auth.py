@@ -13,10 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-import keyring
-from keyring.errors import PasswordDeleteError
-
-from dunamodmanager.core.api.constants import (
+from dunamodmanager.core.constants.network import (
     KEYRING_GITHUB_TOKEN,
     KEYRING_OAUTH_ACCESS_TOKEN,
     KEYRING_OAUTH_REFRESH_TOKEN,
@@ -27,6 +24,23 @@ from dunamodmanager.core.utils.atomic_io import atomic_write_json
 from dunamodmanager.core.utils.xdg import xdg_config_home
 
 logger = logging.getLogger(__name__)
+
+
+def _get_keyring() -> Any:
+    kr = globals().get("keyring")
+    if kr is None:
+        import keyring as kr
+    return kr
+
+
+def _get_password_delete_error() -> type[Exception]:
+    err_cls = globals().get("PasswordDeleteError")
+    if err_cls is None:
+        from keyring.errors import PasswordDeleteError
+
+        return PasswordDeleteError
+    return err_cls
+
 
 _KEYRING_THREAD_LOCK = threading.RLock()
 _credential_cache: dict[str, str] = {}
@@ -98,7 +112,7 @@ def clear_cached_credentials() -> None:
 def _read_keyring_password(username: str) -> str | None:
     with _KEYRING_THREAD_LOCK:
         if username not in _credential_cache:
-            password = keyring.get_password(KEYRING_SERVICE, username)
+            password = _get_keyring().get_password(KEYRING_SERVICE, username)
             if password is not None:
                 _credential_cache[username] = password
         return _credential_cache.get(username)
@@ -106,7 +120,7 @@ def _read_keyring_password(username: str) -> str | None:
 
 def _read_keyring_password_live(username: str) -> str | None:
     with _KEYRING_THREAD_LOCK:
-        password = keyring.get_password(KEYRING_SERVICE, username)
+        password = _get_keyring().get_password(KEYRING_SERVICE, username)
         if password is None:
             _credential_cache.pop(username, None)
         else:
@@ -118,14 +132,14 @@ def _store_keyring_password(username: str, password: str) -> None:
     with _KEYRING_THREAD_LOCK:
         _credential_cache.pop(username, None)
         _invalidate_scope_cache()
-        keyring.set_password(KEYRING_SERVICE, username, password)
+        _get_keyring().set_password(KEYRING_SERVICE, username, password)
 
 
 def _delete_keyring_password(username: str) -> None:
     with _KEYRING_THREAD_LOCK:
         _credential_cache.pop(username, None)
         _invalidate_scope_cache()
-        keyring.delete_password(KEYRING_SERVICE, username)
+        _get_keyring().delete_password(KEYRING_SERVICE, username)
 
 
 def _is_truthy(val: str | None) -> bool:
@@ -263,7 +277,7 @@ def delete_api_key() -> None:
         return
     try:
         _delete_keyring_password(KEYRING_USERNAME)
-    except PasswordDeleteError as e:
+    except _get_password_delete_error() as e:
         logger.debug("API key not present in keyring during delete: %s", type(e).__name__)
 
 
@@ -310,7 +324,7 @@ def delete_github_token() -> None:
         return
     try:
         _delete_keyring_password(KEYRING_GITHUB_TOKEN)
-    except PasswordDeleteError as e:
+    except _get_password_delete_error() as e:
         logger.debug("GitHub token not present in keyring during delete: %s", type(e).__name__)
 
 
@@ -407,7 +421,9 @@ def set_oauth_tokens(
             entry_labels.append("refresh")
             updates["refresh"] = None
         previous = {
-            entry_label: keyring.get_password(KEYRING_SERVICE, _OAUTH_KEYRING_SLOTS[entry_label])
+            entry_label: _get_keyring().get_password(
+                KEYRING_SERVICE, _OAUTH_KEYRING_SLOTS[entry_label]
+            )
             for entry_label in entry_labels
         }
         attempted: list[str] = []
@@ -426,7 +442,7 @@ def set_oauth_tokens(
                 slot = _OAUTH_KEYRING_SLOTS[entry_label]
                 try:
                     old_value = previous[entry_label]
-                    if keyring.get_password(KEYRING_SERVICE, slot) == old_value:
+                    if _get_keyring().get_password(KEYRING_SERVICE, slot) == old_value:
                         continue
                     if old_value is None:
                         _delete_keyring_password(slot)
@@ -521,7 +537,7 @@ def clear_oauth_tokens() -> None:
         for entry_label in ("access", "refresh", "metadata"):
             try:
                 _delete_keyring_password(_OAUTH_KEYRING_SLOTS[entry_label])
-            except PasswordDeleteError as e:
+            except _get_password_delete_error() as e:
                 logger.debug(
                     "OAuth %s entry not present in keyring during delete: %s",
                     entry_label,
@@ -545,3 +561,15 @@ def has_valid_credentials() -> bool:
         return True
     tokens = get_oauth_tokens()
     return bool(tokens and tokens.get("access_token"))
+
+
+def __getattr__(name: str) -> Any:
+    if name == "keyring":
+        import keyring
+
+        return keyring
+    if name == "PasswordDeleteError":
+        from keyring.errors import PasswordDeleteError
+
+        return PasswordDeleteError
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

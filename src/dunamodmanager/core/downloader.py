@@ -46,6 +46,7 @@ from dunamodmanager.core.download_resume import (
     url_identity,
 )
 from dunamodmanager.core.events import DownloadQueueChanged, event_bus
+from dunamodmanager.core.exceptions import GameDownloadInProgressError
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.models import ModSourceType, ProviderModReference
 from dunamodmanager.core.models.enums import DownloadStatus
@@ -62,20 +63,6 @@ logger = logging.getLogger(__name__)
 
 _DOWNLOAD_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _MAX_DOWNLOAD_REDIRECTS = 10
-
-
-class GameDownloadInProgressError(RuntimeError):
-    """The game's download queue and its configuration are in conflicting use."""
-
-    def __init__(self, game_domain: str = "", message: str | None = None) -> None:
-        self.game_domain = game_domain
-        if message is None:
-            message = (
-                f"Downloads are currently blocked for game '{game_domain}'"
-                if game_domain
-                else "Downloads are currently blocked for this game"
-            )
-        super().__init__(message)
 
 
 @dataclass

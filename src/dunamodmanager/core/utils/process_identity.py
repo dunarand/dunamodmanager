@@ -19,6 +19,18 @@ def set_gui_process_identity() -> None:
         setthreadtitle(APP_NAME)
 
 
+def _is_in_application_scope() -> bool:
+    """Return True when the process is already inside a dedicated application scope."""
+    from pathlib import Path
+
+    try:
+        content = Path("/proc/self/cgroup").read_text()
+    except OSError:
+        return False
+    marker = f"app-{APP_ID}"
+    return any(marker in line for line in content.splitlines())
+
+
 def register_application_scope() -> None:
     """Move the GUI out of its launcher's cgroup before starting worker threads.
 
@@ -29,6 +41,9 @@ def register_application_scope() -> None:
     """
     import logging
     import os
+
+    if _is_in_application_scope():
+        return
 
     from gi.repository import Gio, GLib
 
@@ -74,6 +89,7 @@ def _wait_for_application_scope(scope: str) -> bool:
     cgroup_path = Path("/proc/self/cgroup")
     deadline = time.monotonic() + 3.0
     suffix = "/" + scope
+    delay = 0.001
     while True:
         try:
             if any(line.endswith(suffix) for line in cgroup_path.read_text().splitlines()):
@@ -82,4 +98,5 @@ def _wait_for_application_scope(scope: str) -> bool:
             return False
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.01)
+        time.sleep(delay)
+        delay = min(0.01, delay * 2.0)

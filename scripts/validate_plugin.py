@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -27,11 +28,16 @@ PLUGINS_DIR = ROOT / "src" / "dunamodmanager" / "configs" / "plugins"
 
 sys.path.insert(0, str(ROOT / "src"))
 from dunamodmanager.core.plugins import validation  # noqa: E402
+from dunamodmanager.core.plugins.overlay import (  # noqa: E402
+    BUNDLED_INDEX_FILENAME,
+    build_bundled_plugin_index,
+)
 from dunamodmanager.core.plugins.validation import (  # noqa: E402
     format_diagnostic,
     plugin_files,
     validate_game_yaml,
 )
+from dunamodmanager.core.utils.atomic_io import atomic_write_json  # noqa: E402
 
 
 def bundled_message_errors(path: Path) -> list[str]:
@@ -81,14 +87,58 @@ def validate_plugin_dir(plugin_dir: Path) -> list[str]:
     ]
 
 
+def validate_bundled_index(plugins_dir: Path = PLUGINS_DIR) -> list[str]:
+    """Verify that the bundled plugin alias index matches all bundled game.yaml files."""
+    index_path = plugins_dir / BUNDLED_INDEX_FILENAME
+    expected = build_bundled_plugin_index(plugins_dir)
+    if not index_path.is_file():
+        return [
+            f"Missing bundled plugin index {index_path}. "
+            "Run 'python scripts/validate_plugin.py --write-index' to generate it."
+        ]
+    try:
+        actual = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [
+            f"Invalid bundled plugin index {index_path}: {exc}. "
+            "Run 'python scripts/validate_plugin.py --write-index' to regenerate it."
+        ]
+    if actual != expected:
+        return [
+            f"Stale bundled plugin index {index_path}. "
+            "Run 'python scripts/validate_plugin.py --write-index' to update it."
+        ]
+    return []
+
+
+def write_bundled_index(plugins_dir: Path = PLUGINS_DIR) -> Path:
+    """Regenerate the bundled plugin alias index atomically."""
+    index_path = plugins_dir / BUNDLED_INDEX_FILENAME
+    atomic_write_json(index_path, build_bundled_plugin_index(plugins_dir))
+    return index_path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Validate dunamodmanager game plugin configurations"
     )
     parser.add_argument("path", nargs="?", help="Path to a plugin directory or supported YAML file")
     parser.add_argument("--all", action="store_true", help="Validate all bundled game plugins")
+    parser.add_argument(
+        "--write-index",
+        action="store_true",
+        help="Regenerate the bundled plugin lookup index JSON",
+    )
 
     args = parser.parse_args()
+
+    if args.write_index:
+        if args.path:
+            parser.error("path and --write-index are mutually exclusive")
+        index_path = write_bundled_index(PLUGINS_DIR)
+        print(f"Wrote bundled plugin index: {index_path}")
+        if not args.all:
+            return 0
 
     if args.all and args.path:
         parser.error("path and --all are mutually exclusive")
@@ -128,6 +178,12 @@ def main() -> int:
             total_errors += len(errors)
             for err in errors:
                 print(format_diagnostic(path, err), file=sys.stderr)
+
+    if args.all:
+        index_errors = validate_bundled_index(PLUGINS_DIR)
+        total_errors += len(index_errors)
+        for err in index_errors:
+            print(err, file=sys.stderr)
 
     if total_errors > 0:
         print(

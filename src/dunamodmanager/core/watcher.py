@@ -127,7 +127,7 @@ class DirectoryWatcher:
             timeout=0, shutdown_executor=False
         )  # Clear existing monitors without overlapping workers
         self._watch_plugins_dir()
-        for plugin in plugin_registry.get_all_plugins():
+        for plugin in plugin_registry.get_configured_plugins():
             if plugin.deployment_root:
                 self._watch_game_dirs(plugin.domain_name)
 

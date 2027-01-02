@@ -83,7 +83,7 @@ if TYPE_CHECKING:
 # in ~/.config/dunamodmanager/plugins/ cannot pollute the test suite.
 with tempfile.TemporaryDirectory() as _tmp_user_dir:
     _clean_overlay_loader = PluginOverlayLoader(user_dir=Path(_tmp_user_dir))
-    _clean_registry = GamePluginRegistry(overlay_loader=_clean_overlay_loader)
+    _clean_registry = GamePluginRegistry(overlay_loader=_clean_overlay_loader, eager=True)
     _pristine_plugins_snapshot: dict[str, Any] = copy.deepcopy(_clean_registry._plugins)
 
 _alias_lists: dict[int, list[str]] = {}

@@ -625,7 +625,7 @@ setup_python_environment() {
         export UV_CACHE_DIR="$XDG_CACHE_HOME/dunamodmanager/uv"
     fi
     UV_PROJECT_ENVIRONMENT="$VENV_DIR" uv sync \
-        --frozen --no-dev --python 3.14 --project "$SRC_DIR"
+        --frozen --no-dev --compile-bytecode --python 3.14 --project "$SRC_DIR"
     if [ "$SRC_DIR" = "${DEFAULT_INSTALL_DIR:-}" ] && [ ! -e "$SRC_DIR/.git" ]; then
         uv cache prune || warn "Could not prune the DMM package cache."
     fi

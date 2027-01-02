@@ -3,7 +3,6 @@ import logging
 import os
 from pathlib import Path
 
-from dunamodmanager.core.archive import get_archive_file_list
 from dunamodmanager.core.utils.formatting import format_date
 from dunamodmanager.gui.file_icons import get_file_icon_name
 from dunamodmanager.gui.utils.desktop import (
@@ -76,6 +75,8 @@ def build_nested_file_tree(paths: list[str]) -> dict:
 @functools.lru_cache(maxsize=128)
 def get_archive_contents(archive_path: Path) -> list[str]:
     """Inspect and return list of file paths inside a compressed archive."""
+    from dunamodmanager.core.archive import get_archive_file_list
+
     return get_archive_file_list(archive_path)
 
 

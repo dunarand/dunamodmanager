@@ -3,6 +3,8 @@
 All public functions perform blocking I/O and must run outside the GTK main loop.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import os
@@ -15,12 +17,10 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
 
-import requests
-
 from dunamodmanager.core.config import config
-from dunamodmanager.core.constants import USER_AGENT
 from dunamodmanager.core.image_cache import MAX_COVER_BYTES, MAX_COVER_REDIRECTS, is_valid_image
 from dunamodmanager.core.image_normalizer import normalize_and_save_image
 from dunamodmanager.core.plugins.artwork_paths import (
@@ -29,8 +29,14 @@ from dunamodmanager.core.plugins.artwork_paths import (
 )
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.steam import find_steam_app_artwork
-from dunamodmanager.core.utils.atomic_io import atomic_write_json, atomic_write_text
-from dunamodmanager.core.utils.fs import atomic_write_bytes
+from dunamodmanager.core.utils.atomic_io import (
+    atomic_write_bytes,
+    atomic_write_json,
+    atomic_write_text,
+)
+
+if TYPE_CHECKING:
+    import requests
 
 logger = logging.getLogger(__name__)
 
@@ -51,20 +57,49 @@ class CoverTooLargeError(CoverDownloadError):
     """A remote cover exceeded the encoded download limit."""
 
 
-class _CoverSession(requests.Session):
-    def get_redirect_target(self, resp: requests.Response) -> None:
-        # Even with allow_redirects=False, requests may read the redirect body
-        # while preparing Response.next. Inspect and follow redirects ourselves.
-        return None
+def _get_requests() -> Any:
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod
+
+        globals()["requests"] = mod
+    return mod
+
+
+def _get_cover_session_cls() -> type[Any]:
+    cls = globals().get("_CoverSession")
+    if cls is None:
+        req = _get_requests()
+
+        class _CoverSession(req.Session):
+            def get_redirect_target(self, resp: Any) -> None:
+                # Even with allow_redirects=False, requests may read the redirect body
+                # while preparing Response.next. Inspect and follow redirects ourselves.
+                return None
+
+        globals()["_CoverSession"] = _CoverSession
+        cls = _CoverSession
+    return cls
+
+
+def _get_user_agent() -> str:
+    ua = globals().get("USER_AGENT")
+    if ua is None:
+        from dunamodmanager.core.constants import USER_AGENT
+
+        ua = USER_AGENT
+        globals()["USER_AGENT"] = ua
+    return ua
 
 
 def _download_cover(session: requests.Session, url: str) -> bytes:
+    user_agent = _get_user_agent()
     for redirect in range(MAX_COVER_REDIRECTS + 1):
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise CoverDownloadError("Enter a valid HTTP or HTTPS image URL")
         with session.get(
-            url, headers={"User-Agent": USER_AGENT}, timeout=10, stream=True, allow_redirects=False
+            url, headers={"User-Agent": user_agent}, timeout=10, stream=True, allow_redirects=False
         ) as response:
             if response.status_code in (301, 302, 303, 307, 308):
                 location = response.headers.get("Location")
@@ -110,21 +145,23 @@ def _fetch_cover_image(
     with _cover_locks_guard:
         if not explicit and _remote_failures.get(key, 0) > time.monotonic():
             return None
+    req = _get_requests()
     try:
         data = _download_cover(session, url)
         if not is_valid_image(data):
             raise CoverDownloadError("Image is unsupported, oversized, or damaged")
-    except (requests.RequestException, ValueError) as err:
+    except (req.RequestException, ValueError) as err:
         with _cover_locks_guard:
             _remote_failures[key] = time.monotonic() + _REMOTE_RETRY_DELAY
             _remote_failures.move_to_end(key)
             if len(_remote_failures) > _MAX_REMOTE_FAILURES:
                 _remote_failures.popitem(last=False)
+        response = getattr(err, "response", None)
         reason = (
-            f"HTTP {err.response.status_code}"
-            if isinstance(err, requests.RequestException) and err.response is not None
+            f"HTTP {response.status_code}"
+            if isinstance(err, req.RequestException) and response is not None
             else type(err).__name__
-            if isinstance(err, requests.RequestException)
+            if isinstance(err, req.RequestException)
             else str(err)
         )
         logger.warning("Could not download remote cover for %s: %s", plugin.domain_name, reason)
@@ -328,7 +365,7 @@ def get_steam_card_artwork(plugin: BaseGamePlugin) -> bytes | None:
         root = _cache_dir(plugin)
         local = find_steam_app_artwork(app_id, card_only=True)
         base = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}"
-        with _CoverSession() as session:
+        with _get_cover_session_cls()() as session:
             for name in ("capsule_616x353", "header"):
                 if local and (name == "header" or local.stem == name):
                     data = _read_steam_card(local)
@@ -385,7 +422,7 @@ def _resolve_game_cover_path(
                     "header",
                 )
             )
-        with _CoverSession() as session:
+        with _get_cover_session_cls()() as session:
             for url in urls:
                 data = _fetch_cover_image(plugin, session, url)
                 if data is None:
@@ -450,7 +487,7 @@ def save_remote_game_cover(plugin: BaseGamePlugin, *, create_only: bool = False)
 
     if not plugin.cover_url:
         raise CoverDownloadError("Enter an HTTP or HTTPS image URL")
-    with _cover_lock(plugin), _CoverSession() as session:
+    with _cover_lock(plugin), _get_cover_session_cls()() as session:
         data = _fetch_cover_image(plugin, session, plugin.cover_url, explicit=True)
         assert data is not None
 
@@ -497,3 +534,13 @@ def reset_game_cover(plugin: BaseGamePlugin) -> Path | None:
     result = get_game_cover_path(plugin)
     _notify_cover_updated(plugin)
     return result
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        return _get_requests()
+    if name == "_CoverSession":
+        return _get_cover_session_cls()
+    if name == "USER_AGENT":
+        return _get_user_agent()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

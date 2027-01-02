@@ -32,17 +32,16 @@ from enum import StrEnum
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path, PureWindowsPath
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 from urllib.parse import urlsplit
 
 from packaging.version import InvalidVersion, Version
 
-from dunamodmanager.core.constants.app import APP_NAME, APP_RELEASE_STAGE, APP_VERSION
+from dunamodmanager.core.constants.app import APP_NAME
 from dunamodmanager.core.constants.archive import MAX_ARCHIVE_FILES, MAX_UNCOMPRESSED_SIZE_BYTES
 from dunamodmanager.core.constants.network import GITHUB_API_BASE_URL
 from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.release_stage import PRERELEASE_VERSION_PATTERN, RELEASE_VERSION_PATTERN
-from dunamodmanager.core.services import appimage_update as images
 from dunamodmanager.core.services.release_backups import (
     INSTALL_MARKER_NAME,
     INSTALL_MARKER_VALUE,
@@ -61,7 +60,17 @@ from dunamodmanager.core.utils.desktop_integration import (
 from dunamodmanager.core.utils.fs import exchange_paths
 from dunamodmanager.core.utils.xdg import xdg_cache_home, xdg_data_home
 
+if TYPE_CHECKING:
+    from dunamodmanager.core.services import appimage_update as images
+
 logger = logging.getLogger(__name__)
+
+
+def _appimage_update():
+    from dunamodmanager.core.services import appimage_update
+
+    return appimage_update
+
 
 DEFAULT_REPO = "dunarand/dunamodmanager"
 INSTALL_LOCK_NAME = ".dunamodmanager-install.lock"
@@ -264,7 +273,13 @@ class DmmUpdateService:
         if current_version is not None:
             self.current_version = current_version
         self.repo = repo
-        self._include_prereleases = APP_RELEASE_STAGE.is_prerelease
+        stage = globals().get("APP_RELEASE_STAGE")
+        if stage is None:
+            from dunamodmanager.core.constants.app import APP_RELEASE_STAGE
+
+            stage = APP_RELEASE_STAGE
+
+        self._include_prereleases = stage.is_prerelease
         cache_name = (
             "dmm_prerelease_update_cache.json"
             if self._include_prereleases
@@ -283,7 +298,13 @@ class DmmUpdateService:
         try:
             return version(APP_NAME)
         except PackageNotFoundError:
-            return APP_VERSION
+            app_version = globals().get("APP_VERSION")
+            if app_version is None:
+                from dunamodmanager.core.constants.app import APP_VERSION
+
+                app_version = APP_VERSION
+
+            return app_version
 
     @staticmethod
     def _resolve_app_root() -> Path:
@@ -489,6 +510,7 @@ class DmmUpdateService:
                 return None
             self._validate_asset_url(tag, name, url)
             self._validate_asset_url(tag, sidecar, urls.get(sidecar))
+            images = _appimage_update()
             size = next(item.get("size") for item in matches if item["name"] == name)
             if type(size) is not int or not 0 < size <= images.IMAGE_LIMIT:
                 return None
@@ -604,6 +626,7 @@ class DmmUpdateService:
         def failure(message: str) -> DmmUpdateResult:
             return DmmUpdateResult(False, message, previous_version=previous)
 
+        images = _appimage_update()
         if (
             not approved
             or not release.image
@@ -1886,6 +1909,7 @@ class DmmUpdateService:
                 return None
             image = None
             if self.is_appimage():
+                images = _appimage_update()
                 raw = data.get("image")
                 if not isinstance(raw, dict):
                     return None
@@ -1977,3 +2001,11 @@ def recover_interrupted_swap_on_startup() -> bool:
     except OSError as err:
         logger.warning("Startup update swap recovery failed: %s", err)
         return False
+
+
+def __getattr__(name: str) -> object:
+    if name in ("APP_VERSION", "APP_RELEASE_STAGE"):
+        from dunamodmanager.core.constants import app as app_constants
+
+        return getattr(app_constants, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

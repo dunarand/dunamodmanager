@@ -7,7 +7,6 @@ import logging
 from typing import TYPE_CHECKING
 
 from dunamodmanager.core.analytics.models import RGBA, CardTheme
-from dunamodmanager.core.image_normalizer import load_gdk_pixbuf
 
 if TYPE_CHECKING:
     from gi.repository import GdkPixbuf
@@ -63,6 +62,8 @@ class PaletteExtractor:
         width = pixbuf.get_width()
         height = pixbuf.get_height()
         if width > 96 or height > 96:
+            from dunamodmanager.core.image_normalizer import load_gdk_pixbuf
+
             gdk_pixbuf = load_gdk_pixbuf()
             scaled = pixbuf.scale_simple(96, 96, gdk_pixbuf.InterpType.BILINEAR)
             if scaled:
