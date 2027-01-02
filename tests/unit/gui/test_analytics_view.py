@@ -1671,3 +1671,182 @@ def test_card_studio_export_format_and_2x_scale(
 
     studio._on_destroy()
     studio.run_dispose()
+
+
+def test_analytics_theme_selection_keeps_artwork_palette_while_reextracting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Switching artwork keeps the previous derived palette until re-extraction settles."""
+    from gi.repository import GdkPixbuf
+
+    from dunamodmanager.gui.views.analytics import theme_selection as module
+    from dunamodmanager.gui.views.analytics.theme_selection import AnalyticsThemeSelection
+
+    pending = []
+    monkeypatch.setattr(
+        module,
+        "run_in_background",
+        lambda task, done, fail: pending.append((task, done, fail)),
+    )
+
+    cover_a = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 8, 8)
+    cover_a.fill(0xCC2244FF)
+    cover_b = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 8, 8)
+    cover_b.fill(0x2288CCFF)
+    cover_c = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 8, 8)
+    cover_c.fill(0x33AA44FF)
+
+    selection = AnalyticsThemeSelection()
+    try:
+        system = selection.palette
+        selection.select(1)  # Artwork Derived
+        selection.set_artwork(cover_a)
+        extract_a, done_a, _ = pending.pop()
+        done_a(extract_a())
+        palette_a = selection.palette
+        assert palette_a.name == "Artwork Derived"
+        assert palette_a != system
+
+        # Switching to cover_b retains palette_a while extraction is in flight.
+        selection.set_artwork(cover_b)
+        assert len(pending) == 1
+        assert selection.palette == palette_a
+        assert not selection.uses_system_palette
+
+        extract_b, done_b, _ = pending.pop()
+        done_b(extract_b())
+        palette_b = selection.palette
+        assert palette_b.name == "Artwork Derived"
+        assert palette_b != palette_a
+
+        # Stale completion from an older cover is ignored; None result falls back to system.
+        selection.set_artwork(cover_c)
+        _, done_c, fail_c = pending.pop()
+        done_a(palette_a)
+        assert selection.palette == palette_b
+        done_c(None)
+        assert selection.palette == system
+        assert selection.uses_system_palette
+
+        # Extraction failure also falls back cleanly to system palette.
+        selection.set_artwork(cover_a)
+        extract_a2, done_a2, _ = pending.pop()
+        done_a2(extract_a2())
+        assert selection.palette == palette_a
+        selection.set_artwork(cover_c)
+        _, _, fail_c2 = pending.pop()
+        fail_c2(ValueError("extraction failed"))
+        assert selection.palette == system
+        assert selection.uses_system_palette
+    finally:
+        selection.close()
+
+
+def test_card_studio_defers_initial_render_until_cover_resolves_or_fails(
+    sample_report: ModlistAnalyticsReport,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CardStudioView avoids painting the no-artwork fallback while initial cover loads."""
+    from gi.repository import GdkPixbuf, GLib
+
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.gui.views.analytics import card_studio_view as module
+
+    pending = []
+    rendered_covers: list[object] = []
+    fallback_timers: list[tuple[int, object]] = []
+    removed_timers: list[int] = []
+
+    monkeypatch.setattr(
+        module.plugin_registry,
+        "get_plugin",
+        lambda domain: BaseGamePlugin(game_id=domain, domain_name=domain, display_name="Test Game"),
+    )
+    monkeypatch.setattr(
+        module,
+        "run_in_background",
+        lambda task, done, fail: pending.append((task, done, fail)),
+    )
+
+    orig_render = module.CardRenderer.render_to_surface
+
+    def spy_render(report, config, cover=None, **kwargs):
+        rendered_covers.append(cover)
+        return orig_render(report, config, cover, **kwargs)
+
+    monkeypatch.setattr(module.CardRenderer, "render_to_surface", staticmethod(spy_render))
+
+    orig_timeout_add = GLib.timeout_add
+    orig_source_remove = GLib.source_remove
+
+    def fake_timeout_add(interval: int, callback, *args):
+        if interval == 300:
+            timer_id = 9000 + len(fallback_timers) + 1
+            fallback_timers.append((timer_id, callback))
+            return timer_id
+        return orig_timeout_add(interval, callback, *args)
+
+    def fake_source_remove(timer_id: int) -> bool:
+        if timer_id >= 9000:
+            removed_timers.append(timer_id)
+            return True
+        return orig_source_remove(timer_id)
+
+    monkeypatch.setattr(GLib, "timeout_add", fake_timeout_add)
+    monkeypatch.setattr(GLib, "source_remove", fake_source_remove)
+
+    cover = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 640, 360)
+    cover.fill(0x224466FF)
+
+    studio = CardStudioView()
+    try:
+        studio.set_report(replace(sample_report, game_domain="first_game"))
+        assert len(pending) == 1
+        assert len(fallback_timers) == 1
+
+        # Triggering a render while cover load is pending must not paint the no-artwork fallback.
+        studio._render_preview_now()
+        assert rendered_covers == []
+
+        # Completing the cover load cancels the fallback timer and paints with artwork.
+        _, done, _ = pending.pop()
+        done(cover)
+        assert fallback_timers[0][0] in removed_timers
+        studio._render_preview_now()
+        assert rendered_covers == [cover]
+
+        # When cover loading fails for a newly selected game, fallback renders once failure settles.
+        studio.set_report(replace(sample_report, game_domain="second_game"))
+        studio._render_preview_now()
+        assert rendered_covers == [cover]
+        _, _, failed = pending.pop()
+        failed(OSError("cover missing"))
+        assert fallback_timers[1][0] in removed_timers
+        studio._render_preview_now()
+        assert rendered_covers == [cover, None]
+
+        # If cover loading stalls past the fallback timeout, fallback renders cleanly.
+        studio.set_report(replace(sample_report, game_domain="third_game"))
+        assert len(fallback_timers) == 3
+        studio._render_preview_now()
+        assert rendered_covers == [cover, None]
+        assert fallback_timers[2][1]() is False
+        studio._render_preview_now()
+        assert rendered_covers == [cover, None, None]
+
+        # Switching to Minimalist while loading cancels the fallback timer and renders immediately;
+        # switching back to Library Banner while still loading re-arms it, and destroy cancels it.
+        studio.set_report(replace(sample_report, game_domain="fourth_game"))
+        assert len(fallback_timers) == 4
+        studio.artwork_source_row.set_selected(3)  # Minimalist
+        assert fallback_timers[3][0] in removed_timers
+        studio._render_preview_now()
+        assert rendered_covers == [cover, None, None, None]
+
+        studio.artwork_source_row.set_selected(0)  # Library Banner (still loading)
+        assert len(fallback_timers) == 5
+        studio._on_destroy()
+        assert fallback_timers[4][0] in removed_timers
+    finally:
+        studio._on_destroy()
+        studio.run_dispose()

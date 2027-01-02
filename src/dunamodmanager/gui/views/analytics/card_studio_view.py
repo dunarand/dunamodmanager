@@ -86,6 +86,9 @@ class CardStudioView(Gtk.Box):
 
         self._cover_task_id = 0
         self._custom_file_task_id = 0
+        self._cover_loading = False
+        self._cover_domain = ""
+        self._cover_fallback_timer_id = 0
         self._is_destroyed = False
         self._build_ui()
         self._theme_handler_id = self._theme_selection.connect("changed", self._on_palette_changed)
@@ -639,7 +642,7 @@ class CardStudioView(Gtk.Box):
         self.report = report
 
         self._sync_controls()
-        self._load_cover_pixbuf(report.game_domain)
+        self._load_cover_pixbuf(report.game_domain, keep_current=True)
 
     def _on_cover_updated(self, event: GameCoverArtUpdated) -> None:
         if (
@@ -647,22 +650,76 @@ class CardStudioView(Gtk.Box):
             and self.report
             and self.report.game_domain == event.domain_name
         ):
-            self._load_cover_pixbuf(event.domain_name)
+            self._load_cover_pixbuf(event.domain_name, keep_current=True)
 
-    def _load_cover_pixbuf(self, game_domain: str) -> None:
+    def _cancel_cover_fallback_timer(self) -> None:
+        if self._cover_fallback_timer_id > 0:
+            GLib.source_remove(self._cover_fallback_timer_id)
+            self._cover_fallback_timer_id = 0
+
+    def _arm_cover_fallback_timer(self, ticket: int) -> None:
+        if self._cover_fallback_timer_id > 0 or getattr(self, "_is_destroyed", False):
+            return
+
+        def _on_cover_fallback_timeout() -> bool:
+            self._cover_fallback_timer_id = 0
+            if (
+                ticket != self._cover_task_id
+                or getattr(self, "_is_destroyed", False)
+                or not self._cover_loading
+            ):
+                return False
+            self._cover_loading = False
+            self._theme_selection.set_artwork(self.get_active_cover_pixbuf())
+            self._sync_layout_controls()
+            self.queue_render()
+            return False
+
+        self._cover_fallback_timer_id = GLib.timeout_add(300, _on_cover_fallback_timeout)
+
+    def _is_waiting_for_game_cover(self) -> bool:
+        return self._cover_loading and self._artwork_source_index in (0, 1)
+
+    def _load_cover_pixbuf(self, game_domain: str, *, keep_current: bool = False) -> None:
         """Load original artwork off the main loop; ignore superseded results."""
         self._cover_task_id += 1
         ticket = self._cover_task_id
-        self._cover_pixbuf = None
-        self._library_banner_pixbuf = None
-        self._theme_selection.set_artwork(self.get_active_cover_pixbuf())
-        self._sync_layout_controls()
-        self.queue_render()
-        if not game_domain or game_domain.strip().lower() == "all_games":
-            return
-        plugin = plugin_registry.get_plugin(game_domain)
+        self._cancel_cover_fallback_timer()
+
+        normalized_domain = game_domain.strip() if game_domain else ""
+        plugin = (
+            None
+            if not normalized_domain or normalized_domain.lower() == "all_games"
+            else plugin_registry.get_plugin(game_domain)
+        )
         if not plugin:
+            self._cover_loading = False
+            self._cover_domain = ""
+            self._cover_pixbuf = None
+            self._library_banner_pixbuf = None
+            self._theme_selection.set_artwork(self.get_active_cover_pixbuf())
+            self._sync_layout_controls()
+            self.queue_render()
             return
+
+        preserve_existing = (
+            keep_current and self._cover_domain == game_domain and self._cover_pixbuf is not None
+        )
+        self._cover_domain = game_domain
+        if not preserve_existing:
+            self._cover_pixbuf = None
+            self._library_banner_pixbuf = None
+            self._cover_loading = True
+            self._sync_layout_controls()
+            if not self._is_waiting_for_game_cover():
+                self._theme_selection.set_artwork(self.get_active_cover_pixbuf())
+                self.queue_render()
+            else:
+                self._arm_cover_fallback_timer(ticket)
+        else:
+            self._cover_loading = False
+            self._sync_layout_controls()
+            self.queue_render()
 
         def load() -> GdkPixbuf.Pixbuf | None:
             data = get_game_cover_bytes(plugin, original=True)
@@ -676,6 +733,8 @@ class CardStudioView(Gtk.Box):
         def loaded(pixbuf: GdkPixbuf.Pixbuf | None) -> None:
             if ticket != self._cover_task_id or getattr(self, "_is_destroyed", False):
                 return
+            self._cancel_cover_fallback_timer()
+            self._cover_loading = False
             self._cover_pixbuf = pixbuf
             self._library_banner_pixbuf = pixbuf
             self._theme_selection.set_artwork(self.get_active_cover_pixbuf())
@@ -684,6 +743,14 @@ class CardStudioView(Gtk.Box):
 
         def failed(error: Exception) -> None:
             logger.warning("Failed loading analytics card artwork for %s: %s", game_domain, error)
+            if ticket != self._cover_task_id or getattr(self, "_is_destroyed", False):
+                return
+            self._cancel_cover_fallback_timer()
+            if self._cover_loading:
+                self._cover_loading = False
+                self._theme_selection.set_artwork(self.get_active_cover_pixbuf())
+                self._sync_layout_controls()
+                self.queue_render()
 
         run_in_background(load, loaded, failed)
 
@@ -1056,6 +1123,11 @@ class CardStudioView(Gtk.Box):
         if self._artwork_source_index == 2:
             self._pick_custom_image_file()
 
+        if self._is_waiting_for_game_cover():
+            self._arm_cover_fallback_timer(self._cover_task_id)
+        else:
+            self._cancel_cover_fallback_timer()
+
         # Update stat chips capacity based on artwork presence
         self._sync_layout_controls()
         self._update_canvas_cursor()
@@ -1286,7 +1358,7 @@ class CardStudioView(Gtk.Box):
 
     def _render_preview_now(self) -> None:
         """Render the current analytics card surface and schedule a canvas repaint."""
-        if not self.report or self._is_destroyed:
+        if not self.report or self._is_destroyed or self._is_waiting_for_game_cover():
             return
         try:
             active_cover = self.get_active_cover_pixbuf()
@@ -1319,6 +1391,8 @@ class CardStudioView(Gtk.Box):
         self._is_destroyed = True
         self._cover_task_id += 1
         self._custom_file_task_id += 1
+        self._cover_loading = False
+        self._cancel_cover_fallback_timer()
         self._theme_selection.disconnect(self._theme_handler_id)
         if self._owns_theme_selection:
             self._theme_selection.close()

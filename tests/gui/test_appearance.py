@@ -16,7 +16,7 @@ from dunamodmanager.core.appearance import (  # noqa: E402
     builtin_palette,
 )
 from dunamodmanager.core.config import config  # noqa: E402
-from dunamodmanager.core.events import GameCoverArtUpdated, event_bus  # noqa: E402
+from dunamodmanager.core.events import GameCoverArtUpdated, GameSelected, event_bus  # noqa: E402
 from dunamodmanager.core.i18n import translate  # noqa: E402
 from dunamodmanager.gui import appearance  # noqa: E402
 from dunamodmanager.gui.appearance import AppearanceController  # noqa: E402
@@ -287,4 +287,110 @@ def test_unavailable_theme_uses_system_without_rewriting_config(theme_id) -> Non
         assert controller.selected_id == SYSTEM_THEME
         assert config.appearance_theme == theme_id
     finally:
+        controller.close()
+
+
+def test_game_selected_event_updates_artwork_theme_and_unsubscribes_on_close(monkeypatch) -> None:
+    from gi.repository import GLib
+
+    config.appearance_theme = ARTWORK_THEME
+    config.active_game_id = "test_initial"
+    requests = []
+    monkeypatch.setattr(
+        appearance,
+        "run_in_background",
+        lambda task, success, error: requests.append((task, success, error)),
+    )
+    controller = AppearanceController(config)
+    try:
+        assert len(requests) == 1
+        requests[0][1]("#112233")
+        assert controller.editor_base().accent == "#112233"
+
+        event_bus.publish(GameSelected(game_id="test_newly_added"))
+        assert len(requests) == 2
+        requests[1][1]("#aa5522")
+        assert controller.editor_base().accent == "#aa5522"
+
+        # Clearing the game synchronously after GameSelected must not revert to the old game.
+        event_bus.publish(GameSelected(game_id="test_transient"))
+        controller.set_game("")
+        ctx = GLib.MainContext.default()
+        while ctx.pending():
+            ctx.iteration(False)
+        assert not controller.artwork_available
+        assert not controller.artwork_loading
+    finally:
+        controller.close()
+
+    count_before_close_event = len(requests)
+    event_bus.publish(GameSelected(game_id="test_after_close"))
+    ctx = GLib.MainContext.default()
+    while ctx.pending():
+        ctx.iteration(False)
+    assert len(requests) == count_before_close_event
+
+
+def test_artwork_game_switch_keeps_current_theme_until_loaded_and_caches(monkeypatch) -> None:
+    apply_app_css()
+    config.appearance_theme = ARTWORK_THEME
+    config.active_game_id = "test_first"
+    requests = []
+    monkeypatch.setattr(
+        appearance,
+        "run_in_background",
+        lambda task, success, error: requests.append((success, error)),
+    )
+    monkeypatch.setattr(appearance, "get_game_domain", lambda game: f"{game}_domain")
+    sample = Adw.Window()
+    badge = Gtk.Label(label="Accent", css_classes=["requirement-badge", "badge-accent"])
+    sample.set_content(badge)
+    sample.realize()
+    system_accent = badge.get_color().to_string()
+    controller = AppearanceController(config)
+    try:
+        assert len(requests) == 1
+        requests[0][0]("#114488")
+        assert controller.artwork_available
+        first_accent = controller.editor_base().accent
+        assert first_accent == "#114488"
+        first_badge_color = badge.get_color().to_string()
+        assert first_badge_color != system_accent
+
+        # Switching to another game keeps the current artwork theme until extraction finishes.
+        controller.set_game("test_second")
+        assert len(requests) == 2
+        assert controller.artwork_loading
+        assert controller.artwork_available
+        assert controller.editor_base().accent == "#114488"
+        assert badge.get_color().to_string() == first_badge_color
+
+        requests[1][0]("#884411")
+        assert not controller.artwork_loading
+        assert controller.editor_base().accent == "#884411"
+
+        # Switching back to the first game hits the cache without spawning a worker.
+        controller.set_game("test_first")
+        assert len(requests) == 2
+        assert not controller.artwork_loading
+        assert controller.editor_base().accent == "#114488"
+
+        # Cover art updates for an inactive game invalidate its cached accent.
+        event_bus.publish(GameCoverArtUpdated(domain_name="test_second_domain"))
+        wait_until(lambda: "test_second" not in controller._artwork_cache)
+        controller.set_game("test_second")
+        assert len(requests) == 3
+        requests[2][0]("#226633")
+        assert controller.editor_base().accent == "#226633"
+
+        # Switching to a game without artwork falls back to system after extraction resolves.
+        controller.set_game("test_missing")
+        assert len(requests) == 4
+        assert controller.editor_base().accent == "#226633"
+        requests[3][0](None)
+        assert not controller.artwork_loading
+        assert not controller.artwork_available
+        assert badge.get_color().to_string() == system_accent
+    finally:
+        sample.destroy()
         controller.close()
