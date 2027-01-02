@@ -428,7 +428,7 @@ def _fixture_uid(label):
 
 
 def test_dependency_graph_window_ellipsization_and_webkit_teardown(monkeypatch):
-    """DependencyGraphWindow ellipsizes header/inspector labels and unloads WebKit on close."""
+    """DependencyGraphWindow ellipsizes header/inspector labels and terminates WebKit on close."""
     Adw.init()
     mock_mgr = MagicMock()
     mock_mgr.get_library_dependency_graph.return_value = {"nodes": [], "edges": []}
@@ -436,19 +436,12 @@ def test_dependency_graph_window_ellipsization_and_webkit_teardown(monkeypatch):
     load = MagicMock()
     evaluate = MagicMock()
     stop = MagicMock()
+    terminate = MagicMock()
 
-    def load_uri(webview, uri):
-        if uri == "about:blank":
-            webview.emit("load-changed", WebKit.LoadEvent.FINISHED)
-            message = JavaScriptCore.Value.new_string(
-                JavaScriptCore.Context.new(), '{"action":"nodeSelected","node":{"id":"late"}}'
-            )
-            webview.get_user_content_manager().emit("script-message-received::dmm", message)
-        load(uri)
-
-    monkeypatch.setattr(WebKit.WebView, "load_uri", load_uri)
+    monkeypatch.setattr(WebKit.WebView, "load_uri", lambda _webview, uri: load(uri))
     monkeypatch.setattr(WebKit.WebView, "evaluate_javascript", evaluate)
     monkeypatch.setattr(WebKit.WebView, "stop_loading", stop)
+    monkeypatch.setattr(WebKit.WebView, "terminate_web_process", terminate)
 
     parent = Gtk.Window()
     win = DependencyGraphWindow(
@@ -463,26 +456,97 @@ def test_dependency_graph_window_ellipsization_and_webkit_teardown(monkeypatch):
         assert win.inspector_label.get_ellipsize() == Pango.EllipsizeMode.END
 
         view = win.graph_view
-        view.on_node_selected = MagicMock()
+        on_node_selected = MagicMock()
+        view.on_node_selected = on_node_selected
         view.set_graph_data([{"id": "pending"}], [])
-        ucm = view.webview.get_user_content_manager()
+        webview = view.webview
+        assert webview is not None
+        ucm = webview.get_user_content_manager()
         unregister = MagicMock(wraps=ucm.unregister_script_message_handler)
         monkeypatch.setattr(ucm, "unregister_script_message_handler", unregister)
         load.reset_mock()
 
         win.close()
+        # Repeated cleanup must remain idempotent after teardown.
         view.cleanup()
+
+        # Late WebKit signals after teardown must not trigger graph callbacks.
+        webview.emit("load-changed", WebKit.LoadEvent.FINISHED)
+        message = JavaScriptCore.Value.new_string(
+            JavaScriptCore.Context.new(), '{"action":"nodeSelected","node":{"id":"late"}}'
+        )
+        ucm.emit("script-message-received::dmm", message)
 
         unregister.assert_called_once_with("dmm", None)
         stop.assert_called_once()
-        load.assert_called_once_with("about:blank")
+        terminate.assert_called_once()
+        load.assert_not_called()
         evaluate.assert_not_called()
-        view.on_node_selected.assert_not_called()
+        on_node_selected.assert_not_called()
+        assert view.webview is None
+        assert view.on_node_selected is None
         assert view._pending_payload is None
+        assert win.graph_view is None
         assert DependencyGraphWindow._instance is None
     finally:
         win.destroy()
         parent.destroy()
+
+
+def test_dependency_graph_window_and_webview_are_garbage_collected_on_close(monkeypatch):
+    """Closing a presented DependencyGraphWindow breaks C/Python cycles and collects WebKit."""
+    import weakref
+
+    from tests.async_helpers import reclaim_weakrefs
+
+    Adw.init()
+    mock_mgr = MagicMock()
+    mock_mgr.get_library_dependency_graph.return_value = {"nodes": [], "edges": []}
+    monkeypatch.setattr(
+        "dunamodmanager.gui.dependency_graph.window.run_in_background",
+        lambda *_args, **_kwargs: None,
+    )
+
+    def _release_from_window_tracker(*windows: Gtk.Window) -> None:
+        closure = getattr(Gtk.Window.__init__, "__closure__", None) or ()
+        for cell in closure:
+            val = cell.cell_contents
+            if isinstance(val, list):
+                for tracked in windows:
+                    while tracked in val:
+                        val.remove(tracked)
+
+    def _open_and_close() -> tuple[weakref.ReferenceType[object], ...]:
+        parent = Gtk.Window()
+        win = DependencyGraphWindow("test_game", mock_mgr, parent_window=parent)
+        view = win.graph_view
+        assert view is not None
+        webview = view.webview
+        assert webview is not None
+        ucm = webview.get_user_content_manager()
+        actions = win.actions
+
+        refs = (
+            weakref.ref(webview),
+            weakref.ref(ucm),
+            weakref.ref(view),
+            weakref.ref(win),
+            weakref.ref(actions),
+        )
+        Gtk.Widget.set_visible(win, True)
+        win.close()
+        parent.destroy()
+        _release_from_window_tracker(win, parent)
+        return refs
+
+    webview_ref, ucm_ref, view_ref, win_ref, actions_ref = _open_and_close()
+    reclaim_weakrefs(webview_ref, ucm_ref, view_ref, win_ref, actions_ref)
+
+    assert webview_ref() is None
+    assert ucm_ref() is None
+    assert view_ref() is None
+    assert win_ref() is None
+    assert actions_ref() is None
 
 
 def test_ignored_dependency_selector_dialog_markup_and_bulk_buttons(tmp_path: Path, request):

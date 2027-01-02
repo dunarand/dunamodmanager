@@ -245,8 +245,8 @@ class DependencyGraphWindow(Adw.Window):
         self._closed: bool = False
         self._refresh_generation = 0
         self._sync_in_progress = False
-        self.connect("close-request", self._on_window_close)
-        self.connect("destroy", self._on_window_close)
+        self._close_request_handler_id: int = self.connect("close-request", self._on_window_close)
+        self._destroy_handler_id: int = self.connect("destroy", self._on_window_close)
 
         self.game_name = game_name
         self.manager = mod_manager
@@ -275,6 +275,7 @@ class DependencyGraphWindow(Adw.Window):
         key_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         key_controller.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_controller)
+        self._key_controller: Gtk.EventControllerKey | None = key_controller
 
         # Toast Overlay wrapper
         self.toast_overlay = Adw.ToastOverlay()
@@ -320,19 +321,26 @@ class DependencyGraphWindow(Adw.Window):
         zoom_in_btn = icons.create_symbolic_button(
             icons.ZOOM_IN, tooltip_text=translate("ui.dependency_graph.zoom_in")
         )
-        zoom_in_btn.connect("clicked", lambda _: self.graph_view.zoom_in())
+        zoom_in_btn.connect(
+            "clicked", lambda _: self.graph_view.zoom_in() if self.graph_view is not None else None
+        )
         header.pack_end(zoom_in_btn)
 
         zoom_out_btn = icons.create_symbolic_button(
             icons.ZOOM_OUT, tooltip_text=translate("ui.dependency_graph.zoom_out")
         )
-        zoom_out_btn.connect("clicked", lambda _: self.graph_view.zoom_out())
+        zoom_out_btn.connect(
+            "clicked", lambda _: self.graph_view.zoom_out() if self.graph_view is not None else None
+        )
         header.pack_end(zoom_out_btn)
 
         reset_btn = icons.create_symbolic_button(
             icons.FIT_GRAPH, tooltip_text=translate("ui.dependency_graph.reset_view")
         )
-        reset_btn.connect("clicked", lambda _: self.graph_view.reset_view())
+        reset_btn.connect(
+            "clicked",
+            lambda _: self.graph_view.reset_view() if self.graph_view is not None else None,
+        )
         header.pack_end(reset_btn)
 
         main_box.append(header)
@@ -496,12 +504,16 @@ class DependencyGraphWindow(Adw.Window):
         _keycode: int,
         _state: Gdk.ModifierType,
     ) -> bool:
+        if self._closed or self.graph_view is None:
+            return False
         if keyval == Gdk.KEY_Escape:
             self.graph_view.handle_escape()
             return True
         return False
 
     def _on_metrics_updated(self, metrics: dict[str, Any]) -> None:
+        if self._closed or self.metrics_label is None:
+            return
         nodes = metrics.get("nodes", 0) or metrics.get("totalNodes", 0)
         edges = metrics.get("edges", 0) or metrics.get("totalEdges", 0)
         missing = metrics.get("missing", 0) or metrics.get("missingCount", 0)
@@ -543,6 +555,8 @@ class DependencyGraphWindow(Adw.Window):
 
     def _on_multi_nodes_selected(self, nodes: list[dict[str, Any]]) -> None:
         """Show count of multi-selected nodes in status bar."""
+        if self._closed or self.inspector_label is None:
+            return
         if len(nodes) > 1:
             names = ", ".join(n.get("name", "") for n in nodes[:3])
             if len(nodes) > 3:
@@ -561,12 +575,18 @@ class DependencyGraphWindow(Adw.Window):
             self.inspector_label.set_text(translate("ui.dependency_graph.hint_multi"))
 
     def show_toast(self, message: str) -> None:
+        if self._closed or self.toast_overlay is None:
+            return
         self.toast_overlay.add_toast(make_plain_toast(message, timeout=3))
 
     def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        if self._closed or self.graph_view is None:
+            return
         self.graph_view.set_search_query(entry.get_text(), cycle_next=False)
 
     def _on_search_activate(self, entry: Gtk.SearchEntry) -> None:
+        if self._closed or self.graph_view is None:
+            return
         self.graph_view.set_search_query(entry.get_text(), cycle_next=True)
 
     def _on_node_selected(self, node: dict[str, Any] | None) -> None:
@@ -873,11 +893,17 @@ class DependencyGraphWindow(Adw.Window):
         super().close()
 
     def _on_window_close(self, _win: Any = None) -> bool:
-        if self._closed:
+        if getattr(self, "_closed", True):
             if DependencyGraphWindow._instance is self:
                 DependencyGraphWindow._instance = None
             return False
         self._closed = True
+        for attr in ("_close_request_handler_id", "_destroy_handler_id"):
+            handler_id = getattr(self, attr, 0)
+            if handler_id:
+                setattr(self, attr, 0)
+                if self.handler_is_connected(handler_id):
+                    self.disconnect(handler_id)
         self.actions.cleanup()
 
         if self._refresh_debounce_id != 0:
@@ -896,16 +922,52 @@ class DependencyGraphWindow(Adw.Window):
             try:
                 graph_view.cleanup()
             except Exception as e:
-                logger.debug("Error disconnecting graph callbacks: %s", e)
-            webview = graph_view.webview
+                logger.debug("Error cleaning up dependency graph view: %s", e)
+
+        key_controller = getattr(self, "_key_controller", None)
+        if key_controller is not None:
+            self._key_controller = None
             try:
-                webview.stop_loading()
+                self.remove_controller(key_controller)
             except Exception as e:
-                logger.debug("Error stopping WebKit load: %s", e)
-            try:
-                webview.load_uri("about:blank")
-            except Exception as e:
-                logger.debug("Error unloading WebKit view: %s", e)
+                logger.debug("Error removing key controller: %s", e)
+
+        try:
+            self.set_focus(None)
+        except Exception as e:
+            logger.debug("Error clearing window focus: %s", e)
+        try:
+            self.set_content(None)
+        except Exception as e:
+            logger.debug("Error detaching window content: %s", e)
+        try:
+            self.set_application(None)
+        except Exception as e:
+            logger.debug("Error detaching window from application: %s", e)
+
+        # Break Python -> C widget-tree reference cycles so GTK/WebKit objects
+        # are finalized immediately after close rather than staying pinned by
+        # child GClosure handlers.
+        for attr in (
+            "graph_view",
+            "toast_overlay",
+            "graph_overlay",
+            "search_entry",
+            "sync_all_btn",
+            "sub_lbl",
+            "loading_box",
+            "loading_spinner",
+            "loading_label",
+            "legend_card",
+            "legend_expander",
+            "inspector_box",
+            "inspector_label",
+            "metrics_label",
+            "parent_window",
+            "manager",
+        ):
+            if hasattr(self, attr):
+                setattr(self, attr, None)
 
         if DependencyGraphWindow._instance is self:
             DependencyGraphWindow._instance = None
