@@ -461,8 +461,11 @@ class ModSyncController(BaseController):
                 self.window._update_empty_status_page(game_name)
                 self.window.stack.set_visible_child_name("empty")
 
-        if hasattr(self.window, "downloads_pane") and self.window.downloads_pane:
-            self.window.downloads_pane.ensure_polling()
+        from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
+
+        downloads = get_mounted_pane(self.window, "downloads", "downloads_pane")
+        if downloads is not None:
+            downloads.ensure_polling()
 
         def _finalize_ui_and_emit() -> bool:
             self._finish_idle_source_id = 0
