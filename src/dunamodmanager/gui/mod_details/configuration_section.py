@@ -294,6 +294,12 @@ class ModConfigurationSection(Gtk.Box):
     def invalidate_pending(self) -> None:
         """Discard inspection results when the owning pane changes selection or closes."""
         self._bind_generation += 1
+        task = getattr(self, "_inspect_task", None)
+        if task is not None:
+            self._inspect_task = None
+            cancel = getattr(task, "cancel", None)
+            if callable(cancel):
+                cancel()
 
     def _clear_state(self) -> None:
         """Release cached recipe and variant references when unbound."""
@@ -373,7 +379,7 @@ class ModConfigurationSection(Gtk.Box):
             if generation == self._bind_generation and self._current_item is item:
                 self.set_visible(False)
 
-        run_in_background(_inspect, _apply, _failed)
+        self._inspect_task = run_in_background(_inspect, _apply, _failed)
 
     @staticmethod
     def _inspect_configuration(manager, g_name, mod_uid, title, act_file, issues, is_enabled):

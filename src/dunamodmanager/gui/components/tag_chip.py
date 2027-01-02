@@ -151,10 +151,33 @@ class TagChip(Gtk.Box):
                 self.update_property([Gtk.AccessibleProperty.DESCRIPTION], [self.description])
         else:
             self.set_tooltip_text(self.tag_name)
+            if getattr(self, "_interactive", False):
+                self.update_property([Gtk.AccessibleProperty.DESCRIPTION], [""])
 
     def set_description(self, desc: str) -> None:
         """Update tag description and refresh tooltip."""
         self.description = desc
+        self._update_tooltip()
+
+    def configure(
+        self,
+        tag_name: str,
+        color: str | None = None,
+        description: str | None = None,
+    ) -> None:
+        """Update tag label, color styling, and tooltip in-place for widget reuse."""
+        if self.tag_name != tag_name:
+            self.tag_name = tag_name
+            self.label.set_text(tag_name)
+            if getattr(self, "_interactive", False):
+                self.update_property([Gtk.AccessibleProperty.LABEL], [tag_name])
+        new_color = color or "#3584e4"
+        if self.color != new_color or self._color_css_class is None:
+            self.color = new_color
+            self._apply_color_style(new_color)
+        new_desc = description or ""
+        if self.description != new_desc:
+            self.description = new_desc
         self._update_tooltip()
 
     def set_selected(self, selected: bool) -> None:

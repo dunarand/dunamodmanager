@@ -160,6 +160,8 @@ class ModPropertiesWindow(Adw.Window):
             self._owns_manager = True
         self.game_name = config.get_active_game_id()
         self._load_generation = 0
+        self._banner_task: Any = None
+        self._thumb_task: Any = None
         self._pending_cover_image: Path | None = None
         self._suppress_deps_event_count: int = 0
         self._deps_scroll_restorer = ScrollRestorer()
@@ -530,18 +532,41 @@ class ModPropertiesWindow(Adw.Window):
 
         run_in_background(_task, _on_success, _on_error)
 
+    def _cancel_cover_tasks(self) -> None:
+        for attr in ("_banner_task", "_thumb_task"):
+            task = getattr(self, attr, None)
+            if task is not None:
+                setattr(self, attr, None)
+                cancel = getattr(task, "cancel", None)
+                if callable(cancel):
+                    cancel()
+
     def _load_banner_image(self, item: ModItem, gen: int) -> None:
         """Load cover banner asynchronously using texture cache with 16:9 ratio."""
+        prev = getattr(self, "_banner_task", None)
+        if prev is not None:
+            self._banner_task = None
+            cancel = getattr(prev, "cancel", None)
+            if callable(cancel):
+                cancel()
         mod_uid = str(item.mod_uid)
         pic_url = getattr(item, "picture_url", None)
 
         request = self._banner.begin(mod_uid)
 
+        cached = texture_cache.get_cached_cover(mod_uid)
+        if isinstance(cached, tuple) and len(cached) == 4:
+            _cached_path, cached_tex, cached_w, cached_h = cached
+            if cached_w >= 480 and cached_h >= 270:
+                self._banner.complete(request, cached_tex)
+                return
+            self._banner.set_preview(request, cached_tex)
+
         def loaded(_path: Path | None, texture: Any) -> None:
             if self._load_generation == gen and self.item is item:
                 self._banner.complete(request, texture)
 
-        texture_cache.load_cover_async(mod_uid, pic_url, loaded, 480, 270)
+        self._banner_task = texture_cache.load_cover_async(mod_uid, pic_url, loaded, 480, 270)
 
     @property
     def _suppress_deps_event(self) -> bool:
@@ -556,6 +581,7 @@ class ModPropertiesWindow(Adw.Window):
 
     def set_item(self, item: ModItem, default_tab: str | None = None) -> None:
         """Update window contents to display another mod."""
+        self._cancel_cover_tasks()
         self._load_generation += 1
         gen = self._load_generation
         self._discard_confirmed = False
@@ -856,7 +882,15 @@ class ModPropertiesWindow(Adw.Window):
                 thumb_pic.set_paintable(texture)
                 thumb_frame.set_visible(True)
 
-        texture_cache.load_cover_async(item.mod_uid, item.picture_url, loaded_thumb, 80, 45)
+        prev_thumb = getattr(self, "_thumb_task", None)
+        if prev_thumb is not None:
+            self._thumb_task = None
+            cancel = getattr(prev_thumb, "cancel", None)
+            if callable(cancel):
+                cancel()
+        self._thumb_task = texture_cache.load_cover_async(
+            item.mod_uid, item.picture_url, loaded_thumb, 80, 45
+        )
 
         cover_row.add_prefix(thumb_frame)
 
@@ -922,7 +956,13 @@ class ModPropertiesWindow(Adw.Window):
                                 thumb_pic.set_paintable(texture)
                                 thumb_frame.set_visible(True)
 
-                        texture_cache.load_scaled_async(p, preview, 80, 45)
+                        prev_thumb = getattr(self, "_thumb_task", None)
+                        if prev_thumb is not None:
+                            self._thumb_task = None
+                            cancel = getattr(prev_thumb, "cancel", None)
+                            if callable(cancel):
+                                cancel()
+                        self._thumb_task = texture_cache.load_scaled_async(p, preview, 80, 45)
                 except Exception as e:
                     logger.debug("Image selection cancelled or failed: %s", e)
 
@@ -1297,6 +1337,7 @@ class ModPropertiesWindow(Adw.Window):
         if preview_view is not None:
             preview_view.cleanup()
             self.meta_preview_view = None
+        self._cancel_cover_tasks()
         self._banner.reset()
         if self._owns_manager:
             self._owns_manager = False

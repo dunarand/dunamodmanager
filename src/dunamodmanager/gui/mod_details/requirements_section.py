@@ -205,6 +205,7 @@ class ModRequirementsSection(Gtk.Box):
         self._reqs_expanded: bool = True
         self._reqs_total: int = 0
         self._bind_generation: int = 0
+        self._fetch_task: Any = None
         self._loading_delay = DebounceTimer(LOADING_INDICATOR_DELAY_MS)
         self._displayed_for: tuple[str, str] | None = None
         self._syncing_for: tuple[str, str] | None = None
@@ -346,10 +347,19 @@ class ModRequirementsSection(Gtk.Box):
             self._req_header.set_subtitle(text)
         return True
 
+    def _cancel_fetch_task(self) -> None:
+        task = getattr(self, "_fetch_task", None)
+        if task is not None:
+            self._fetch_task = None
+            cancel = getattr(task, "cancel", None)
+            if callable(cancel):
+                cancel()
+
     def _on_destroy(self, *_args: Any) -> None:
         if not self.__dict__ or self._cleaned_up:
             return
         self._cleaned_up = True
+        self._cancel_fetch_task()
         self._stop_pending_updates()
         self._bind_generation += 1
         self._loading_delay.cancel()
@@ -556,6 +566,7 @@ class ModRequirementsSection(Gtk.Box):
             self._release_quick_actions_popover()
             return
         self._cleaned_up = True
+        self._cancel_fetch_task()
         self._stop_pending_updates()
         self._bind_generation += 1
         if hasattr(self, "_loading_delay"):
@@ -606,6 +617,7 @@ class ModRequirementsSection(Gtk.Box):
         """Reset state when no requirements exist or records are removed."""
         if self._cleaned_up:
             return
+        self._cancel_fetch_task()
         self._bind_generation += 1
         self._loading_delay.cancel()
         self._displayed_for = None
@@ -632,6 +644,7 @@ class ModRequirementsSection(Gtk.Box):
         """Evaluate and render requirements for the specified active mod item."""
         if self._cleaned_up:
             return
+        self._cancel_fetch_task()
         self._bind_generation += 1
         gen = self._bind_generation
         self._syncing_for = None
@@ -699,7 +712,9 @@ class ModRequirementsSection(Gtk.Box):
                 if not keep_rows:
                     self._req_header.set_subtitle(translate("ui.common.error"))
 
-        run_in_background(_fetch_reqs, on_success=_on_loaded, on_error=_on_failed)
+        self._fetch_task = run_in_background(
+            _fetch_reqs, on_success=_on_loaded, on_error=_on_failed
+        )
 
     def _reload_current_item_requirements(self) -> None:
         if self._cleaned_up:

@@ -600,3 +600,317 @@ image_cache.save_cover_image_bytes(uid, TINY_PNG, ".jpg")
             assert outside_file.read_text(encoding="utf-8") == "intact"
     finally:
         db.close()
+
+
+def test_is_valid_image_avoids_temp_files_and_full_res_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from gi.repository import GdkPixbuf
+
+    from dunamodmanager.core.image_cache import is_valid_image
+
+    src = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 256, 128)
+    src.fill(0x1155AAFF)
+    saved, data = src.save_to_bufferv("png", [], [])
+    assert saved is True
+    img_path = tmp_path / "cover.png"
+    img_path.write_bytes(bytes(data))
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("Should not use temp files or full-resolution decode")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", forbidden)
+    monkeypatch.setattr(GdkPixbuf.Pixbuf, "new_from_file", staticmethod(forbidden))
+
+    assert is_valid_image(img_path) is True
+    assert is_valid_image(bytes(data)) is True
+    assert is_valid_image(bytes(data[:24])) is False
+
+
+def test_texture_cache_enforces_byte_budget() -> None:
+    from gi.repository import GdkPixbuf
+
+    from dunamodmanager.gui.cache.texture_cache import TextureCache
+    from dunamodmanager.gui.utils.image_helpers import pixbuf_to_texture
+
+    # Each 100x100 RGBA texture is ~40,000 bytes; cap at 90,000 bytes (fits at most 2)
+    cache = TextureCache(max_items=24, max_bytes=90_000)
+    try:
+        for idx in range(5):
+            pix = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 100, 100)
+            pix.fill(0x102030FF)
+            tex = pixbuf_to_texture(pix)
+            assert tex is not None
+            cache.put(f"k{idx}", tex)
+        assert cache.total_bytes <= 90_000
+        assert cache.get("k0") is None
+        assert cache.get("k4") is not None
+    finally:
+        cache.close()
+
+
+def test_texture_cache_load_cover_async_fast_hit_cross_size_and_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from importlib import import_module
+
+    from dunamodmanager.core.image_cache import invalidate_cover_image, save_cover_image_bytes
+
+    module = import_module("dunamodmanager.gui.cache.texture_cache")
+    cache_dir = tmp_path / "images"
+    cache_dir.mkdir()
+    uid = "44444444-4444-4444-4444-444444444444"
+
+    dispatched: list[object] = []
+
+    def tracking_run_in_background(task, on_success=None, on_error=None, *args, **kwargs):
+        dispatched.append(task)
+        return run_in_background_sync(task, on_success, on_error, *args, **kwargs)
+
+    monkeypatch.setattr(module, "run_in_background", tracking_run_in_background)
+    cache = module.TextureCache(max_items=16, max_bytes=16 * 1024 * 1024)
+    try:
+        with patch.object(config, "image_cache_dir", cache_dir):
+            save_cover_image_bytes(uid, TINY_PNG, ".png")
+
+            # First load: single background worker hop
+            first_results: list[tuple[Path | None, object]] = []
+            cache.load_cover_async(uid, None, lambda p, t: first_results.append((p, t)), 346, 194)
+            assert len(dispatched) == 1
+            assert len(first_results) == 1 and first_results[0][1] is not None
+
+            # Second load at same size: synchronous fast hit, zero worker hops
+            second_results: list[tuple[Path | None, object]] = []
+            cache.load_cover_async(uid, None, lambda p, t: second_results.append((p, t)), 346, 194)
+            assert len(dispatched) == 1
+            assert second_results[0][1] is first_results[0][1]
+
+            # Smaller thumbnail request (e.g. 80x45 in ModPropertiesWindow): zero worker hops
+            thumb_results: list[tuple[Path | None, object]] = []
+            cache.load_cover_async(uid, None, lambda p, t: thumb_results.append((p, t)), 80, 45)
+            assert len(dispatched) == 1
+            assert thumb_results[0][1] is first_results[0][1]
+
+            # Preview lookup available for larger banner upgrade
+            cached = cache.get_cached_cover(uid)
+            assert cached is not None and cached[1] is first_results[0][1]
+
+            # Invalidation bumps revision and drops stale in-memory cover hit
+            invalidate_cover_image(uid)
+            assert cache.get_cached_cover(uid) is None
+    finally:
+        cache.close()
+
+
+def test_background_task_handle_cancellation_suppresses_callback() -> None:
+    import threading
+
+    from gi.repository import GLib
+
+    from dunamodmanager.gui.utils.async_helpers import run_in_background
+
+    gate = threading.Event()
+    finished = threading.Event()
+    called: list[object] = []
+
+    def _task() -> str:
+        gate.wait(timeout=2.0)
+        finished.set()
+        return "done"
+
+    handle = run_in_background(_task, on_success=called.append)
+    assert handle.cancel() is True
+    assert handle.cancelled is True
+    gate.set()
+    # Wait for worker completion (or confirm queued task never ran), then drain main context
+    if handle._future is not None:
+        try:
+            handle._future.result(timeout=2.0)
+        except Exception:
+            pass
+    ctx = GLib.MainContext.default()
+    while ctx.iteration(False):
+        pass
+    assert called == []
+
+
+def test_mod_details_bind_item_keeps_cover_task_alive_until_rebind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Initial bind_item must not cancel its own cover task inside update_status_and_sizes."""
+    from dunamodmanager.gui.mod_details import pane as pane_mod
+    from dunamodmanager.gui.utils.async_helpers import BackgroundTaskHandle
+
+    Adw.init()
+    pane = ModDetailsPane(is_popup=True)
+    handles: list[BackgroundTaskHandle] = []
+
+    def fake_load_cover(*_args, **_kwargs) -> BackgroundTaskHandle:
+        h = BackgroundTaskHandle()
+        handles.append(h)
+        return h
+
+    try:
+        monkeypatch.setattr(pane_mod.texture_cache, "load_cover_async", fake_load_cover)
+        item_a = ModItem(
+            mod_uid="77777777-7777-7777-7777-777777777777",
+            source="nexus",
+            provider_mod_id="300",
+            title="Mod Alpha",
+            author="Author",
+            active_file_name="alpha.zip",
+        )
+        item_b = ModItem(
+            mod_uid="88888888-8888-8888-8888-888888888888",
+            source="nexus",
+            provider_mod_id="301",
+            title="Mod Beta",
+            author="Author",
+            active_file_name="beta.zip",
+        )
+
+        pane.bind_item(item_a)
+        assert len(handles) == 1
+        assert handles[0].cancelled is False
+
+        # Re-binding to another mod cancels the superseded cover task
+        pane.bind_item(item_b)
+        assert handles[0].cancelled is True
+        assert len(handles) == 2
+        assert handles[1].cancelled is False
+    finally:
+        pane.cleanup()
+        assert handles[-1].cancelled is True
+
+
+def test_texture_cache_load_cover_async_heals_corrupt_cache_and_rejects_stale_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from importlib import import_module
+
+    from dunamodmanager.core.image_cache import invalidate_cover_image
+
+    module = import_module("dunamodmanager.gui.cache.texture_cache")
+    cache_dir = tmp_path / "images"
+    cache_dir.mkdir()
+    uid = "99999999-9999-9999-9999-999999999999"
+    corrupt = cache_dir / f"{uid}.png"
+    corrupt.write_bytes(b"\x89PNG\r\n\x1a\n" + b"corrupt")
+
+    mock_resp = MagicMock()
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.status_code = 200
+    mock_resp.iter_content.return_value = [TINY_PNG]
+    mock_resp.headers = {}
+
+    monkeypatch.setattr(module, "run_in_background", run_in_background_sync)
+    cache = module.TextureCache(max_items=8, max_bytes=8 * 1024 * 1024)
+    try:
+        with patch.object(config, "image_cache_dir", cache_dir):
+            with patch("requests.get", return_value=mock_resp):
+                healed_results: list[tuple[Path | None, object]] = []
+                cache.load_cover_async(
+                    uid,
+                    "https://example.com/healed.png",
+                    lambda p, t: healed_results.append((p, t)),
+                    346,
+                    194,
+                )
+                assert len(healed_results) == 1
+                assert healed_results[0][0] == corrupt
+                assert healed_results[0][1] is not None
+
+            # Stale revision in flight must not deliver invalidated artwork
+            cache.clear()
+            pending: list[tuple[object, object]] = []
+            monkeypatch.setattr(
+                module,
+                "run_in_background",
+                lambda task, on_success=None, on_error=None: pending.append((task, on_success)),
+            )
+            stale_results: list[tuple[Path | None, object]] = []
+            cache.load_cover_async(uid, None, lambda p, t: stale_results.append((p, t)), 346, 194)
+            task, on_success = pending.pop()
+            worker_result = task()
+            invalidate_cover_image(uid)
+            on_success(worker_result)
+            assert stale_results == [(None, None)]
+    finally:
+        cache.close()
+
+
+def test_mod_details_pane_reuses_tag_chips_and_caches_tiers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dunamodmanager.core.events import DependenciesUpdated
+    from dunamodmanager.core.models import ModTier
+    from dunamodmanager.gui.mod_details import pane as pane_mod
+
+    Adw.init()
+    manager = MagicMock()
+    manager.classify_mod_tiers.return_value = {
+        "55555555-5555-5555-5555-555555555555": ModTier.UTILITY
+    }
+    pane = ModDetailsPane(manager=manager, is_popup=True)
+    try:
+        monkeypatch.setattr(pane_mod, "run_in_background", run_in_background_sync)
+        monkeypatch.setattr(pane_mod.texture_cache, "load_cover_async", lambda *a, **kw: None)
+        monkeypatch.setattr(pane, "update_status_and_sizes", lambda _item: None)
+        monkeypatch.setattr(pane.reqs_section, "bind_item", lambda *_a, **_kw: None)
+
+        item_a = ModItem(
+            mod_uid="55555555-5555-5555-5555-555555555555",
+            source="nexus",
+            provider_mod_id="100",
+            title="Mod A",
+            author="Author",
+            description="Shared summary text",
+            user_tags=[{"tag_id": "t1", "name": "Tag One", "color": "#3584e4"}],
+        )
+        item_b = ModItem(
+            mod_uid="66666666-6666-6666-6666-666666666666",
+            source="nexus",
+            provider_mod_id="200",
+            title="Mod B",
+            author="Author",
+            description="Shared summary text",
+            user_tags=[{"tag_id": "t2", "name": "Tag Two", "color": "#26a269"}],
+        )
+
+        desc_calls = 0
+        orig_set_rich = pane._desc_preview_view.set_rich_text
+
+        def count_set_rich(text: str, *, markdown: bool = False) -> None:
+            nonlocal desc_calls
+            desc_calls += 1
+            orig_set_rich(text, markdown=markdown)
+
+        monkeypatch.setattr(pane._desc_preview_view, "set_rich_text", count_set_rich)
+
+        pane.bind_item(item_a)
+        flow_a = pane._tags_cell_row.get_child()
+        chip_a = flow_a.get_first_child()
+        assert desc_calls == 1
+        assert manager.classify_mod_tiers.call_count == 1
+
+        # Switching to item_b reuses CompactWrapBox and pooled TagChip, and skips identical text
+        pane.bind_item(item_b)
+        assert pane._tags_cell_row.get_child() is flow_a
+        assert flow_a.get_first_child() is chip_a
+        assert chip_a.tag_name == "Tag Two"
+        assert desc_calls == 1
+        assert manager.classify_mod_tiers.call_count == 2
+
+        # Switching back to item_a hits tier cache instead of re-querying manager
+        pane.bind_item(item_a)
+        assert manager.classify_mod_tiers.call_count == 2
+
+        # DependenciesUpdated clears tier cache
+        pane._on_dependencies_updated_event(
+            DependenciesUpdated(game_id=config.get_active_game_id())
+        )
+        assert manager.classify_mod_tiers.call_count == 3
+    finally:
+        pane.cleanup()

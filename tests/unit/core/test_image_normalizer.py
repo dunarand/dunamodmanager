@@ -187,3 +187,77 @@ def test_normalize_image_enforces_byte_dimension_and_pixel_limits(
     monkeypatch.setattr(image_normalizer, "MAX_COVER_PIXELS", 64 * 64)
     assert normalize_image_from_bytes(bytes(data), 32, 32) is not None
     assert normalize_image_from_file(img_path, 32, 32) is not None
+
+
+def test_normalize_image_from_file_uses_single_pass_scaled_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """File normalization must decode directly at target scale rather than full resolution."""
+    src = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 400, 200)
+    src.fill(0x2288CCFF)
+    img_path = tmp_path / "large.png"
+    src.savev(str(img_path), "png", [], [])
+
+    def forbidden_full_decode(*_args, **_kwargs):
+        raise AssertionError("Full-resolution new_from_file should not be called")
+
+    monkeypatch.setattr(GdkPixbuf.Pixbuf, "new_from_file", staticmethod(forbidden_full_decode))
+
+    norm = normalize_image_from_file(img_path, target_w=160, target_h=90)
+    assert norm is not None
+    assert (norm.get_width(), norm.get_height()) == (160, 90)
+    assert norm.get_has_alpha() is True
+
+
+def test_normalize_image_from_bytes_decodes_in_memory_without_temp_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-memory byte normalization must decode via PixbufLoader without temporary files."""
+    import tempfile
+
+    src = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 300, 150)
+    src.fill(0x44AA66FF)
+    saved, data = src.save_to_bufferv("png", [], [])
+    assert saved is True
+
+    def forbidden_tempfile(*_args, **_kwargs):
+        raise AssertionError("NamedTemporaryFile should not be used for byte decoding")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", forbidden_tempfile)
+
+    contained = normalize_image_from_bytes(bytes(data), 160, 90, fit="contain")
+    assert contained is not None
+    assert (contained.get_width(), contained.get_height()) == (160, 90)
+
+    covered = normalize_image_from_bytes(bytes(data), 160, 90, fit="cover")
+    assert covered is not None
+    assert (covered.get_width(), covered.get_height()) == (160, 90)
+
+    # Corrupted payload must still be rejected cleanly
+    assert normalize_image_from_bytes(bytes(data[:24]), 160, 90) is None
+
+
+def test_oversized_png_header_rejected_before_pixbuf_loader_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decompression-bomb headers must be rejected before invoking GdkPixbuf.PixbufLoader."""
+    import struct
+
+    from dunamodmanager.core.image_cache import is_valid_image
+
+    # Craft a PNG header claiming 15000x15000 pixels
+    bomb_header = (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", 13)
+        + b"IHDR"
+        + struct.pack(">IIBBBBB", 15000, 15000, 8, 2, 0, 0, 0)
+        + b"\x00\x00\x00\x00"
+    )
+
+    def forbidden_loader(*_args, **_kwargs):
+        raise AssertionError("PixbufLoader should not be invoked for oversized headers")
+
+    monkeypatch.setattr(GdkPixbuf, "PixbufLoader", forbidden_loader)
+
+    assert is_valid_image(bomb_header) is False
+    assert normalize_image_from_bytes(bomb_header, 160, 90) is None

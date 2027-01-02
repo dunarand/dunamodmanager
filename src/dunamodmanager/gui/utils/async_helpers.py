@@ -75,6 +75,41 @@ def _deliver_callback(callback_id: int, succeeded: bool, payload: Any) -> bool:
     return False
 
 
+class BackgroundTaskHandle:
+    """Cancellable handle for a task scheduled via ``run_in_background``."""
+
+    __slots__ = ("_future", "_callback_id", "_cancelled")
+
+    def __init__(
+        self,
+        future: Future[None] | None = None,
+        callback_id: int | None = None,
+        *,
+        cancelled: bool = False,
+    ) -> None:
+        self._future = future
+        self._callback_id = callback_id
+        self._cancelled = threading.Event()
+        if cancelled:
+            self._cancelled.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
+    def cancel(self) -> bool:
+        """Cancel a queued task and drop any pending UI callback immediately."""
+        already_cancelled = self._cancelled.is_set()
+        self._cancelled.set()
+        if self._callback_id is not None:
+            with _task_lock:
+                _pending_callbacks.pop(self._callback_id, None)
+        future_cancelled = False
+        if self._future is not None:
+            future_cancelled = self._future.cancel()
+        return (not already_cancelled) or future_cancelled
+
+
 def run_in_background(
     task: Callable[..., Any],
     on_success: Callable[[Any], None] | None = None,
@@ -82,33 +117,41 @@ def run_in_background(
     *args: Any,
     heavy: bool = False,
     **kwargs: Any,
-) -> None:
+) -> BackgroundTaskHandle:
     """
     Run a blocking task in a background thread.
     Callbacks `on_success` and `on_error` are retained off the worker closure
     and executed/released safely on the main GTK UI thread via GLib.idle_add.
+    Returns a cancellable handle that can abort queued work and suppress delivery.
     """
     global _callback_seq
 
     executor = _heavy_executor if heavy else _executor
     with _task_lock:
         if not _accepting_tasks:
-            return
+            return BackgroundTaskHandle(cancelled=True)
         callback_id: int | None = None
         if on_success is not None or on_error is not None:
             _callback_seq += 1
             callback_id = _callback_seq
             _pending_callbacks[callback_id] = (on_success, on_error)
 
+        handle = BackgroundTaskHandle(callback_id=callback_id)
+
         def _worker(
             _task: Callable[..., Any] = task,
             _args: tuple[Any, ...] = args,
             _kwargs: dict[str, Any] = kwargs,
             _callback_id: int | None = callback_id,
+            _handle: BackgroundTaskHandle = handle,
         ) -> None:
+            if _handle.cancelled:
+                return
             try:
                 result = _task(*_args, **_kwargs)
             except Exception as e:
+                if _handle.cancelled:
+                    return
                 logger.exception("Background task failed: %s", e)
                 if _callback_id is not None:
 
@@ -117,6 +160,8 @@ def run_in_background(
 
                     GLib.idle_add(_dispatch_error)
             else:
+                if _handle.cancelled:
+                    return
                 if _callback_id is not None:
 
                     def _dispatch_success(cid: int = _callback_id, res: Any = result) -> bool:
@@ -130,8 +175,10 @@ def run_in_background(
             if callback_id is not None:
                 _pending_callbacks.pop(callback_id, None)
             raise
+        handle._future = future
         _pending_tasks.add(future)
         future.add_done_callback(_forget_task)
+        return handle
 
 
 class DebounceTimer:
