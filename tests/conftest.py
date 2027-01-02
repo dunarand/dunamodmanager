@@ -689,10 +689,24 @@ def _release_destroyed_window_refs(windows: list[Any]) -> None:
             pass
 
 
+_ACTIVE_GTK_WINDOW_TRACKER: list[Any] | None = None
+
+
+def untrack_gtk_windows(*windows: Any) -> None:
+    """Release test-created GTK windows from the session cleanup tracker for GC tests."""
+    tracker = _ACTIVE_GTK_WINDOW_TRACKER
+    if tracker is None:
+        return
+    for win in windows:
+        while win in tracker:
+            tracker.remove(win)
+
+
 @pytest.fixture(autouse=True)
 def cleanup_gtk_windows(
     request: pytest.FixtureRequest, isolate_test_environment: None
 ) -> Generator[None, None, None]:
+    global _ACTIVE_GTK_WINDOW_TRACKER
     # Backend tests must never initialize GTK merely because this fixture is autouse.
     relative = request.node.path.relative_to(Path(__file__).parent)
     in_gui_directory = "gui" in relative.parts
@@ -703,6 +717,7 @@ def cleanup_gtk_windows(
     if in_gui_directory:
         request.getfixturevalue("active_gui_game")
     created: list[Any] = []
+    _ACTIVE_GTK_WINDOW_TRACKER = created
     orig_init = None
     orig_present = None
     orig_set_visible = None
@@ -749,6 +764,7 @@ def cleanup_gtk_windows(
     try:
         yield
     finally:
+        _ACTIVE_GTK_WINDOW_TRACKER = None
         try:
             if orig_init is not None and gtk_mod is not None:
                 gtk_mod.Window.__init__ = orig_init  # type: ignore[method-assign]

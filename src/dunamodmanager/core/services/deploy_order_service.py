@@ -51,6 +51,21 @@ class DeployOrderService:
             self._orderable_cache.clear()
             self._orderable_files_cache.clear()
 
+    def evict_game_cache(self, game_domain: str | None = None) -> None:
+        """Evict cached orderable lookups for one game, or clear all order caches."""
+        with self._orderable_lock:
+            if game_domain is None:
+                self._orderable_cache.clear()
+                self._orderable_files_cache.clear()
+            else:
+                for key in [k for k in self._orderable_cache if k[0] == game_domain]:
+                    self._orderable_cache.pop(key, None)
+                for key in [k for k in self._orderable_files_cache if k[0] == game_domain]:
+                    self._orderable_files_cache.pop(key, None)
+            header_parser = self._header_parser
+        if header_parser is not None:
+            header_parser.clear_cache()
+
     def _hold_game_lock(self, game_name: str):
         """Acquire the shared per-game deployment RLock across order and relink mutations."""
         return hold_deployment_lock(game_name, manager=self._manager, db=self._db)

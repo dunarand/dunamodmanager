@@ -918,7 +918,9 @@ class DependencyGraphWindow(Adw.Window):
                 setattr(self, attr, 0)
                 if self.handler_is_connected(handler_id):
                     self.disconnect(handler_id)
-        self.actions.cleanup()
+        actions = getattr(self, "actions", None)
+        if actions is not None:
+            actions.close()
 
         if self._refresh_debounce_id != 0:
             GLib.source_remove(self._refresh_debounce_id)

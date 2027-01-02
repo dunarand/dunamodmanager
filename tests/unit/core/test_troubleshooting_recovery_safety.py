@@ -245,7 +245,11 @@ def test_startup_recovery_close_defers_and_discard_is_scoped(
         lambda task, on_success=None, on_error=None: on_success(task()) if on_success else task(),
     )
 
-    window = SimpleNamespace(_subscriptions_cleaned=False, show_toast=MagicMock())
+    window = SimpleNamespace(
+        _subscriptions_cleaned=False,
+        show_toast=MagicMock(),
+        get_mounted_pane=lambda _name: None,
+    )
     saved_data = load_troubleshooting_session_data("test_game")
     assert saved_data is not None
 
@@ -627,7 +631,11 @@ def test_startup_dialog_distinguishes_cleanup_pending_and_restore_pending(
             return None
 
     monkeypatch.setattr(main_window.Adw, "AlertDialog", FakeDialog)
-    window = SimpleNamespace(_subscriptions_cleaned=False, show_toast=MagicMock())
+    window = SimpleNamespace(
+        _subscriptions_cleaned=False,
+        show_toast=MagicMock(),
+        get_mounted_pane=lambda _name: None,
+    )
 
     # Pending restoration must offer finish restore / defer / discard — never resume.
     main_window.MainWindow._present_troubleshooting_recovery(

@@ -317,10 +317,8 @@ class DunaModManagerApp(Adw.Application):
 
     def do_startup(self) -> None:
         """Called once at application startup before any window is shown."""
-        from dunamodmanager.core.config import configure_native_allocator
         from dunamodmanager.core.logger import setup_logging
 
-        configure_native_allocator()
         setup_logging(self._verbose, file_logging=True)
         self._runtime_started = True
         if not self._gc_source and gc.isenabled():

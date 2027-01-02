@@ -665,7 +665,7 @@ class LifecycleActionsMixin(ControllerAccessMixin):
 
             from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
 
-            pane = get_mounted_pane(self.window, "deployment_health", "deployment_health_pane")
+            pane = get_mounted_pane(self.window, "deployment_health")
             scan_rep = getattr(pane, "_current_scan_report", None)
             repairs_count = (
                 scan_rep.mods_needing_repair_count

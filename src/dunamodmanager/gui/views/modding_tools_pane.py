@@ -402,7 +402,8 @@ class ModdingToolsPane(Gtk.Box):
 
     def load_tools(self) -> None:
         """Capture backend state on a worker; recursive discovery stays explicit."""
-        if self._disposed:
+        manager = self.manager
+        if self._disposed or manager is None:
             return
         game = self.current_game
         candidates = self._candidates
@@ -418,12 +419,12 @@ class ModdingToolsPane(Gtk.Box):
         self.add_btn.set_sensitive(False)
 
         def task() -> str:
-            configured = self.manager.is_tool_system_configured(game)
+            configured = manager.is_tool_system_configured(game)
             if not configured:
                 return json.dumps({"configured": False})
-            registered = self.manager.get_registered_tools(game)
-            summaries = self.manager.db.get_installed_mod_summaries(get_game_domain(game))
-            service = self.manager.tool_discovery_service
+            registered = manager.get_registered_tools(game)
+            summaries = manager.db.get_installed_mod_summaries(get_game_domain(game))
+            service = manager.tool_discovery_service
             snapshot = service.create_detection_snapshot(
                 get_game_domain(game),
                 registered_tools=registered,
@@ -434,7 +435,7 @@ class ModdingToolsPane(Gtk.Box):
                 get_game_domain(game), snapshot=snapshot, candidates=found
             )
             recommendations = []
-            for preset in self.manager.get_recommended_tools(game):
+            for preset in manager.get_recommended_tools(game):
                 state = states[preset.id]
                 if not state.registered:
                     local = snapshot.game_local_candidates([preset])
@@ -466,7 +467,7 @@ class ModdingToolsPane(Gtk.Box):
                     "configured": True,
                     "registered": [asdict(t) for t in registered],
                     "recommendations": recommendations,
-                    "health": self.manager.check_tool_system_health(game),
+                    "health": manager.check_tool_system_health(game),
                     "candidates": [asdict(t) for t in available],
                 }
             )
@@ -648,15 +649,18 @@ class ModdingToolsPane(Gtk.Box):
 
     def _scan_installed_mods(self) -> None:
         """Explicit library scan, reconciled by game/source/executable identity."""
+        manager = self.manager
+        if self._disposed or manager is None:
+            return
         game = self.current_game
         self.scan_btn.set_sensitive(False)
         self.feedback_banner.set_title(translate("ui.modding_tools.scanning"))
         self.feedback_banner.set_revealed(True)
 
         def task() -> str:
-            service = self.manager.tool_discovery_service
-            found = self.manager.discover_all_staged_tools(game)
-            registered = self.manager.get_registered_tools(game)
+            service = manager.tool_discovery_service
+            found = manager.discover_all_staged_tools(game)
+            registered = manager.get_registered_tools(game)
             snapshot = service.create_detection_snapshot(
                 get_game_domain(game), registered_tools=registered
             )
@@ -775,11 +779,14 @@ class ModdingToolsPane(Gtk.Box):
     def _open_form(
         self, *, tool: Tool | None = None, pre_fill: PreconfiguredTool | None = None
     ) -> None:
+        manager = self.manager
+        if self._disposed or manager is None:
+            return
         self.tool_config_view.invalidate()
         game = self.current_game
 
         def task() -> str:
-            return json.dumps(self.manager.db.get_installed_mod_summaries(get_game_domain(game)))
+            return json.dumps(manager.db.get_installed_mod_summaries(get_game_domain(game)))
 
         def done(payload: str) -> None:
             summaries = json.loads(payload)
@@ -804,7 +811,8 @@ class ModdingToolsPane(Gtk.Box):
         self._save_tool(tool, "ui.modding_tools.toasts.saved")
 
     def _save_tool(self, tool: Tool, message_key: str) -> None:
-        if tool.game_id != get_game_domain(self.current_game) or self._disposed:
+        manager = self.manager
+        if tool.game_id != get_game_domain(self.current_game) or self._disposed or manager is None:
             return
         key = canonical_tool_identity(tool)
         mutation = (tool.game_id, tool.tool_id)
@@ -827,7 +835,7 @@ class ModdingToolsPane(Gtk.Box):
             self.tool_config_view.save_btn.set_sensitive(False)
 
         def task() -> None:
-            self.manager.save_tool(Tool(**json.loads(payload)))
+            manager.save_tool(Tool(**json.loads(payload)))
 
         def settled() -> None:
             self._pending_saves.discard(key)
@@ -881,9 +889,12 @@ class ModdingToolsPane(Gtk.Box):
         dialog.present(parent)
 
     def _delete_tool(self, tool: Tool) -> None:
+        manager = self.manager
+        if self._disposed or manager is None:
+            return
         game = self.current_game
         mutation = (get_game_domain(game), tool.tool_id)
-        if self._disposed or mutation in self._pending_mutations:
+        if mutation in self._pending_mutations:
             return
         self._pending_mutations.add(mutation)
         self.scan_btn.set_sensitive(True)
@@ -891,7 +902,7 @@ class ModdingToolsPane(Gtk.Box):
         self._operations["load"] = self._operations.get("load", 0) + 1
 
         def task() -> bool:
-            return self.manager.delete_tool(game, tool.tool_id)
+            return manager.delete_tool(game, tool.tool_id)
 
         def done(_: bool) -> None:
             self._show_toast(translate("ui.modding_tools.toasts.deleted", name=tool.name))

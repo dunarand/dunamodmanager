@@ -66,18 +66,22 @@ def test_appdir_sandbox_path_registered_only_once_across_reopens(monkeypatch, tm
     monkeypatch.setattr(WebKit.WebContext, "add_path_to_sandbox", _spy_add_path)
 
     first = graph_view.DependencyGraphView()
-    assert first._web_context is created_contexts[0]
-    assert first._network_session is created_sessions[0]
-    assert first._network_session.is_ephemeral()
-    first.cleanup()
+    try:
+        assert first._web_context is created_contexts[0]
+        assert first._network_session is created_sessions[0]
+        assert first._network_session.is_ephemeral()
+    finally:
+        first.cleanup()
     assert first._web_context is None
     assert first._network_session is None
 
     second = graph_view.DependencyGraphView()
-    assert second._web_context is created_contexts[1]
-    assert second._web_context is not created_contexts[0]
-    assert second._network_session is created_sessions[1]
-    second.cleanup()
+    try:
+        assert second._web_context is created_contexts[1]
+        assert second._web_context is not created_contexts[0]
+        assert second._network_session is created_sessions[1]
+    finally:
+        second.cleanup()
 
     resolved = str(appdir.resolve())
     assert sandbox_calls == [

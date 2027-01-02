@@ -1007,18 +1007,36 @@ class ModManager:
         self.log_diagnostic_service.trim_memory()
 
     def evict_game_memory(self, game_id: str | None = None) -> None:
-        """Release cached conflict, log-diagnostic, vanilla-dir, and DB caches for a game."""
+        """Release cached conflict, deploy-order, log-diagnostic, vanilla-dir, and DB caches."""
         domain: str | None = None
+        mod_service = getattr(self, "mod_service", None)
+        inspector_service = getattr(mod_service, "inspector_service", None)
+        vanilla_caches = [
+            cache
+            for cache in (
+                self._vanilla_dirs_cache,
+                getattr(mod_service, "_vanilla_dirs_cache", None),
+                getattr(inspector_service, "_vanilla_dirs_cache", None),
+            )
+            if isinstance(cache, dict)
+        ]
         if game_id:
             self.conflict_service.evict_game_cache(game_id, clear_manifests=True)
             domain = get_game_domain(game_id) or None
-            self._vanilla_dirs_cache.pop(game_id, None)
-            if domain:
-                self._vanilla_dirs_cache.pop(domain, None)
+            for cache in vanilla_caches:
+                cache.pop(game_id, None)
+                if domain and domain != game_id:
+                    cache.pop(domain, None)
+            self.deploy_order_service.evict_game_cache(domain or game_id)
+            self.log_diagnostic_service.invalidate_cache(game_id)
+            if domain and domain != game_id:
+                self.log_diagnostic_service.invalidate_cache(domain)
         else:
             self.conflict_service.clear_cache(clear_manifests=True)
-            self._vanilla_dirs_cache.clear()
-        self.log_diagnostic_service.trim_memory()
+            for cache in vanilla_caches:
+                cache.clear()
+            self.deploy_order_service.evict_game_cache(None)
+            self.log_diagnostic_service.trim_memory()
         self.db.evict_game_caches(domain)
 
     def get_game_log_sources(self, game_name: str) -> list[dict[str, Any]]:

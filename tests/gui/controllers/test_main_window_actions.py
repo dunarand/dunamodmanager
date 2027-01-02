@@ -2019,6 +2019,10 @@ def test_language_switch_only_publishes_latest_preload(monkeypatch, tmp_path):
         lambda task, success, error: pending.append((task, success)),
     )
     window = MagicMock(_language_generation=0)
+    window.get_mounted_pane.side_effect = lambda name: {
+        "troubleshoot": window.troubleshoot_pane,
+        "modding_tools": window._modding_tools_pane,
+    }.get(name)
     action = MagicMock()
     for code in ("de-DE", "fr-FR"):
         MainWindowActionsMixin.on_change_language(window, action, GLib.Variant.new_string(code))

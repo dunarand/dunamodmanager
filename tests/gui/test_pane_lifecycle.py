@@ -5,7 +5,6 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import gi
 import pytest
@@ -36,7 +35,7 @@ def _register_test_game(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, game_id
 
 
 def test_importing_main_window_defers_secondary_pane_modules() -> None:
-    """Importing MainWindow does not eagerly import secondary pane modules or cairo."""
+    """Importing MainWindow does not eagerly import secondary pane modules."""
     script = """
 import sys
 import dunamodmanager.gui.main_window
@@ -139,22 +138,36 @@ def test_teardown_pane_respects_visibility_and_guards(
 def test_passive_collision_check_does_not_instantiate_deployment_health_pane(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Background collision check inspects only mounted deployment_health_pane."""
+    """Background collision check updates badges without lazily mounting deployment_health_pane."""
+    from dunamodmanager.core.services.conflict_service import DeploymentHealthReport
+    from dunamodmanager.gui.controllers.mod_actions import lifecycle as lifecycle_mod
+    from tests.async_helpers import run_in_background_sync
+
     Adw.init()
     _register_test_game(monkeypatch, tmp_path, "collision_lazy_game")
 
     win = MainWindow()
     try:
         assert win.get_mounted_pane("deployment_health") is None
-        from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
+        report = DeploymentHealthReport(
+            game_id="collision_lazy_game",
+            profile_id="default",
+            physical_collisions=[],
+            variant_collisions=[],
+            order_collisions=[],
+            checksum_mismatches=[],
+            missing_links=[],
+            is_healthy=True,
+        )
+        monkeypatch.setattr(
+            win.manager.conflict_service,
+            "scan_for_collisions",
+            lambda _game: report,
+        )
+        monkeypatch.setattr(lifecycle_mod, "run_in_background", run_in_background_sync)
 
-        assert get_mounted_pane(win, "deployment_health", "deployment_health_pane") is None
+        win.mod_actions._start_async_collision_check("collision_lazy_game")
         assert win.get_mounted_pane("deployment_health") is None
-
-        # Lightweight mock window without get_mounted_pane falls back to attribute.
-        stub = MagicMock(spec=["deployment_health_pane"])
-        stub.deployment_health_pane = "fake-pane"
-        assert get_mounted_pane(stub, "deployment_health", "deployment_health_pane") == "fake-pane"
     finally:
         win.destroy()
 
@@ -188,7 +201,7 @@ def test_all_twelve_secondary_panes_are_garbage_collected_on_teardown(
                     extra_refs.append(weakref.ref(pane.tech_analytics))
                 refs = (weakref.ref(pane), weakref.ref(page), *extra_refs)
                 win.stack.set_visible_child_name("list")
-                assert win._pane_lifecycle.teardown_pane(stack_name, force=True) is True
+                assert win._pane_lifecycle.teardown_pane(stack_name, force=False) is True
                 assert win.get_mounted_pane(stack_name) is None
                 return refs
 
@@ -612,4 +625,305 @@ def test_filter_panel_rebuild_disposes_replaced_accordion_widgets(
         assert all(r() is None for r in old_refs), "Replaced FilterPanel accordion widgets leaked"
     finally:
         panel.cleanup()
+        win.destroy()
+
+
+def test_dispose_detached_subtree_handles_nested_preferences_group_and_chrome() -> None:
+    """dispose_detached_subtree handles nested Box>ListBox, ComboRow, ToolbarView, and Popover."""
+    import weakref
+
+    from tests.async_helpers import reclaim_weakrefs
+
+    script = """
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gtk
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
+
+Adw.init()
+tv = Adw.ToolbarView()
+tv.add_top_bar(Adw.HeaderBar())
+tv.add_bottom_bar(Gtk.Box())
+group = Adw.PreferencesGroup(title="Group")
+group.add(Adw.ActionRow(title="Row"))
+combo = Adw.ComboRow(title="Combo")
+combo.add_prefix(Gtk.Box())
+group.add(combo)
+nested_box = Gtk.Box()
+nested_list = Gtk.ListBox()
+nested_list.append(Gtk.Label(label="Nested"))
+nested_box.append(nested_list)
+group.add(nested_box)
+menu_btn = Gtk.MenuButton()
+menu_btn.set_popover(Gtk.Popover())
+group.add(menu_btn)
+tv.set_content(group)
+dispose_detached_subtree(tv)
+"""
+    import os
+
+    env = dict(os.environ)
+    env["G_DEBUG"] = "fatal-criticals"
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    # Also verify in-process that nested Box > ListBox and ComboRow prefix widgets are collected.
+    Adw.init()
+    from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
+
+    def _build_and_dispose() -> tuple[weakref.ReferenceType[object], ...]:
+        group = Adw.PreferencesGroup(title="Group")
+        combo = Adw.ComboRow(title="Combo")
+        prefix = Gtk.Box()
+        combo.add_prefix(prefix)
+        group.add(combo)
+        nested_box = Gtk.Box()
+        nested_list = Gtk.ListBox()
+        nested_list.append(Gtk.Label(label="Nested"))
+        nested_box.append(nested_list)
+        group.add(nested_box)
+        refs = (weakref.ref(prefix), weakref.ref(nested_box), weakref.ref(nested_list))
+        dispose_detached_subtree(group)
+        return refs
+
+    refs = _build_and_dispose()
+    reclaim_weakrefs(*refs)
+    assert all(r() is None for r in refs)
+
+
+def test_pane_teardown_guards_blocked_idle_rearm_and_offscreen_ensure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Teardown guards block busy panes, re-arm idle eviction, and off-screen ensure tracks idle."""
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "guards_and_offscreen_game")
+
+    now = [100.0]
+    win = MainWindow()
+    try:
+        win._pane_lifecycle._clock = lambda: now[0]
+
+        # Off-screen ensure (e.g. sidebar delete profile while on "list") schedules idle eviction.
+        assert win.stack.get_visible_child_name() == "list"
+        switcher = win.game_switcher_pane
+        assert switcher is not None
+        assert "game_switcher" in win._pane_lifecycle._idle_since
+        now[0] = 161.0
+        assert win._pane_lifecycle.evict_idle_panes() == ["game_switcher"]
+        assert win.get_mounted_pane("game_switcher") is None
+
+        # Blocked idle eviction re-arms the grace window and evicts once unblocked.
+        win.stack.set_visible_child_name("deployment_health")
+        health = win.get_mounted_pane("deployment_health")
+        assert health is not None
+        win.stack.set_visible_child_name("list")
+        health._active_mutations = 1
+        now[0] = 230.0
+        assert win._pane_lifecycle.evict_idle_panes() == []
+        assert win.get_mounted_pane("deployment_health") is health
+        assert win._pane_lifecycle._idle_since["deployment_health"] == 230.0
+
+        health._active_mutations = 0
+        now[0] = 289.0
+        assert win._pane_lifecycle.evict_idle_panes() == []
+        now[0] = 291.0
+        assert win._pane_lifecycle.evict_idle_panes() == ["deployment_health"]
+        assert win.get_mounted_pane("deployment_health") is None
+
+        # Activity, modding_tools, and onboarding guards refuse teardown while busy.
+        win.stack.set_visible_child_name("activity")
+        activity = win.get_mounted_pane("activity")
+        assert activity is not None
+        win.stack.set_visible_child_name("list")
+        activity._dismiss_all_in_flight = True
+        assert win._pane_lifecycle.teardown_pane("activity") is False
+        activity._dismiss_all_in_flight = False
+        assert win._pane_lifecycle.teardown_pane("activity") is True
+
+        win.stack.set_visible_child_name("modding_tools")
+        tools = win.get_mounted_pane("modding_tools")
+        assert tools is not None
+        win.stack.set_visible_child_name("list")
+        tools._pending_mutations.add("tool_1")
+        assert win._pane_lifecycle.teardown_pane("modding_tools") is False
+        tools._pending_mutations.clear()
+        assert win._pane_lifecycle.teardown_pane("modding_tools") is True
+
+        win.stack.set_visible_child_name("onboarding")
+        onboarding = win.get_mounted_pane("onboarding")
+        assert onboarding is not None
+        win.stack.set_visible_child_name("game_switcher")
+        gs = win.get_mounted_pane("game_switcher")
+        assert gs is not None
+        gs._config_return_view = "onboarding"
+        assert win._pane_lifecycle.teardown_pane("onboarding") is False
+        gs._config_return_view = None
+        assert win._pane_lifecycle.teardown_pane("onboarding") is True
+    finally:
+        win.destroy()
+
+
+def test_idle_reclaim_closes_idle_sqlite_handles_and_coalesces_trim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """MainWindow._on_idle_panes_reclaimed closes idle SQLite handles and schedules trim_memory."""
+    from dunamodmanager.core import config as config_mod
+    from tests.async_helpers import wait_until
+
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "idle_sqlite_reclaim_game")
+
+    trim_calls: list[int] = []
+    monkeypatch.setattr(config_mod, "trim_memory", lambda: trim_calls.append(1))
+
+    now = [100.0]
+    win = MainWindow()
+    try:
+        win._pane_lifecycle._clock = lambda: now[0]
+        with win.manager.db.conn_mgr.get_connection() as conn:
+            conn.execute("SELECT 1")
+        state = win.manager.db.conn_mgr._local.state
+        assert state.connection is not None
+
+        win.stack.set_visible_child_name("analytics")
+        win.stack.set_visible_child_name("list")
+        now[0] = 165.0
+        assert win._pane_lifecycle.evict_idle_panes() == ["analytics"]
+        wait_until(lambda: state.connection is None and len(trim_calls) >= 1)
+    finally:
+        win.destroy()
+
+
+def test_hidden_dirty_deploy_order_is_not_reloaded_for_another_games_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Hidden dirty DeployOrderPane kept across game switch must not reload for another game."""
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "dirty_deploy_a")
+    plugin_b = BaseGamePlugin(
+        game_id="dirty_deploy_b",
+        domain_name="dirty_deploy_b",
+        display_name="Game B",
+        deployment_root=tmp_path / "deploy_b",
+        staging_root=tmp_path / "staging_b",
+    )
+    plugin_b.deployment_root.mkdir(parents=True, exist_ok=True)
+    plugin_b.staging_root.mkdir(parents=True, exist_ok=True)
+    plugin_registry.register(plugin_b)
+
+    win = MainWindow()
+    try:
+        win.stack.set_visible_child_name("deploy_order")
+        deploy = win.get_mounted_pane("deploy_order")
+        assert deploy is not None
+        deploy.current_game = "dirty_deploy_a"
+        deploy._is_dirty = True
+        win.stack.set_visible_child_name("list")
+
+        win.on_game_selected("dirty_deploy_b")
+        assert win.get_mounted_pane("deploy_order") is deploy
+        assert deploy.current_game == "dirty_deploy_a"
+
+        reloads: list[str] = []
+        monkeypatch.setattr(deploy, "load_orders", lambda: reloads.append(deploy.current_game))
+        win._on_return_to_active_profile()
+        assert reloads == []
+    finally:
+        win.destroy()
+
+
+def test_game_config_view_and_switcher_are_garbage_collected_after_open_game_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Opening and closing GameConfigView inside GameSwitcherPane must not pin either view."""
+    import weakref
+
+    from tests.async_helpers import reclaim_weakrefs
+
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "gcv_gc_game")
+
+    win = MainWindow()
+    try:
+
+        def _visit_config_and_teardown() -> tuple[weakref.ReferenceType[object], ...]:
+            win.stack.set_visible_child_name("game_switcher")
+            switcher = win.get_mounted_pane("game_switcher")
+            assert switcher is not None
+            switcher.open_game_config("gcv_gc_game")
+            gcv = switcher._game_config_view
+            assert gcv is not None
+            refs = (weakref.ref(switcher), weakref.ref(gcv))
+            switcher.show_grid(force=True)
+            win.stack.set_visible_child_name("list")
+            assert win._pane_lifecycle.teardown_pane("game_switcher", force=False) is True
+            assert win.get_mounted_pane("game_switcher") is None
+            return refs
+
+        refs = _visit_config_and_teardown()
+        reclaim_weakrefs(*refs)
+        assert refs[0]() is None, "GameSwitcherPane leaked after open_game_config()"
+        assert refs[1]() is None, "GameConfigView leaked after open_game_config()"
+    finally:
+        win.destroy()
+
+
+def test_onboarding_custom_game_save_completes_even_if_onboarding_was_evicted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Custom game save from onboarding still activates even after onboarding is torn down."""
+    from dunamodmanager.gui.views import onboarding_view as onboarding_mod
+    from tests.async_helpers import run_in_background_sync
+
+    Adw.init()
+    _register_test_game(monkeypatch, tmp_path, "existing_onboarding_game")
+    monkeypatch.setattr(onboarding_mod, "run_in_background", run_in_background_sync)
+    monkeypatch.setattr(config, "save_settings", lambda: None)
+
+    win = MainWindow()
+    try:
+        win.stack.set_visible_child_name("onboarding")
+        onboarding = win.get_mounted_pane("onboarding")
+        assert onboarding is not None
+
+        captured_cb: list[object] = []
+        switcher = win.game_switcher_pane
+        monkeypatch.setattr(
+            switcher,
+            "open_new_game_config",
+            lambda **kwargs: captured_cb.append(kwargs["on_created_cb"]),
+        )
+        selected_games: list[str] = []
+        monkeypatch.setattr(win, "on_game_selected", lambda gid: selected_games.append(gid))
+
+        onboarding._open_new_game_in_config_view(initial_name="Custom Test Game")
+        assert len(captured_cb) == 1
+        assert win.stack.get_visible_child_name() == "game_switcher"
+
+        # Force teardown of onboarding to simulate idle eviction while filling the form.
+        assert win._pane_lifecycle.teardown_pane("onboarding", force=True) is True
+        assert onboarding._destroyed is True
+
+        saved_plugin = BaseGamePlugin(
+            game_id="custom_saved_game",
+            domain_name="custom_saved_game",
+            display_name="Custom Saved Game",
+            deployment_root=tmp_path / "deploy_custom",
+            staging_root=tmp_path / "staging_custom",
+        )
+        on_created = captured_cb[0]
+        assert callable(on_created)
+        on_created(saved_plugin)
+
+        assert selected_games == ["Custom Saved Game"]
+        assert win.stack.get_visible_child_name() == "list"
+    finally:
         win.destroy()

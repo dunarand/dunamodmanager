@@ -498,6 +498,7 @@ def test_dependency_graph_window_and_webview_are_garbage_collected_on_close(monk
     import weakref
 
     from tests.async_helpers import reclaim_weakrefs
+    from tests.conftest import untrack_gtk_windows
 
     Adw.init()
     mock_mgr = MagicMock()
@@ -507,15 +508,6 @@ def test_dependency_graph_window_and_webview_are_garbage_collected_on_close(monk
         lambda *_args, **_kwargs: None,
     )
 
-    def _release_from_window_tracker(*windows: Gtk.Window) -> None:
-        closure = getattr(Gtk.Window.__init__, "__closure__", None) or ()
-        for cell in closure:
-            val = cell.cell_contents
-            if isinstance(val, list):
-                for tracked in windows:
-                    while tracked in val:
-                        val.remove(tracked)
-
     def _open_and_close() -> tuple[weakref.ReferenceType[object], ...]:
         parent = Gtk.Window()
         win = DependencyGraphWindow("test_game", mock_mgr, parent_window=parent)
@@ -524,29 +516,123 @@ def test_dependency_graph_window_and_webview_are_garbage_collected_on_close(monk
         webview = view.webview
         assert webview is not None
         ucm = webview.get_user_content_manager()
+        web_context = view._web_context
+        network_session = view._network_session
+        assert web_context is not None
+        assert network_session is not None
         actions = win.actions
 
         refs = (
             weakref.ref(webview),
             weakref.ref(ucm),
+            weakref.ref(web_context),
+            weakref.ref(network_session),
             weakref.ref(view),
             weakref.ref(win),
             weakref.ref(actions),
         )
         Gtk.Widget.set_visible(win, True)
         win.close()
+        assert actions.window is None
         parent.destroy()
-        _release_from_window_tracker(win, parent)
+        untrack_gtk_windows(win, parent)
         return refs
 
-    webview_ref, ucm_ref, view_ref, win_ref, actions_ref = _open_and_close()
-    reclaim_weakrefs(webview_ref, ucm_ref, view_ref, win_ref, actions_ref)
+    (
+        webview_ref,
+        ucm_ref,
+        web_context_ref,
+        network_session_ref,
+        view_ref,
+        win_ref,
+        actions_ref,
+    ) = _open_and_close()
+    reclaim_weakrefs(
+        webview_ref,
+        ucm_ref,
+        web_context_ref,
+        network_session_ref,
+        view_ref,
+        win_ref,
+        actions_ref,
+    )
 
     assert webview_ref() is None
     assert ucm_ref() is None
+    assert web_context_ref() is None
+    assert network_session_ref() is None
     assert view_ref() is None
     assert win_ref() is None
     assert actions_ref() is None
+
+
+def test_dependency_graph_close_cancels_refresh_and_reclaims_idle_sqlite_handles(
+    monkeypatch, tmp_path: Path
+):
+    """Closing DependencyGraphWindow cancels refresh, closes idle SQLite handles, and trims."""
+    import weakref
+
+    from dunamodmanager.core.db.connection import ConnectionManager
+    from tests.async_helpers import reclaim_weakrefs, wait_until
+    from tests.conftest import untrack_gtk_windows
+
+    Adw.init()
+    conn_mgr = ConnectionManager(tmp_path / "graph_reclaim.db")
+    with conn_mgr.get_connection() as conn:
+        conn.execute("CREATE TABLE probe (id INTEGER PRIMARY KEY)")
+    state = conn_mgr._local.state
+    assert state.connection is not None
+
+    mock_mgr = MagicMock()
+    mock_mgr.db.conn_mgr = conn_mgr
+    mock_mgr.get_library_dependency_graph.return_value = {"nodes": [], "edges": []}
+
+    cancelled: list[bool] = []
+
+    class _PendingRefreshTask:
+        def cancel(self) -> None:
+            cancelled.append(True)
+
+    reclaim_calls: list[str] = []
+
+    class _ParentWithReclaim(Gtk.Window):
+        _subscriptions_cleaned = False
+
+        def _schedule_memory_reclaim(self) -> None:
+            reclaim_calls.append("parent")
+
+    from dunamodmanager.gui.dependency_graph import window as graph_window_mod
+
+    orig_run_in_bg = graph_window_mod.run_in_background
+    call_count = 0
+
+    def _intercept_bg(task, on_success=None, on_error=None, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return _PendingRefreshTask()
+        return orig_run_in_bg(task, on_success=on_success, on_error=on_error, **kwargs)
+
+    monkeypatch.setattr(graph_window_mod, "run_in_background", _intercept_bg)
+    monkeypatch.setattr(WebKit.WebView, "load_uri", lambda *_args: None)
+
+    def _run_cycle() -> weakref.ReferenceType[object]:
+        parent = _ParentWithReclaim()
+        win = DependencyGraphWindow("test_game", mock_mgr, parent_window=parent)
+        win_ref = weakref.ref(win)
+        win.close()
+        wait_until(lambda: state.connection is None and reclaim_calls == ["parent"])
+        parent.destroy()
+        untrack_gtk_windows(win, parent)
+        return win_ref
+
+    try:
+        win_ref = _run_cycle()
+        assert cancelled == [True]
+        reclaim_weakrefs(win_ref)
+        assert win_ref() is None
+    finally:
+        conn_mgr.close_all()
 
 
 def test_ignored_dependency_selector_dialog_markup_and_bulk_buttons(tmp_path: Path, request):

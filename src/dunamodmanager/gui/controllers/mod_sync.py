@@ -463,7 +463,7 @@ class ModSyncController(BaseController):
 
         from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
 
-        downloads = get_mounted_pane(self.window, "downloads", "downloads_pane")
+        downloads = get_mounted_pane(self.window, "downloads")
         if downloads is not None:
             downloads.ensure_polling()
 

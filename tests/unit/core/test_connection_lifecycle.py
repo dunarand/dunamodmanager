@@ -214,3 +214,31 @@ def test_shrink_memory_close_idle_closes_idle_handles_and_preserves_in_memory_db
             assert [r[0] for r in conn.execute("SELECT v FROM ephem")] == [7]
     finally:
         mem_manager.close_all()
+
+
+def test_shrink_memory_close_idle_preserves_same_thread_scope_and_uri_memory_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same-thread active scopes and URI in-memory DBs are never closed by shrink_memory."""
+    manager = ConnectionManager(tmp_path / "same_thread.sqlite")
+    try:
+        with manager.get_connection() as active_conn:
+            active_conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+            active_conn.execute("INSERT INTO items VALUES (1)")
+            assert manager.shrink_memory(close_idle=True) == 0
+            assert [r[0] for r in active_conn.execute("SELECT id FROM items")] == [1]
+    finally:
+        manager.close_all()
+
+    monkeypatch.chdir(tmp_path)
+    uri_manager = ConnectionManager(Path("file:shrink_test?mode=memory"))
+    try:
+        with uri_manager.get_connection() as uri_conn:
+            uri_conn.execute("CREATE TABLE ephem (v INTEGER)")
+            uri_conn.execute("INSERT INTO ephem VALUES (9)")
+        assert uri_manager.shrink_memory(close_idle=True) == 1
+        with uri_manager.get_connection() as after_conn:
+            assert after_conn is uri_conn
+            assert [r[0] for r in after_conn.execute("SELECT v FROM ephem")] == [9]
+    finally:
+        uri_manager.close_all()

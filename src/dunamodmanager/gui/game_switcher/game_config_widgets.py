@@ -580,7 +580,7 @@ class LogDirectoriesGroup(Adw.PreferencesGroup):
         self._resolution_requests: dict[Gtk.Label, object] = {}
         self._generation = 0
         self._disposed = False
-        self.connect("destroy", LogDirectoriesGroup._on_destroy)
+        self._destroy_handler_id = self.connect("destroy", LogDirectoriesGroup._on_destroy)
         self._rebuild()
 
     def _on_destroy(self) -> None:
@@ -588,11 +588,19 @@ class LogDirectoriesGroup(Adw.PreferencesGroup):
 
     def invalidate(self) -> None:
         """Invalidate pending resolution and picker callbacks."""
-        self._generation += 1
-        self._resolution_requests.clear()
+        self._generation = getattr(self, "_generation", 0) + 1
+        pending_resolutions = getattr(self, "_resolution_requests", None)
+        if isinstance(pending_resolutions, dict):
+            pending_resolutions.clear()
 
     def dispose(self) -> None:
+        if getattr(self, "_disposed", True):
+            return
         self._disposed = True
+        hid = getattr(self, "_destroy_handler_id", 0)
+        self._destroy_handler_id = 0
+        if hid and self.handler_is_connected(hid):
+            self.disconnect(hid)
         self.invalidate()
 
     def set_dirs(self, working_dirs: list[str]) -> None:

@@ -40,6 +40,9 @@ class _MockWindow:
         self.col_scroll = MagicMock()
         self.spinner = MagicMock()
 
+    def get_mounted_pane(self, stack_name: str) -> object | None:
+        return self.downloads_pane if stack_name == "downloads" else None
+
     def _get_selected_mods(self) -> list[ModItem]:
         return []
 

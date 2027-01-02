@@ -228,7 +228,7 @@ def on_reset_download_history(win: Any, _btn: Gtk.Button) -> None:
             from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
 
             parent = win.get_transient_for()
-            downloads = get_mounted_pane(parent, "downloads", "downloads_pane")
+            downloads = get_mounted_pane(parent, "downloads")
             if downloads is not None:
                 downloads.reload_history()
 

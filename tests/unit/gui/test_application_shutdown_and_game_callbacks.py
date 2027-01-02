@@ -391,7 +391,11 @@ def test_startup_presents_each_games_saved_session_in_order(monkeypatch, queued_
     dialogs = [Mock(), Mock()]
     make_dialog = Mock(side_effect=dialogs)
     monkeypatch.setattr(main_window.Adw, "AlertDialog", make_dialog)
-    window = SimpleNamespace(_subscriptions_cleaned=False, show_toast=Mock())
+    window = SimpleNamespace(
+        _subscriptions_cleaned=False,
+        show_toast=Mock(),
+        get_mounted_pane=lambda _name: None,
+    )
 
     main_window.MainWindow._check_interrupted_troubleshooting_session(window)
     read_sessions.assert_not_called()

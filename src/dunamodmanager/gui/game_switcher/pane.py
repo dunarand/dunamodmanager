@@ -1129,7 +1129,8 @@ class GameSwitcherPane(Gtk.Box):
 
     def reload(self, *, refresh_covers: bool = True) -> None:
         """Reload known games for an explicit refresh or map request."""
-        if self._destroyed:
+        manager = self.manager
+        if self._destroyed or manager is None:
             return
         self._needs_refresh = self._needs_refresh or refresh_covers
         refresh_covers = self._needs_refresh
@@ -1137,7 +1138,7 @@ class GameSwitcherPane(Gtk.Box):
         generation = self._reload_generation
 
         def _task():
-            return self.manager.get_known_games()
+            return manager.get_known_games()
 
         def _success(games: list[str]) -> None:
             if self._destroyed or generation != self._reload_generation:

@@ -1030,8 +1030,9 @@ def test_game_staging_dir_namespaces_when_plugin_staging_equals_global_root(
 def test_configure_native_allocator_applies_mallopt_and_respects_env_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """configure_native_allocator applies defaults once and skips explicitly overridden env vars."""
+    """configure_native_allocator sets ctypes signatures once and respects env/tunable overrides."""
     import ctypes
+    import sys
     from unittest.mock import MagicMock
 
     import dunamodmanager.core.config as cfg_mod
@@ -1047,15 +1048,21 @@ def test_configure_native_allocator_applies_mallopt_and_respects_env_overrides(
             return 1
 
     fake_libc = MagicMock()
-    fake_libc.mallopt = _FakeMallopt()
+    fake_mallopt = _FakeMallopt()
+    fake_libc.mallopt = fake_mallopt
 
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(cfg_mod, "_allocator_configured", False)
+    monkeypatch.setattr(cfg_mod, "_allocator_configured_result", False)
     monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
     monkeypatch.delenv("MALLOC_MMAP_THRESHOLD_", raising=False)
     monkeypatch.delenv("MALLOC_TRIM_THRESHOLD_", raising=False)
+    monkeypatch.delenv("GLIBC_TUNABLES", raising=False)
     monkeypatch.setattr(ctypes, "CDLL", lambda _name: fake_libc)
 
     assert cfg_mod.configure_native_allocator() is True
+    assert fake_mallopt.argtypes == [ctypes.c_int, ctypes.c_int]
+    assert fake_mallopt.restype is ctypes.c_int
     assert calls == [
         (cfg_mod._M_ARENA_MAX, cfg_mod._DEFAULT_NATIVE_ARENA_MAX),
         (cfg_mod._M_MMAP_THRESHOLD, cfg_mod._DEFAULT_NATIVE_MMAP_THRESHOLD),
@@ -1067,9 +1074,64 @@ def test_configure_native_allocator_applies_mallopt_and_respects_env_overrides(
     assert cfg_mod.configure_native_allocator() is True
     assert calls == []
 
-    # Explicit user environment overrides suppress the matching mallopt calls.
+    # Empty legacy MALLOC_* variables are ignored by glibc, so mallopt defaults still apply.
+    monkeypatch.setattr(cfg_mod, "_allocator_configured", False)
+    monkeypatch.setenv("MALLOC_ARENA_MAX", "")
+    monkeypatch.setenv("MALLOC_MMAP_THRESHOLD_", "")
+    monkeypatch.setenv("MALLOC_TRIM_THRESHOLD_", "")
+    assert cfg_mod.configure_native_allocator() is True
+    assert calls == [
+        (cfg_mod._M_ARENA_MAX, cfg_mod._DEFAULT_NATIVE_ARENA_MAX),
+        (cfg_mod._M_MMAP_THRESHOLD, cfg_mod._DEFAULT_NATIVE_MMAP_THRESHOLD),
+        (cfg_mod._M_TRIM_THRESHOLD, cfg_mod._DEFAULT_NATIVE_TRIM_THRESHOLD),
+    ]
+
+    # Explicit non-empty MALLOC_* overrides suppress the matching mallopt calls.
+    calls.clear()
     monkeypatch.setattr(cfg_mod, "_allocator_configured", False)
     monkeypatch.setenv("MALLOC_ARENA_MAX", "4")
     monkeypatch.setenv("MALLOC_TRIM_THRESHOLD_", "262144")
     assert cfg_mod.configure_native_allocator() is True
     assert calls == [(cfg_mod._M_MMAP_THRESHOLD, cfg_mod._DEFAULT_NATIVE_MMAP_THRESHOLD)]
+
+    # Modern GLIBC_TUNABLES entries suppress matching options while ignoring empty values.
+    calls.clear()
+    monkeypatch.setattr(cfg_mod, "_allocator_configured", False)
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    monkeypatch.delenv("MALLOC_MMAP_THRESHOLD_", raising=False)
+    monkeypatch.delenv("MALLOC_TRIM_THRESHOLD_", raising=False)
+    monkeypatch.setenv(
+        "GLIBC_TUNABLES",
+        "glibc.malloc.arena_max=4:glibc.malloc.mmap_threshold=:glibc.malloc.trim_threshold=65536",
+    )
+    assert cfg_mod.configure_native_allocator() is True
+    assert calls == [(cfg_mod._M_MMAP_THRESHOLD, cfg_mod._DEFAULT_NATIVE_MMAP_THRESHOLD)]
+
+
+@pytest.mark.parametrize("failure", ["oserror", "attribute_error", "non_linux"])
+def test_configure_native_allocator_caches_false_result_on_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Failures and non-Linux platforms return False on initial and repeated calls."""
+    import ctypes
+    import sys
+
+    import dunamodmanager.core.config as cfg_mod
+
+    cdll_calls = 0
+
+    def fake_cdll(_name: str) -> object:
+        nonlocal cdll_calls
+        cdll_calls += 1
+        if failure == "oserror":
+            raise OSError("libc unavailable")
+        return object()
+
+    monkeypatch.setattr(cfg_mod, "_allocator_configured", False)
+    monkeypatch.setattr(cfg_mod, "_allocator_configured_result", True)
+    monkeypatch.setattr(sys, "platform", "darwin" if failure == "non_linux" else "linux")
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+
+    assert cfg_mod.configure_native_allocator() is False
+    assert cfg_mod.configure_native_allocator() is False
+    assert cdll_calls == (0 if failure == "non_linux" else 1)

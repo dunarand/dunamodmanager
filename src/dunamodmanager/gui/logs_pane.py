@@ -232,16 +232,18 @@ class LogsPane(Gtk.Box):
 
     def cleanup(self) -> None:
         """Unsubscribe from global logging callbacks and style notifications."""
-        self._cancel_scroll_restore()
-        if self._export_source_id:
-            GLib.source_remove(self._export_source_id)
-            self._export_source_id = 0
         with self._pending_lock:
+            if self._closed:
+                return
             self._closed = True
             if self._drain_source_id:
                 GLib.source_remove(self._drain_source_id)
                 self._drain_source_id = 0
             self._pending_logs.clear()
+        self._cancel_scroll_restore()
+        if self._export_source_id:
+            GLib.source_remove(self._export_source_id)
+            self._export_source_id = 0
         if self._style_manager is not None:
             if self._dark_handler_id and self._style_manager.handler_is_connected(
                 self._dark_handler_id

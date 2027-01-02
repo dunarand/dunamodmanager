@@ -1512,3 +1512,132 @@ def test_conflict_service_evict_game_cache_isolates_target_game(tmp_path: Path, 
         assert manifest_b_path in service._manifest_cache
     finally:
         service.close()
+
+
+@pytest.mark.parametrize("plugin_staging_mode", ["none", "equals_global"])
+def test_conflict_service_evict_game_cache_handles_default_global_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin_staging_mode: str
+) -> None:
+    """Default global staging games evict only their staged manifests and sibling indices."""
+    from dunamodmanager.core.config import config
+
+    global_staging = tmp_path / "global_staging"
+    global_staging.mkdir()
+    monkeypatch.setattr(config, "staging_root", global_staging)
+
+    plugin_a = BaseGamePlugin(
+        game_id="game_a",
+        domain_name="game_a",
+        display_name="Game A",
+        deployment_root=tmp_path / "deploy_a",
+        staging_root=global_staging if plugin_staging_mode == "equals_global" else None,
+    )
+    plugin_b = BaseGamePlugin(
+        game_id="game_b",
+        domain_name="game_b",
+        display_name="Game B",
+        deployment_root=tmp_path / "deploy_b",
+        staging_root=None,
+    )
+    plugins = {"game_a": plugin_a, "game_b": plugin_b}
+    monkeypatch.setattr(plugin_registry, "find_plugin", lambda key: plugins.get(key))
+
+    game_a_dir = global_staging / "game_a"
+    game_b_dir = global_staging / "game_b"
+    manifest_a_path = game_a_dir / "mod_a" / ".dmm_manifest.json"
+    manifest_b_path = game_b_dir / "mod_b" / ".dmm_manifest.json"
+    manifest_a_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_b_path.parent.mkdir(parents=True, exist_ok=True)
+    # Staged/disabled manifests have deployment_root=None and must match by game staging path.
+    DeploymentManifest(
+        mod_uid="153ecf59-97ac-5c42-9fa9-29638db9b038",
+        file_name="mod_a.zip",
+        deployment_root=None,
+        deployed_files=[],
+    ).save(manifest_a_path)
+    DeploymentManifest(
+        mod_uid="26434c48-2304-57b7-9f3a-5b7d3dc85fbd",
+        file_name="mod_b.zip",
+        deployment_root=None,
+        deployed_files=[],
+    ).save(manifest_b_path)
+
+    service = ConflictService(None)
+    try:
+        assert service.get_manifest_strict(manifest_a_path) is not None
+        assert service.get_manifest_strict(manifest_b_path) is not None
+        service._sibling_manifest_indices[game_a_dir.resolve()] = MagicMock()
+        service._sibling_manifest_indices[game_b_dir.resolve()] = MagicMock()
+
+        service.evict_game_cache("game_a", clear_manifests=True)
+
+        assert manifest_a_path not in service._manifest_cache
+        assert game_a_dir.resolve() not in service._sibling_manifest_indices
+        assert manifest_b_path in service._manifest_cache
+        assert game_b_dir.resolve() in service._sibling_manifest_indices
+
+        # Evicting an uncreated game must not create staging directories on disk.
+        plugin_c = BaseGamePlugin(
+            game_id="game_c",
+            domain_name="game_c",
+            display_name="Game C",
+            deployment_root=tmp_path / "deploy_c",
+            staging_root=None,
+        )
+        plugins["game_c"] = plugin_c
+        service.evict_game_cache("game_c", clear_manifests=True)
+        assert not (global_staging / "game_c").exists()
+        assert not (global_staging / "Game C").exists()
+    finally:
+        service.close()
+
+
+def test_conflict_service_evict_game_cache_respects_clear_manifests_and_active_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """clear_manifests=False keeps manifests; active index scope defers sibling index eviction."""
+    plugin_a = BaseGamePlugin(
+        game_id="game_a",
+        domain_name="game_a",
+        display_name="Game A",
+        deployment_root=tmp_path / "deploy_a",
+        staging_root=tmp_path / "staging_a",
+    )
+    monkeypatch.setattr(
+        plugin_registry, "find_plugin", lambda key: plugin_a if key == "game_a" else None
+    )
+
+    staging_a = tmp_path / "staging_a"
+    manifest_a_path = staging_a / "mod_a" / ".dmm_manifest.json"
+    manifest_a_path.parent.mkdir(parents=True, exist_ok=True)
+    DeploymentManifest(
+        mod_uid="153ecf59-97ac-5c42-9fa9-29638db9b038",
+        file_name="mod_a.zip",
+        deployed_files=[],
+    ).save(manifest_a_path)
+
+    service = ConflictService(None)
+    try:
+        service._active_profile_cache["game_a"] = "default"
+        service._providers_index_cache[("game_a", "default")] = MagicMock()
+        assert service.get_manifest_strict(manifest_a_path) is not None
+        sibling_key = staging_a.resolve()
+        service._sibling_manifest_indices[sibling_key] = MagicMock()
+
+        service.evict_game_cache("game_a", clear_manifests=False)
+        assert "game_a" not in service._active_profile_cache
+        assert ("game_a", "default") not in service._providers_index_cache
+        assert manifest_a_path in service._manifest_cache
+        assert sibling_key in service._sibling_manifest_indices
+
+        service._active_profile_cache["game_a"] = "default"
+        service._providers_index_cache[("game_a", "default")] = MagicMock()
+        with service.manifest_provider_index_scope():
+            service._sibling_manifest_indices[sibling_key] = MagicMock()
+            service.evict_game_cache("game_a", clear_manifests=True)
+            assert "game_a" not in service._active_profile_cache
+            assert ("game_a", "default") not in service._providers_index_cache
+            assert manifest_a_path not in service._manifest_cache
+            assert sibling_key in service._sibling_manifest_indices
+    finally:
+        service.close()

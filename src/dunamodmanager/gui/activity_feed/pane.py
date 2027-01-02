@@ -1212,6 +1212,9 @@ class ActivityFeedPane(Gtk.Box):
             self._feed_loading = False
             self._apply_feed_items([])
             return
+        manager = self.manager
+        if manager is None:
+            return
         self._feed_loading = True
 
         def loaded(items: list[dict[str, Any]]) -> None:
@@ -1230,7 +1233,7 @@ class ActivityFeedPane(Gtk.Box):
             logger.warning("Failed loading activity feed: %s", err)
 
         run_in_background(
-            lambda: self.manager.get_activity_feed(game_id),
+            lambda: manager.get_activity_feed(game_id),
             loaded,
             failed,
         )
@@ -1350,7 +1353,8 @@ class ActivityFeedPane(Gtk.Box):
 
     def _on_dismiss_single(self, activity_uid: str, card: ActivityFeedCard | None = None) -> None:
         """Dismiss an individual activity card in-place without resetting scroll."""
-        if self._destroyed:
+        manager = self.manager
+        if self._destroyed or manager is None:
             return
         game_id = config.get_active_game_id()
         target_card = card if card is not None else self._find_mounted_card(activity_uid)
@@ -1434,7 +1438,7 @@ class ActivityFeedPane(Gtk.Box):
                 _schedule_token_release()
 
         def _task() -> bool:
-            if not self.manager.dismiss_activity(game_id, activity_uid):
+            if not manager.dismiss_activity(game_id, activity_uid):
                 raise ValueError(f"Failed dismissing activity {activity_uid}: persistence rejected")
             return True
 
@@ -1453,7 +1457,8 @@ class ActivityFeedPane(Gtk.Box):
 
     def _on_dismiss_all_clicked(self, _btn: Gtk.Button) -> None:
         """Dismiss all visible activity cards."""
-        if self._destroyed or self._dismiss_all_in_flight:
+        manager = self.manager
+        if self._destroyed or self._dismiss_all_in_flight or manager is None:
             return
         game_id = config.get_active_game_id()
         dismiss_all = self._current_filter == "ALL"
@@ -1463,10 +1468,10 @@ class ActivityFeedPane(Gtk.Box):
 
         def _task() -> None:
             if dismiss_all:
-                self.manager.dismiss_all_activities(game_id)
+                manager.dismiss_all_activities(game_id)
             else:
                 for activity_uid in activity_uids:
-                    self.manager.dismiss_activity(game_id, activity_uid)
+                    manager.dismiss_activity(game_id, activity_uid)
 
         def _success(_result: None) -> None:
             self._dismiss_all_in_flight = False

@@ -37,6 +37,19 @@ _REMOVE_CONTAINERS: tuple[type[Gtk.Widget], ...] = (
 )
 
 
+def _remove_direct_children_safely(
+    owner: Any, container: Gtk.Widget, children: list[Gtk.Widget]
+) -> None:
+    """Detach direct children of ``container`` via ``owner.remove`` without infinite-loop risk."""
+    cur = container.get_first_child()
+    while cur is not None:
+        nxt = cur.get_next_sibling()
+        owner.remove(cur)
+        if cur.get_parent() is not container:
+            children.append(cur)
+        cur = nxt
+
+
 def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
     """Detach direct user children via public GTK4/Libadwaita container APIs."""
     children: list[Gtk.Widget] = []
@@ -95,9 +108,17 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
                 if isinstance(cur, Gtk.Box) and (
                     cur.has_css_class("suffixes") or cur.has_css_class("prefixes")
                 ):
-                    while (sub := cur.get_first_child()) is not None:
-                        widget.remove(sub)
-                        children.append(sub)
+                    _remove_direct_children_safely(widget, cur, children)
+                cur = nxt
+    elif isinstance(widget, Adw.ComboRow):
+        # Detach only user-added prefix widgets; suffixes hold internal dropdown chrome.
+        header = widget.get_first_child()
+        if isinstance(header, Gtk.Box):
+            cur = header.get_first_child()
+            while cur is not None:
+                nxt = cur.get_next_sibling()
+                if isinstance(cur, Gtk.Box) and cur.has_css_class("prefixes"):
+                    _remove_direct_children_safely(widget, cur, children)
                 cur = nxt
     elif isinstance(widget, Adw.ExpanderRow):
         pending_exp: list[Gtk.Widget | None] = [widget.get_first_child()]
@@ -105,9 +126,7 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
             cur = pending_exp.pop()
             while cur is not None:
                 if isinstance(cur, Gtk.ListBox) and cur.has_css_class("nested"):
-                    while (row := cur.get_first_child()) is not None:
-                        widget.remove(row)
-                        children.append(row)
+                    _remove_direct_children_safely(widget, cur, children)
                 elif isinstance(cur, Adw.ActionRow) and cur.has_css_class("header"):
                     header_box = cur.get_first_child()
                     if isinstance(header_box, Gtk.Box):
@@ -117,9 +136,7 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
                             if isinstance(h_cur, Gtk.Box) and h_cur.has_css_class("prefixes"):
                                 inner = h_cur.get_first_child()
                                 if isinstance(inner, Gtk.Box):
-                                    while (sub := inner.get_first_child()) is not None:
-                                        widget.remove(sub)
-                                        children.append(sub)
+                                    _remove_direct_children_safely(widget, inner, children)
                             elif isinstance(h_cur, Gtk.Box) and h_cur.has_css_class("suffixes"):
                                 s_cur = h_cur.get_first_child()
                                 while s_cur is not None:
@@ -127,9 +144,7 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
                                     if isinstance(s_cur, Gtk.Box) and s_cur.has_css_class(
                                         "suffixes"
                                     ):
-                                        while (sub := s_cur.get_first_child()) is not None:
-                                            widget.remove(sub)
-                                            children.append(sub)
+                                        _remove_direct_children_safely(widget, s_cur, children)
                                     s_cur = s_nxt
                             h_cur = h_nxt
                 elif isinstance(cur, (Gtk.Box, Gtk.ListBox, Gtk.Revealer)):
@@ -143,7 +158,8 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
                 nxt = cur.get_next_sibling()
                 if isinstance(cur, Adw.PreferencesGroup):
                     widget.remove(cur)
-                    children.append(cur)
+                    if cur.get_parent() is None:
+                        children.append(cur)
                 elif isinstance(cur, (Gtk.ScrolledWindow, Gtk.Viewport, Adw.Clamp, Gtk.Box)):
                     pending_page.append(cur.get_first_child())
                 cur = nxt
@@ -152,17 +168,26 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
         if suffix is not None:
             widget.set_header_suffix(None)
             children.append(suffix)
-        pending: list[Gtk.Widget | None] = [widget.get_first_child()]
-        while pending:
-            cur = pending.pop()
-            while cur is not None:
-                if isinstance(cur, Gtk.ListBox):
-                    while (row := cur.get_first_child()) is not None:
-                        widget.remove(row)
-                        children.append(row)
-                elif isinstance(cur, Gtk.Box):
-                    pending.append(cur.get_first_child())
-                cur = cur.get_next_sibling()
+        # Inspect only Libadwaita's internal outer box -> content box so nested
+        # user-owned Gtk.ListBox instances inside non-row children are never passed
+        # to Adw.PreferencesGroup.remove().
+        outer = widget.get_first_child()
+        if isinstance(outer, Gtk.Box):
+            section = outer.get_first_child()
+            while section is not None:
+                next_section = section.get_next_sibling()
+                if isinstance(section, Gtk.Box) and not section.has_css_class("header"):
+                    item = section.get_first_child()
+                    while item is not None:
+                        next_item = item.get_next_sibling()
+                        if isinstance(item, Gtk.ListBox) and item.has_css_class("boxed-list"):
+                            _remove_direct_children_safely(widget, item, children)
+                        else:
+                            widget.remove(item)
+                            if item.get_parent() is not section:
+                                children.append(item)
+                        item = next_item
+                section = next_section
     elif isinstance(
         widget,
         (
@@ -192,6 +217,17 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
         if content is not None:
             widget.set_content(None)
             children.append(content)
+        cur = widget.get_first_child()
+        while cur is not None:
+            nxt = cur.get_next_sibling()
+            if isinstance(cur, Gtk.Revealer) and (
+                cur.has_css_class("top-bar") or cur.has_css_class("bottom-bar")
+            ):
+                handle = cur.get_child()
+                bar_box = handle.get_child() if isinstance(handle, Gtk.WindowHandle) else handle
+                if isinstance(bar_box, Gtk.Box):
+                    _remove_direct_children_safely(widget, bar_box, children)
+            cur = nxt
     elif isinstance(widget, Gtk.ListView):
         factory = widget.get_factory()
         widget.set_factory(None)
@@ -209,7 +245,10 @@ def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
                     flt.run_dispose()
                 inner_model.set_model(None)
     elif isinstance(widget, Gtk.MenuButton):
+        popover = widget.get_popover()
         widget.set_popover(None)
+        if popover is not None and popover.get_parent() is None:
+            children.append(popover)
     elif isinstance(widget, Adw.HeaderBar):
         title = widget.get_title_widget()
         if title is not None:
@@ -259,18 +298,12 @@ def dispose_detached_subtree(root: Gtk.Widget) -> None:
             widget.run_dispose()
 
 
-def get_mounted_pane(window: Any, stack_name: str, attr_name: str | None = None) -> Any | None:
-    """Return a mounted secondary pane without triggering lazy instantiation.
-
-    Falls back to ``attr_name`` only for lightweight test stubs that do not
-    implement ``MainWindow.get_mounted_pane``.
-    """
+def get_mounted_pane(window: Any, stack_name: str) -> Any | None:
+    """Return a mounted secondary pane without triggering lazy instantiation."""
     if window is None:
         return None
     if hasattr(type(window), "get_mounted_pane"):
         return window.get_mounted_pane(stack_name)
-    if attr_name:
-        return getattr(window, attr_name, None)
     return None
 
 
@@ -291,9 +324,14 @@ def _can_teardown_always(_window: MainWindow, _pane: Any) -> bool:
     return True
 
 
-def _can_teardown_onboarding(_window: MainWindow, pane: Any) -> bool:
+def _can_teardown_onboarding(window: MainWindow, pane: Any) -> bool:
     stack = getattr(pane, "stack", None)
-    return stack is None or stack.get_visible_child_name() != "scanning"
+    if stack is not None and stack.get_visible_child_name() == "scanning":
+        return False
+    switcher = get_mounted_pane(window, "game_switcher")
+    if switcher is not None and getattr(switcher, "_config_return_view", None) == "onboarding":
+        return False
+    return True
 
 
 def _can_teardown_activity(_window: MainWindow, pane: Any) -> bool:
@@ -305,7 +343,9 @@ def _can_teardown_activity(_window: MainWindow, pane: Any) -> bool:
 def _can_teardown_game_switcher(_window: MainWindow, pane: Any) -> bool:
     config_view = getattr(pane, "_game_config_view", None)
     if config_view is not None:
-        if getattr(config_view, "removing_profile", False):
+        if getattr(config_view, "removing_profile", False) or getattr(
+            config_view, "_delete_dialog_open", False
+        ):
             return False
         is_dirty = getattr(config_view, "is_dirty", None)
         if callable(is_dirty) and is_dirty():
@@ -352,7 +392,9 @@ def _can_teardown_deploy_order(_window: MainWindow, pane: Any) -> bool:
 
 
 def _can_teardown_deployment_health(_window: MainWindow, pane: Any) -> bool:
-    return not bool(getattr(pane, "_is_scanning", False))
+    return not bool(getattr(pane, "_is_scanning", False)) and not bool(
+        getattr(pane, "_active_mutations", 0)
+    )
 
 
 def _can_teardown_modding_tools(_window: MainWindow, pane: Any) -> bool:
@@ -631,28 +673,23 @@ class PaneLifecycleManager:
             return None
         return getattr(self._window, spec.attr_name, None)
 
-    def set_mounted(self, stack_name: str, pane: Any | None) -> None:
-        """Explicitly set the backing attribute for ``stack_name`` (used by setters/tests)."""
-        spec = self._specs.get(stack_name)
-        if spec is None:
-            raise KeyError(f"Unknown managed stack pane: {stack_name}")
-        setattr(self._window, spec.attr_name, pane)
-        if pane is None:
-            self._idle_since.pop(stack_name, None)
-
     def ensure(self, stack_name: str) -> Any:
         """Return the pane for ``stack_name``, lazily instantiating and mounting it if needed."""
         spec = self._specs[stack_name]
+        stack = getattr(self._window, "stack", None)
         existing = getattr(self._window, spec.attr_name, None)
         if existing is not None:
-            self._idle_since.pop(stack_name, None)
+            if stack is not None and stack.get_visible_child_name() != stack_name:
+                self._idle_since.setdefault(stack_name, self._clock())
+                self._ensure_idle_timer()
+            else:
+                self._idle_since.pop(stack_name, None)
             return existing
 
         pane = spec.factory(self._window)
         setattr(self._window, spec.attr_name, pane)
         self._idle_since.pop(stack_name, None)
 
-        stack = getattr(self._window, "stack", None)
         if stack is not None and isinstance(pane, Gtk.Widget):
             page = spec.wrap_page(pane) if spec.wrap_page is not None else pane
             self._swapping_stack_page = True
@@ -667,6 +704,9 @@ class PaneLifecycleManager:
                     stack.set_visible_child(page)
             finally:
                 self._swapping_stack_page = False
+            if stack.get_visible_child_name() != stack_name:
+                self._idle_since[stack_name] = self._clock()
+                self._ensure_idle_timer()
         return pane
 
     def on_visible_page_changed(self, previous_name: str | None, current_name: str | None) -> None:

@@ -36,6 +36,11 @@ def _remove_widget(widget: Gtk.Widget) -> None:
 
 
 def _dispose_download_row(row: DownloadRow) -> None:
+    root = row.get_root()
+    if isinstance(root, Gtk.Window):
+        focus = root.get_focus()
+        if focus is not None and (focus is row or focus.is_ancestor(row)):
+            root.set_focus(None)
     _remove_widget(row)
     row.cleanup()
     if row.get_parent() is None:

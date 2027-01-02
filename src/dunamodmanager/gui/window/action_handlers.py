@@ -416,12 +416,10 @@ class MainWindowActionsMixin:
             set_locale(loc)
             action.set_state(new_state)
             run_in_background(config.prepare_locale_save(loc), saved, failed)
-            from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
-
-            modding_tools = get_mounted_pane(self, "modding_tools", "_modding_tools_pane")
+            modding_tools = self.get_mounted_pane("modding_tools")
             if modding_tools is not None:
                 modding_tools.refresh_language()
-            troubleshoot = get_mounted_pane(self, "troubleshoot", "troubleshoot_pane")
+            troubleshoot = self.get_mounted_pane("troubleshoot")
             if troubleshoot is not None:
                 troubleshoot.refresh_language()
             if WikiHelpWindow._instance is not None:

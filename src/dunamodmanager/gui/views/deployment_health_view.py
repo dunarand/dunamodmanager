@@ -86,6 +86,7 @@ class DeploymentHealthPane(Gtk.Box):
         self._progressive_load_source_id: int = 0
         self._render_request_id: int = 0
         self._is_scanning: bool = False
+        self._active_mutations: int = 0
         self._scan_generation = 0
         self._destroyed = False
         self._needs_refresh: bool = False
@@ -466,6 +467,8 @@ class DeploymentHealthPane(Gtk.Box):
         self._cancel_progressive_render()
         self._status_debounce.cancel()
         self._current_report = None
+        self._current_scan_report = None
+        self._mod_titles.clear()
         self._collision_rows.clear()
         self._variant_rows.clear()
         self._repair_rows.clear()
@@ -598,16 +601,20 @@ class DeploymentHealthPane(Gtk.Box):
         if not report or not report.issues_by_mod:
             return
 
+        manager = self.manager
+        if manager is None:
+            return
         active_game = self.current_game
         repair_ids = list(report.issues_by_mod.keys())
 
         def _task() -> list[str]:
-            repair_service = getattr(self.manager, "repair_service", None)
+            repair_service = getattr(manager, "repair_service", None)
             if isinstance(repair_service, RepairService):
                 return repair_service.repair_mods_batch(str(active_game), repair_ids, report=report)
-            return self.manager.repair_mods_batch(str(active_game), repair_ids)
+            return manager.repair_mods_batch(str(active_game), repair_ids)
 
         def _on_success(repaired: list[str]) -> None:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
             if (
                 self._destroyed
                 or self.current_game != request_game
@@ -635,6 +642,7 @@ class DeploymentHealthPane(Gtk.Box):
             self._update_counts_and_visibility()
 
         def _on_error(err: Exception) -> None:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
             if (
                 self._destroyed
                 or self.current_game != request_game
@@ -646,7 +654,12 @@ class DeploymentHealthPane(Gtk.Box):
                 translate("ui.deployment_health.repair_all_failed_toast", error=str(err))
             )
 
-        run_in_background(_task, _on_success, _on_error)
+        self._active_mutations = getattr(self, "_active_mutations", 0) + 1
+        try:
+            run_in_background(_task, _on_success, _on_error)
+        except Exception:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
+            raise
 
     def run_scan(
         self,
@@ -658,11 +671,13 @@ class DeploymentHealthPane(Gtk.Box):
         if self._destroyed or not active_game or self._is_scanning:
             return
 
+        manager = self.manager
+        if manager is None:
+            return
         self._is_scanning = True
         self._scan_generation += 1
         generation = self._scan_generation
         self._needs_refresh = False
-        manager = self.manager
 
         try:
             game_domain = get_game_domain(str(active_game))
@@ -1748,6 +1763,10 @@ class DeploymentHealthPane(Gtk.Box):
             ):
                 resolved_col_type = CollisionType.LOAD_ORDER
 
+        manager = self.manager
+        if manager is None:
+            return
+
         def _task() -> None:
             def _get_stage(mid_key: str) -> Path | None:
                 staging_root = config.get_game_staging_dir(game_id)
@@ -1759,7 +1778,7 @@ class DeploymentHealthPane(Gtk.Box):
                     return get_mod_staging_dir(game_id, b_mid, titles.get(mid_key, mid_key))
                 return get_mod_staging_dir(game_id, mid_key, titles.get(mid_key, mid_key))
 
-            self.manager.conflict_service.apply_conflict_resolution(
+            manager.conflict_service.apply_conflict_resolution(
                 game_id=game_id,
                 profile_id=profile_id,
                 dominant_id=dominant_id,
@@ -1769,6 +1788,7 @@ class DeploymentHealthPane(Gtk.Box):
             )
 
         def _on_success(_result: None) -> None:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
             if (
                 self._destroyed
                 or self.current_game != request_game
@@ -1788,6 +1808,7 @@ class DeploymentHealthPane(Gtk.Box):
                     self._update_after_winner_resolved(dominant_id, other_id)
 
         def _on_error(err: Exception) -> None:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
             if (
                 self._destroyed
                 or self.current_game != request_game
@@ -1797,7 +1818,12 @@ class DeploymentHealthPane(Gtk.Box):
             logger.error("Failed setting overwrite winner: %s", err, exc_info=True)
             self._show_toast(translate("ui.deployment_health.set_winner_failed_toast", error=err))
 
-        run_in_background(_task, _on_success, _on_error)
+        self._active_mutations = getattr(self, "_active_mutations", 0) + 1
+        try:
+            run_in_background(_task, _on_success, _on_error)
+        except Exception:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
+            raise
 
     def _on_disable_mod(self, mod_uid: str, title: str) -> None:
         if self._destroyed:
@@ -1810,6 +1836,9 @@ class DeploymentHealthPane(Gtk.Box):
             self.window.on_disable_mod(None, GLib.Variant.new_string(target_id))
             return
 
+        manager = self.manager
+        if manager is None:
+            return
         active_game = self.current_game
         game_domain = get_game_domain(str(active_game))
 
@@ -1822,11 +1851,12 @@ class DeploymentHealthPane(Gtk.Box):
                 file_name = index.staged_files.get(stage)
                 if not file_name:
                     raise ValueError("Component has no registered archive marker")
-                self.manager.disable_mod(game_domain, target_id, "", file_name, staging_index=index)
+                manager.disable_mod(game_domain, target_id, "", file_name, staging_index=index)
             else:
-                self.manager.disable_mod(game_domain, target_id, title, "")
+                manager.disable_mod(game_domain, target_id, title, "")
 
         def _on_success(_result: None) -> None:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
             if (
                 self._destroyed
                 or self.current_game != request_game
@@ -1837,6 +1867,7 @@ class DeploymentHealthPane(Gtk.Box):
             self.run_scan()
 
         def _on_error(err: Exception) -> None:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
             if (
                 self._destroyed
                 or self.current_game != request_game
@@ -1846,7 +1877,12 @@ class DeploymentHealthPane(Gtk.Box):
             logger.error("Failed disabling mod %s: %s", mod_uid, err, exc_info=True)
             self._show_toast(translate("ui.deployment_health.disable_mod_failed_toast", error=err))
 
-        run_in_background(_task, _on_success, _on_error)
+        self._active_mutations = getattr(self, "_active_mutations", 0) + 1
+        try:
+            run_in_background(_task, _on_success, _on_error)
+        except Exception:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
+            raise
 
     def _on_repair_item(
         self,
@@ -1868,10 +1904,13 @@ class DeploymentHealthPane(Gtk.Box):
             if report is not None and target_key in report.issues_by_mod
             else None
         )
+        manager = self.manager
+        if manager is None:
+            return
         expected_profile_id = report.profile_id if report is not None else None
 
         def _task() -> bool:
-            repair_service = getattr(self.manager, "repair_service", None)
+            repair_service = getattr(manager, "repair_service", None)
             if isinstance(repair_service, RepairService):
                 return repair_service.repair_mod(
                     str(active_game),
@@ -1882,9 +1921,10 @@ class DeploymentHealthPane(Gtk.Box):
                     expected_profile_id=expected_profile_id,
                     require_enabled=True,
                 )
-            return self.manager.repair_mod(str(active_game), mod_uid, title)
+            return manager.repair_mod(str(active_game), mod_uid, title)
 
         def _on_success(success: bool) -> None:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
             if (
                 self._destroyed
                 or self.current_game != request_game
@@ -1901,6 +1941,7 @@ class DeploymentHealthPane(Gtk.Box):
                 )
 
         def _on_error(err: Exception) -> None:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
             if (
                 self._destroyed
                 or self.current_game != request_game
@@ -1910,9 +1951,16 @@ class DeploymentHealthPane(Gtk.Box):
             logger.error("Failed repairing mod: %s", err, exc_info=True)
             self._show_toast(translate("ui.deployment_health.repair_mod_error_toast", error=err))
 
-        run_in_background(_task, _on_success, _on_error)
+        self._active_mutations = getattr(self, "_active_mutations", 0) + 1
+        try:
+            run_in_background(_task, _on_success, _on_error)
+        except Exception:
+            self._active_mutations = max(0, getattr(self, "_active_mutations", 0) - 1)
+            raise
 
     def _on_ignore_item(self, mod_uid: str, *, report_key: str | None = None) -> None:
+        if self._destroyed or self.manager is None:
+            return
         active_game = self.current_game
         game_domain = get_game_domain(str(active_game))
         self.manager.ignore_mod_repair(game_domain, mod_uid, ignored=True)

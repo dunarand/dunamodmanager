@@ -1042,9 +1042,17 @@ def preference_actions(monkeypatch):
     manager.get_api_key.return_value = None
     manager.get_oauth_tokens.return_value = None
     manager.get_github_token.return_value = None
-    parent = Adw.Window()
-    parent.load_mods_from_db = MagicMock()
-    parent.downloads_pane = MagicMock()
+
+    class _StubParentWindow(Adw.Window):
+        def __init__(self) -> None:
+            super().__init__()
+            self.load_mods_from_db = MagicMock()
+            self.downloads_pane = MagicMock()
+
+        def get_mounted_pane(self, stack_name: str) -> Any | None:
+            return self.downloads_pane if stack_name == "downloads" else None
+
+    parent = _StubParentWindow()
     win = PreferencesWindow(manager=manager, transient_for=parent)
     toasts = MagicMock()
     monkeypatch.setattr(win, "add_toast", toasts)
