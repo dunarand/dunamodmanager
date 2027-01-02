@@ -510,6 +510,109 @@ class ConflictService:
                     self._remove_sibling_from_manifest_index_locked(index, sibling_resolved)
                     index.dirty_dirs[sibling_resolved] = sibling
 
+    def evict_game_cache(self, game_name: str, *, clear_manifests: bool = True) -> None:
+        """Evict cached provider indexes, profile markers, and manifests for one game."""
+        from dunamodmanager.core.config import config
+
+        def _safe_resolve(path: Path) -> Path:
+            try:
+                return path.resolve()
+            except OSError:
+                return path
+
+        game_domain = self._domain(game_name)
+        staging_roots: list[Path] = []
+        deployment_root: Path | None = None
+        if clear_manifests:
+            cfg = getattr(self._manager, "config", None) or config
+            raw_global = getattr(cfg, "staging_root", None)
+            global_staging = (
+                _safe_resolve(Path(raw_global)) if isinstance(raw_global, (Path, str)) else None
+            )
+            seen_staging_roots: set[Path] = set()
+
+            def _add_staging_root(candidate: Path | str | None) -> None:
+                if not isinstance(candidate, (Path, str)):
+                    return
+                resolved = _safe_resolve(Path(candidate))
+                if global_staging is not None and resolved == global_staging:
+                    return
+                if resolved not in seen_staging_roots:
+                    seen_staging_roots.add(resolved)
+                    staging_roots.append(resolved)
+
+            def _add_alias_dir(alias: Any) -> None:
+                if (
+                    global_staging is None
+                    or not isinstance(alias, str)
+                    or not alias
+                    or alias in (".", "..")
+                    or "/" in alias
+                    or "\\" in alias
+                    or "\x00" in alias
+                ):
+                    return
+                alias_path = global_staging / alias
+                if _safe_resolve(alias_path).is_relative_to(global_staging):
+                    _add_staging_root(alias_path)
+
+            for candidate_name in (game_name, game_domain):
+                if not candidate_name:
+                    continue
+                try:
+                    _add_staging_root(cfg.get_game_staging_dir(candidate_name, create=False))
+                except (OSError, ValueError, RuntimeError) as err:
+                    logger.debug("Could not resolve staging dir for %s: %s", candidate_name, err)
+                _add_alias_dir(candidate_name)
+
+            plugin = self._plugin(game_name)
+            if plugin is not None:
+                _add_staging_root(getattr(plugin, "staging_root", None))
+                for attr in ("game_id", "display_name", "domain_name"):
+                    _add_alias_dir(getattr(plugin, attr, None))
+                raw_deploy = getattr(plugin, "deployment_root", None)
+                if isinstance(raw_deploy, (Path, str)):
+                    deployment_root = _safe_resolve(Path(raw_deploy))
+
+        def _matches_staging_roots(path: Path) -> bool:
+            resolved = _safe_resolve(path)
+            return any(resolved.is_relative_to(root) for root in staging_roots)
+
+        with self._cache_lock:
+            self._active_profile_cache.pop(game_domain, None)
+            to_remove = [k for k in self._providers_index_cache if k[0] == game_domain]
+            for key in to_remove:
+                self._providers_index_cache.pop(key, None)
+            if not clear_manifests:
+                return
+            if not staging_roots and deployment_root is None:
+                if self._manifest_index_scope_depth == 0:
+                    self._manifest_cache.clear()
+                    self._sibling_manifest_indices.clear()
+                return
+            stale_manifests: list[Path] = []
+            stale_parent_dirs: set[Path] = set()
+            for manifest_path, (_version, manifest) in self._manifest_cache.items():
+                matches = bool(staging_roots) and _matches_staging_roots(manifest_path)
+                if not matches and deployment_root is not None and manifest.deployment_root:
+                    matches = _safe_resolve(Path(manifest.deployment_root)) == deployment_root
+                if matches:
+                    stale_manifests.append(manifest_path)
+                    parent_dir = manifest_path.parent.parent
+                    stale_parent_dirs.add(parent_dir)
+                    stale_parent_dirs.add(_safe_resolve(parent_dir))
+            for manifest_path in stale_manifests:
+                self._manifest_cache.pop(manifest_path, None)
+            if self._manifest_index_scope_depth == 0:
+                stale_indices = [
+                    parent_key
+                    for parent_key in self._sibling_manifest_indices
+                    if parent_key in stale_parent_dirs
+                    or (bool(staging_roots) and _matches_staging_roots(parent_key))
+                ]
+                for parent_key in stale_indices:
+                    self._sibling_manifest_indices.pop(parent_key, None)
+
     def clear_cache(self, clear_manifests: bool = False) -> None:
         """Clear cached provider indexes, and optionally cached manifests."""
         with self._cache_lock:

@@ -93,8 +93,10 @@ def _launch_gui(
     if os.environ.get("GDK_BACKEND") == "":
         del os.environ["GDK_BACKEND"]
 
+    from dunamodmanager.core.config import configure_native_allocator
     from dunamodmanager.core.utils.process_identity import set_gui_process_identity
 
+    configure_native_allocator()
     set_gui_process_identity()
     try:
         from dunamodmanager.gui.app import main as gui_main

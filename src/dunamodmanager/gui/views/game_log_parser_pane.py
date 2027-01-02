@@ -758,7 +758,10 @@ class GameLogParserPane(Gtk.Box):
             )
         finally:
             self._is_updating_dropdown = False
-        self._set_folder_entries([])
+        if self._destroyed:
+            self._folder_popover.set_child(None)
+        else:
+            self._set_folder_entries([])
         self.current_page = 1
         self.current_report = None
         self._current_game_id = None

@@ -428,7 +428,7 @@ def _fixture_uid(label):
 
 
 def test_dependency_graph_window_ellipsization_and_webkit_teardown(monkeypatch):
-    """DependencyGraphWindow ellipsizes header/inspector labels and unloads WebKit on close."""
+    """DependencyGraphWindow ellipsizes header/inspector labels and terminates WebKit on close."""
     Adw.init()
     mock_mgr = MagicMock()
     mock_mgr.get_library_dependency_graph.return_value = {"nodes": [], "edges": []}
@@ -436,19 +436,12 @@ def test_dependency_graph_window_ellipsization_and_webkit_teardown(monkeypatch):
     load = MagicMock()
     evaluate = MagicMock()
     stop = MagicMock()
+    terminate = MagicMock()
 
-    def load_uri(webview, uri):
-        if uri == "about:blank":
-            webview.emit("load-changed", WebKit.LoadEvent.FINISHED)
-            message = JavaScriptCore.Value.new_string(
-                JavaScriptCore.Context.new(), '{"action":"nodeSelected","node":{"id":"late"}}'
-            )
-            webview.get_user_content_manager().emit("script-message-received::dmm", message)
-        load(uri)
-
-    monkeypatch.setattr(WebKit.WebView, "load_uri", load_uri)
+    monkeypatch.setattr(WebKit.WebView, "load_uri", lambda _webview, uri: load(uri))
     monkeypatch.setattr(WebKit.WebView, "evaluate_javascript", evaluate)
     monkeypatch.setattr(WebKit.WebView, "stop_loading", stop)
+    monkeypatch.setattr(WebKit.WebView, "terminate_web_process", terminate)
 
     parent = Gtk.Window()
     win = DependencyGraphWindow(
@@ -463,26 +456,183 @@ def test_dependency_graph_window_ellipsization_and_webkit_teardown(monkeypatch):
         assert win.inspector_label.get_ellipsize() == Pango.EllipsizeMode.END
 
         view = win.graph_view
-        view.on_node_selected = MagicMock()
+        on_node_selected = MagicMock()
+        view.on_node_selected = on_node_selected
         view.set_graph_data([{"id": "pending"}], [])
-        ucm = view.webview.get_user_content_manager()
+        webview = view.webview
+        assert webview is not None
+        ucm = webview.get_user_content_manager()
         unregister = MagicMock(wraps=ucm.unregister_script_message_handler)
         monkeypatch.setattr(ucm, "unregister_script_message_handler", unregister)
         load.reset_mock()
 
         win.close()
+        # Repeated cleanup must remain idempotent after teardown.
         view.cleanup()
+
+        # Late WebKit signals after teardown must not trigger graph callbacks.
+        webview.emit("load-changed", WebKit.LoadEvent.FINISHED)
+        message = JavaScriptCore.Value.new_string(
+            JavaScriptCore.Context.new(), '{"action":"nodeSelected","node":{"id":"late"}}'
+        )
+        ucm.emit("script-message-received::dmm", message)
 
         unregister.assert_called_once_with("dmm", None)
         stop.assert_called_once()
-        load.assert_called_once_with("about:blank")
+        terminate.assert_called_once()
+        load.assert_not_called()
         evaluate.assert_not_called()
-        view.on_node_selected.assert_not_called()
+        on_node_selected.assert_not_called()
+        assert view.webview is None
+        assert view.on_node_selected is None
         assert view._pending_payload is None
+        assert win.graph_view is None
         assert DependencyGraphWindow._instance is None
     finally:
         win.destroy()
         parent.destroy()
+
+
+def test_dependency_graph_window_and_webview_are_garbage_collected_on_close(monkeypatch):
+    """Closing a presented DependencyGraphWindow breaks C/Python cycles and collects WebKit."""
+    import weakref
+
+    from tests.async_helpers import reclaim_weakrefs
+    from tests.conftest import untrack_gtk_windows
+
+    Adw.init()
+    mock_mgr = MagicMock()
+    mock_mgr.get_library_dependency_graph.return_value = {"nodes": [], "edges": []}
+    monkeypatch.setattr(
+        "dunamodmanager.gui.dependency_graph.window.run_in_background",
+        lambda *_args, **_kwargs: None,
+    )
+
+    def _open_and_close() -> tuple[weakref.ReferenceType[object], ...]:
+        parent = Gtk.Window()
+        win = DependencyGraphWindow("test_game", mock_mgr, parent_window=parent)
+        view = win.graph_view
+        assert view is not None
+        webview = view.webview
+        assert webview is not None
+        ucm = webview.get_user_content_manager()
+        web_context = view._web_context
+        network_session = view._network_session
+        assert web_context is not None
+        assert network_session is not None
+        actions = win.actions
+
+        refs = (
+            weakref.ref(webview),
+            weakref.ref(ucm),
+            weakref.ref(web_context),
+            weakref.ref(network_session),
+            weakref.ref(view),
+            weakref.ref(win),
+            weakref.ref(actions),
+        )
+        Gtk.Widget.set_visible(win, True)
+        win.close()
+        assert actions.window is None
+        parent.destroy()
+        untrack_gtk_windows(win, parent)
+        return refs
+
+    (
+        webview_ref,
+        ucm_ref,
+        web_context_ref,
+        network_session_ref,
+        view_ref,
+        win_ref,
+        actions_ref,
+    ) = _open_and_close()
+    reclaim_weakrefs(
+        webview_ref,
+        ucm_ref,
+        web_context_ref,
+        network_session_ref,
+        view_ref,
+        win_ref,
+        actions_ref,
+    )
+
+    assert webview_ref() is None
+    assert ucm_ref() is None
+    assert web_context_ref() is None
+    assert network_session_ref() is None
+    assert view_ref() is None
+    assert win_ref() is None
+    assert actions_ref() is None
+
+
+def test_dependency_graph_close_cancels_refresh_and_reclaims_idle_sqlite_handles(
+    monkeypatch, tmp_path: Path
+):
+    """Closing DependencyGraphWindow cancels refresh, closes idle SQLite handles, and trims."""
+    import weakref
+
+    from dunamodmanager.core.db.connection import ConnectionManager
+    from tests.async_helpers import reclaim_weakrefs, wait_until
+    from tests.conftest import untrack_gtk_windows
+
+    Adw.init()
+    conn_mgr = ConnectionManager(tmp_path / "graph_reclaim.db")
+    with conn_mgr.get_connection() as conn:
+        conn.execute("CREATE TABLE probe (id INTEGER PRIMARY KEY)")
+    state = conn_mgr._local.state
+    assert state.connection is not None
+
+    mock_mgr = MagicMock()
+    mock_mgr.db.conn_mgr = conn_mgr
+    mock_mgr.get_library_dependency_graph.return_value = {"nodes": [], "edges": []}
+
+    cancelled: list[bool] = []
+
+    class _PendingRefreshTask:
+        def cancel(self) -> None:
+            cancelled.append(True)
+
+    reclaim_calls: list[str] = []
+
+    class _ParentWithReclaim(Gtk.Window):
+        _subscriptions_cleaned = False
+
+        def _schedule_memory_reclaim(self) -> None:
+            reclaim_calls.append("parent")
+
+    from dunamodmanager.gui.dependency_graph import window as graph_window_mod
+
+    orig_run_in_bg = graph_window_mod.run_in_background
+    call_count = 0
+
+    def _intercept_bg(task, on_success=None, on_error=None, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return _PendingRefreshTask()
+        return orig_run_in_bg(task, on_success=on_success, on_error=on_error, **kwargs)
+
+    monkeypatch.setattr(graph_window_mod, "run_in_background", _intercept_bg)
+    monkeypatch.setattr(WebKit.WebView, "load_uri", lambda *_args: None)
+
+    def _run_cycle() -> weakref.ReferenceType[object]:
+        parent = _ParentWithReclaim()
+        win = DependencyGraphWindow("test_game", mock_mgr, parent_window=parent)
+        win_ref = weakref.ref(win)
+        win.close()
+        wait_until(lambda: state.connection is None and reclaim_calls == ["parent"])
+        parent.destroy()
+        untrack_gtk_windows(win, parent)
+        return win_ref
+
+    try:
+        win_ref = _run_cycle()
+        assert cancelled == [True]
+        reclaim_weakrefs(win_ref)
+        assert win_ref() is None
+    finally:
+        conn_mgr.close_all()
 
 
 def test_ignored_dependency_selector_dialog_markup_and_bulk_buttons(tmp_path: Path, request):

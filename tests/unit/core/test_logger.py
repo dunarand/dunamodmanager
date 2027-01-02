@@ -549,3 +549,28 @@ def test_gui_log_handler_handle_does_not_deadlock_with_callback_lock_inversion()
     assert unregistered.is_set()
     assert errors == []
     assert handler.callbacks == []
+
+
+def test_gui_log_handler_ring_buffer_replays_history_and_caps_size() -> None:
+    """GUILogHandler retains bounded session logs and replays them atomically on attach."""
+    handler = log_module.GUILogHandler(max_buffer_lines=3)
+    handler.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
+
+    for idx in range(5):
+        record = logging.LogRecord("test", logging.INFO, __file__, 1, f"msg-{idx}", (), None)
+        handler.handle(record)
+
+    live: list[str] = []
+    history = handler.register_callback_with_history(live.append)
+    assert history == ["[INFO] msg-2", "[INFO] msg-3", "[INFO] msg-4"]
+
+    handler.handle(logging.LogRecord("test", logging.WARNING, __file__, 1, "msg-5", (), None))
+    assert live == ["[WARNING] msg-5"]
+    assert handler.get_buffered_messages() == [
+        "[INFO] msg-3",
+        "[INFO] msg-4",
+        "[WARNING] msg-5",
+    ]
+
+    handler.clear_buffer()
+    assert handler.get_buffered_messages() == []

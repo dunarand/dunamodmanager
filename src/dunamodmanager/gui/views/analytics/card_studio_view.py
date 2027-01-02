@@ -1318,10 +1318,14 @@ class CardStudioView(Gtk.Box):
             return
         self._is_destroyed = True
         self._cover_task_id += 1
+        self._custom_file_task_id += 1
         self._theme_selection.disconnect(self._theme_handler_id)
         if self._owns_theme_selection:
             self._theme_selection.close()
-        self._cover_unsubscribe()
+        cover_unsub = getattr(self, "_cover_unsubscribe", None)
+        self._cover_unsubscribe = None
+        if cover_unsub is not None:
+            cover_unsub()
         if self._debounce_timer_id > 0:
             GLib.source_remove(self._debounce_timer_id)
             self._debounce_timer_id = 0
@@ -1329,6 +1333,20 @@ class CardStudioView(Gtk.Box):
             if obj.handler_is_connected(hid):
                 obj.disconnect(hid)
         self._viewport_signal_handlers.clear()
+        for attr in ("drag_gesture", "scroll_controller"):
+            controller = getattr(self, attr, None)
+            if controller is not None:
+                setattr(self, attr, None)
+                try:
+                    self.preview_canvas.remove_controller(controller)
+                except Exception as exc:
+                    logger.debug("Error removing card studio controller %s: %s", attr, exc)
+                controller.run_dispose()
+        self.report = None
+        self._cover_pixbuf = None
+        self._library_banner_pixbuf = None
+        self._custom_file_pixbuf = None
+        self._custom_file_path = None
         self._preview_surface = None
         self.preview_canvas.set_draw_func(None)
 

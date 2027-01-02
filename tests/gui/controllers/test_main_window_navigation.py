@@ -1070,11 +1070,18 @@ def test_on_game_selected_runs_summary_check_and_settings_save_off_main() -> Non
             try:
                 win.on_game_selected("Test Game")
                 assert len(pending_jobs) >= 2
-                err_job = pending_jobs[1]
-                with pytest.raises(RuntimeError):
-                    err_job[0]()
-                if err_job[2] is not None:
-                    err_job[2](RuntimeError("db read failed"))
+                err_job = None
+                for job in pending_jobs:
+                    try:
+                        job[0]()
+                    except RuntimeError as exc:
+                        if "db read failed" in str(exc):
+                            err_job = job
+                            break
+                        raise
+                assert err_job is not None
+                assert err_job[2] is not None
+                err_job[2](RuntimeError("db read failed"))
                 assert win._pending_summary_game is None
             finally:
                 mock_manager.db.get_installed_mod_summaries.side_effect = None

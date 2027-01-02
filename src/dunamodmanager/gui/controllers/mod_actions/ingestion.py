@@ -53,8 +53,11 @@ class IngestionActionsMixin(ControllerAccessMixin):
                 if hasattr(self.window, "load_mods_from_db"):
                     self.window.load_mods_from_db()
 
-        if hasattr(self.window, "downloads_pane") and self.window.downloads_pane:
-            self.window.downloads_pane.reload_history()
+        from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
+
+        downloads = get_mounted_pane(self.window, "downloads")
+        if downloads is not None:
+            downloads.reload_history()
 
     def _open_provider_mod_dialog(
         self: Any, dialog_cls: type[AddGitHubModDialog] | type[AddThunderstoreModDialog]

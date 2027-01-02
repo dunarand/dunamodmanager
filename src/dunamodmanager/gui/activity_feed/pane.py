@@ -55,6 +55,7 @@ from dunamodmanager.gui.utils.desktop import open_url
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup_escape
 from dunamodmanager.gui.utils.scroll_restore import ScrollRestorer
 from dunamodmanager.gui.utils.text_overflow import configure_label_overflow
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 if TYPE_CHECKING:
     from dunamodmanager.core.manager import ModManager
@@ -656,7 +657,7 @@ class ActivityFeedPane(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.set_vexpand(True)
         self.set_hexpand(True)
-        self.window = window
+        self.window: MainWindow = window
         self.manager: ModManager = window.manager
         self._unsubscribers: list[Any] = []
         self._destroyed: bool = False
@@ -915,6 +916,8 @@ class ActivityFeedPane(Gtk.Box):
             if isinstance(child, ActivityFeedCard):
                 child.cleanup()
             self.cards_box.remove(child)
+            if child.get_parent() is None:
+                dispose_detached_subtree(child)
 
     def _remove_filter_pill(self, btn: Gtk.ToggleButton) -> None:
         """Disconnect signal handler, unlink toggle group, and remove filter pill."""
@@ -927,6 +930,8 @@ class ActivityFeedPane(Gtk.Box):
             parent = parent.get_parent()
         if parent is self.filter_wrap_box:
             self.filter_wrap_box.remove(btn)
+        if btn.get_parent() is None:
+            dispose_detached_subtree(btn)
 
     def _clear_filter_pills(self) -> None:
         """Remove all mounted category filter pills cleanly."""
@@ -979,12 +984,17 @@ class ActivityFeedPane(Gtk.Box):
             GLib.source_remove(sid)
         self._clear_cards()
         self._clear_filter_pills()
+        self._raw_items = []
+        self._filtered_items.clear()
+        self.pager.on_page_changed = None  # type: ignore[assignment]
         for unsub in self._unsubscribers:
             try:
                 unsub()
             except Exception as e:
                 logger.debug("Failed to unsubscribe activity event: %s", e)
         self._unsubscribers.clear()
+        self.window = None  # type: ignore[assignment]
+        self.manager = None  # type: ignore[assignment]
 
     def _on_page_changed(self, page: int) -> None:
         if self._destroyed:
@@ -1073,8 +1083,12 @@ class ActivityFeedPane(Gtk.Box):
                 else:
                     child.cleanup()
                     self.cards_box.remove(child)
+                    if child.get_parent() is None:
+                        dispose_detached_subtree(child)
             else:
                 self.cards_box.remove(child)
+                if child.get_parent() is None:
+                    dispose_detached_subtree(child)
             child = next_child
 
         # Keep surviving cards in their target relative order before inserting new cards.
@@ -1198,6 +1212,9 @@ class ActivityFeedPane(Gtk.Box):
             self._feed_loading = False
             self._apply_feed_items([])
             return
+        manager = self.manager
+        if manager is None:
+            return
         self._feed_loading = True
 
         def loaded(items: list[dict[str, Any]]) -> None:
@@ -1216,7 +1233,7 @@ class ActivityFeedPane(Gtk.Box):
             logger.warning("Failed loading activity feed: %s", err)
 
         run_in_background(
-            lambda: self.manager.get_activity_feed(game_id),
+            lambda: manager.get_activity_feed(game_id),
             loaded,
             failed,
         )
@@ -1336,7 +1353,8 @@ class ActivityFeedPane(Gtk.Box):
 
     def _on_dismiss_single(self, activity_uid: str, card: ActivityFeedCard | None = None) -> None:
         """Dismiss an individual activity card in-place without resetting scroll."""
-        if self._destroyed:
+        manager = self.manager
+        if self._destroyed or manager is None:
             return
         game_id = config.get_active_game_id()
         target_card = card if card is not None else self._find_mounted_card(activity_uid)
@@ -1420,7 +1438,7 @@ class ActivityFeedPane(Gtk.Box):
                 _schedule_token_release()
 
         def _task() -> bool:
-            if not self.manager.dismiss_activity(game_id, activity_uid):
+            if not manager.dismiss_activity(game_id, activity_uid):
                 raise ValueError(f"Failed dismissing activity {activity_uid}: persistence rejected")
             return True
 
@@ -1439,7 +1457,8 @@ class ActivityFeedPane(Gtk.Box):
 
     def _on_dismiss_all_clicked(self, _btn: Gtk.Button) -> None:
         """Dismiss all visible activity cards."""
-        if self._destroyed or self._dismiss_all_in_flight:
+        manager = self.manager
+        if self._destroyed or self._dismiss_all_in_flight or manager is None:
             return
         game_id = config.get_active_game_id()
         dismiss_all = self._current_filter == "ALL"
@@ -1449,10 +1468,10 @@ class ActivityFeedPane(Gtk.Box):
 
         def _task() -> None:
             if dismiss_all:
-                self.manager.dismiss_all_activities(game_id)
+                manager.dismiss_all_activities(game_id)
             else:
                 for activity_uid in activity_uids:
-                    self.manager.dismiss_activity(game_id, activity_uid)
+                    manager.dismiss_activity(game_id, activity_uid)
 
         def _success(_result: None) -> None:
             self._dismiss_all_in_flight = False

@@ -23,15 +23,19 @@ class GraphActionsHandler:
     """Handles user interactions and actions triggered from the dependency graph."""
 
     def __init__(self, window: Any) -> None:
-        self.window = window
+        self.window: Any = window
         self._properties_window: Any = None
         self._properties_handlers: tuple[int, ...] = ()
 
     def _game_context(self) -> tuple[Any, str, str]:
+        if self.window is None:
+            return None, "", ""
         return self.window.manager, self.window.game_name, self.window.game_domain
 
     def _is_current(self, context: tuple[Any, str, str]) -> bool:
-        return not self.window._closed and self._game_context() == context
+        return (
+            self.window is not None and not self.window._closed and self._game_context() == context
+        )
 
     def _run_for_game(
         self,
@@ -64,9 +68,14 @@ class GraphActionsHandler:
                 if win.handler_is_connected(handler):
                     win.disconnect(handler)
 
+    def close(self) -> None:
+        """Detach properties signals and release the owning window reference on close."""
+        self.cleanup()
+        self.window = None
+
     def _on_properties_closed(self, _win: Any) -> bool:
         self.cleanup()
-        if not self.window._closed:
+        if self.window is not None and not self.window._closed:
             self.window._refresh_graph(preserve_camera=True)
         return False
 

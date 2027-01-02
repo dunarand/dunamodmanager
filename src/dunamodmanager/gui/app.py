@@ -13,6 +13,10 @@ logger = logging.getLogger(__name__)
 # In GTK 4.18+, "gl" no longer selects the legacy renderer. Explicit
 # GSK_RENDERER overrides remain available for driver troubleshooting.
 
+from dunamodmanager.core.config import configure_native_allocator
+
+configure_native_allocator()
+
 import gi
 
 gi.require_version("Gtk", "4.0")

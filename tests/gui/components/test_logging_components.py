@@ -515,3 +515,79 @@ def test_logs_pane_cleanup_idempotently_unregisters_gui_log_callback() -> None:
         assert pane.on_log_message not in gui_handler.callbacks
     finally:
         pane.cleanup()
+
+
+def test_logs_pane_replays_buffered_logs_across_lazy_init_and_recreation() -> None:
+    """Logs emitted before LogsPane exists or after teardown appear when LogsPane opens."""
+    import logging
+
+    from dunamodmanager.core.logger import gui_handler
+
+    gui_handler.clear_buffer()
+    prev_formatter = gui_handler.formatter
+    gui_handler.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
+    try:
+        gui_handler.handle(
+            logging.LogRecord("test", logging.INFO, __file__, 1, "startup-line", (), None)
+        )
+        pane1 = LogsPane()
+        try:
+            pane1._drain_logs(keep_position=True)
+            buf1 = pane1.text_view.get_buffer()
+            text1 = buf1.get_text(*buf1.get_bounds(), False)
+            assert "startup-line" in text1
+        finally:
+            pane1.cleanup()
+            buf1 = pane1.text_view.get_buffer()
+            assert buf1.get_text(*buf1.get_bounds(), False) == ""
+            # Repeated cleanup calls must remain idempotent and keep the buffer empty.
+            pane1.cleanup()
+            assert buf1.get_text(*buf1.get_bounds(), False) == ""
+
+        gui_handler.handle(
+            logging.LogRecord("test", logging.WARNING, __file__, 1, "while-torn-down", (), None)
+        )
+
+        pane2 = LogsPane()
+        try:
+            pane2._drain_logs(keep_position=True)
+            buf2 = pane2.text_view.get_buffer()
+            text2 = buf2.get_text(*buf2.get_bounds(), False)
+            assert text2.index("startup-line") < text2.index("while-torn-down")
+        finally:
+            pane2.cleanup()
+            buf2 = pane2.text_view.get_buffer()
+            assert buf2.get_text(*buf2.get_bounds(), False) == ""
+    finally:
+        gui_handler.setFormatter(prev_formatter)
+        gui_handler.clear_buffer()
+
+
+def test_logs_pane_preserves_order_when_live_log_arrives_during_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live log emitted during callback registration appears once after buffered history."""
+    from dunamodmanager.core.logger import gui_handler
+
+    def _register_with_concurrent_live(callback):
+        callback("[WARNING] concurrent-live-line")
+        return ["[INFO] buffered-first", "[INFO] buffered-second"]
+
+    monkeypatch.setattr(
+        gui_handler, "register_callback_with_history", _register_with_concurrent_live
+    )
+
+    pane = LogsPane()
+    try:
+        pane._drain_logs(keep_position=True)
+        buf = pane.text_view.get_buffer()
+        text = buf.get_text(*buf.get_bounds(), False)
+        first_idx = text.index("buffered-first")
+        second_idx = text.index("buffered-second")
+        live_idx = text.index("concurrent-live-line")
+        assert first_idx < second_idx < live_idx
+        assert text.count("buffered-first") == 1
+        assert text.count("buffered-second") == 1
+        assert text.count("concurrent-live-line") == 1
+    finally:
+        pane.cleanup()

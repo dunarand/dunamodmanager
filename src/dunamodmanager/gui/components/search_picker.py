@@ -237,6 +237,8 @@ class SearchPickerRow(Adw.PreferencesRow):
         self._setting_text = False
         self._display_text: str | None = None
         self._selected_item: dict[str, Any] | None = None
+        self._signal_connections: list[tuple[Any, int]] = []
+        self._visible_binding: GObject.Binding | None = None
 
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         container.set_margin_top(4)
@@ -251,7 +253,12 @@ class SearchPickerRow(Adw.PreferencesRow):
             else t("ui.common.search_picker.default_placeholder")
         )
         self.search_entry.set_hexpand(True)
-        self.search_entry.connect("search-changed", self._on_search_changed)
+        self._signal_connections.append(
+            (
+                self.search_entry,
+                self.search_entry.connect("search-changed", self._on_search_changed),
+            )
+        )
         container.append(self.search_entry)
 
         self.scrolled = Gtk.ScrolledWindow()
@@ -261,13 +268,18 @@ class SearchPickerRow(Adw.PreferencesRow):
 
         self.suggestions_list = Gtk.ListBox()
         self.suggestions_list.add_css_class("boxed-list")
-        self.suggestions_list.connect("row-activated", self._on_row_activated)
+        self._signal_connections.append(
+            (
+                self.suggestions_list,
+                self.suggestions_list.connect("row-activated", self._on_row_activated),
+            )
+        )
         self.scrolled.set_child(self.suggestions_list)
 
         viewport = Adw.Bin(child=self.scrolled)
         self._results_layout = _ResultsLayout(self.suggestions_list)
         viewport.set_layout_manager(self._results_layout)
-        self.scrolled.bind_property(
+        self._visible_binding = self.scrolled.bind_property(
             "visible", viewport, "visible", GObject.BindingFlags.SYNC_CREATE
         )
         self._results_viewport = viewport
@@ -275,10 +287,33 @@ class SearchPickerRow(Adw.PreferencesRow):
         container.append(viewport)
 
         keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", self._on_search_key_pressed)
+        self._signal_connections.append(
+            (keys, keys.connect("key-pressed", self._on_search_key_pressed))
+        )
+        self._keys_controller: Gtk.EventControllerKey | None = keys
         self.search_entry.add_controller(keys)
 
         self.set_child(container)
+
+    def cleanup(self) -> None:
+        """Disconnect signal handlers, bindings, and layout references for teardown."""
+        for owner, handler_id in self._signal_connections:
+            if handler_id and owner.handler_is_connected(handler_id):
+                owner.disconnect(handler_id)
+        self._signal_connections.clear()
+        if self._keys_controller is not None:
+            self.search_entry.remove_controller(self._keys_controller)
+            self._keys_controller.run_dispose()
+            self._keys_controller = None
+        if self._visible_binding is not None:
+            self._visible_binding.unbind()
+            self._visible_binding = None
+        self._results_viewport.set_layout_manager(None)
+        self._results_layout._results = None  # type: ignore[assignment]
+        self._clear_suggestions()
+        self.on_item_selected = None
+        self.items = []
+        self._selected_item = None
 
     def set_items(self, items: list[dict[str, Any]]) -> None:
         self.items = items

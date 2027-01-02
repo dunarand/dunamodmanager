@@ -36,7 +36,7 @@ class ToolConfigView(Gtk.Box):
         on_close_cb: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.manager = manager
+        self.manager: Any = manager
         self.on_save_cb = on_save_cb
         self.on_close_cb = on_close_cb
 
@@ -55,6 +55,8 @@ class ToolConfigView(Gtk.Box):
         self._chooser_generation = 0
         self._setting_up = False
         self._tool_id = f"tool_{uuid.uuid4().hex}"
+        self._signal_connections: list[tuple[Any, int]] = []
+        self._breakpoints: list[tuple[Adw.Breakpoint, int, int]] = []
         self._build_ui()
         self._launch_feedback = ToolLaunchFeedback(
             manager, self._show_feedback, lambda busy: self.test_btn.set_sensitive(not busy)
@@ -119,6 +121,7 @@ class ToolConfigView(Gtk.Box):
         form = Adw.BreakpointBin(child=scrolled)
         form.set_size_request(1, 1)
         form.set_vexpand(True)
+        self._form_bin = form
         self.append(form)
 
         # ── Group 1: Tool Identity & Source ──────────────────────────────────
@@ -142,7 +145,12 @@ class ToolConfigView(Gtk.Box):
         self.source_combo = Adw.ComboRow(title=translate("ui.tool_config.source_type_label"))
         self.source_combo.set_model(source_model)
         configure_combo_row_overflow(self.source_combo, kind=TextKind.TITLE)
-        self.source_combo.connect("notify::selected", self._on_source_type_changed)
+        self._signal_connections.append(
+            (
+                self.source_combo,
+                self.source_combo.connect("notify::selected", self._on_source_type_changed),
+            )
+        )
         self.group_identity.add(self.source_combo)
 
         # SearchPickerRow for searching across installed mods
@@ -158,14 +166,17 @@ class ToolConfigView(Gtk.Box):
             breakpoint = Adw.Breakpoint.new(
                 Adw.breakpoint_condition_parse(f"max-height: {height}sp")
             )
-            breakpoint.connect(
+            apply_id = breakpoint.connect(
                 "apply",
                 lambda _, count=visible_results: self.mod_picker_row.set_visible_result_limit(
                     count
                 ),
             )
-            breakpoint.connect("unapply", lambda _: self.mod_picker_row.set_visible_result_limit())
+            unapply_id = breakpoint.connect(
+                "unapply", lambda _: self.mod_picker_row.set_visible_result_limit()
+            )
             form.add_breakpoint(breakpoint)
+            self._breakpoints.append((breakpoint, apply_id, unapply_id))
 
         # Standalone tool folder chooser row
         # Standalone tool folder chooser row
@@ -194,7 +205,14 @@ class ToolConfigView(Gtk.Box):
         )
         self.detected_binary_combo.set_model(Gtk.StringList.new([]))
         configure_combo_row_overflow(self.detected_binary_combo, kind=TextKind.IDENTIFIER)
-        self.detected_binary_combo.connect("notify::selected", self._on_detected_binary_selected)
+        self._signal_connections.append(
+            (
+                self.detected_binary_combo,
+                self.detected_binary_combo.connect(
+                    "notify::selected", self._on_detected_binary_selected
+                ),
+            )
+        )
         self.detected_binary_combo.set_visible(False)
         self.group_exec.add(self.detected_binary_combo)
 
@@ -369,6 +387,28 @@ class ToolConfigView(Gtk.Box):
         self.invalidate()
         self._disposed = True
         self._launch_feedback.dispose()
+        for owner, handler_id in self._signal_connections:
+            if handler_id and owner.handler_is_connected(handler_id):
+                owner.disconnect(handler_id)
+        self._signal_connections.clear()
+        for bp, apply_id, unapply_id in self._breakpoints:
+            if apply_id and bp.handler_is_connected(apply_id):
+                bp.disconnect(apply_id)
+            if unapply_id and bp.handler_is_connected(unapply_id):
+                bp.disconnect(unapply_id)
+            try:
+                self._form_bin.remove_breakpoint(bp)
+            except Exception as err:
+                logger.debug("Failed removing ToolConfigView breakpoint: %s", err)
+            bp.run_dispose()
+        self._breakpoints.clear()
+        self.mod_picker_row.cleanup()
+        self.installed_mods = []
+        self._detected_candidates = []
+        self.editing_tool = None
+        self.on_save_cb = None
+        self.on_close_cb = None
+        self.manager = None
 
     def _show_feedback(self, message: str) -> None:
         self.banner.set_title(message)

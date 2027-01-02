@@ -416,9 +416,12 @@ class MainWindowActionsMixin:
             set_locale(loc)
             action.set_state(new_state)
             run_in_background(config.prepare_locale_save(loc), saved, failed)
-            if self._modding_tools_pane is not None:
-                self._modding_tools_pane.refresh_language()
-            self.troubleshoot_pane.refresh_language()
+            modding_tools = self.get_mounted_pane("modding_tools")
+            if modding_tools is not None:
+                modding_tools.refresh_language()
+            troubleshoot = self.get_mounted_pane("troubleshoot")
+            if troubleshoot is not None:
+                troubleshoot.refresh_language()
             if WikiHelpWindow._instance is not None:
                 WikiHelpWindow._instance.refresh_language()
             if HelpWindow._instance is not None:

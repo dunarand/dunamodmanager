@@ -28,6 +28,7 @@ from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.mod_display import mod_source_label
 from dunamodmanager.gui.utils.scroll_touch import configure_touch_friendly_nested_scroller
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +276,7 @@ class FilterPanel(Gtk.Box):
         self._metadata_generation += 1
         self._sql_query_generation = getattr(self, "_sql_query_generation", 0) + 1
         self._dependency_mod_cache.clear()
+        self._clear_filter_groups_widgets()
 
     @property
     def has_active_filters(self) -> bool:
@@ -546,16 +548,7 @@ class FilterPanel(Gtk.Box):
             if group in self.category_search_entries
         }
 
-        while child := self.filter_groups_box.get_first_child():
-            self.filter_groups_box.remove(child)
-
-        self._count_badges.clear()
-        self._filter_item_rows = []
-        self._filter_expanders = []
-        self._deferred_filter_populators = {}
-        self._facet_searchers = {}
-        self.category_search_entries.clear()
-        self.dep_search_entry = None
+        self._clear_filter_groups_widgets()
 
         def add_filter_group(
             title: str,
@@ -1129,6 +1122,8 @@ class FilterPanel(Gtk.Box):
         def _rebuild_dependency_results() -> None:
             while child := dep_results_box.get_first_child():
                 dep_results_box.remove(child)
+                if child.get_parent() is None:
+                    dispose_detached_subtree(child)
 
             query = dep_search.get_text().strip()
 
@@ -1237,10 +1232,12 @@ class FilterPanel(Gtk.Box):
             self.excluded_dependency_filters.add(mid)
             self.active_dependency_filters.discard(mid)
 
-        if hasattr(self, "_dep_expander"):
-            self._dep_expander.set_expanded(True)
-        if hasattr(self, "_rebuild_dependency_results"):
-            self._rebuild_dependency_results()
+        dep_expander = getattr(self, "_dep_expander", None)
+        if dep_expander is not None:
+            dep_expander.set_expanded(True)
+        rebuild_dep = getattr(self, "_rebuild_dependency_results", None)
+        if callable(rebuild_dep):
+            rebuild_dep()
 
         self._recalculate_dependent_filter_ids()
         if mid not in self._cached_dependents_by_uid:
@@ -1254,8 +1251,9 @@ class FilterPanel(Gtk.Box):
         self._cached_active_dependent_mod_uids.clear()
         self._cached_excluded_dependent_mod_uids.clear()
         self._dependency_mod_cache.clear()
-        if hasattr(self, "_rebuild_dependency_results"):
-            self._rebuild_dependency_results()
+        rebuild_dep = getattr(self, "_rebuild_dependency_results", None)
+        if callable(rebuild_dep):
+            rebuild_dep()
         self._notify_filter_changed()
 
     def _recalculate_dependent_filter_ids(self) -> None:
@@ -1686,6 +1684,29 @@ class FilterPanel(Gtk.Box):
         for search_fn in self._facet_searchers.values():
             search_fn()
 
+    def _clear_filter_groups_widgets(self) -> None:
+        """Remove dynamic filter accordion widgets and dispose detached GClosure subtrees."""
+        root = self.get_root()
+        if isinstance(root, Gtk.Window):
+            focus = root.get_focus()
+            if focus is not None and (
+                focus is self.filter_groups_box or focus.is_ancestor(self.filter_groups_box)
+            ):
+                root.set_focus(None)
+        while child := self.filter_groups_box.get_first_child():
+            self.filter_groups_box.remove(child)
+            if child.get_parent() is None:
+                dispose_detached_subtree(child)
+        self._count_badges.clear()
+        self._filter_item_rows = []
+        self._filter_expanders = []
+        self._deferred_filter_populators = {}
+        self._facet_searchers = {}
+        self.category_search_entries.clear()
+        self.dep_search_entry = None
+        self._dep_expander = None
+        self._rebuild_dependency_results = None
+
     def refresh_filter_ids(self) -> None:
         """Load dependency, tier, maintenance and tag metadata off the main loop."""
         if self._destroyed:
@@ -1708,6 +1729,10 @@ class FilterPanel(Gtk.Box):
             self._cached_excluded_dependent_mod_uids.clear()
             if prev_game_id is not None:
                 self._dependency_mod_cache.clear()
+                if self.get_root() is not None and not self.get_mapped():
+                    self._clear_filter_groups_widgets()
+                    self._content_dirty = True
+                    self._counts_dirty = True
             self._available_tags = []
             self._filter_cached_sets = None
 

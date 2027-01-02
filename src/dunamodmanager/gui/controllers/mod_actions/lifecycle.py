@@ -663,7 +663,9 @@ class LifecycleActionsMixin(ControllerAccessMixin):
             if active_gid and get_game_domain(active_gid) != get_game_domain(game_name):
                 return
 
-            pane = getattr(self.window, "deployment_health_pane", None)
+            from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
+
+            pane = get_mounted_pane(self.window, "deployment_health")
             scan_rep = getattr(pane, "_current_scan_report", None)
             repairs_count = (
                 scan_rep.mods_needing_repair_count

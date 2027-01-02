@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import weakref
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
@@ -76,6 +77,7 @@ from dunamodmanager.gui.utils.secondary_staging import (
 )
 from dunamodmanager.gui.utils.text_overflow import TextKind, configure_combo_row_overflow
 from dunamodmanager.gui.wiki_help_window import WikiHelpWindow
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 logger = logging.getLogger(__name__)
 
@@ -152,8 +154,8 @@ class GameConfigView(Gtk.Box):
         on_saved_cb: Callable[[BaseGamePlugin], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.window = window
-        self.manager = manager
+        self.window: Any = window
+        self.manager: Any = manager
         self._on_close_cb = on_close_cb
         self._on_deleted_cb = on_deleted_cb
         self._on_saved_cb = on_saved_cb
@@ -178,6 +180,7 @@ class GameConfigView(Gtk.Box):
         self._working_mod_logs: list[str] = []
         self._capability_rows: list[Adw.ActionRow] = []
         self._capability_handlers: list[tuple[Any, int]] = []
+        self._signal_connections: list[tuple[Any, int]] = []
         self._initial_snapshot: tuple[Any, ...] = ()
 
         self._is_bundled = False
@@ -201,6 +204,12 @@ class GameConfigView(Gtk.Box):
         self._setting_up = False
         self._saving = False
         self._reevaluating = False
+        self._save_op_seq = 0
+        self._active_save_op_id: int | None = None
+        self._in_flight_save_ops: set[int] = set()
+        self._reeval_op_seq = 0
+        self._active_reeval_op_id: int | None = None
+        self._in_flight_reeval_ops: set[int] = set()
         self._prompting_discard = False
         self._prompting_removal = False
         self._removing_profile = False
@@ -219,8 +228,46 @@ class GameConfigView(Gtk.Box):
 
     @property
     def removing_profile(self) -> bool:
-        """Whether confirmed game removal is still running."""
-        return self._removing_profile
+        """Whether game removal confirmation or execution is still active."""
+        return self._removing_profile or self._prompting_removal
+
+    @property
+    def has_active_operations(self) -> bool:
+        """Whether any save, reset, delete, or reevaluation operation is currently in flight."""
+        return (
+            self._saving
+            or self._reevaluating
+            or bool(self._in_flight_save_ops)
+            or bool(self._in_flight_reeval_ops)
+        )
+
+    def _start_save_op(self) -> int:
+        self._save_op_seq += 1
+        op_id = self._save_op_seq
+        self._active_save_op_id = op_id
+        self._in_flight_save_ops.add(op_id)
+        self._saving = True
+        return op_id
+
+    def _finish_save_op(self, op_id: int) -> None:
+        self._in_flight_save_ops.discard(op_id)
+        if self._active_save_op_id == op_id:
+            self._active_save_op_id = None
+            self._saving = False
+
+    def _start_reeval_op(self) -> int:
+        self._reeval_op_seq += 1
+        op_id = self._reeval_op_seq
+        self._active_reeval_op_id = op_id
+        self._in_flight_reeval_ops.add(op_id)
+        self._reevaluating = True
+        return op_id
+
+    def _finish_reeval_op(self, op_id: int) -> None:
+        self._in_flight_reeval_ops.discard(op_id)
+        if self._active_reeval_op_id == op_id:
+            self._active_reeval_op_id = None
+            self._reevaluating = False
 
     def invalidate(self) -> None:
         """Invalidate pending async work belonging to a previous game or closed form."""
@@ -236,6 +283,11 @@ class GameConfigView(Gtk.Box):
         self.engine_logs_group.invalidate()
         self.mod_logs_group.invalidate()
 
+    def _connect_signal(self, owner: Any, signal_name: str, callback: Any) -> int:
+        handler_id = owner.connect(signal_name, callback)
+        self._signal_connections.append((owner, handler_id))
+        return handler_id
+
     def _disconnect_capability_handlers(self) -> None:
         for obj, hid in self._capability_handlers:
             try:
@@ -250,13 +302,63 @@ class GameConfigView(Gtk.Box):
             return
         self._disposed = True
         self.invalidate()
+        self._prompting_removal = False
+        self._prompting_discard = False
+        self._active_save_op_id = None
+        self._active_reeval_op_id = None
+        self._in_flight_save_ops.clear()
+        self._in_flight_reeval_ops.clear()
+        self._saving = False
+        self._reevaluating = False
         self._disconnect_capability_handlers()
         for row in self._capability_rows:
             self.capabilities_group.remove(row)
         self._capability_rows.clear()
+        connections = self._signal_connections
+        self._signal_connections = []
+        for obj, hid in connections:
+            try:
+                if hid and GObject.signal_handler_is_connected(obj, hid):
+                    obj.disconnect(hid)
+            except Exception as err:
+                logger.debug("GameConfigView signal disconnect skipped: %s", err)
+        self.insert_action_group("game_cfg", None)
+        self.more_btn.set_popover(None)
+        self.more_btn.set_menu_model(None)
+        self.view_switcher.set_stack(None)
+        if self.cover_preview_box.get_parent() is self.cover_source_row:
+            self.cover_source_row.remove(self.cover_preview_box)
+        if self.cover_preview_box.get_parent() is None:
+            dispose_detached_subtree(self.cover_preview_box)
+        self._game_icon.reset()
+        if self._game_icon.get_parent() is self.game_icon_row:
+            self.game_icon_row.remove(self._game_icon)
         self.archive_transforms_group.dispose()
-        self.engine_logs_group.dispose()
-        self.mod_logs_group.dispose()
+        for log_group in (self.engine_logs_group, self.mod_logs_group):
+            log_group.dispose()
+            log_group._get_plugin = None  # type: ignore[assignment]
+            log_group._get_deployment_root = None  # type: ignore[assignment]
+            log_group._get_parent_window = None  # type: ignore[assignment]
+            log_group._on_changed = None
+            for row in list(log_group.tracked_rows):
+                log_group.remove(row)
+            log_group.tracked_rows.clear()
+        for group in (
+            self.deployment_rules_group,
+            self.skip_patterns_group,
+            self.custom_folders_group,
+        ):
+            group._on_changed = None
+            for row in list(group.tracked_rows):
+                group.remove(row)
+            group.tracked_rows.clear()
+        self._on_close_cb = None
+        self._on_deleted_cb = None
+        self._on_saved_cb = None
+        self._on_created_cb = None
+        self.window = None
+        self.manager = None
+        self._plugin = None
 
     @property
     def game_domain(self) -> str | None:
@@ -294,7 +396,7 @@ class GameConfigView(Gtk.Box):
             css_classes=["header-icon-btn"],
             tooltip_text=translate("ui.game_config.back_tooltip"),
         )
-        self.back_btn.connect("clicked", lambda _b: self.request_close())
+        self._connect_signal(self.back_btn, "clicked", lambda _b: self.request_close())
         self.header_bar.pack_start(self.back_btn)
 
         self.title_widget = Adw.WindowTitle(title="", subtitle="")
@@ -316,7 +418,7 @@ class GameConfigView(Gtk.Box):
         )
         self.save_btn.add_css_class("suggested-action")
         self.save_btn.set_tooltip_text(translate("ui.game_config.save_tooltip"))
-        self.save_btn.connect("clicked", lambda _b: self._on_save(close_after=False))
+        self._connect_signal(self.save_btn, "clicked", lambda _b: self._on_save(close_after=False))
         self.header_bar.pack_end(self.save_btn)
 
         self.append(self.header_bar)
@@ -354,19 +456,25 @@ class GameConfigView(Gtk.Box):
         self._action_group = Gio.SimpleActionGroup()
 
         self._act_open_yaml = Gio.SimpleAction.new("open_yaml", None)
-        self._act_open_yaml.connect("activate", lambda *_: self._on_open_yaml())
+        self._connect_signal(self._act_open_yaml, "activate", lambda *_: self._on_open_yaml())
         self._action_group.add_action(self._act_open_yaml)
 
         self._act_reset_prompts = Gio.SimpleAction.new("reset_prompts", None)
-        self._act_reset_prompts.connect("activate", lambda *_: self._on_reset_proton_prompts())
+        self._connect_signal(
+            self._act_reset_prompts, "activate", lambda *_: self._on_reset_proton_prompts()
+        )
         self._action_group.add_action(self._act_reset_prompts)
 
         self._act_reset_defaults = Gio.SimpleAction.new("reset_defaults", None)
-        self._act_reset_defaults.connect("activate", lambda *_: self._confirm_reset_defaults())
+        self._connect_signal(
+            self._act_reset_defaults, "activate", lambda *_: self._confirm_reset_defaults()
+        )
         self._action_group.add_action(self._act_reset_defaults)
 
         self._act_delete_profile = Gio.SimpleAction.new("delete_profile", None)
-        self._act_delete_profile.connect("activate", lambda *_: self.confirm_delete_profile())
+        self._connect_signal(
+            self._act_delete_profile, "activate", lambda *_: self.confirm_delete_profile()
+        )
         self._action_group.add_action(self._act_delete_profile)
 
         self.insert_action_group("game_cfg", self._action_group)
@@ -443,19 +551,19 @@ class GameConfigView(Gtk.Box):
             model=Gtk.StringList.new([_template_label(t) for t in STARTER_TYPES]),
         )
         self.template_row.set_use_markup(False)
-        self.template_row.connect("notify::selected", self._on_template_selected)
+        self._connect_signal(self.template_row, "notify::selected", self._on_template_selected)
         self.new_game_group.add(self.template_row)
 
         self.display_name_row = Adw.EntryRow(
             title=translate("ui.preferences.dialogs.custom_game.game_name_title"),
         )
-        self.display_name_row.connect("notify::text", self._on_create_name_changed)
+        self._connect_signal(self.display_name_row, "notify::text", self._on_create_name_changed)
         self.new_game_group.add(self.display_name_row)
 
         self.domain_slug_row = Adw.EntryRow(
             title=translate("ui.game_config.domain_slug_title"),
         )
-        self.domain_slug_row.connect("notify::text", self._on_create_domain_changed)
+        self._connect_signal(self.domain_slug_row, "notify::text", self._on_create_domain_changed)
         self.new_game_group.add(self.domain_slug_row)
 
         # 1. Directories & Storage
@@ -477,7 +585,8 @@ class GameConfigView(Gtk.Box):
             tooltip_text=translate("ui.game_config.general.open_folder_tooltip"),
         )
         self.open_dep_dir_btn.set_valign(Gtk.Align.CENTER)
-        self.open_dep_dir_btn.connect(
+        self._connect_signal(
+            self.open_dep_dir_btn,
             "clicked",
             lambda _b: (
                 reveal_in_file_manager(self._draft_deployment_root)
@@ -489,7 +598,9 @@ class GameConfigView(Gtk.Box):
 
         self.select_dep_dir_btn = Gtk.Button(label=translate("ui.game_config.general.select_btn"))
         self.select_dep_dir_btn.set_valign(Gtk.Align.CENTER)
-        self.select_dep_dir_btn.connect("clicked", lambda _b: self._on_pick_deployment_dir())
+        self._connect_signal(
+            self.select_dep_dir_btn, "clicked", lambda _b: self._on_pick_deployment_dir()
+        )
         dep_actions.append(self.select_dep_dir_btn)
 
         self.deployment_dir_row.add_suffix(dep_actions)
@@ -507,7 +618,9 @@ class GameConfigView(Gtk.Box):
             tooltip_text=translate("ui.game_config.general.reset_staging_tooltip"),
         )
         self.reset_staging_dir_btn.set_valign(Gtk.Align.CENTER)
-        self.reset_staging_dir_btn.connect("clicked", lambda _b: self._on_clear_staging_dir())
+        self._connect_signal(
+            self.reset_staging_dir_btn, "clicked", lambda _b: self._on_clear_staging_dir()
+        )
         stg_actions.append(self.reset_staging_dir_btn)
 
         self.open_staging_dir_btn = icons.create_symbolic_button(
@@ -515,7 +628,8 @@ class GameConfigView(Gtk.Box):
             tooltip_text=translate("ui.game_config.general.open_folder_tooltip"),
         )
         self.open_staging_dir_btn.set_valign(Gtk.Align.CENTER)
-        self.open_staging_dir_btn.connect(
+        self._connect_signal(
+            self.open_staging_dir_btn,
             "clicked",
             lambda _b: (
                 reveal_in_file_manager(self._draft_staging_root)
@@ -529,7 +643,9 @@ class GameConfigView(Gtk.Box):
             label=translate("ui.game_config.general.select_btn")
         )
         self.select_staging_dir_btn.set_valign(Gtk.Align.CENTER)
-        self.select_staging_dir_btn.connect("clicked", lambda _b: self._on_pick_staging_dir())
+        self._connect_signal(
+            self.select_staging_dir_btn, "clicked", lambda _b: self._on_pick_staging_dir()
+        )
         stg_actions.append(self.select_staging_dir_btn)
 
         self._dir_select_size_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
@@ -559,7 +675,9 @@ class GameConfigView(Gtk.Box):
                 ]
             )
         )
-        self.launch_method_row.connect("notify::selected", self._on_launch_controls_changed)
+        self._connect_signal(
+            self.launch_method_row, "notify::selected", self._on_launch_controls_changed
+        )
         launch_group.add(self.launch_method_row)
 
         self.launch_target_row = Adw.ComboRow(
@@ -570,7 +688,9 @@ class GameConfigView(Gtk.Box):
         self.launch_target_row.set_model(
             Gtk.StringList.new([translate("ui.game_config.general.launch_target_auto")])
         )
-        self.launch_target_row.connect("notify::selected", self._on_launch_controls_changed)
+        self._connect_signal(
+            self.launch_target_row, "notify::selected", self._on_launch_controls_changed
+        )
         launch_group.add(self.launch_target_row)
 
         self.pref_exe_row = Adw.ComboRow(
@@ -581,7 +701,9 @@ class GameConfigView(Gtk.Box):
         self.pref_exe_row.set_model(
             Gtk.StringList.new([translate("ui.game_config.general.preferred_exe_auto")])
         )
-        self.pref_exe_row.connect("notify::selected", lambda *_: self._on_field_changed())
+        self._connect_signal(
+            self.pref_exe_row, "notify::selected", lambda *_: self._on_field_changed()
+        )
         launch_group.add(self.pref_exe_row)
 
         # 3. Cover Artwork
@@ -615,13 +737,17 @@ class GameConfigView(Gtk.Box):
         self.cover_preview_box.add_css_class("card")
         self.cover_preview_box.append(_build_cover_placeholder())
         self.cover_source_row.add_prefix(self.cover_preview_box)
-        self.cover_source_row.connect("notify::selected", self._on_cover_source_changed)
+        self._connect_signal(
+            self.cover_source_row, "notify::selected", self._on_cover_source_changed
+        )
         artwork_group.add(self.cover_source_row)
 
         self.cover_url_row = Adw.EntryRow(
             title=translate("ui.game_config.general.cover_url_title"),
         )
-        self.cover_url_row.connect("notify::text", lambda *_: self._on_field_changed())
+        self._connect_signal(
+            self.cover_url_row, "notify::text", lambda *_: self._on_field_changed()
+        )
         artwork_group.add(self.cover_url_row)
 
         self.cover_limit_row = make_plain_action_row(
@@ -643,12 +769,16 @@ class GameConfigView(Gtk.Box):
             label=translate("ui.game_config.general.select_file_btn")
         )
         self.browse_cover_btn.set_valign(Gtk.Align.CENTER)
-        self.browse_cover_btn.connect("clicked", lambda _b: self._on_pick_cover_file())
+        self._connect_signal(
+            self.browse_cover_btn, "clicked", lambda _b: self._on_pick_cover_file()
+        )
         cover_btns.append(self.browse_cover_btn)
 
         self.reset_cover_btn = Gtk.Button(label=translate("ui.game_config.general.reset_btn"))
         self.reset_cover_btn.set_valign(Gtk.Align.CENTER)
-        self.reset_cover_btn.connect("clicked", lambda _b: self._on_clear_local_cover())
+        self._connect_signal(
+            self.reset_cover_btn, "clicked", lambda _b: self._on_clear_local_cover()
+        )
         cover_btns.append(self.reset_cover_btn)
 
         self.custom_cover_row.add_suffix(cover_btns)
@@ -662,12 +792,12 @@ class GameConfigView(Gtk.Box):
         browse_icon_btn = Gtk.Button(
             label=translate("ui.game_config.general.select_file_btn"), valign=Gtk.Align.CENTER
         )
-        browse_icon_btn.connect("clicked", self._on_pick_icon_file)
+        self._connect_signal(browse_icon_btn, "clicked", self._on_pick_icon_file)
         self.game_icon_row.add_suffix(browse_icon_btn)
         self.reset_icon_btn = Gtk.Button(
             label=translate("ui.game_config.general.reset_btn"), valign=Gtk.Align.CENTER
         )
-        self.reset_icon_btn.connect("clicked", self._on_reset_icon)
+        self._connect_signal(self.reset_icon_btn, "clicked", self._on_reset_icon)
         self.game_icon_row.add_suffix(self.reset_icon_btn)
         artwork_group.add(self.game_icon_row)
 
@@ -765,25 +895,27 @@ class GameConfigView(Gtk.Box):
         self.steam_id_row = Adw.EntryRow(
             title=translate("ui.game_config.advanced.steam_appid_title"),
         )
-        self.steam_id_row.connect("notify::text", self._on_steam_id_changed)
+        self._connect_signal(self.steam_id_row, "notify::text", self._on_steam_id_changed)
         identity_group.add(self.steam_id_row)
 
         self.nexus_domain_row = Adw.EntryRow(
             title=translate("ui.game_config.advanced.nexus_domain_title"),
         )
-        self.nexus_domain_row.connect("notify::text", self._on_nexus_domain_changed)
+        self._connect_signal(self.nexus_domain_row, "notify::text", self._on_nexus_domain_changed)
         identity_group.add(self.nexus_domain_row)
 
         self.thunderstore_row = Adw.EntryRow(
             title=translate("ui.game_config.advanced.thunderstore_title"),
         )
-        self.thunderstore_row.connect("notify::text", lambda *_: self._on_field_changed())
+        self._connect_signal(
+            self.thunderstore_row, "notify::text", lambda *_: self._on_field_changed()
+        )
         identity_group.add(self.thunderstore_row)
 
         self.exe_names_row = Adw.EntryRow(
             title=translate("ui.game_config.advanced.executables_title"),
         )
-        self.exe_names_row.connect("notify::text", self._on_exe_names_changed)
+        self._connect_signal(self.exe_names_row, "notify::text", self._on_exe_names_changed)
         identity_group.add(self.exe_names_row)
 
         # Read-only YAML Plugin Capabilities Summary
@@ -801,7 +933,7 @@ class GameConfigView(Gtk.Box):
             accessible_label=translate("ui.game_config.advanced.schema_docs_btn"),
         )
         schema_docs_btn.set_valign(Gtk.Align.CENTER)
-        schema_docs_btn.connect("clicked", lambda _b: self._on_open_schema_docs())
+        self._connect_signal(schema_docs_btn, "clicked", lambda _b: self._on_open_schema_docs())
         cap_actions.append(schema_docs_btn)
 
         view_yaml_btn = Gtk.Button(
@@ -813,7 +945,7 @@ class GameConfigView(Gtk.Box):
         view_yaml_btn.add_css_class("flat")
         view_yaml_btn.set_valign(Gtk.Align.CENTER)
         view_yaml_btn.set_tooltip_text(translate("ui.game_config.advanced.view_yaml_tooltip"))
-        view_yaml_btn.connect("clicked", lambda _b: self._on_view_effective_yaml())
+        self._connect_signal(view_yaml_btn, "clicked", lambda _b: self._on_view_effective_yaml())
         cap_actions.append(view_yaml_btn)
 
         self.open_yaml_btn = Gtk.Button(
@@ -824,7 +956,7 @@ class GameConfigView(Gtk.Box):
         )
         self.open_yaml_btn.add_css_class("flat")
         self.open_yaml_btn.set_valign(Gtk.Align.CENTER)
-        self.open_yaml_btn.connect("clicked", lambda _b: self._on_open_yaml())
+        self._connect_signal(self.open_yaml_btn, "clicked", lambda _b: self._on_open_yaml())
         cap_actions.append(self.open_yaml_btn)
 
         self.capabilities_group.set_header_suffix(cap_actions)
@@ -909,6 +1041,7 @@ class GameConfigView(Gtk.Box):
         """Open the tabbed editor in create mode for a new custom game configuration."""
         self.invalidate()
         self._setting_up = True
+        self._active_save_op_id = None
         self._saving = False
         self._creating = True
         self._on_created_cb = on_created_cb
@@ -944,6 +1077,7 @@ class GameConfigView(Gtk.Box):
         self._is_bundled = False
         self._has_user_overrides = False
         self._overlay_error = None
+        self._active_reeval_op_id = None
         self._reevaluating = False
 
         self.banner.set_revealed(False)
@@ -1295,6 +1429,7 @@ class GameConfigView(Gtk.Box):
         """Load a game plugin into the tabbed editor."""
         self.invalidate()
         self._setting_up = True
+        self._active_save_op_id = None
         self._saving = False
         self._creating = False
         self._on_created_cb = None
@@ -1308,6 +1443,7 @@ class GameConfigView(Gtk.Box):
         self._is_bundled = False
         self._has_user_overrides = False
         self._overlay_error = None
+        self._active_reeval_op_id = None
         self._reevaluating = False
 
         self.banner.set_revealed(False)
@@ -1449,40 +1585,43 @@ class GameConfigView(Gtk.Box):
                 overlay_warnings,
             )
 
+        view_ref = weakref.ref(self)
+
         def _done(
             res: tuple[bool, bool, list[ArchiveTransformRule], str | None, list[str]],
         ) -> None:
-            if self._disposed or generation != self._generation:
+            view = view_ref()
+            if view is None or view._disposed or generation != view._generation:
                 return
             (
-                self._is_bundled,
-                self._has_user_overrides,
+                view._is_bundled,
+                view._has_user_overrides,
                 bundled_transforms,
                 overlay_error,
                 overlay_warnings,
             ) = res
-            self._bundled_transforms = bundled_transforms
-            self._overlay_error = overlay_error
-            self.archive_transforms_group.set_bundled_reference(
-                self._bundled_transforms,
-                is_bundled_game=self._is_bundled,
+            view._bundled_transforms = bundled_transforms
+            view._overlay_error = overlay_error
+            view.archive_transforms_group.set_bundled_reference(
+                view._bundled_transforms,
+                is_bundled_game=view._is_bundled,
             )
             if overlay_error:
-                self.banner.set_title(
+                view.banner.set_title(
                     translate("ui.game_config.advanced.overlay_corrupt_banner", error=overlay_error)
                 )
-                self.banner.set_revealed(True)
+                view.banner.set_revealed(True)
             elif overlay_warnings:
-                self.banner.set_title(
+                view.banner.set_title(
                     translate(
                         "ui.game_config.advanced.overlay_warnings_banner",
                         count=len(overlay_warnings),
                         first=overlay_warnings[0],
                     )
                 )
-                self.banner.set_revealed(True)
-            self._update_header_title()
-            self._rebuild_overflow_menu()
+                view.banner.set_revealed(True)
+            view._update_header_title()
+            view._rebuild_overflow_menu()
 
         run_in_background(_task, _done, lambda _err: None)
 
@@ -1634,11 +1773,13 @@ class GameConfigView(Gtk.Box):
     ) -> None:
         self._cover_generation += 1
         ticket = self._cover_generation
+        view_ref = weakref.ref(self)
 
         def _loaded(tex: Gdk.Texture | None) -> None:
-            if self._disposed or ticket != self._cover_generation:
+            view = view_ref()
+            if view is None or view._disposed or ticket != view._cover_generation:
                 return
-            self._set_cover_preview_texture(tex)
+            view._set_cover_preview_texture(tex)
             if on_loaded is not None:
                 on_loaded(tex)
 
@@ -2131,9 +2272,12 @@ class GameConfigView(Gtk.Box):
             mod_log_dirs=[x.strip() for x in self._working_mod_logs if x.strip()],
         )
 
-    def _has_active_game_mods(self, domain: str, deployment_root: Path | None) -> bool:
+    def _has_active_game_mods(
+        self, domain: str, deployment_root: Path | None, *, manager: Any = None
+    ) -> bool:
+        target_manager = self.manager if manager is None else manager
         try:
-            db = getattr(self.manager, "db", None)
+            db = getattr(target_manager, "db", None)
             if db is not None and hasattr(db, "get_local_file_candidates"):
                 files = db.get_local_file_candidates(domain)
                 if isinstance(files, list) and any(
@@ -2202,7 +2346,8 @@ class GameConfigView(Gtk.Box):
         )
 
         generation = self._generation
-        self._saving = True
+        manager = self.manager
+        save_op_id = self._start_save_op()
         self.save_btn.set_sensitive(False)
         self.banner.set_revealed(False)
         self._rebuild_overflow_menu()
@@ -2222,7 +2367,9 @@ class GameConfigView(Gtk.Box):
             if not was_creating and (
                 (deployment_changed and previous.deployment_root is not None) or staging_changed
             ):
-                if self._has_active_game_mods(updated.domain_name, previous.deployment_root):
+                if self._has_active_game_mods(
+                    updated.domain_name, previous.deployment_root, manager=manager
+                ):
                     if deployment_changed and previous.deployment_root is not None:
                         raise ValueError(
                             translate(
@@ -2274,9 +2421,9 @@ class GameConfigView(Gtk.Box):
             return updated
 
         def _finish_saving() -> bool:
+            self._finish_save_op(save_op_id)
             if self._disposed or generation != self._generation:
                 return False
-            self._saving = False
             self._update_save_button_sensitivity()
             self._rebuild_overflow_menu()
             return True
@@ -2386,7 +2533,11 @@ class GameConfigView(Gtk.Box):
             else:
                 _after_cover()
 
-        run_in_background(_task, _on_saved, _on_error)
+        try:
+            run_in_background(_task, _on_saved, _on_error)
+        except Exception:
+            _finish_saving()
+            raise
 
     def _close_immediately(self) -> None:
         self.invalidate()
@@ -2534,15 +2685,15 @@ class GameConfigView(Gtk.Box):
                 return
             if self._reevaluating or self._saving:
                 return
-            self._reevaluating = True
+            reeval_op_id = self._start_reeval_op()
             self.archive_transforms_group.reeval_btn.set_sensitive(False)
             self.save_btn.set_sensitive(False)
             self._rebuild_overflow_menu()
 
             def _finish_reeval() -> bool:
+                self._finish_reeval_op(reeval_op_id)
                 if self._disposed or generation != self._generation:
                     return False
-                self._reevaluating = False
                 self.archive_transforms_group.reeval_btn.set_sensitive(True)
                 self.save_btn.set_sensitive(not self._saving)
                 self._rebuild_overflow_menu()
@@ -2581,7 +2732,11 @@ class GameConfigView(Gtk.Box):
                 logger.warning("Failed re-evaluating staged mods for %s: %s", domain, err)
                 self._show_toast(translate("ui.game_config.transforms.reeval_failed_toast"))
 
-            run_in_background(_task, _done, _error)
+            try:
+                run_in_background(_task, _done, _error)
+            except Exception:
+                _finish_reeval()
+                raise
 
         dialog.connect("response", _on_response)
         dialog.present(self._parent_window())
@@ -2651,7 +2806,7 @@ class GameConfigView(Gtk.Box):
         keep_dep_root = self._plugin.deployment_root
         keep_stg_root = self._plugin.staging_root
         generation = self._generation
-        self._saving = True
+        reset_op_id = self._start_save_op()
         self.save_btn.set_sensitive(False)
         self._rebuild_overflow_menu()
 
@@ -2670,9 +2825,9 @@ class GameConfigView(Gtk.Box):
             return plugin_registry.find_plugin(domain) or restored
 
         def _done(restored: BaseGamePlugin | None) -> None:
+            self._finish_save_op(reset_op_id)
             if self._disposed or generation != self._generation:
                 return
-            self._saving = False
             self.save_btn.set_sensitive(True)
             if restored is None:
                 self._rebuild_overflow_menu()
@@ -2686,15 +2841,22 @@ class GameConfigView(Gtk.Box):
             )
 
         def _error(err: Exception) -> None:
+            self._finish_save_op(reset_op_id)
             if self._disposed or generation != self._generation:
                 return
-            self._saving = False
             self.save_btn.set_sensitive(True)
             self._rebuild_overflow_menu()
             logger.error("Failed resetting %s to bundled defaults: %s", domain, err)
             self._show_toast(translate("ui.game_config.save_failed_toast"))
 
-        run_in_background(_task, _done, _error)
+        try:
+            run_in_background(_task, _done, _error)
+        except Exception:
+            self._finish_save_op(reset_op_id)
+            if not self._disposed and generation == self._generation:
+                self.save_btn.set_sensitive(True)
+                self._rebuild_overflow_menu()
+            raise
 
     def confirm_delete_profile(self, plugin: BaseGamePlugin | None = None) -> None:
         """Prompt for game configuration removal from either game menu."""
@@ -2787,35 +2949,37 @@ class GameConfigView(Gtk.Box):
         dialog.present(self._parent_window())
 
     def _execute_delete_profile(self, plugin: BaseGamePlugin, options: GameRemovalOptions) -> None:
-        if self._saving:
+        manager = self.manager
+        window = self.window
+        if self._saving or manager is None:
             return
         domain = plugin.domain_name
         task_id = f"remove-game:{domain}"
         self._removing_profile = True
-        self._saving = True
+        delete_op_id = self._start_save_op()
         self.save_btn.set_sensitive(False)
         self._rebuild_overflow_menu()
-        if hasattr(self.window, "start_batch_task"):
-            self.window.start_batch_task(
+        if hasattr(window, "start_batch_task"):
+            window.start_batch_task(
                 task_id,
                 translate("ui.game_config.deleting_profile_task", name=plugin.display_name),
             )
 
         def _finish_batch_task(summary: str, *, success: bool) -> None:
             if self._disposed:
-                if hasattr(self.window, "remove_batch_task"):
-                    self.window.remove_batch_task(task_id)
-            elif hasattr(self.window, "finish_batch_task"):
-                self.window.finish_batch_task(task_id, summary, success=success)
-            elif hasattr(self.window, "remove_batch_task"):
-                self.window.remove_batch_task(task_id)
+                if hasattr(window, "remove_batch_task"):
+                    window.remove_batch_task(task_id)
+            elif hasattr(window, "finish_batch_task"):
+                window.finish_batch_task(task_id, summary, success=success)
+            elif hasattr(window, "remove_batch_task"):
+                window.remove_batch_task(task_id)
 
         def _task() -> bool:
-            return self.manager.remove_game(domain, options)
+            return manager.remove_game(domain, options)
 
         def _done(cleanup_complete: bool) -> None:
             self._removing_profile = False
-            self._saving = False
+            self._finish_save_op(delete_op_id)
             message = (
                 translate("ui.game_config.deleted_profile_toast", name=plugin.display_name)
                 if cleanup_complete
@@ -2843,7 +3007,7 @@ class GameConfigView(Gtk.Box):
 
         def _error(err: Exception) -> None:
             self._removing_profile = False
-            self._saving = False
+            self._finish_save_op(delete_op_id)
             if isinstance(err, GameDownloadInProgressError):
                 message = translate("ui.game_config.delete_downloads_busy")
             else:
@@ -2856,4 +3020,12 @@ class GameConfigView(Gtk.Box):
             self._rebuild_overflow_menu()
             self._show_toast(message)
 
-        run_in_background(_task, _done, _error)
+        try:
+            run_in_background(_task, _done, _error)
+        except Exception:
+            self._removing_profile = False
+            self._finish_save_op(delete_op_id)
+            if not self._disposed:
+                self.save_btn.set_sensitive(True)
+                self._rebuild_overflow_menu()
+            raise

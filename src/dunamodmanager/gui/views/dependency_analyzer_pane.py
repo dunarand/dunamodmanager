@@ -34,6 +34,7 @@ from dunamodmanager.gui.utils.markup import (
     safe_markup_escape,
     sanitize_display_text,
 )
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 logger = logging.getLogger(__name__)
 
@@ -84,10 +85,21 @@ class AnalyzerSection(Gtk.Box):
         self.toggle_btn.set_valign(Gtk.Align.CENTER)
         # GTK represents this optional boolean as a gint in update_state().
         self.toggle_btn.update_state([Gtk.AccessibleState.EXPANDED], [1])
-        self.toggle_btn.connect("clicked", lambda _: self.toggle_expanded())
+        self._toggle_handler_id = self.toggle_btn.connect(
+            "clicked", lambda _: self.toggle_expanded()
+        )
         header_row.append(self.toggle_btn)
 
         self.append(header_row)
+
+    def cleanup(self) -> None:
+        """Disconnect signal handlers and callbacks before disposal."""
+        if self._toggle_handler_id and self.toggle_btn.handler_is_connected(
+            self._toggle_handler_id
+        ):
+            self.toggle_btn.disconnect(self._toggle_handler_id)
+        self._toggle_handler_id = 0
+        self._on_toggle = None
 
     @property
     def is_expanded(self) -> bool:
@@ -208,8 +220,8 @@ class DependencyAnalyzerPane(Gtk.Box):
 
     def __init__(self, window: Any, manager: Any, **kwargs: Any) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
-        self.window = window
-        self.manager = manager
+        self.window: Any = window
+        self.manager: Any = manager
         current_game = getattr(window, "current_game", None)
         if not current_game:
             try:
@@ -244,7 +256,9 @@ class DependencyAnalyzerPane(Gtk.Box):
         self._viewport_handler = 0
         self._refresh_focus: Gtk.Widget | None = None
         self._opt_toggle_btn: Gtk.Button | None = None
+        self._override_actions: list[tuple[Gio.SimpleAction, int]] = []
         self._refresh_request_id: int = 0
+        self._active_mutations: int = 0
         self._destroyed = False
         self._loading = False
         self._filter_buttons: dict[str, Any] = {}
@@ -571,7 +585,8 @@ class DependencyAnalyzerPane(Gtk.Box):
         ):
             menu.append(title, f"overrides.{name}")
             action = Gio.SimpleAction.new(name, None)
-            action.connect("activate", lambda *_args, open_dialog=callback: open_dialog())
+            hid = action.connect("activate", lambda *_args, open_dialog=callback: open_dialog())
+            self._override_actions.append((action, hid))
             actions.add_action(action)
         self.override_menu.insert_action_group("overrides", actions)
         self.override_menu.set_menu_model(menu)
@@ -663,6 +678,21 @@ class DependencyAnalyzerPane(Gtk.Box):
         )
         self.connect("destroy", self._on_destroy)
 
+    @staticmethod
+    def _dispose_detached_widget(widget: Gtk.Widget | None) -> None:
+        if widget is not None and widget.get_parent() is None:
+            dispose_detached_subtree(widget)
+
+    def _release_record_widget(self, record: AnalyzerListItem) -> None:
+        widget = record.widget
+        if widget is None:
+            return
+        record.widget = None
+        parent = widget.get_parent()
+        if parent is not None and hasattr(parent, "remove"):
+            parent.remove(widget)
+        self._dispose_detached_widget(widget)
+
     def _clear_stale_data(self) -> None:
         """Release cached analysis payloads and list models when switching games while hidden."""
         self._refresh_debounce.cancel()
@@ -674,10 +704,12 @@ class DependencyAnalyzerPane(Gtk.Box):
         if self._release_source:
             GLib.source_remove(self._release_source)
             self._release_source = 0
+        for record in list(self._retired_records):
+            self._release_record_widget(record)
         self._retired_records.clear()
         self.visible_model.remove_all()
-        for record in self.row_model:
-            record.widget = None
+        for record in list(self.row_model):
+            self._release_record_widget(record)
             record.cell = None
         self.row_model.remove_all()
         self._remove_opt_toggle_btn()
@@ -696,6 +728,11 @@ class DependencyAnalyzerPane(Gtk.Box):
         for handler in self._vadj_handlers:
             self._vadj.disconnect(handler)
         self._vadj_handlers.clear()
+        self.override_menu.insert_action_group("overrides", None)
+        for action, hid in self._override_actions:
+            if hid and action.handler_is_connected(hid):
+                action.disconnect(hid)
+        self._override_actions.clear()
         self.row_list.set_model(None)
         self.row_list.set_factory(None)
         self._bound_records.clear()
@@ -704,13 +741,17 @@ class DependencyAnalyzerPane(Gtk.Box):
             self._release_source = 0
         self._release_unbound()
         self.visible_model.remove_all()
-        for record in self.row_model:
-            record.widget = None
+        for record in list(self.row_model):
+            self._release_record_widget(record)
             record.cell = None
         self.row_model.remove_all()
         self._remove_opt_toggle_btn()
         for group in self._sections_by_key().values():
-            group._on_toggle = None
+            group.cleanup()
+            self._dispose_detached_widget(group)
+        self._section_records.clear()
+        self._card_filters.clear()
+        self._card_buttons.clear()
         for unsub in self._unsub_callbacks:
             try:
                 unsub()
@@ -720,6 +761,8 @@ class DependencyAnalyzerPane(Gtk.Box):
 
     def _invalidate_window_mod_caches(self) -> None:
         """Invalidate cached requirements across MainWindow's mod list and refresh Details pane."""
+        if getattr(self.window, "_subscriptions_cleaned", False):
+            return
         list_store = getattr(self.window, "list_store", None)
         if list_store is not None and hasattr(list_store, "get_n_items"):
             try:
@@ -735,6 +778,40 @@ class DependencyAnalyzerPane(Gtk.Box):
         details_pane = getattr(self.window, "details_pane", None)
         if details_pane is not None and hasattr(details_pane, "refresh_requirements"):
             details_pane.refresh_requirements()
+
+    def _invalidate_window_mod_caches_for_game(self, target_game: str) -> None:
+        """Invalidate window mod requirement caches when the window still targets this game."""
+        if getattr(self.window, "_subscriptions_cleaned", False):
+            return
+        if not self._destroyed and self.current_game != target_game:
+            return
+        window_game = getattr(self.window, "current_game", None)
+        if isinstance(window_game, str) and window_game and window_game != target_game:
+            return
+        self._invalidate_window_mod_caches()
+
+    def _run_mutation(
+        self,
+        task: Callable[[], Any],
+        on_success: Callable[[Any], None],
+        on_error: Callable[[Exception], None],
+    ) -> None:
+        """Run a background write while tracking in-flight mutations for pane teardown safety."""
+        self._active_mutations += 1
+
+        def _wrapped_success(res: Any) -> None:
+            self._active_mutations = max(0, self._active_mutations - 1)
+            on_success(res)
+
+        def _wrapped_error(err: Exception) -> None:
+            self._active_mutations = max(0, self._active_mutations - 1)
+            on_error(err)
+
+        try:
+            run_in_background(task, _wrapped_success, _wrapped_error)
+        except Exception:
+            self._active_mutations = max(0, self._active_mutations - 1)
+            raise
 
     def on_game_changed(self, game_name: str) -> None:
         """Called when the active game changes in MainWindow."""
@@ -939,8 +1016,17 @@ class DependencyAnalyzerPane(Gtk.Box):
         }
 
     def _remove_opt_toggle_btn(self) -> None:
+        btn = self._opt_toggle_btn
         self._opt_toggle_btn = None
-        self._optional_record = None
+        if self._optional_record is not None:
+            self._optional_record.widget = None
+            self._optional_record.cell = None
+            self._optional_record = None
+        if btn is not None:
+            parent = btn.get_parent()
+            if parent is not None and hasattr(parent, "remove"):
+                parent.remove(btn)
+            self._dispose_detached_widget(btn)
 
     @staticmethod
     def _item_search_tokens(it: dict[str, Any]) -> str:
@@ -1215,7 +1301,7 @@ class DependencyAnalyzerPane(Gtk.Box):
         if record is not None and record.spec is not None:
             record.cell = None
             if self._destroyed:
-                record.widget = None
+                self._release_record_widget(record)
             else:
                 # A splice may bind the same logical record again in this turn.
                 # Release only rows still unbound once that reconciliation ends.
@@ -1225,9 +1311,9 @@ class DependencyAnalyzerPane(Gtk.Box):
 
     def _release_unbound(self) -> bool:
         self._release_source = 0
-        for record in self._retired_records:
+        for record in list(self._retired_records):
             if record.cell is None:
-                record.widget = None
+                self._release_record_widget(record)
         self._retired_records.clear()
         return False
 
@@ -1235,7 +1321,7 @@ class DependencyAnalyzerPane(Gtk.Box):
         bound_records = getattr(self, "_bound_records", None)
         record = bound_records.pop(item, None) if bound_records is not None else None
         if record is not None and record.spec is not None:
-            record.widget = None
+            self._release_record_widget(record)
             record.cell = None
 
     @staticmethod
@@ -1325,8 +1411,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 ):
                     continue
                 record.height = record.widget.get_height() or record.height
-                record.cell.remove(record.widget)
-                record.widget = None
+                self._release_record_widget(record)
                 self._append_placeholder(record)
             elif wanted and record.widget is None:
                 if created >= self.MATERIALIZE_CHUNK:
@@ -1400,7 +1485,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                     record.widget.measure(Gtk.Orientation.VERTICAL, width)
         for record in self.row_model:
             if record.cell is None and record not in wanted:
-                record.widget = None
+                self._release_record_widget(record)
         return True
 
     def _apply_filter_and_search(self) -> None:
@@ -1802,14 +1887,14 @@ class DependencyAnalyzerPane(Gtk.Box):
                 return False
 
             def _success(enabled: bool) -> None:
-                if self._destroyed or self.current_game != target_game:
-                    return
                 if not enabled:
+                    return
+                self._invalidate_window_mod_caches_for_game(target_game)
+                if self._destroyed or self.current_game != target_game:
                     return
                 self._show_toast(
                     translate("ui.dependency_analyzer.toasts.enabled_success", name=name)
                 )
-                self._invalidate_window_mod_caches()
                 self.refresh_data()
 
             def _error(err: Exception) -> None:
@@ -1823,7 +1908,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                     )
                 )
 
-            run_in_background(_task, _success, _error)
+            self._run_mutation(_task, _success, _error)
 
     def _on_enable_all_clicked(self) -> None:
         """Batch enable all downloaded but disabled dependencies."""
@@ -1851,6 +1936,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                     self.manager.enable_mod(target_game, target_id, title, fname)
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(
@@ -1858,7 +1944,6 @@ class DependencyAnalyzerPane(Gtk.Box):
                     "ui.dependency_analyzer.toasts.enabled_batch_success", count=len(downloaded)
                 )
             )
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -1871,7 +1956,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 )
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_focus_in_library(self, mod_uid: str, name: str) -> None:
         """Focus mod in mod list if downloaded/installed."""
@@ -1906,9 +1991,9 @@ class DependencyAnalyzerPane(Gtk.Box):
         )
 
     def _on_override_saved(self, game: str) -> None:
+        self._invalidate_window_mod_caches_for_game(game)
         if self._destroyed or self.current_game != game:
             return
-        self._invalidate_window_mod_caches()
         self.refresh_data()
 
     def _open_alias_dialog(self, alias: dict[str, Any] | None = None) -> None:
@@ -1998,6 +2083,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 )
 
             def _success(_res: Any) -> None:
+                self._invalidate_window_mod_caches_for_game(target_game)
                 if self._destroyed or self.current_game != target_game:
                     return
                 self._show_toast(
@@ -2007,7 +2093,6 @@ class DependencyAnalyzerPane(Gtk.Box):
                         target=target_name,
                     )
                 )
-                self._invalidate_window_mod_caches()
                 self.refresh_data()
 
             def _error(err: Exception) -> None:
@@ -2017,7 +2102,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                     translate("ui.dependency_analyzer.toasts.alias_failed", error=str(err))
                 )
 
-            run_in_background(_task, _success, _error)
+            self._run_mutation(_task, _success, _error)
 
         def _open_picker(picker_items: list[dict[str, str]]) -> None:
             if self._destroyed or self.current_game != target_game:
@@ -2043,12 +2128,12 @@ class DependencyAnalyzerPane(Gtk.Box):
             self.manager.set_ignored_dependency_for_all(target_game, req_id, is_ignored=True)
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(
                 translate("ui.dependency_analyzer.toasts.ignored_success", name=mod_name)
             )
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -2058,7 +2143,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 translate("ui.dependency_analyzer.toasts.ignore_failed", error=str(err))
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_optional_clicked(self, req_id: str, mod_name: str) -> None:
         """Mark requirement optional across all parent mods."""
@@ -2071,12 +2156,12 @@ class DependencyAnalyzerPane(Gtk.Box):
             self.manager.set_optional_dependency_for_all(target_game, req_id, True)
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(
                 translate("ui.dependency_analyzer.toasts.marked_optional_success", name=mod_name)
             )
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -2086,7 +2171,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 translate("ui.dependency_analyzer.toasts.optional_failed", error=str(err))
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_remove_alias(
         self,
@@ -2111,10 +2196,10 @@ class DependencyAnalyzerPane(Gtk.Box):
             )
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(translate("ui.dependency_analyzer.toasts.override_removed"))
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -2124,7 +2209,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 translate("ui.dependency_analyzer.toasts.override_remove_failed", error=str(err))
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_remove_ignored(self, req_id: str) -> None:
         """Remove an ignored dependency override across all parents."""
@@ -2137,10 +2222,10 @@ class DependencyAnalyzerPane(Gtk.Box):
             self.manager.set_ignored_dependency_for_all(target_game, req_id, is_ignored=False)
 
         def _success(_res: Any) -> None:
+            self._invalidate_window_mod_caches_for_game(target_game)
             if self._destroyed or self.current_game != target_game:
                 return
             self._show_toast(translate("ui.dependency_analyzer.toasts.override_removed"))
-            self._invalidate_window_mod_caches()
             self.refresh_data()
 
         def _error(err: Exception) -> None:
@@ -2150,7 +2235,7 @@ class DependencyAnalyzerPane(Gtk.Box):
                 translate("ui.dependency_analyzer.toasts.override_remove_failed", error=str(err))
             )
 
-        run_in_background(_task, _success, _error)
+        self._run_mutation(_task, _success, _error)
 
     def _on_open_dep_graph(self) -> None:
         """Open or activate the dependency graph."""

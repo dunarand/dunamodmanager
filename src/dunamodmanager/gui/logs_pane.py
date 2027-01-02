@@ -174,8 +174,15 @@ class LogsPane(Gtk.Box):
 
         self.append(self.scroll)
 
-        # Register callback
-        gui_handler.register_callback(self.on_log_message)
+        # Register callback and hydrate any logs emitted before this pane existed,
+        # preserving chronological order if another thread logs during registration.
+        buffered = gui_handler.register_callback_with_history(self.on_log_message)
+        if buffered:
+            with self._pending_lock:
+                live = list(self._pending_logs)
+                self._pending_logs.clear()
+                self._pending_logs.extend(buffered)
+                self._pending_logs.extend(live)
         self.connect("destroy", LogsPane._on_destroy)
 
     def _on_destroy(self) -> None:
@@ -225,16 +232,18 @@ class LogsPane(Gtk.Box):
 
     def cleanup(self) -> None:
         """Unsubscribe from global logging callbacks and style notifications."""
-        self._cancel_scroll_restore()
-        if self._export_source_id:
-            GLib.source_remove(self._export_source_id)
-            self._export_source_id = 0
         with self._pending_lock:
+            if self._closed:
+                return
             self._closed = True
             if self._drain_source_id:
                 GLib.source_remove(self._drain_source_id)
                 self._drain_source_id = 0
             self._pending_logs.clear()
+        self._cancel_scroll_restore()
+        if self._export_source_id:
+            GLib.source_remove(self._export_source_id)
+            self._export_source_id = 0
         if self._style_manager is not None:
             if self._dark_handler_id and self._style_manager.handler_is_connected(
                 self._dark_handler_id
@@ -247,6 +256,9 @@ class LogsPane(Gtk.Box):
                 self._style_manager.disconnect(self._hc_handler_id)
             self._hc_handler_id = 0
         gui_handler.unregister_callback(self.on_log_message)
+        self._raw_lines.clear()
+        self._filtered_lines.clear()
+        self.text_view.get_buffer().set_text("")
 
     def on_log_message(self, msg: str) -> None:
         with self._pending_lock:

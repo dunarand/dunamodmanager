@@ -4,7 +4,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import gi
 
@@ -30,6 +30,7 @@ from dunamodmanager.gui.window import (
     MainWindowActionsMixin,
     MainWindowLayoutMixin,
     MainWindowViewsMixin,
+    PaneLifecycleManager,
     create_scaled_cover_texture,
     register_window_actions,
 )
@@ -70,7 +71,6 @@ from dunamodmanager.core.troubleshooting.constants import (
 )
 from dunamodmanager.core.utils.strings import parse_thunderstore_package_url
 from dunamodmanager.gui import symbolic_icons as icons
-from dunamodmanager.gui.activity_feed import ActivityFeedPane
 from dunamodmanager.gui.appearance import AppearanceController
 from dunamodmanager.gui.components.framework_onboarding_card import (
     FrameworkOnboardingCard,
@@ -99,12 +99,7 @@ from dunamodmanager.gui.controllers import (
     NavigationController,
     UpdateCheckController,
 )
-from dunamodmanager.gui.downloads import (
-    DownloadsPane,
-)
-from dunamodmanager.gui.game_switcher import GameSwitcherPane
 from dunamodmanager.gui.library_pane import FilterPanel, LibraryPane
-from dunamodmanager.gui.logs_pane import LogsPane
 from dunamodmanager.gui.menus.wrapping import (
     COMPACT_MENU_CLASS,
     append_wrapping_menu_item,
@@ -131,19 +126,25 @@ from dunamodmanager.gui.utils.secondary_staging import (
     present_secondary_staging,
 )
 from dunamodmanager.gui.utils.text_overflow import create_wrapping_menu_label
-from dunamodmanager.gui.views import (
+from dunamodmanager.gui.views.mod_column_view import (
     COLUMN_CONFIG,
     MOD_ROW_HEIGHT,
-    FirstRunOnboardingView,
     ModColumnView,
 )
-from dunamodmanager.gui.views.analytics.analytics_view import ModAnalyticsPane
-from dunamodmanager.gui.views.dependency_analyzer_pane import DependencyAnalyzerPane
-from dunamodmanager.gui.views.deploy_order_view import DeployOrderPane
-from dunamodmanager.gui.views.deployment_health_view import DeploymentHealthPane
-from dunamodmanager.gui.views.game_log_parser_pane import GameLogParserPane
-from dunamodmanager.gui.views.modding_tools_pane import ModdingToolsPane
-from dunamodmanager.gui.views.troubleshooting_pane import TroubleshootingPane
+
+if TYPE_CHECKING:
+    from dunamodmanager.gui.activity_feed import ActivityFeedPane
+    from dunamodmanager.gui.downloads import DownloadsPane
+    from dunamodmanager.gui.game_switcher import GameSwitcherPane
+    from dunamodmanager.gui.logs_pane import LogsPane
+    from dunamodmanager.gui.views.analytics.analytics_view import ModAnalyticsPane
+    from dunamodmanager.gui.views.dependency_analyzer_pane import DependencyAnalyzerPane
+    from dunamodmanager.gui.views.deploy_order_view import DeployOrderPane
+    from dunamodmanager.gui.views.deployment_health_view import DeploymentHealthPane
+    from dunamodmanager.gui.views.game_log_parser_pane import GameLogParserPane
+    from dunamodmanager.gui.views.modding_tools_pane import ModdingToolsPane
+    from dunamodmanager.gui.views.onboarding_view import FirstRunOnboardingView
+    from dunamodmanager.gui.views.troubleshooting_pane import TroubleshootingPane
 
 __all__ = ["MainWindow", "COLUMN_CONFIG", "MOD_ROW_HEIGHT"]
 
@@ -193,6 +194,7 @@ class MainWindow(
         self.manager = ModManager(defer_nexus_download_info=True)
         self._subscriptions_cleaned = False
         self._window_idle_sources: set[int] = set()
+        self._memory_reclaim_source_id: int = 0
         self._busy_count = 0
         self._refresh_request: object | None = None
         self._preferences_close_handler: tuple[PreferencesWindow, int] | None = None
@@ -599,42 +601,13 @@ class MainWindow(
         empty_page.append(empty_scroll)
         self.stack.add_named(empty_page, "empty")
 
-        self.onboarding_view = FirstRunOnboardingView(self)
-        self.stack.add_named(create_page_with_header(self.onboarding_view), "onboarding")
-
-        self.downloads_pane = DownloadsPane(manager=self.manager)
-        self.downloads_pane.window = self
-        self.stack.add_named(self.downloads_pane, "downloads")
-
-        self.logs_pane = LogsPane()
-        self.stack.add_named(self.logs_pane, "logs")
-
-        self.activity_pane = ActivityFeedPane(self)
-        self.stack.add_named(self.activity_pane, "activity")
-
-        self.game_switcher_pane = GameSwitcherPane(self)
-        self.stack.add_named(self.game_switcher_pane, "game_switcher")
-
-        self._game_log_parser_pane: GameLogParserPane | None = None
-        self.stack.add_named(Gtk.Box(), "game_logs")
-
-        self.troubleshoot_pane = TroubleshootingPane(self, self.manager)
-        self.stack.add_named(self.troubleshoot_pane, "troubleshoot")
-
-        self.deploy_order_pane = DeployOrderPane(self, self.manager)
-        self.stack.add_named(self.deploy_order_pane, "deploy_order")
-
-        self.deployment_health_pane = DeploymentHealthPane(self, self.manager)
-        self.stack.add_named(self.deployment_health_pane, "deployment_health")
-
-        self._modding_tools_pane: ModdingToolsPane | None = None
-        self.stack.add_named(Gtk.Box(), "modding_tools")
-
-        self.dependency_analyzer_pane = DependencyAnalyzerPane(self, self.manager)
-        self.stack.add_named(self.dependency_analyzer_pane, "dependency_analyzer")
-
-        self._analytics_pane: ModAnalyticsPane | None = None
-        self.stack.add_named(Gtk.Box(), "analytics")
+        self._pane_lifecycle = PaneLifecycleManager(
+            self,
+            create_page_with_header=create_page_with_header,
+            on_reclaimed=self._on_idle_panes_reclaimed,
+        )
+        self._pane_lifecycle.register_placeholders()
+        self._last_visible_stack_name: str | None = self.stack.get_visible_child_name()
         self.stack.connect("notify::visible-child-name", self._on_stack_visible_page_changed)
         # ── List container: column_view | details_paned ───────────────────────
         self.details_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -854,63 +827,105 @@ class MainWindow(
         self._schedule_window_idle(_check_initial_secondary_staging)
         self._rebuild_launch_target_menu(self.current_game)
 
-    def _ensure_lazy_pane(self, attr: str, stack_name: str, factory: Callable[[], Any]) -> Any:
-        pane = getattr(self, attr, None)
-        if pane is not None:
-            return pane
-        pane = factory()
-        setattr(self, attr, pane)
-        stack = getattr(self, "stack", None)
-        if stack is not None:
-            placeholder = stack.get_child_by_name(stack_name)
-            was_visible = stack.get_visible_child_name() == stack_name
-            if placeholder is not None and placeholder is not pane:
-                stack.remove(placeholder)
-            if pane.get_parent() is None:
-                stack.add_named(pane, stack_name)
-            if was_visible:
-                stack.set_visible_child(pane)
-        return pane
+    def get_mounted_pane(self, stack_name: str) -> Any | None:
+        """Return a mounted secondary pane without triggering lazy instantiation."""
+        lifecycle = getattr(self, "_pane_lifecycle", None)
+        if lifecycle is None:
+            return None
+        return lifecycle.get_mounted(stack_name)
 
     def _on_stack_visible_page_changed(self, stack: Gtk.Stack, _pspec: object) -> None:
+        lifecycle = getattr(self, "_pane_lifecycle", None)
+        if lifecycle is not None and lifecycle.is_swapping:
+            return
         name = stack.get_visible_child_name()
-        if name == "analytics" and self._analytics_pane is None:
-            _ = self.analytics_pane
-        elif name == "modding_tools" and self._modding_tools_pane is None:
-            _ = self.modding_tools_pane
-        elif name == "game_logs" and self._game_log_parser_pane is None:
-            _ = self.game_log_parser_pane
+        previous = getattr(self, "_last_visible_stack_name", None)
+        self._last_visible_stack_name = name
+        if lifecycle is not None:
+            lifecycle.on_visible_page_changed(previous, name)
         self.library_pane.sync_selection_to_view(stack.get_visible_child_name())
 
     @property
-    def game_log_parser_pane(self) -> GameLogParserPane:
-        return self._ensure_lazy_pane(
-            "_game_log_parser_pane", "game_logs", lambda: GameLogParserPane(self, self.manager)
-        )
+    def onboarding_view(self) -> FirstRunOnboardingView:
+        return self._pane_lifecycle.ensure("onboarding")
 
-    @game_log_parser_pane.setter
-    def game_log_parser_pane(self, value: GameLogParserPane) -> None:
-        self._game_log_parser_pane = value
+    @property
+    def downloads_pane(self) -> DownloadsPane:
+        return self._pane_lifecycle.ensure("downloads")
+
+    @property
+    def logs_pane(self) -> LogsPane:
+        return self._pane_lifecycle.ensure("logs")
+
+    @property
+    def activity_pane(self) -> ActivityFeedPane:
+        return self._pane_lifecycle.ensure("activity")
+
+    @property
+    def game_switcher_pane(self) -> GameSwitcherPane:
+        return self._pane_lifecycle.ensure("game_switcher")
+
+    @property
+    def game_log_parser_pane(self) -> GameLogParserPane:
+        return self._pane_lifecycle.ensure("game_logs")
+
+    @property
+    def troubleshoot_pane(self) -> TroubleshootingPane:
+        return self._pane_lifecycle.ensure("troubleshoot")
+
+    @property
+    def deploy_order_pane(self) -> DeployOrderPane:
+        return self._pane_lifecycle.ensure("deploy_order")
+
+    @property
+    def deployment_health_pane(self) -> DeploymentHealthPane:
+        return self._pane_lifecycle.ensure("deployment_health")
 
     @property
     def modding_tools_pane(self) -> ModdingToolsPane:
-        return self._ensure_lazy_pane(
-            "_modding_tools_pane", "modding_tools", lambda: ModdingToolsPane(self, self.manager)
-        )
+        return self._pane_lifecycle.ensure("modding_tools")
 
-    @modding_tools_pane.setter
-    def modding_tools_pane(self, value: ModdingToolsPane) -> None:
-        self._modding_tools_pane = value
+    @property
+    def dependency_analyzer_pane(self) -> DependencyAnalyzerPane:
+        return self._pane_lifecycle.ensure("dependency_analyzer")
 
     @property
     def analytics_pane(self) -> ModAnalyticsPane:
-        return self._ensure_lazy_pane(
-            "_analytics_pane", "analytics", lambda: ModAnalyticsPane(self, self.manager)
-        )
+        return self._pane_lifecycle.ensure("analytics")
 
-    @analytics_pane.setter
-    def analytics_pane(self, value: ModAnalyticsPane) -> None:
-        self._analytics_pane = value
+    def _on_idle_panes_reclaimed(self) -> None:
+        """Close idle SQLite handles off-main-thread before trimming after idle pane eviction."""
+        if getattr(self, "_subscriptions_cleaned", False):
+            return
+        db = getattr(getattr(self, "manager", None), "db", None)
+        conn_mgr = getattr(db, "conn_mgr", None)
+        from dunamodmanager.core.db.connection import ConnectionManager
+
+        if isinstance(conn_mgr, ConnectionManager):
+            run_in_background(
+                lambda: conn_mgr.shrink_memory(close_idle=True),
+                lambda _result: self._schedule_memory_reclaim(),
+                lambda _err: self._schedule_memory_reclaim(),
+            )
+            return
+        self._schedule_memory_reclaim()
+
+    def _schedule_memory_reclaim(self) -> None:
+        """Coalesce main-thread cyclic GC + native heap trimming after view/game eviction."""
+        if getattr(self, "_subscriptions_cleaned", False) or getattr(
+            self, "_memory_reclaim_source_id", 0
+        ):
+            return
+
+        def _reclaim() -> bool:
+            self._memory_reclaim_source_id = 0
+            if not getattr(self, "_subscriptions_cleaned", False):
+                from dunamodmanager.core.config import trim_memory
+
+                trim_memory()
+            return GLib.SOURCE_REMOVE
+
+        self._memory_reclaim_source_id = GLib.idle_add(_reclaim, priority=GLib.PRIORITY_LOW)
 
     def _schedule_window_idle(self, callback: Callable[[], object]) -> None:
         def _run() -> bool:
@@ -1415,26 +1430,46 @@ class MainWindow(
 
         self._rebuild_launch_target_menu("")
 
-        if hasattr(self, "deploy_order_pane"):
-            self.deploy_order_pane.on_game_changed("")
-        if self._modding_tools_pane is not None:
-            self._modding_tools_pane.on_game_changed("", reload=False)
-        if hasattr(self, "deployment_health_pane"):
-            self.deployment_health_pane.on_game_changed("")
-            self.deployment_health_pane._needs_game_refresh = False
-        if hasattr(self, "dependency_analyzer_pane"):
-            self.dependency_analyzer_pane._clear_stale_data()
-            self.dependency_analyzer_pane.current_game = ""
-            self.dependency_analyzer_pane.game_domain = ""
-            self.dependency_analyzer_pane._needs_game_refresh = False
-        if self._analytics_pane is not None:
-            self._analytics_pane.on_game_changed("")
+        lifecycle = getattr(self, "_pane_lifecycle", None)
+        if lifecycle is not None:
+            lifecycle.teardown_inactive_game_panes()
+
+        deploy_order = self.get_mounted_pane("deploy_order")
+        if deploy_order is not None:
+            deploy_order.on_game_changed("")
+        modding_tools = self.get_mounted_pane("modding_tools")
+        if modding_tools is not None:
+            modding_tools.on_game_changed("", reload=False)
+        deployment_health = self.get_mounted_pane("deployment_health")
+        if deployment_health is not None:
+            deployment_health.on_game_changed("")
+            deployment_health._needs_game_refresh = False
+        dependency_analyzer = self.get_mounted_pane("dependency_analyzer")
+        if dependency_analyzer is not None:
+            dependency_analyzer._clear_stale_data()
+            dependency_analyzer.current_game = ""
+            dependency_analyzer.game_domain = ""
+            dependency_analyzer._needs_game_refresh = False
+        analytics = self.get_mounted_pane("analytics")
+        if analytics is not None:
+            analytics.on_game_changed("")
+
+        manager = getattr(self, "manager", None)
+        if manager is not None and hasattr(manager, "evict_game_memory"):
+            run_in_background(
+                lambda: manager.evict_game_memory(None),
+                lambda _result: self._schedule_memory_reclaim(),
+                lambda exc: logger.debug("Failed evicting game caches: %s", exc),
+            )
+        else:
+            self._schedule_memory_reclaim()
 
         self.update_header_profile_label()
 
     def on_game_selected(self, game_id: str, *, force_reload: bool = False) -> None:
         """Switch active game and load mods when a game row is selected."""
-        if game_id != self.current_game:
+        previous_game = getattr(self, "current_game", "")
+        if game_id != previous_game:
             self._cancel_active_game_work()
         self.current_game = game_id
         if self.appearance is not None:
@@ -1446,8 +1481,28 @@ class MainWindow(
             self._schedule_settings_save_off_main()
         game_changed = config_changed or force_reload
         if game_changed:
+            lifecycle = getattr(self, "_pane_lifecycle", None)
+            if lifecycle is not None:
+                lifecycle.teardown_inactive_game_panes()
             event_bus.publish(GameSelected(game_id=game_id))
             self._invalidate_mod_loads()
+            if previous_game and previous_game != game_id:
+                from dunamodmanager.gui.cache.texture_cache import texture_cache
+
+                texture_cache.evict_aggressive(trim=False)
+                details_pane = getattr(self, "details_pane", None)
+                if details_pane is not None and hasattr(details_pane, "_tier_cache"):
+                    details_pane._tier_cache.clear()
+                manager = getattr(self, "manager", None)
+                if manager is not None and hasattr(manager, "evict_game_memory"):
+                    run_in_background(
+                        lambda prev=previous_game: manager.evict_game_memory(prev),
+                        lambda _result: self._schedule_memory_reclaim(),
+                        lambda exc: logger.debug(
+                            "Failed evicting previous game caches for %s: %s", previous_game, exc
+                        ),
+                    )
+                self._schedule_memory_reclaim()
 
         is_initializing = getattr(self, "_is_initializing_games", False)
         if not is_initializing and game_changed:
@@ -1466,30 +1521,30 @@ class MainWindow(
         visible_child = (
             self.stack.get_visible_child_name() if hasattr(self, "stack") and self.stack else None
         )
-        if hasattr(self, "deploy_order_pane"):
-            if visible_child == "deploy_order":
-                self.deploy_order_pane.on_game_changed(game_id)
-            else:
-                self.deploy_order_pane.current_game = game_id
-                self.deploy_order_pane._active_game_domain = game_domain
-                self.deploy_order_pane._items.clear()
-        if self._modding_tools_pane is not None:
+        deploy_order = self.get_mounted_pane("deploy_order")
+        if deploy_order is not None and visible_child == "deploy_order":
+            deploy_order.on_game_changed(game_id)
+        modding_tools = self.get_mounted_pane("modding_tools")
+        if modding_tools is not None:
             if visible_child == "modding_tools":
-                self._modding_tools_pane.on_game_changed(game_id)
+                modding_tools.on_game_changed(game_id)
             else:
-                self._modding_tools_pane.on_game_changed(game_id, reload=False)
-        if hasattr(self, "deployment_health_pane") and game_changed:
+                modding_tools.on_game_changed(game_id, reload=False)
+        deployment_health = self.get_mounted_pane("deployment_health")
+        if deployment_health is not None and game_changed:
             if visible_child == "deployment_health":
-                self.deployment_health_pane.on_game_changed(game_id)
+                deployment_health.on_game_changed(game_id)
             else:
-                self.deployment_health_pane._needs_game_refresh = True
-        if hasattr(self, "dependency_analyzer_pane") and game_changed:
+                deployment_health._needs_game_refresh = True
+        dependency_analyzer = self.get_mounted_pane("dependency_analyzer")
+        if dependency_analyzer is not None and game_changed:
             if visible_child == "dependency_analyzer":
-                self.dependency_analyzer_pane.on_game_changed(game_id)
+                dependency_analyzer.on_game_changed(game_id)
             else:
-                self.dependency_analyzer_pane._needs_game_refresh = True
-        if self._analytics_pane is not None and game_changed:
-            self._analytics_pane.on_game_changed(game_id)
+                dependency_analyzer._needs_game_refresh = True
+        analytics = self.get_mounted_pane("analytics")
+        if analytics is not None and game_changed:
+            analytics.on_game_changed(game_id)
 
         plugin = plugin_registry.find_plugin(game_domain) or plugin_registry.find_plugin(game_id)
         self._schedule_secondary_staging_check(plugin, game_id)
@@ -1731,8 +1786,9 @@ class MainWindow(
         picker.select_folder(self, None, _on_folder_selected)
 
     def _on_protocol_download_queued(self) -> bool:
-        if not self._subscriptions_cleaned and self.downloads_pane:
-            self.downloads_pane.ensure_polling()
+        downloads = self.get_mounted_pane("downloads")
+        if not self._subscriptions_cleaned and downloads is not None:
+            downloads.ensure_polling()
         return GLib.SOURCE_REMOVE
 
     def _start_nxm_download(self, nxm_url: str) -> None:
@@ -1810,6 +1866,9 @@ class MainWindow(
         for source in self._window_idle_sources:
             GLib.source_remove(source)
         self._window_idle_sources.clear()
+        if getattr(self, "_memory_reclaim_source_id", 0):
+            GLib.source_remove(self._memory_reclaim_source_id)
+            self._memory_reclaim_source_id = 0
         self._finish_refresh()
         if self._requirement_sync is not None:
             self._requirement_sync.set()
@@ -1836,14 +1895,19 @@ class MainWindow(
                 self.library_pane.batch_progress._on_destroy()
             except Exception as e:
                 logger.debug("Failed to stop downloads monitor: %s", e)
-        if hasattr(self, "downloads_pane") and self.downloads_pane:
+        lifecycle = getattr(self, "_pane_lifecycle", None)
+        if lifecycle is not None:
+            lifecycle.cancel_idle_timer()
+        downloads = self.get_mounted_pane("downloads")
+        if downloads is not None:
             try:
-                self.downloads_pane.stop_polling()
+                downloads.stop_polling()
             except Exception as e:
                 logger.debug("Failed to stop downloads polling: %s", e)
-        if hasattr(self, "logs_pane") and self.logs_pane:
+        logs = self.get_mounted_pane("logs")
+        if logs is not None:
             try:
-                self.logs_pane.cleanup()
+                logs.cleanup()
             except Exception as e:
                 logger.debug("Failed to cleanup logs pane: %s", e)
         super()._cleanup_sources()
@@ -1880,19 +1944,9 @@ class MainWindow(
             except Exception as e:
                 logger.debug("Failed releasing fallback mod popover on close: %s", e)
         self.game_launcher.close()
-        troubleshoot = getattr(self, "troubleshoot_pane", None)
-        if troubleshoot is not None:
-            if hasattr(troubleshoot, "cleanup"):
-                troubleshoot.cleanup()
-            elif getattr(troubleshoot, "_unsub_game_selected", None) is not None:
-                troubleshoot._unsub_game_selected()
-                troubleshoot._unsub_game_selected = None
         manager = getattr(self, "manager", None)
         if manager is not None:
             manager.conflict_service.close()
-        downloads = getattr(self, "downloads_pane", None)
-        if downloads is not None:
-            downloads._on_destroy()
         from dunamodmanager.gui.cache.texture_cache import texture_cache
 
         texture_cache.close()
@@ -1903,25 +1957,14 @@ class MainWindow(
                 except Exception as e:
                     logger.debug("Failed unregistering EventBus handler on close: %s", e)
             self._event_unsubs.clear()
-        for name, method in (
-            ("filter_panel", "cleanup"),
-            ("details_pane", "cleanup"),
-            ("_game_log_parser_pane", "cleanup"),
-            ("activity_pane", "_on_destroy"),
-            ("game_switcher_pane", "_on_destroy"),
-            ("deploy_order_pane", "_on_destroy"),
-            ("deployment_health_pane", "_on_destroy"),
-            ("_modding_tools_pane", "_on_destroy"),
-            ("dependency_analyzer_pane", "_on_destroy"),
-            ("_analytics_pane", "_on_destroy"),
-        ):
+        lifecycle = getattr(self, "_pane_lifecycle", None)
+        if lifecycle is not None:
+            lifecycle.cleanup_all()
+        for name in ("filter_panel", "details_pane"):
             pane = getattr(self, name, None)
             if pane is not None:
                 try:
-                    if method == "_on_destroy":
-                        pane._on_destroy(pane)
-                    else:
-                        pane.cleanup()
+                    pane.cleanup()
                 except Exception:
                     logger.exception("Failed cleaning up %s", name)
         library = getattr(self, "library_pane", None)
@@ -1955,7 +1998,7 @@ class MainWindow(
         from dunamodmanager.core.troubleshooting.bisector import BisectorStage
         from dunamodmanager.core.troubleshooting.persistence import save_troubleshooting_session
 
-        pane = getattr(self, "troubleshoot_pane", None)
+        pane = self.get_mounted_pane("troubleshoot")
         if pane is None:
             return
         session = pane.session_manager
@@ -2348,7 +2391,7 @@ class MainWindow(
 
             elif response == "restore":
                 self.show_toast(translate("ui.main_window.bisection_restore.restoring_toast"))
-                pane = getattr(self, "troubleshoot_pane", None)
+                pane = self.get_mounted_pane("troubleshoot")
                 live_session = getattr(pane, "session_manager", None)
                 if live_session is not None and live_session.game_id != gid:
                     live_session = None
@@ -2416,7 +2459,7 @@ class MainWindow(
                 )
 
             elif response == "discard":
-                pane = getattr(self, "troubleshoot_pane", None)
+                pane = self.get_mounted_pane("troubleshoot")
                 session = getattr(pane, "session_manager", None)
                 if session is not None and session.game_id != gid:
                     session = None
@@ -2758,8 +2801,9 @@ class MainWindow(
                     self.profile_viewing_banner.hide_banner()
                 self.update_header_profile_label()
                 self.load_mods_from_db(immediate=True)
-                if hasattr(self, "deploy_order_pane"):
-                    self.deploy_order_pane.load_orders()
+                deploy_order = self.get_mounted_pane("deploy_order")
+                if deploy_order is not None and deploy_order.current_game == self.current_game:
+                    deploy_order.load_orders()
             else:
                 self.viewed_profile_id = profile_id
                 self.profile_draft_session = ProfileDraftSession(
@@ -2771,8 +2815,9 @@ class MainWindow(
                     )
                 self.update_header_profile_label()
                 self.load_mods_from_db(immediate=True)
-                if hasattr(self, "deploy_order_pane"):
-                    self.deploy_order_pane.load_orders()
+                deploy_order = self.get_mounted_pane("deploy_order")
+                if deploy_order is not None and deploy_order.current_game == self.current_game:
+                    deploy_order.load_orders()
 
         run_in_background(
             _load_profile,
@@ -2888,8 +2933,9 @@ class MainWindow(
             self.profile_viewing_banner.hide_banner()
         self.update_header_profile_label()
         self.load_mods_from_db(immediate=True)
-        if hasattr(self, "deploy_order_pane"):
-            self.deploy_order_pane.load_orders()
+        deploy_order = self.get_mounted_pane("deploy_order")
+        if deploy_order is not None and deploy_order.current_game == self.current_game:
+            deploy_order.load_orders()
 
     def _populate_profile_popover(
         self, menu_btn: Adw.SplitButton | Gtk.MenuButton | None = None

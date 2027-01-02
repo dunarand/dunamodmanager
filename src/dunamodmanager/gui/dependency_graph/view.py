@@ -18,12 +18,15 @@ logger = logging.getLogger(__name__)
 _REGISTERED_APPDIR_SANDBOX_PATHS: set[str] = set()
 
 
-def _ensure_appimage_sandbox_path() -> None:
-    """Register the AppImage mount directory once before WebKit spawns subprocesses."""
+def _ensure_appimage_sandbox_path(web_context: WebKit.WebContext | None = None) -> None:
+    """Register the AppImage mount directory before WebKit spawns subprocesses."""
     appdir = os.environ.get("APPDIR")
     if not appdir:
         return
     resolved = str(Path(appdir).resolve())
+    if web_context is not None:
+        web_context.add_path_to_sandbox(resolved, True)
+        return
     if resolved in _REGISTERED_APPDIR_SANDBOX_PATHS:
         return
     WebKit.WebContext.get_default().add_path_to_sandbox(resolved, True)
@@ -36,14 +39,38 @@ class DependencyGraphView(Gtk.Box):
     powered by WebKitGTK 6.0 and Cytoscape.js.
     """
 
+    _CALLBACK_ATTRS: tuple[str, ...] = (
+        "on_node_selected",
+        "on_focus_dmm",
+        "on_toggle_ignore",
+        "on_add_to_ignore",
+        "on_toggle_optional",
+        "on_edit_dependency",
+        "on_add_dependencies",
+        "on_connect_to_other",
+        "on_toggle_core",
+        "on_toggle_utility",
+        "on_metrics_updated",
+        "on_connect_two_nodes",
+        "on_connect_nodes",
+        "on_multi_nodes_selected",
+        "on_isolated_view_changed",
+        "on_toggle_isolated",
+    )
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
         self.set_hexpand(True)
         self.set_vexpand(True)
 
-        _ensure_appimage_sandbox_path()
+        self._web_context: WebKit.WebContext | None = WebKit.WebContext.new()
+        _ensure_appimage_sandbox_path(self._web_context)
+        self._network_session: WebKit.NetworkSession | None = WebKit.NetworkSession.new_ephemeral()
 
-        self.webview = WebKit.WebView()
+        self.webview: WebKit.WebView | None = WebKit.WebView(
+            web_context=self._web_context,
+            network_session=self._network_session,
+        )
         self.webview.set_hexpand(True)
         self.webview.set_vexpand(True)
 
@@ -80,17 +107,53 @@ class DependencyGraphView(Gtk.Box):
         self.append(self.webview)
 
     def cleanup(self) -> None:
-        """Disconnect graph callbacks before the window unloads the page."""
+        """Disconnect graph callbacks, terminate WebKit process, and detach WebView."""
         self._pending_payload = None
         self._is_loaded = False
+        for attr in self._CALLBACK_ATTRS:
+            if hasattr(self, attr):
+                setattr(self, attr, None)
+
+        webview = self.webview
+        self.webview = None
+        if webview is None:
+            self._load_changed_handler = 0
+            self._script_message_handler = 0
+            return
+
         if self._load_changed_handler:
-            self.webview.disconnect(self._load_changed_handler)
+            try:
+                webview.disconnect(self._load_changed_handler)
+            except Exception as e:
+                logger.debug("Error disconnecting WebKit load-changed handler: %s", e)
             self._load_changed_handler = 0
         if self._script_message_handler:
-            ucm = self.webview.get_user_content_manager()
-            ucm.disconnect(self._script_message_handler)
+            try:
+                ucm = webview.get_user_content_manager()
+                ucm.disconnect(self._script_message_handler)
+                ucm.unregister_script_message_handler("dmm", None)
+            except Exception as e:
+                logger.debug("Error unregistering WebKit script message handler: %s", e)
             self._script_message_handler = 0
-            ucm.unregister_script_message_handler("dmm", None)
+
+        try:
+            webview.stop_loading()
+        except Exception as e:
+            logger.debug("Error stopping WebKit load: %s", e)
+        try:
+            webview.terminate_web_process()
+        except Exception as e:
+            logger.debug("Error terminating WebKit web process: %s", e)
+
+        try:
+            if webview.get_parent() is self:
+                self.remove(webview)
+            elif webview.get_parent() is not None:
+                webview.unparent()
+        except Exception as e:
+            logger.debug("Error detaching WebKit view: %s", e)
+        self._web_context = None
+        self._network_session = None
 
     def _on_load_changed(self, _view: WebKit.WebView, event: WebKit.LoadEvent) -> None:
         if getattr(self, "webview", None) is None:
@@ -286,9 +349,12 @@ class DependencyGraphView(Gtk.Box):
             logger.error(f"Error handling graph script message: {e}")
 
     def _send_load_graph(self, payload: dict[str, Any]) -> None:
+        webview = self.webview
+        if webview is None:
+            return
         json_str = json.dumps(payload)
         script = f"window.loadGraph({json_str});"
-        self.webview.evaluate_javascript(script, -1, None, None, None, None, None)
+        webview.evaluate_javascript(script, -1, None, None, None, None, None)
 
     def set_graph_data(
         self,
@@ -301,7 +367,7 @@ class DependencyGraphView(Gtk.Box):
         focus_intent: bool = False,
         isolated_view: bool = False,
     ) -> None:
-        if not self._load_changed_handler:
+        if not self._load_changed_handler or self.webview is None:
             return
         self.game_domain = game_domain
         self.selected_node_id = focus_mod_uid
@@ -324,39 +390,41 @@ class DependencyGraphView(Gtk.Box):
             self._pending_payload = payload
 
     def set_search_query(self, query: str, cycle_next: bool = False) -> None:
-        if self._is_loaded:
+        webview = self.webview
+        if self._is_loaded and webview is not None:
             q_esc = json.dumps(query)
             cycle_js = "true" if cycle_next else "false"
             script = f"window.searchNode({q_esc}, {cycle_js});"
-            self.webview.evaluate_javascript(script, -1, None, None, None, None, None)
+            webview.evaluate_javascript(script, -1, None, None, None, None, None)
 
     def handle_escape(self) -> None:
         """Clear graph interaction state without dismissing the containing window."""
-        if self._is_loaded:
-            self.webview.evaluate_javascript(
-                "window.handleEscape();", -1, None, None, None, None, None
-            )
+        webview = self.webview
+        if self._is_loaded and webview is not None:
+            webview.evaluate_javascript("window.handleEscape();", -1, None, None, None, None, None)
 
     def zoom_in(self) -> None:
-        if self._is_loaded:
-            self.webview.evaluate_javascript("window.zoomIn();", -1, None, None, None, None, None)
+        webview = self.webview
+        if self._is_loaded and webview is not None:
+            webview.evaluate_javascript("window.zoomIn();", -1, None, None, None, None, None)
 
     def zoom_out(self) -> None:
-        if self._is_loaded:
-            self.webview.evaluate_javascript("window.zoomOut();", -1, None, None, None, None, None)
+        webview = self.webview
+        if self._is_loaded and webview is not None:
+            webview.evaluate_javascript("window.zoomOut();", -1, None, None, None, None, None)
 
     def reset_view(self) -> None:
-        if self._is_loaded:
-            self.webview.evaluate_javascript(
-                "window.resetView();", -1, None, None, None, None, None
-            )
+        webview = self.webview
+        if self._is_loaded and webview is not None:
+            webview.evaluate_javascript("window.resetView();", -1, None, None, None, None, None)
 
     def set_hide_hidden_tags(self, hide: bool) -> None:
         self._hide_hidden_tags = hide
-        if self._is_loaded:
+        webview = self.webview
+        if self._is_loaded and webview is not None:
             val_str = "true" if hide else "false"
             script = f"window.setHideHiddenTags({val_str});"
-            self.webview.evaluate_javascript(script, -1, None, None, None, None, None)
+            webview.evaluate_javascript(script, -1, None, None, None, None, None)
 
     def set_isolated_view(self, enabled: bool, target_mod_uid: str | None = None) -> None:
         self.is_isolated_view = enabled
@@ -366,8 +434,9 @@ class DependencyGraphView(Gtk.Box):
             target_mod_uid,
             self._is_loaded,
         )
-        if self._is_loaded:
+        webview = self.webview
+        if self._is_loaded and webview is not None:
             val_str = "true" if enabled else "false"
             target_arg = json.dumps(str(target_mod_uid)) if target_mod_uid else "null"
             script = f"window.setIsolatedView({val_str}, {target_arg});"
-            self.webview.evaluate_javascript(script, -1, None, None, None, None, None)
+            webview.evaluate_javascript(script, -1, None, None, None, None, None)

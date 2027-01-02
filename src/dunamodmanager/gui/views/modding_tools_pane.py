@@ -26,6 +26,7 @@ from dunamodmanager.gui.constants import LOADING_INDICATOR_DELAY_MS, SPACING_COM
 from dunamodmanager.gui.utils.async_helpers import DebounceTimer, run_in_background
 from dunamodmanager.gui.utils.desktop import open_path, open_url
 from dunamodmanager.gui.utils.markup import make_plain_toast, safe_markup_escape
+from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,8 @@ class ModdingToolsPane(Gtk.Box):
 
     def __init__(self, window: Any, manager: Any, **kwargs: Any) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
-        self.window = window
-        self.manager = manager
+        self.window: Any = window
+        self.manager: Any = manager
         win_game = getattr(window, "current_game", None)
         active_gid = (
             win_game
@@ -79,14 +80,23 @@ class ModdingToolsPane(Gtk.Box):
         self._disposed = True
         self._generation += 1
         self._loading_delay.cancel()
+        self._dispose_rows(self.discovered_group, self._discovered_rows)
+        self._dispose_rows(self.tools_group, self._registered_rows)
+        self._dispose_rows(self.recommended_expander, self._recommended_rows)
         self.tool_config_view.dispose()
+        self.tool_config_view.on_save_cb = None
+        self.tool_config_view.on_close_cb = None
         for launch in self._launches.values():
             launch.dispose()
         self._launches.clear()
         self._launch_busy.clear()
+        self._operations.clear()
+        self._candidates = "[]"
         if self._unsub_game:
             self._unsub_game()
             self._unsub_game = None
+        self.window = None
+        self.manager = None
 
     def _on_game_selected_evt(self, event: GameSelected) -> None:
         if self._disposed:
@@ -139,10 +149,27 @@ class ModdingToolsPane(Gtk.Box):
         )
         self.feedback_banner.set_revealed(True)
 
+    def _dispose_rows(self, container: Any, rows: list[Gtk.Widget]) -> None:
+        if not rows:
+            return
+        root = self.get_root()
+        win_root = root if isinstance(root, Gtk.Window) else None
+        focus = win_root.get_focus() if win_root is not None else None
+        for row in rows:
+            if (
+                win_root is not None
+                and focus is not None
+                and (focus is row or focus.is_ancestor(row))
+            ):
+                win_root.set_focus(None)
+                focus = None
+            container.remove(row)
+            if row.get_parent() is None:
+                dispose_detached_subtree(row)
+        rows.clear()
+
     def _clear_discovered(self) -> None:
-        for row in self._discovered_rows:
-            self.discovered_group.remove(row)
-        self._discovered_rows.clear()
+        self._dispose_rows(self.discovered_group, self._discovered_rows)
         self.discovered_group.set_visible(False)
 
     def _build_ui(self) -> None:
@@ -316,6 +343,11 @@ class ModdingToolsPane(Gtk.Box):
         self.current_game = game_name
         self._candidates = "[]"
         self._clear_discovered()
+        if not reload:
+            self._dispose_rows(self.tools_group, self._registered_rows)
+            self._dispose_rows(self.recommended_expander, self._recommended_rows)
+            self.recommended_group.set_visible(False)
+            self.tools_group.set_visible(False)
         self.tool_config_view.invalidate()
         for launch in self._launches.values():
             launch.dispose()
@@ -370,7 +402,8 @@ class ModdingToolsPane(Gtk.Box):
 
     def load_tools(self) -> None:
         """Capture backend state on a worker; recursive discovery stays explicit."""
-        if self._disposed:
+        manager = self.manager
+        if self._disposed or manager is None:
             return
         game = self.current_game
         candidates = self._candidates
@@ -386,12 +419,12 @@ class ModdingToolsPane(Gtk.Box):
         self.add_btn.set_sensitive(False)
 
         def task() -> str:
-            configured = self.manager.is_tool_system_configured(game)
+            configured = manager.is_tool_system_configured(game)
             if not configured:
                 return json.dumps({"configured": False})
-            registered = self.manager.get_registered_tools(game)
-            summaries = self.manager.db.get_installed_mod_summaries(get_game_domain(game))
-            service = self.manager.tool_discovery_service
+            registered = manager.get_registered_tools(game)
+            summaries = manager.db.get_installed_mod_summaries(get_game_domain(game))
+            service = manager.tool_discovery_service
             snapshot = service.create_detection_snapshot(
                 get_game_domain(game),
                 registered_tools=registered,
@@ -402,7 +435,7 @@ class ModdingToolsPane(Gtk.Box):
                 get_game_domain(game), snapshot=snapshot, candidates=found
             )
             recommendations = []
-            for preset in self.manager.get_recommended_tools(game):
+            for preset in manager.get_recommended_tools(game):
                 state = states[preset.id]
                 if not state.registered:
                     local = snapshot.game_local_candidates([preset])
@@ -434,7 +467,7 @@ class ModdingToolsPane(Gtk.Box):
                     "configured": True,
                     "registered": [asdict(t) for t in registered],
                     "recommendations": recommendations,
-                    "health": self.manager.check_tool_system_health(game),
+                    "health": manager.check_tool_system_health(game),
                     "candidates": [asdict(t) for t in available],
                 }
             )
@@ -454,12 +487,8 @@ class ModdingToolsPane(Gtk.Box):
             self.readiness_banner.set_title(translate("ui.modding_tools.protontricks_missing"))
             self.readiness_banner.set_revealed(not health.get("protontricks_available", False))
             self.flatpak_banner.set_revealed(health.get("flatpak_steam", False))
-            for row in self._registered_rows:
-                self.tools_group.remove(row)
-            self._registered_rows.clear()
-            for row in self._recommended_rows:
-                self.recommended_expander.remove(row)
-            self._recommended_rows.clear()
+            self._dispose_rows(self.tools_group, self._registered_rows)
+            self._dispose_rows(self.recommended_expander, self._recommended_rows)
             for item in data["registered"]:
                 row = self._create_tool_row(Tool(**item))
                 self.tools_group.add(row)
@@ -620,15 +649,18 @@ class ModdingToolsPane(Gtk.Box):
 
     def _scan_installed_mods(self) -> None:
         """Explicit library scan, reconciled by game/source/executable identity."""
+        manager = self.manager
+        if self._disposed or manager is None:
+            return
         game = self.current_game
         self.scan_btn.set_sensitive(False)
         self.feedback_banner.set_title(translate("ui.modding_tools.scanning"))
         self.feedback_banner.set_revealed(True)
 
         def task() -> str:
-            service = self.manager.tool_discovery_service
-            found = self.manager.discover_all_staged_tools(game)
-            registered = self.manager.get_registered_tools(game)
+            service = manager.tool_discovery_service
+            found = manager.discover_all_staged_tools(game)
+            registered = manager.get_registered_tools(game)
             snapshot = service.create_detection_snapshot(
                 get_game_domain(game), registered_tools=registered
             )
@@ -747,11 +779,14 @@ class ModdingToolsPane(Gtk.Box):
     def _open_form(
         self, *, tool: Tool | None = None, pre_fill: PreconfiguredTool | None = None
     ) -> None:
+        manager = self.manager
+        if self._disposed or manager is None:
+            return
         self.tool_config_view.invalidate()
         game = self.current_game
 
         def task() -> str:
-            return json.dumps(self.manager.db.get_installed_mod_summaries(get_game_domain(game)))
+            return json.dumps(manager.db.get_installed_mod_summaries(get_game_domain(game)))
 
         def done(payload: str) -> None:
             summaries = json.loads(payload)
@@ -776,7 +811,8 @@ class ModdingToolsPane(Gtk.Box):
         self._save_tool(tool, "ui.modding_tools.toasts.saved")
 
     def _save_tool(self, tool: Tool, message_key: str) -> None:
-        if tool.game_id != get_game_domain(self.current_game) or self._disposed:
+        manager = self.manager
+        if tool.game_id != get_game_domain(self.current_game) or self._disposed or manager is None:
             return
         key = canonical_tool_identity(tool)
         mutation = (tool.game_id, tool.tool_id)
@@ -799,7 +835,7 @@ class ModdingToolsPane(Gtk.Box):
             self.tool_config_view.save_btn.set_sensitive(False)
 
         def task() -> None:
-            self.manager.save_tool(Tool(**json.loads(payload)))
+            manager.save_tool(Tool(**json.loads(payload)))
 
         def settled() -> None:
             self._pending_saves.discard(key)
@@ -853,9 +889,12 @@ class ModdingToolsPane(Gtk.Box):
         dialog.present(parent)
 
     def _delete_tool(self, tool: Tool) -> None:
+        manager = self.manager
+        if self._disposed or manager is None:
+            return
         game = self.current_game
         mutation = (get_game_domain(game), tool.tool_id)
-        if self._disposed or mutation in self._pending_mutations:
+        if mutation in self._pending_mutations:
             return
         self._pending_mutations.add(mutation)
         self.scan_btn.set_sensitive(True)
@@ -863,7 +902,7 @@ class ModdingToolsPane(Gtk.Box):
         self._operations["load"] = self._operations.get("load", 0) + 1
 
         def task() -> bool:
-            return self.manager.delete_tool(game, tool.tool_id)
+            return manager.delete_tool(game, tool.tool_id)
 
         def done(_: bool) -> None:
             self._show_toast(translate("ui.modding_tools.toasts.deleted", name=tool.name))

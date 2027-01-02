@@ -1166,6 +1166,80 @@ def get_active_game_id(default: str = "") -> str:
 _libc_lock = threading.Lock()
 _libc_loaded = False
 _malloc_trim_fn: Any = None
+_allocator_configured = False
+_allocator_configured_result = False
+
+# glibc mallopt(3) option constants on Linux.
+_M_TRIM_THRESHOLD = -1
+_M_MMAP_THRESHOLD = -3
+_M_ARENA_MAX = -8
+_DEFAULT_NATIVE_ARENA_MAX = 2
+_DEFAULT_NATIVE_MMAP_THRESHOLD = 128 * 1024
+_DEFAULT_NATIVE_TRIM_THRESHOLD = 128 * 1024
+
+
+def _parse_glibc_tunables(raw: str) -> set[str]:
+    """Return glibc tunable names with non-empty values from GLIBC_TUNABLES."""
+    overrides: set[str] = set()
+    for entry in raw.split(":"):
+        name, sep, value = entry.partition("=")
+        if sep and name and value:
+            overrides.add(name)
+    return overrides
+
+
+def configure_native_allocator() -> bool:
+    """Tune glibc malloc arenas and mmap/trim thresholds for long-lived GUI sessions.
+
+    Bounding arena count avoids multi-thread arena fragmentation across background
+    worker pools, and setting an explicit M_MMAP_THRESHOLD disables glibc's dynamic
+    threshold inflation (up to 32 MiB) so large temporary allocations return directly
+    to the OS on free. Respects explicit user MALLOC_* and GLIBC_TUNABLES overrides.
+    """
+    global _allocator_configured, _allocator_configured_result
+    with _libc_lock:
+        if _allocator_configured:
+            return _allocator_configured_result
+        result = False
+        try:
+            import ctypes
+            import sys
+
+            if sys.platform.startswith("linux"):
+                libc = ctypes.CDLL("libc.so.6")
+                mallopt_fn = libc.mallopt
+                mallopt_fn.argtypes = [ctypes.c_int, ctypes.c_int]
+                mallopt_fn.restype = ctypes.c_int
+                tunables = _parse_glibc_tunables(os.environ.get("GLIBC_TUNABLES", ""))
+                options = (
+                    (
+                        "MALLOC_ARENA_MAX",
+                        "glibc.malloc.arena_max",
+                        _M_ARENA_MAX,
+                        _DEFAULT_NATIVE_ARENA_MAX,
+                    ),
+                    (
+                        "MALLOC_MMAP_THRESHOLD_",
+                        "glibc.malloc.mmap_threshold",
+                        _M_MMAP_THRESHOLD,
+                        _DEFAULT_NATIVE_MMAP_THRESHOLD,
+                    ),
+                    (
+                        "MALLOC_TRIM_THRESHOLD_",
+                        "glibc.malloc.trim_threshold",
+                        _M_TRIM_THRESHOLD,
+                        _DEFAULT_NATIVE_TRIM_THRESHOLD,
+                    ),
+                )
+                for env_var, tunable_name, option, value in options:
+                    if not os.environ.get(env_var) and tunable_name not in tunables:
+                        mallopt_fn(option, value)
+                result = True
+        except (OSError, AttributeError) as e:
+            logger.debug("glibc mallopt allocator tuning unavailable: %s", e)
+        _allocator_configured_result = result
+        _allocator_configured = True
+        return result
 
 
 def trim_native_heap() -> None:

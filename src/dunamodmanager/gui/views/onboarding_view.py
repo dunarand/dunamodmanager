@@ -75,7 +75,17 @@ class FirstRunOnboardingView(Gtk.Box):
         self._destroyed = True
         self._scan_generation += 1
         self._clear_cards()
-        self.breakpoint_bin.disconnect(self._breakpoint_handler)
+        if self._breakpoint_handler and self.breakpoint_bin.handler_is_connected(
+            self._breakpoint_handler
+        ):
+            self.breakpoint_bin.disconnect(self._breakpoint_handler)
+        self._breakpoint_handler = 0
+        for bp in list(self._breakpoints):
+            try:
+                self.breakpoint_bin.remove_breakpoint(bp)
+            except Exception as err:
+                logger.debug("Failed removing onboarding breakpoint: %s", err)
+        self._breakpoints.clear()
 
     def _on_breakpoint_changed(self, _bin: Adw.BreakpointBin, _property: Any) -> None:
         current = self.breakpoint_bin.get_current_breakpoint()
@@ -358,7 +368,8 @@ class FirstRunOnboardingView(Gtk.Box):
         initial_path: Path | None = None,
         initial_name: str | None = None,
     ) -> None:
-        switcher = getattr(self.window, "game_switcher_pane", None)
+        window = self.window
+        switcher = getattr(window, "game_switcher_pane", None)
         if switcher is None or not hasattr(switcher, "open_new_game_config"):
             return
 
@@ -372,18 +383,20 @@ class FirstRunOnboardingView(Gtk.Box):
                 config.save_settings()
 
             def _on_persisted(_: None) -> None:
-                if self._destroyed:
+                if getattr(window, "_subscriptions_cleaned", False) is True:
                     return
                 event_bus.publish(GamePluginsChanged(domain_name=saved_plugin.domain_name))
                 event_bus.publish(GameSelected(game_id=game_name))
-                if hasattr(switcher, "main_stack"):
+                if getattr(switcher, "_destroyed", False) is not True and hasattr(
+                    switcher, "main_stack"
+                ):
                     switcher.main_stack.set_visible_child_name("grid")
-                if hasattr(self.window, "on_game_selected"):
-                    self.window.on_game_selected(game_name)
-                if hasattr(self.window, "switch_to_mods"):
-                    self.window.switch_to_mods()
-                elif hasattr(self.window, "stack") and self.window.stack:
-                    self.window.stack.set_visible_child_name("list")
+                if hasattr(window, "on_game_selected"):
+                    window.on_game_selected(game_name)
+                if hasattr(window, "switch_to_mods"):
+                    window.switch_to_mods()
+                elif hasattr(window, "stack") and window.stack:
+                    window.stack.set_visible_child_name("list")
 
             def _on_persist_error(err: Exception) -> None:
                 logger.error("Failed persisting active game %s: %s", game_name, err, exc_info=True)
@@ -391,8 +404,8 @@ class FirstRunOnboardingView(Gtk.Box):
 
             run_in_background(_persist_active, _on_persisted, _on_persist_error)
 
-        if hasattr(self.window, "stack") and self.window.stack:
-            self.window.stack.set_visible_child_name("game_switcher")
+        if hasattr(window, "stack") and window.stack:
+            window.stack.set_visible_child_name("game_switcher")
         switcher.open_new_game_config(
             initial_path=initial_path,
             initial_name=initial_name,

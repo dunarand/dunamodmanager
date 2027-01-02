@@ -380,7 +380,12 @@ def test_startup_restore_handles_engine_only_recovery_without_clearing_other_gam
         "dunamodmanager.gui.main_window.run_in_background",
         lambda task, on_success=None, on_error=None: on_success(task()),
     )
-    window = SimpleNamespace(manager=pane.manager, show_toast=MagicMock(), refresh_mods=MagicMock())
+    window = SimpleNamespace(
+        manager=pane.manager,
+        show_toast=MagicMock(),
+        refresh_mods=MagicMock(),
+        get_mounted_pane=lambda _name: None,
+    )
 
     MainWindow._check_interrupted_troubleshooting_session(window)
     callback = dialog.connect.call_args.args[1]

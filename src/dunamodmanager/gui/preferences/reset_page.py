@@ -225,9 +225,12 @@ def on_reset_download_history(win: Any, _btn: Gtk.Button) -> None:
             win.add_toast(
                 Adw.Toast.new(translate("ui.preferences.reset.toasts.reset_history_success"))
             )
+            from dunamodmanager.gui.window.pane_lifecycle import get_mounted_pane
+
             parent = win.get_transient_for()
-            if parent and hasattr(parent, "downloads_pane"):
-                parent.downloads_pane.reload_history()
+            downloads = get_mounted_pane(parent, "downloads")
+            if downloads is not None:
+                downloads.reload_history()
 
         def _error(err: Exception) -> None:
             if win._closed:

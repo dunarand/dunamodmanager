@@ -1,6 +1,7 @@
 """Connection reuse must preserve transaction, thread and teardown boundaries."""
 
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -108,3 +109,136 @@ def test_close_all_attempts_all_handles_before_reraising_first_error(
     finally:
         monkeypatch.setattr(_ThreadConnection, "close", orig_close)
         manager.close_all()
+
+
+def test_shrink_memory_shrinks_idle_connections_and_skips_active_scopes(tmp_path: Path) -> None:
+    """shrink_memory runs PRAGMA shrink_memory on idle handles without blocking active ones."""
+    manager = ConnectionManager(tmp_path / "shrink_memory.sqlite")
+    entered = threading.Event()
+    release_scope = threading.Event()
+    exited_scope = threading.Event()
+    finish_worker = threading.Event()
+
+    def hold_active_scope() -> None:
+        with manager.get_connection() as conn:
+            conn.execute("SELECT 1")
+            entered.set()
+            assert release_scope.wait(timeout=10)
+        exited_scope.set()
+        assert finish_worker.wait(timeout=10)
+
+    try:
+        # Open an idle handle on this thread.
+        with manager.get_connection() as conn:
+            conn.execute("SELECT 1")
+
+        worker = threading.Thread(target=hold_active_scope)
+        worker.start()
+        try:
+            assert entered.wait(timeout=10)
+            # Only the idle main-thread handle should be shrunk; the locked worker is skipped.
+            assert manager.shrink_memory() == 1
+
+            release_scope.set()
+            assert exited_scope.wait(timeout=10)
+            # Once the worker scope exits (while the worker thread still holds its idle handle),
+            # both idle handles are shrunk.
+            assert manager.shrink_memory() == 2
+        finally:
+            release_scope.set()
+            finish_worker.set()
+            worker.join(timeout=10)
+    finally:
+        manager.close_all()
+
+
+def test_shrink_memory_close_idle_closes_idle_handles_and_preserves_in_memory_db(
+    tmp_path: Path,
+) -> None:
+    """close_idle=True closes idle file-backed handles, skips active scopes, and keeps :memory:."""
+    manager = ConnectionManager(tmp_path / "close_idle.sqlite")
+    entered = threading.Event()
+    release_scope = threading.Event()
+    exited_scope = threading.Event()
+    finish_worker = threading.Event()
+    worker_handles: list[sqlite3.Connection] = []
+
+    def hold_active_scope() -> None:
+        with manager.get_connection() as conn:
+            worker_handles.append(conn)
+            conn.execute("SELECT 1")
+            entered.set()
+            assert release_scope.wait(timeout=10)
+        exited_scope.set()
+        assert finish_worker.wait(timeout=10)
+
+    try:
+        with manager.get_connection() as main_conn:
+            main_conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+            main_conn.execute("INSERT INTO items VALUES (42)")
+
+        worker = threading.Thread(target=hold_active_scope)
+        worker.start()
+        try:
+            assert entered.wait(timeout=10)
+            # Only the idle main-thread handle closes; the active worker scope stays open.
+            assert manager.shrink_memory(close_idle=True) == 1
+            with pytest.raises(sqlite3.ProgrammingError):
+                main_conn.execute("SELECT 1")
+
+            # Next checkout transparently reopens a fresh handle with persisted data.
+            with manager.get_connection() as reopened:
+                assert reopened is not main_conn
+                assert [r[0] for r in reopened.execute("SELECT id FROM items")] == [42]
+
+            release_scope.set()
+            assert exited_scope.wait(timeout=10)
+            assert manager.shrink_memory(close_idle=True) == 2
+            with pytest.raises(sqlite3.ProgrammingError):
+                worker_handles[0].execute("SELECT 1")
+        finally:
+            release_scope.set()
+            finish_worker.set()
+            worker.join(timeout=10)
+    finally:
+        manager.close_all()
+
+    # In-memory databases must not drop their sole handle when close_idle=True is requested.
+    mem_manager = ConnectionManager(Path(":memory:"))
+    try:
+        with mem_manager.get_connection() as conn:
+            conn.execute("CREATE TABLE ephem (v INTEGER)")
+            conn.execute("INSERT INTO ephem VALUES (7)")
+        assert mem_manager.shrink_memory(close_idle=True) == 1
+        with mem_manager.get_connection() as conn:
+            assert [r[0] for r in conn.execute("SELECT v FROM ephem")] == [7]
+    finally:
+        mem_manager.close_all()
+
+
+def test_shrink_memory_close_idle_preserves_same_thread_scope_and_uri_memory_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same-thread active scopes and URI in-memory DBs are never closed by shrink_memory."""
+    manager = ConnectionManager(tmp_path / "same_thread.sqlite")
+    try:
+        with manager.get_connection() as active_conn:
+            active_conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+            active_conn.execute("INSERT INTO items VALUES (1)")
+            assert manager.shrink_memory(close_idle=True) == 0
+            assert [r[0] for r in active_conn.execute("SELECT id FROM items")] == [1]
+    finally:
+        manager.close_all()
+
+    monkeypatch.chdir(tmp_path)
+    uri_manager = ConnectionManager(Path("file:shrink_test?mode=memory"))
+    try:
+        with uri_manager.get_connection() as uri_conn:
+            uri_conn.execute("CREATE TABLE ephem (v INTEGER)")
+            uri_conn.execute("INSERT INTO ephem VALUES (9)")
+        assert uri_manager.shrink_memory(close_idle=True) == 1
+        with uri_manager.get_connection() as after_conn:
+            assert after_conn is uri_conn
+            assert [r[0] for r in after_conn.execute("SELECT v FROM ephem")] == [9]
+    finally:
+        uri_manager.close_all()

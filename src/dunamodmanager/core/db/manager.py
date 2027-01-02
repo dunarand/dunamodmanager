@@ -103,6 +103,27 @@ class DatabaseManager:
         """Initialize the baseline database schema and performance indexes."""
         init_schema(self.conn_mgr)
 
+    def evict_game_caches(self, game_id: str | None = None) -> None:
+        """Evict repository query caches for a game (or all games) and shrink SQLite caches."""
+        from dunamodmanager.core.db.repositories.mods.local_files_repo import LocalFilesRepo
+        from dunamodmanager.core.db.repositories.requirements.queries import (
+            RequirementsQueryService,
+        )
+        from dunamodmanager.core.game_domain import get_game_domain
+
+        resolved_scope: str | None = None
+        if game_id:
+            candidate = get_game_domain(game_id) or game_id
+            try:
+                resolved_scope = normalize_game_domain(candidate)
+            except ValueError:
+                logger.debug("Falling back to full DB cache eviction for non-domain %r", game_id)
+                resolved_scope = None
+
+        LocalFilesRepo._clear_scope_cache(self.conn_mgr, resolved_scope)
+        RequirementsQueryService._clear_scope_cache(self.conn_mgr, resolved_scope)
+        self.conn_mgr.shrink_memory(close_idle=True)
+
     def close(self) -> None:
         """Release cached connections after database workers have stopped."""
         self.conn_mgr.close_all()

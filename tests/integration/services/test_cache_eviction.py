@@ -172,3 +172,139 @@ def _fixture_uid(label):
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
+
+
+def test_mod_manager_evict_game_memory_clears_previous_game_caches(isolated_db, tmp_path: Path):
+    """evict_game_memory scopes per-game eviction and supports clearing all games."""
+    from unittest.mock import MagicMock
+
+    from dunamodmanager.core.manager import ModManager
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    plugin_a = BaseGamePlugin(
+        game_id="Test Game: Special Edition 2",
+        domain_name="test_game_se2",
+        display_name="Test Game: Special Edition 2",
+        deployment_root=tmp_path / "deploy_a",
+        staging_root=tmp_path / "staging_a",
+    )
+    plugin_registry.register(plugin_a)
+
+    mgr = ModManager(db=isolated_db)
+    try:
+        header_parser = MagicMock()
+        mgr.deploy_order_service._header_parser = header_parser
+        vanilla_caches = (
+            mgr._vanilla_dirs_cache,
+            mgr.mod_service._vanilla_dirs_cache,
+            mgr.mod_service.inspector_service._vanilla_dirs_cache,
+        )
+
+        mgr.db.mods.memory_cache.set("mod_summaries:test_game_se2", [{"id": 1}])
+        mgr.db.mods.memory_cache.set("mod_summaries:game_b", [{"id": 2}])
+        mgr.db.requirements.queries._cache.set("reqs:test_game_se2:1", ["r1"])
+        mgr.db.requirements.queries._cache.set("reqs:game_b:2", ["r2"])
+        for cache in vanilla_caches:
+            cache["Test Game: Special Edition 2"] = {"data"}
+            cache["test_game_se2"] = {"data"}
+            cache["game_b"] = {"bin"}
+        mgr.deploy_order_service._orderable_cache[("test_game_se2", "m1", "t1")] = True
+        mgr.deploy_order_service._orderable_cache[("game_b", "m2", "t2")] = True
+        mgr.deploy_order_service._orderable_files_cache[("test_game_se2", "m1", "t1")] = ("a.pak",)
+        mgr.deploy_order_service._orderable_files_cache[("game_b", "m2", "t2")] = ("b.pak",)
+        mgr.conflict_service._active_profile_cache["test_game_se2"] = "default"
+        mgr.conflict_service._active_profile_cache["game_b"] = "default"
+        mgr.log_diagnostic_service._report_cache[("test_game_se2", "latest")] = MagicMock()
+        mgr.log_diagnostic_service._report_cache[("game_b", "latest")] = MagicMock()
+
+        mgr.evict_game_memory("Test Game: Special Edition 2")
+
+        assert mgr.db.mods.memory_cache.get("mod_summaries:test_game_se2") is None
+        assert mgr.db.mods.memory_cache.get("mod_summaries:game_b") == [{"id": 2}]
+        assert mgr.db.requirements.queries._cache.get("reqs:test_game_se2:1") is None
+        assert mgr.db.requirements.queries._cache.get("reqs:game_b:2") == ["r2"]
+        for cache in vanilla_caches:
+            assert "Test Game: Special Edition 2" not in cache
+            assert "test_game_se2" not in cache
+            assert cache["game_b"] == {"bin"}
+        assert ("test_game_se2", "m1", "t1") not in mgr.deploy_order_service._orderable_cache
+        assert ("test_game_se2", "m1", "t1") not in mgr.deploy_order_service._orderable_files_cache
+        assert mgr.deploy_order_service._orderable_cache[("game_b", "m2", "t2")] is True
+        assert mgr.deploy_order_service._orderable_files_cache[("game_b", "m2", "t2")] == ("b.pak",)
+        header_parser.clear_cache.assert_called_once()
+        assert "test_game_se2" not in mgr.conflict_service._active_profile_cache
+        assert mgr.conflict_service._active_profile_cache["game_b"] == "default"
+        assert ("test_game_se2", "latest") not in mgr.log_diagnostic_service._report_cache
+        assert ("game_b", "latest") in mgr.log_diagnostic_service._report_cache
+
+        header_parser.clear_cache.reset_mock()
+        mgr.evict_game_memory(None)
+
+        for cache in vanilla_caches:
+            assert cache == {}
+        assert mgr.deploy_order_service._orderable_cache == {}
+        assert mgr.deploy_order_service._orderable_files_cache == {}
+        header_parser.clear_cache.assert_called_once()
+        assert mgr.conflict_service._active_profile_cache == {}
+        assert mgr.log_diagnostic_service._report_cache == {}
+    finally:
+        mgr.close()
+
+
+def test_downloader_worker_trims_native_heap_without_gc_collect(monkeypatch):
+    """DownloadManager worker finally block trims native heap without invoking gc.collect."""
+    import gc
+    import threading
+
+    import dunamodmanager.core.config as config_mod
+    import dunamodmanager.core.downloader as downloader_mod
+
+    main_tid = threading.get_ident()
+    trim_threads: list[int] = []
+    gc_calls: list[int] = []
+    trim_memory_calls: list[int] = []
+
+    def fail_destination(_url: str, _source: str) -> object:
+        raise ValueError("stop worker before network access")
+
+    monkeypatch.setattr(downloader_mod, "validate_download_destination", fail_destination)
+    monkeypatch.setattr(
+        downloader_mod,
+        "trim_native_heap",
+        lambda: trim_threads.append(threading.get_ident()),
+    )
+    monkeypatch.setattr(
+        config_mod,
+        "trim_memory",
+        lambda: trim_memory_calls.append(threading.get_ident()),
+    )
+    monkeypatch.setattr(
+        gc,
+        "collect",
+        lambda *_args, **_kwargs: gc_calls.append(threading.get_ident()) or 0,
+    )
+
+    manager = downloader_mod.DownloadManager()
+    try:
+        monkeypatch.setattr(manager, "_persist_job_status", lambda *_args, **_kwargs: None)
+        job = downloader_mod.DownloadJob(
+            game_domain="test_game",
+            mod_uid=_fixture_uid("worker-trim"),
+            file_id="1",
+            url="https://example.invalid/mod.zip",
+        )
+
+        thread = threading.Thread(target=manager._download_worker, args=(job,))
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+        assert job.status == downloader_mod.DownloadStatus.ERROR
+        assert "stop worker before network access" in job.error_msg
+        assert trim_threads == [thread.ident]
+        assert trim_threads[0] != main_tid
+        assert gc_calls == []
+        assert trim_memory_calls == []
+    finally:
+        manager.stop()
