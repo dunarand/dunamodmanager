@@ -3,6 +3,7 @@
 import logging
 import os
 import shutil
+import struct
 import tempfile
 import threading
 from collections import OrderedDict
@@ -18,6 +19,7 @@ import requests
 from dunamodmanager.core.config import config
 from dunamodmanager.core.models.mod_identity import normalize_mod_uid
 from dunamodmanager.core.utils.fs import atomic_write_bytes
+from dunamodmanager.core.webp_decoder import is_webp_bytes, validate_webp_bytes
 
 logger = logging.getLogger(__name__)
 COVER_EXTENSIONS = (".jpg", ".png", ".jpeg", ".webp")
@@ -31,6 +33,7 @@ MAX_COVER_DIMENSION = 8192
 MAX_COVER_PIXELS = 32 * 1024 * 1024
 MAX_COVER_REDIRECTS = 5
 _lock = threading.RLock()
+_revision_lock = threading.Lock()
 _revisions: dict[str, int] = {}
 _cover_executor: ThreadPoolExecutor | None = None
 _cover_condition = threading.Condition()
@@ -56,6 +59,28 @@ def shutdown_cover_executor(timeout: float = 5.0) -> bool:
         return _cover_condition.wait_for(
             lambda: pending.isdisjoint(_cover_futures), timeout=timeout
         )
+
+
+def get_cover_revision(mod_uid: str) -> int:
+    """Return the current in-memory revision counter for a parent cover (zero disk I/O)."""
+    mod_uid = normalize_mod_uid(mod_uid)
+    with _revision_lock:
+        return _revisions.get(mod_uid, 0)
+
+
+def mark_cover_validated(path: Path, stat_key: tuple[int, int] | None = None) -> None:
+    """Record a cached cover file as validated after a successful decode."""
+    try:
+        with _lock:
+            if stat_key is not None:
+                _validated_covers[path] = stat_key
+                _validated_covers.move_to_end(path)
+                while len(_validated_covers) > 2048:
+                    _validated_covers.popitem(last=False)
+            else:
+                _remember_validated_cover(path)
+    except OSError:
+        logger.debug("Failed recording validated cover stat for %s", path, exc_info=True)
 
 
 def _remember_validated_cover(path: Path) -> None:
@@ -95,22 +120,90 @@ def _has_supported_image_signature(data: bytes) -> bool:
     )
 
 
+_VALIDATION_DECODE_MAX_DIM = 64
+
+_JPEG_SOF_MARKERS = frozenset(
+    {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+)
+
+
+def parse_image_header_dimensions(data: bytes) -> tuple[str, int, int] | None:
+    """Parse ``(format, width, height)`` from PNG/JPEG/WebP headers without decoding pixels."""
+    n = len(data)
+    if n >= 24 and data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR":
+        width, height = struct.unpack(">II", data[16:24])
+        return "png", width, height
+
+    if n >= 30 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+            w, h = struct.unpack("<HH", data[26:30])
+            return "webp", w & 0x3FFF, h & 0x3FFF
+        if chunk == b"VP8L" and data[20] == 0x2F:
+            bits = struct.unpack("<I", data[21:25])[0]
+            return "webp", (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        if chunk == b"VP8X":
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return "webp", w, h
+
+    if n >= 4 and data[:2] == b"\xff\xd8":
+        pos = 2
+        while pos < n - 1:
+            if data[pos] != 0xFF:
+                pos += 1
+                continue
+            while pos < n and data[pos] == 0xFF:
+                pos += 1
+            if pos >= n:
+                break
+            marker = data[pos]
+            pos += 1
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue
+            if pos + 2 > n:
+                break
+            seg_len = struct.unpack(">H", data[pos : pos + 2])[0]
+            if seg_len < 2 or pos + seg_len > n:
+                break
+            if marker in _JPEG_SOF_MARKERS and seg_len >= 7:
+                height, width = struct.unpack(">HH", data[pos + 3 : pos + 7])
+                return "jpeg", width, height
+            pos += seg_len
+
+    return None
+
+
 def is_valid_image(target: Path | bytes | str) -> bool:
-    """Inspect format and dimensions before asking the native decoder to allocate pixels."""
+    """Inspect format and dimensions and validate pixel decoding with bounded memory."""
     try:
-        data = _read_bounded_image(Path(target)) if isinstance(target, (Path, str)) else target
-        if not data or len(data) > MAX_COVER_BYTES or not _has_supported_image_signature(data):
-            return False
         import gi
 
         gi.require_version("GdkPixbuf", "2.0")
         from gi.repository import GdkPixbuf
 
-        # get_file_info reads image headers without allocating the full pixel buffer.
-        with tempfile.NamedTemporaryFile() as image:
-            image.write(data)
-            image.flush()
-            image_format, width, height = GdkPixbuf.Pixbuf.get_file_info(image.name)
+        if isinstance(target, (Path, str)):
+            path = Path(target)
+            if not path.is_file():
+                return False
+            file_size = path.stat().st_size
+            if file_size == 0 or file_size > MAX_COVER_BYTES:
+                return False
+            with path.open("rb") as source:
+                header = source.read(32)
+            if not _has_supported_image_signature(header):
+                return False
+            if is_webp_bytes(header):
+                webp_data = _read_bounded_image(path)
+                webp_ok = validate_webp_bytes(
+                    webp_data,
+                    max_dimension=MAX_COVER_DIMENSION,
+                    max_pixels=MAX_COVER_PIXELS,
+                    max_validate_dim=_VALIDATION_DECODE_MAX_DIM,
+                )
+                if webp_ok is not None:
+                    return webp_ok
+            image_format, width, height = GdkPixbuf.Pixbuf.get_file_info(str(path))
             if (
                 image_format is None
                 or image_format.get_name() not in ("png", "jpeg", "webp")
@@ -121,10 +214,81 @@ def is_valid_image(target: Path | bytes | str) -> bool:
                 or width * height > MAX_COVER_PIXELS
             ):
                 return False
-            pixbuf = GdkPixbuf.Pixbuf.new_from_file(image.name)
-            return (
-                pixbuf is not None and pixbuf.get_width() == width and pixbuf.get_height() == height
+            target_w = min(width, _VALIDATION_DECODE_MAX_DIM)
+            target_h = min(height, _VALIDATION_DECODE_MAX_DIM)
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), target_w, target_h, True)
+            return pixbuf is not None and pixbuf.get_width() > 0 and pixbuf.get_height() > 0
+
+        data = target
+        if not data or len(data) > MAX_COVER_BYTES or not _has_supported_image_signature(data):
+            return False
+
+        header_info = parse_image_header_dimensions(data)
+        if header_info is not None:
+            _fmt, hdr_w, hdr_h = header_info
+            if (
+                hdr_w <= 0
+                or hdr_h <= 0
+                or hdr_w > MAX_COVER_DIMENSION
+                or hdr_h > MAX_COVER_DIMENSION
+                or hdr_w * hdr_h > MAX_COVER_PIXELS
+            ):
+                return False
+
+        if is_webp_bytes(data):
+            webp_ok = validate_webp_bytes(
+                data,
+                max_dimension=MAX_COVER_DIMENSION,
+                max_pixels=MAX_COVER_PIXELS,
+                max_validate_dim=_VALIDATION_DECODE_MAX_DIM,
             )
+            if webp_ok is not None:
+                return webp_ok
+
+        loader = GdkPixbuf.PixbufLoader()
+        rejected = False
+        size_seen = False
+
+        def _on_size_prepared(ldr: Any, width: int, height: int) -> None:
+            nonlocal rejected, size_seen
+            size_seen = True
+            image_format = ldr.get_format()
+            if (
+                image_format is None
+                or image_format.get_name() not in ("png", "jpeg", "webp")
+                or width <= 0
+                or height <= 0
+                or width > MAX_COVER_DIMENSION
+                or height > MAX_COVER_DIMENSION
+                or width * height > MAX_COVER_PIXELS
+            ):
+                rejected = True
+                ldr.set_size(1, 1)
+                return
+            ldr.set_size(
+                min(width, _VALIDATION_DECODE_MAX_DIM),
+                min(height, _VALIDATION_DECODE_MAX_DIM),
+            )
+
+        handler_id = loader.connect("size-prepared", _on_size_prepared)
+        try:
+            loader.write(data)
+            loader.close()
+        except Exception as err:
+            logger.debug("PixbufLoader validation decode failed: %s", err)
+            try:
+                loader.close()
+            except Exception as close_err:
+                logger.debug("PixbufLoader close cleanup failed: %s", close_err)
+            return False
+        finally:
+            if loader.handler_is_connected(handler_id):
+                loader.disconnect(handler_id)
+
+        if rejected or not size_seen:
+            return False
+        pixbuf = loader.get_pixbuf()
+        return pixbuf is not None and pixbuf.get_width() > 0 and pixbuf.get_height() > 0
     except Exception:
         logger.debug("Cover image validation failed", exc_info=True)
         return False
@@ -132,23 +296,13 @@ def is_valid_image(target: Path | bytes | str) -> bool:
 
 def _detect_image_extension(data: bytes) -> str | None:
     """Inspect validated image header bytes to derive the canonical file extension."""
-    try:
-        import gi
-
-        gi.require_version("GdkPixbuf", "2.0")
-        from gi.repository import GdkPixbuf
-
-        with tempfile.NamedTemporaryFile() as image:
-            image.write(data)
-            image.flush()
-            image_format, _, _ = GdkPixbuf.Pixbuf.get_file_info(image.name)
-            format_name = image_format.get_name() if image_format is not None else None
-            if not format_name:
-                return None
-            return _FORMAT_EXTENSIONS.get(format_name)
-    except Exception:
-        logger.debug("Cover image format detection failed", exc_info=True)
-        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return _FORMAT_EXTENSIONS["png"]
+    if data.startswith(b"\xff\xd8\xff"):
+        return _FORMAT_EXTENSIONS["jpeg"]
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return _FORMAT_EXTENSIONS["webp"]
+    return None
 
 
 def is_corrupted_image(target: Path | bytes | str) -> bool:
@@ -206,7 +360,8 @@ def invalidate_cover_image(mod_uid: str) -> int:
     """Remove all cover formats and cancel pending writes for this parent."""
     mod_uid = normalize_mod_uid(mod_uid)
     with _lock:
-        _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
+        with _revision_lock:
+            _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
         paths = [_cover_path(mod_uid, ext) for ext in COVER_EXTENSIONS]
         removed = 0
         for path in paths:
@@ -261,7 +416,8 @@ def save_cover_image_bytes(mod_uid: str, data: bytes, suffix: str = ".jpg") -> P
         target = paths[ext]
         with _backup_existing_covers(list(paths.values())) as backups:
             atomic_write_bytes(target, data)
-            _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
+            with _revision_lock:
+                _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
             removed = []
             try:
                 for other_ext, path in paths.items():
@@ -294,7 +450,8 @@ def local_cover_update(mod_uid: str, source_image: Path | str) -> Iterator[Path]
             try:
                 yield save_local_cover_image(mod_uid, source_image)
             except Exception:
-                _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
+                with _revision_lock:
+                    _revisions[mod_uid] = _revisions.get(mod_uid, 0) + 1
                 _restore_cover_backups(paths, backups)
                 raise
 
@@ -316,6 +473,94 @@ def _dispatch(
         GLib.idle_add(deliver, result)
 
 
+def resolve_cover_image(
+    mod_uid: str,
+    picture_url: str | None,
+    *,
+    validate_cached: bool = True,
+) -> tuple[int, Path | None]:
+    """Resolve a parent cover path on a worker thread, returning ``(revision, path)``."""
+    mod_uid = normalize_mod_uid(mod_uid)
+    result: Path | None = None
+    resolved_url = picture_url
+    revision = 0
+    try:
+        with _lock:
+            with _revision_lock:
+                revision = _revisions.get(mod_uid, 0)
+            result = get_cached_cover_path(mod_uid)
+        needs_validation = False
+        if result is not None and validate_cached:
+            with _lock:
+                with _revision_lock:
+                    current_revision = _revisions.get(mod_uid, 0)
+                if current_revision != revision:
+                    revision = current_revision
+                    result = get_cached_cover_path(mod_uid)
+                else:
+                    info = result.stat()
+                    needs_validation = _validated_covers.get(result) != (
+                        info.st_mtime_ns,
+                        info.st_size,
+                    )
+        if result is not None and needs_validation and is_corrupted_image(result):
+            logger.warning("Cached cover for mod %s (%s) is invalid", mod_uid, result)
+            # Keep legacy artwork on disk if validation or a replacement fails.
+            result = None
+        elif result is not None and needs_validation:
+            with _lock:
+                with _revision_lock:
+                    current_revision = _revisions.get(mod_uid, 0)
+                if current_revision != revision:
+                    revision = current_revision
+                    result = get_cached_cover_path(mod_uid)
+                else:
+                    _remember_validated_cover(result)
+        if result is None and resolved_url:
+            from dunamodmanager.core.dev import dev_harness
+
+            if dev_harness.is_scenario_initializing:
+                dev_harness.wait_for_scenario_runtime()
+                if dev_harness.is_scenario_initializing or dev_harness.scenario_init_error:
+                    raise RuntimeError("Scenario runtime unavailable for cover request")
+            try:
+                if dev_harness.archive_server_port != 8765:
+                    resolved_url = resolved_url.replace(
+                        "127.0.0.1:8765", f"127.0.0.1:{dev_harness.archive_server_port}"
+                    ).replace("localhost:8765", f"127.0.0.1:{dev_harness.archive_server_port}")
+            except Exception as e:
+                logger.debug("Failed normalizing dev archive server port for cover: %s", e)
+            parsed = urlparse(resolved_url)
+            if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
+                source = Path(unquote(parsed.path))
+            elif not parsed.scheme and Path(resolved_url).is_absolute():
+                source = Path(resolved_url)
+            else:
+                source = None
+            if source is not None:
+                if not source.resolve().is_relative_to(config.image_cache_dir.resolve()):
+                    raise ValueError("Local cover metadata is outside the image cache")
+                data, ext = _read_bounded_image(source), source.suffix
+            else:
+                data, ext = _fetch_remote_image(resolved_url)
+            with _lock:
+                with _revision_lock:
+                    current_revision = _revisions.get(mod_uid, 0)
+                if current_revision == revision:
+                    result = save_cover_image_bytes(mod_uid, data, ext)
+                    with _revision_lock:
+                        revision = _revisions.get(mod_uid, 0)
+                else:
+                    revision = current_revision
+                    result = get_cached_cover_path(mod_uid)
+    except FileNotFoundError:
+        result = None
+    except Exception:
+        result = None
+        logger.debug("Failed to resolve cover for mod %s", mod_uid, exc_info=True)
+    return revision, result
+
+
 def fetch_cover_image_async(
     mod_uid: str,
     picture_url: str | None,
@@ -331,70 +576,7 @@ def fetch_cover_image_async(
     mod_uid = normalize_mod_uid(mod_uid)
 
     def _worker() -> None:
-        result = None
-        resolved_url = picture_url
-        try:
-            with _lock:
-                revision = _revisions.get(mod_uid, 0)
-                result = get_cached_cover_path(mod_uid)
-            needs_validation = False
-            if result is not None:
-                with _lock:
-                    if _revisions.get(mod_uid, 0) != revision:
-                        result = get_cached_cover_path(mod_uid)
-                    else:
-                        info = result.stat()
-                        needs_validation = _validated_covers.get(result) != (
-                            info.st_mtime_ns,
-                            info.st_size,
-                        )
-            if result is not None and needs_validation and is_corrupted_image(result):
-                logger.warning("Cached cover for mod %s (%s) is invalid", mod_uid, result)
-                # Keep legacy artwork on disk if validation or a replacement fails.
-                result = None
-            elif result is not None and needs_validation:
-                with _lock:
-                    if _revisions.get(mod_uid, 0) != revision:
-                        result = get_cached_cover_path(mod_uid)
-                    else:
-                        _remember_validated_cover(result)
-            if result is None and resolved_url:
-                from dunamodmanager.core.dev import dev_harness
-
-                if dev_harness.is_scenario_initializing:
-                    dev_harness.wait_for_scenario_runtime()
-                    if dev_harness.is_scenario_initializing or dev_harness.scenario_init_error:
-                        raise RuntimeError("Scenario runtime unavailable for cover request")
-                try:
-                    if dev_harness.archive_server_port != 8765:
-                        resolved_url = resolved_url.replace(
-                            "127.0.0.1:8765", f"127.0.0.1:{dev_harness.archive_server_port}"
-                        ).replace("localhost:8765", f"127.0.0.1:{dev_harness.archive_server_port}")
-                except Exception as e:
-                    logger.debug("Failed normalizing dev archive server port for cover: %s", e)
-                parsed = urlparse(resolved_url)
-                if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
-                    source = Path(unquote(parsed.path))
-                elif not parsed.scheme and Path(resolved_url).is_absolute():
-                    source = Path(resolved_url)
-                else:
-                    source = None
-                if source is not None:
-                    if not source.resolve().is_relative_to(config.image_cache_dir.resolve()):
-                        raise ValueError("Local cover metadata is outside the image cache")
-                    data, ext = _read_bounded_image(source), source.suffix
-                else:
-                    data, ext = _fetch_remote_image(resolved_url)
-                with _lock:
-                    if _revisions.get(mod_uid, 0) == revision:
-                        result = save_cover_image_bytes(mod_uid, data, ext)
-                    else:
-                        result = get_cached_cover_path(mod_uid)
-        except FileNotFoundError:
-            result = None
-        except Exception:
-            result = None
-            logger.debug("Failed to resolve cover for mod %s", mod_uid, exc_info=True)
+        _, result = resolve_cover_image(mod_uid, picture_url, validate_cached=True)
         _dispatch(callback, result, dispatcher)
 
     global _cover_executor

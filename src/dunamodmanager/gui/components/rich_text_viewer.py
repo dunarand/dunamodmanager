@@ -293,9 +293,9 @@ class ImageBlockWidget(Gtk.Box):
 
         owner_ref = weakref.ref(self)
 
-        def loaded(texture: Gdk.Texture) -> None:
+        def loaded(texture: Gdk.Texture | None) -> None:
             owner = owner_ref()
-            if owner is None or owner._cleaned_up or owner._picture is None:
+            if owner is None or owner._cleaned_up or owner._picture is None or texture is None:
                 return
             picture = owner._picture
             picture.set_paintable(texture)
@@ -325,8 +325,25 @@ class ImageBlockWidget(Gtk.Box):
             owner._key_controller = key_ctrl
             owner._key_owner = picture
 
-        run_in_background(
-            lambda: Gdk.Texture.new_from_filename(str(image_path)),
+        def _load_bounded_texture() -> Gdk.Texture | None:
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+
+            from dunamodmanager.gui.utils.image_helpers import pixbuf_to_texture
+
+            path_str = str(image_path)
+            target_w = max_width * 2
+            target_h = max_height * 2
+            fmt, img_w, img_h = GdkPixbuf.Pixbuf.get_file_info(path_str)
+            if fmt is not None and img_w > 0 and img_h > 0:
+                if img_w <= target_w and img_h <= target_h:
+                    return Gdk.Texture.new_from_filename(path_str)
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path_str, target_w, target_h, True)
+                return pixbuf_to_texture(pixbuf) if pixbuf is not None else None
+            return Gdk.Texture.new_from_filename(path_str)
+
+        self._load_task: Any = run_in_background(
+            _load_bounded_texture,
             loaded,
             lambda err: logger.warning("Cannot decode documentation image %s: %s", image_path, err),
         )
@@ -382,6 +399,12 @@ class ImageBlockWidget(Gtk.Box):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        load_task = getattr(self, "_load_task", None)
+        if load_task is not None:
+            self._load_task = None
+            cancel = getattr(load_task, "cancel", None)
+            if callable(cancel):
+                cancel()
         if self._click_gesture is not None:
             if self._click_handler_id and self._click_gesture.handler_is_connected(
                 self._click_handler_id

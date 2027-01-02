@@ -68,6 +68,16 @@ class Artwork:
         self.stack.set_visible_child_name("picture" if paintable is not None else "placeholder")
         return True
 
+    def set_preview(self, request: int, paintable: Gdk.Paintable) -> bool:
+        """Display an already-cached lower-resolution cover while an upgrade loads."""
+        if request != self._request or not self._pending:
+            return False
+        self._has_result = True
+        self._hide_indicator()
+        self.picture.set_paintable(paintable)
+        self.stack.set_visible_child_name("picture")
+        return True
+
     def reset(self) -> None:
         """Clear the slot and invalidate callbacks for the previous item."""
         self._key = None

@@ -8,16 +8,17 @@ canvas padded with transparent pixels.
 from __future__ import annotations
 
 import logging
-import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from dunamodmanager.core.image_cache import (
     MAX_COVER_BYTES,
     MAX_COVER_DIMENSION,
     MAX_COVER_PIXELS,
+    parse_image_header_dimensions,
 )
 from dunamodmanager.core.utils.atomic_io import atomic_write_bytes
+from dunamodmanager.core.webp_decoder import decode_webp_rgba_scaled, is_webp_bytes
 
 if TYPE_CHECKING:
     from gi.repository import GdkPixbuf
@@ -63,14 +64,22 @@ def contain_and_pad_pixbuf(
     scaled_w = min(target_w, max(1, int(round(sw * scale))))
     scaled_h = min(target_h, max(1, int(round(sh * scale))))
 
-    # Scale proportionally
-    scaled = src.scale_simple(scaled_w, scaled_h, gdk_pixbuf.InterpType.BILINEAR)
-    if not scaled:
-        raise RuntimeError(f"Failed scaling Pixbuf from {sw}x{sh} to {scaled_w}x{scaled_h}")
+    # Reuse already-scaled pixbuf when decoded directly at target dimensions
+    if sw == scaled_w and sh == scaled_h:
+        scaled = src
+    else:
+        scaled = src.scale_simple(scaled_w, scaled_h, gdk_pixbuf.InterpType.BILINEAR)
+        if not scaled:
+            raise RuntimeError(f"Failed scaling Pixbuf from {sw}x{sh} to {scaled_w}x{scaled_h}")
 
-    # Fast path: exact match with alpha already present
-    if scaled_w == target_w and scaled_h == target_h and scaled.get_has_alpha():
-        return scaled
+    # Fast path: exact match (avoid allocating/filling a transparent canvas)
+    if scaled_w == target_w and scaled_h == target_h:
+        if scaled.get_has_alpha():
+            return scaled
+        scaled_with_alpha = scaled.add_alpha(False, 0, 0, 0)
+        if not scaled_with_alpha:
+            raise RuntimeError("Failed adding alpha channel to scaled Pixbuf")
+        return scaled_with_alpha
 
     # Create destination canvas initialized to fully transparent RGBA
     canvas = gdk_pixbuf.Pixbuf.new(gdk_pixbuf.Colorspace.RGB, True, 8, target_w, target_h)
@@ -111,9 +120,12 @@ def cover_and_crop_pixbuf(
     scaled_w = max(target_w, int(round(sw * scale)))
     scaled_h = max(target_h, int(round(sh * scale)))
 
-    scaled = src.scale_simple(scaled_w, scaled_h, gdk_pixbuf.InterpType.BILINEAR)
-    if not scaled:
-        raise RuntimeError(f"Failed scaling Pixbuf from {sw}x{sh} to {scaled_w}x{scaled_h}")
+    if sw == scaled_w and sh == scaled_h:
+        scaled = src
+    else:
+        scaled = src.scale_simple(scaled_w, scaled_h, gdk_pixbuf.InterpType.BILINEAR)
+        if not scaled:
+            raise RuntimeError(f"Failed scaling Pixbuf from {sw}x{sh} to {scaled_w}x{scaled_h}")
 
     if not scaled.get_has_alpha():
         scaled_with_alpha = scaled.add_alpha(False, 0, 0, 0)
@@ -136,6 +148,10 @@ def cover_and_crop_pixbuf(
     return canvas
 
 
+_COVER_FORMATS = frozenset({"png", "jpeg", "webp"})
+_SAFE_RASTER_FORMATS = frozenset({"png", "jpeg", "webp", "bmp", "gif", "tiff"})
+
+
 def _dimensions_within_limits(width: int, height: int) -> bool:
     return (
         width > 0
@@ -146,26 +162,156 @@ def _dimensions_within_limits(width: int, height: int) -> bool:
     )
 
 
+def _scaled_dimensions(
+    sw: int,
+    sh: int,
+    target_w: int,
+    target_h: int,
+    fit: Literal["contain", "cover"],
+) -> tuple[int, int]:
+    if fit == "cover":
+        scale = max(target_w / sw, target_h / sh)
+        scaled_w = max(target_w, int(round(sw * scale)))
+        scaled_h = max(target_h, int(round(sh * scale)))
+        if not _dimensions_within_limits(scaled_w, scaled_h):
+            raise ValueError(
+                f"Cover scale exceeds decode limits: ({scaled_w}x{scaled_h}) from ({sw}x{sh})"
+            )
+        return scaled_w, scaled_h
+    scale = min(target_w / sw, target_h / sh)
+    return (
+        min(target_w, max(1, int(round(sw * scale)))),
+        min(target_h, max(1, int(round(sh * scale)))),
+    )
+
+
+def _decode_bytes_scaled(
+    data: bytes,
+    target_w: int,
+    target_h: int,
+    *,
+    fit: Literal["contain", "cover"],
+    allowed_formats: frozenset[str] = _COVER_FORMATS,
+) -> GdkPixbuf.Pixbuf | None:
+    """Decode raw image bytes directly at scaled dimensions in memory via PixbufLoader."""
+    header_info = parse_image_header_dimensions(data)
+    if header_info is not None:
+        hdr_fmt, hdr_w, hdr_h = header_info
+        if hdr_fmt not in allowed_formats or not _dimensions_within_limits(hdr_w, hdr_h):
+            logger.debug("Rejected image bytes outside decode limits (%dx%d)", hdr_w, hdr_h)
+            return None
+
+    gdk_pixbuf = load_gdk_pixbuf()
+    loader = gdk_pixbuf.PixbufLoader()
+    rejected = False
+    size_seen = False
+
+    def _on_size_prepared(ldr: Any, width: int, height: int) -> None:
+        nonlocal rejected, size_seen
+        size_seen = True
+        fmt = ldr.get_format()
+        fmt_name = fmt.get_name() if fmt is not None else None
+        if fmt_name not in allowed_formats or not _dimensions_within_limits(width, height):
+            rejected = True
+            logger.debug("Rejected image bytes outside decode limits (%dx%d)", width, height)
+            ldr.set_size(1, 1)
+            return
+        try:
+            scaled_w, scaled_h = _scaled_dimensions(width, height, target_w, target_h, fit)
+        except ValueError:
+            rejected = True
+            ldr.set_size(1, 1)
+            return
+        ldr.set_size(scaled_w, scaled_h)
+
+    handler_id = loader.connect("size-prepared", _on_size_prepared)
+    try:
+        loader.write(data)
+        loader.close()
+    except Exception:
+        try:
+            loader.close()
+        except Exception as close_err:
+            logger.debug("Ignoring PixbufLoader close error after decode failure: %s", close_err)
+        raise
+    finally:
+        if loader.handler_is_connected(handler_id):
+            loader.disconnect(handler_id)
+
+    if rejected or not size_seen:
+        return None
+    return loader.get_pixbuf()
+
+
+def _rgba_to_pixbuf(width: int, height: int, rgba: bytes) -> GdkPixbuf.Pixbuf | None:
+    """Wrap RGBA pixel bytes in a GLib-owned GdkPixbuf."""
+    gdk_pixbuf = load_gdk_pixbuf()
+    from gi.repository import GLib
+
+    gbytes = GLib.Bytes.new(rgba)
+    return gdk_pixbuf.Pixbuf.new_from_bytes(
+        gbytes, gdk_pixbuf.Colorspace.RGB, True, 8, width, height, width * 4
+    )
+
+
 def normalize_image_from_file(
     image_path: Path | str,
     target_w: int = DEFAULT_BANNER_WIDTH,
     target_h: int = DEFAULT_BANNER_HEIGHT,
+    *,
+    allowed_formats: frozenset[str] = _SAFE_RASTER_FORMATS,
 ) -> GdkPixbuf.Pixbuf | None:
     """Load an image file and normalize it with a contain transform and transparent padding."""
     p = Path(image_path)
     try:
+        if target_w <= 0 or target_h <= 0:
+            raise ValueError(f"Invalid target dimensions: ({target_w}x{target_h})")
         if not p.is_file():
             return None
         file_size = p.stat().st_size
         if file_size == 0 or file_size > MAX_COVER_BYTES:
             return None
+
+        # Fast path for WebP: native streaming scaled decode via libwebp avoids
+        # gdk-pixbuf/glycin full-resolution intermediate allocations.
+        with p.open("rb") as fh:
+            header = fh.read(32)
+            if is_webp_bytes(header) and "webp" in allowed_formats:
+                hdr_info = parse_image_header_dimensions(header)
+                if hdr_info is not None and not _dimensions_within_limits(hdr_info[1], hdr_info[2]):
+                    logger.debug(
+                        "Rejected image %s outside decode limits (%dx%d)",
+                        p,
+                        hdr_info[1],
+                        hdr_info[2],
+                    )
+                    return None
+                rest = fh.read(MAX_COVER_BYTES + 1 - len(header))
+                raw_data = header + rest
+                if len(raw_data) > MAX_COVER_BYTES:
+                    return None
+                decoded = decode_webp_rgba_scaled(
+                    raw_data,
+                    target_w,
+                    target_h,
+                    max_dimension=MAX_COVER_DIMENSION,
+                    max_pixels=MAX_COVER_PIXELS,
+                    fit="contain",
+                )
+                if decoded is False:
+                    return None
+                if decoded is not None:
+                    return _rgba_to_pixbuf(*decoded)
+
         gdk_pixbuf = load_gdk_pixbuf()
         image_format, width, height = gdk_pixbuf.Pixbuf.get_file_info(str(p))
-        if image_format is None or not _dimensions_within_limits(width, height):
+        fmt_name = image_format.get_name() if image_format is not None else None
+        if fmt_name not in allowed_formats or not _dimensions_within_limits(width, height):
             logger.debug("Rejected image %s outside decode limits (%dx%d)", p, width, height)
             return None
-        src = gdk_pixbuf.Pixbuf.new_from_file(str(p))
-        if not src or not _dimensions_within_limits(src.get_width(), src.get_height()):
+        scaled_w, scaled_h = _scaled_dimensions(width, height, target_w, target_h, "contain")
+        src = gdk_pixbuf.Pixbuf.new_from_file_at_scale(str(p), scaled_w, scaled_h, False)
+        if not src:
             return None
         return contain_and_pad_pixbuf(src, target_w, target_h)
     except Exception as e:
@@ -183,17 +329,24 @@ def normalize_image_from_bytes(
     """Decode raw image bytes and normalize with a contain or cover transform."""
     if not data or len(data) > MAX_COVER_BYTES:
         return None
+    if target_w <= 0 or target_h <= 0:
+        return None
     try:
-        gdk_pixbuf = load_gdk_pixbuf()
-        with tempfile.NamedTemporaryFile() as tmp:
-            tmp.write(data)
-            tmp.flush()
-            image_format, width, height = gdk_pixbuf.Pixbuf.get_file_info(tmp.name)
-            if image_format is None or not _dimensions_within_limits(width, height):
-                logger.debug("Rejected image bytes outside decode limits (%dx%d)", width, height)
+        if is_webp_bytes(data):
+            decoded = decode_webp_rgba_scaled(
+                data,
+                target_w,
+                target_h,
+                max_dimension=MAX_COVER_DIMENSION,
+                max_pixels=MAX_COVER_PIXELS,
+                fit=fit,
+            )
+            if decoded is False:
                 return None
-            src = gdk_pixbuf.Pixbuf.new_from_file(tmp.name)
-        if not src or not _dimensions_within_limits(src.get_width(), src.get_height()):
+            if decoded is not None:
+                return _rgba_to_pixbuf(*decoded)
+        src = _decode_bytes_scaled(data, target_w, target_h, fit=fit)
+        if not src:
             return None
         if fit == "cover":
             return cover_and_crop_pixbuf(src, target_w, target_h)

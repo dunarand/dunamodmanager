@@ -52,6 +52,7 @@ from dunamodmanager.gui.mod_details.staging_watcher import StagingWatcher
 from dunamodmanager.gui.mod_details.utils import (
     format_iso_time,
     get_archive_contents,
+    get_effective_scale_factor,
     get_staged_entries_and_size,
 )
 from dunamodmanager.gui.models import ModItem
@@ -145,6 +146,17 @@ class ModDetailsPane(Gtk.Box):
         self._tier_metadata: tuple[str, str, str] | None = None
         self._tier_displayed_for: tuple[str, str] | None = None
         self._tier_loading_delay = DebounceTimer(LOADING_INDICATOR_DELAY_MS)
+        self._cover_task: Any = None
+        self._file_task: Any = None
+        self._tier_task: Any = None
+        self._tags_task: Any = None
+        self._batch_task: Any = None
+        self._staging_scan_task: Any = None
+        self._tags_flow: CompactWrapBox | None = None
+        self._tag_chip_pool: list[Any] = []
+        self._rendered_tags_sig: tuple[tuple[str, str, str], ...] | None = None
+        self._last_desc_text: str | None = None
+        self._tier_cache: dict[tuple[str, str, str, str, str], str] = {}
         self._pending_item: ModItem | None = None
         self._pending_count: int = 0
         self._pending_selected_mods: list[ModItem] | None = None
@@ -640,10 +652,30 @@ class ModDetailsPane(Gtk.Box):
     def _on_unmap(self, *_args: Any) -> None:
         self._stop_staging_watcher()
 
+    def _cancel_task(self, attr: str) -> None:
+        task = getattr(self, attr, None)
+        if task is not None:
+            setattr(self, attr, None)
+            cancel = getattr(task, "cancel", None)
+            if callable(cancel):
+                cancel()
+
+    def _cancel_pending_tasks(self) -> None:
+        for attr in (
+            "_cover_task",
+            "_file_task",
+            "_tier_task",
+            "_tags_task",
+            "_batch_task",
+            "_staging_scan_task",
+        ):
+            self._cancel_task(attr)
+
     def _on_destroy(self, *_args: Any) -> None:
         if not self.__dict__ or self._cleaned_up:
             return
         self._cleaned_up = True
+        self._cancel_pending_tasks()
         self.metadata_pending_label.close()
         self._rebuild_generation += 1
         self._file_generation += 1
@@ -666,6 +698,11 @@ class ModDetailsPane(Gtk.Box):
             self._tier_loading_delay.cancel()
         if hasattr(self, "_cover"):
             self._cover.reset()
+        self._tags_flow = None
+        self._tag_chip_pool.clear()
+        self._rendered_tags_sig = None
+        self._last_desc_text = None
+        self._tier_cache.clear()
         if hasattr(self, "reqs_section") and hasattr(self.reqs_section, "_on_destroy"):
             self.reqs_section._on_destroy()
         connections = self._signal_connections
@@ -1247,7 +1284,8 @@ class ModDetailsPane(Gtk.Box):
             if hasattr(self, "config_section") and self.config_section:
                 self.config_section.bind_item(st_item, g_name)
 
-        run_in_background(_scan, _on_scan_done, lambda _e: None)
+        self._cancel_task("_staging_scan_task")
+        self._staging_scan_task = run_in_background(_scan, _on_scan_done, lambda _e: None)
 
     def bind_item(
         self,
@@ -1276,6 +1314,7 @@ class ModDetailsPane(Gtk.Box):
             if has_hidden_ancestor:
                 return
 
+        self._cancel_pending_tasks()
         self._file_generation += 1
         self._tier_generation += 1
         self._tier_loading_delay.cancel()
@@ -1452,7 +1491,8 @@ class ModDetailsPane(Gtk.Box):
                     self._multi_select_stats = stats
                     self._render_multi_select_summary(stats)
 
-            run_in_background(_calc_batch_sizes, _on_batch_calc_done)
+            self._cancel_task("_batch_task")
+            self._batch_task = run_in_background(_calc_batch_sizes, _on_batch_calc_done)
             return
 
         if not item:
@@ -1503,7 +1543,9 @@ class ModDetailsPane(Gtk.Box):
             self._rendered_tree = None
             self._pending_file_tree = None
             self._populate_file_tree_fn = None
-            self._desc_preview_view.set_rich_text("")
+            if self._last_desc_text != "":
+                self._desc_preview_view.set_rich_text("")
+                self._last_desc_text = ""
             return
 
         # Show skeleton containers
@@ -1653,6 +1695,8 @@ class ModDetailsPane(Gtk.Box):
         if self._cleaned_up or not item:
             return
         self.update_metadata(item)
+        self._cancel_task("_file_task")
+        self._cancel_task("_staging_scan_task")
         self._file_generation += 1
         generation = self._file_generation
         game_name = config.get_active_game_id()
@@ -1755,7 +1799,8 @@ class ModDetailsPane(Gtk.Box):
                 self._lbl_archived.set_text(translate("ui.common.none"))
                 self._lbl_staged.set_text(translate("ui.common.none"))
 
-        run_in_background(_inspect, _apply, _failed)
+        self._cancel_task("_file_task")
+        self._file_task = run_in_background(_inspect, _apply, _failed)
 
     def _reset_file_tree_pending(self, *, is_reading_archive: bool) -> None:
         self._tree_header.set_title(translate("ui.mod_details.file_structure_header"))
@@ -1825,7 +1870,18 @@ class ModDetailsPane(Gtk.Box):
             ):
                 self.current_cover_path = path if texture is not None else None
 
-        texture_cache.load_cover_async(mod_uid, pic_url, loaded, 346, 194)
+        prev_task = getattr(self, "_cover_task", None)
+        if prev_task is not None:
+            self._cover_task = None
+            cancel = getattr(prev_task, "cancel", None)
+            if callable(cancel):
+                cancel()
+        # Size cover pixels to the active display scale factor: cover_frame is 140px tall
+        # (~249x140 logical), so 346x194 at 1x (268 KB) and 512x288 at 2x (589 KB) stay crisp
+        # while avoiding unnecessary 4x texture and Vulkan VRAM overhead.
+        scale = get_effective_scale_factor(self)
+        req_w, req_h = (173, 97) if scale <= 1 else (256, 144)
+        self._cover_task = texture_cache.load_cover_async(mod_uid, pic_url, loaded, req_w, req_h)
 
     @property
     def is_scoping_mode(self) -> bool:
@@ -1873,7 +1929,20 @@ class ModDetailsPane(Gtk.Box):
         self.update_reqs_badge(self.reqs_section.reqs_total)
 
     def _on_dependencies_updated_event(self, event: DependenciesUpdated) -> None:
-        if self._cleaned_up or not self.current_item or not self.current_item.mod_uid:
+        if self._cleaned_up:
+            return
+        if not event.game_id:
+            self._tier_cache.clear()
+        else:
+            event_domain = get_game_domain(event.game_id)
+            stale_keys = [
+                key
+                for key in self._tier_cache
+                if key[0] == event.game_id or get_game_domain(key[0]) == event_domain
+            ]
+            for key in stale_keys:
+                self._tier_cache.pop(key, None)
+        if not self.current_item or not self.current_item.mod_uid:
             return
         g_name = config.get_active_game_id()
         if event.game_id and event.game_id != g_name and event.game_id != get_game_domain(g_name):
@@ -1915,6 +1984,35 @@ class ModDetailsPane(Gtk.Box):
 
         mod_uid = str(item.mod_uid)
         tier_key = (game_name, mod_uid)
+        tier_cache_key = (
+            game_name,
+            mod_uid,
+            item.title or "",
+            item.categories or "",
+            item.source or "",
+        )
+
+        def _format_tier_label(tier: str | None) -> str:
+            match tier:
+                case ModTier.ENGINE:
+                    return translate("ui.dependency_graph.actions.toasts.status_core_engine")
+                case ModTier.UTILITY:
+                    return translate("ui.dependency_graph.actions.toasts.status_shared_utility")
+                case ModTier.STANDARD:
+                    return translate("ui.dependency_graph.actions.toasts.status_regular")
+                case _:
+                    return translate("ui.common.unknown")
+
+        if tier_cache_key in self._tier_cache:
+            self._cancel_task("_tier_task")
+            self._tier_displayed_for = tier_key
+            configure_label_overflow(
+                self._lbl_tier,
+                _format_tier_label(self._tier_cache[tier_cache_key]),
+                max_width_chars=28,
+            )
+            return
+
         if self._tier_displayed_for != tier_key:
             self._tier_displayed_for = None
             configure_label_overflow(self._lbl_tier, "", max_width_chars=28)
@@ -1931,7 +2029,7 @@ class ModDetailsPane(Gtk.Box):
         def _classify() -> str | None:
             return manager.classify_mod_tiers(game_name, local_mods=[summary]).get(mod_uid)
 
-        def _apply(tier: str | None) -> None:
+        def _apply(tier: str | None, *, cache_result: bool = True) -> None:
             pane = pane_ref()
             if (
                 pane is None
@@ -1942,24 +2040,23 @@ class ModDetailsPane(Gtk.Box):
                 return
             pane._tier_loading_delay.cancel()
             pane._tier_displayed_for = tier_key
-            match tier:
-                case ModTier.ENGINE:
-                    label = translate("ui.dependency_graph.actions.toasts.status_core_engine")
-                case ModTier.UTILITY:
-                    label = translate("ui.dependency_graph.actions.toasts.status_shared_utility")
-                case ModTier.STANDARD:
-                    label = translate("ui.dependency_graph.actions.toasts.status_regular")
-                case _:
-                    label = translate("ui.common.unknown")
-            configure_label_overflow(pane._lbl_tier, label, max_width_chars=28)
+            if cache_result and tier is not None:
+                if len(pane._tier_cache) >= 256:
+                    pane._tier_cache.clear()
+                pane._tier_cache[tier_cache_key] = tier
+            configure_label_overflow(pane._lbl_tier, _format_tier_label(tier), max_width_chars=28)
 
-        run_in_background(_classify, _apply, lambda _error: _apply(None))
+        self._cancel_task("_tier_task")
+        self._tier_task = run_in_background(
+            _classify, _apply, lambda _error: _apply(None, cache_result=False)
+        )
 
     def cleanup(self) -> None:
         """Idempotently clean up handlers, child sections, subscriptions, and watchers."""
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self._cancel_pending_tasks()
         self.metadata_pending_label.close()
         self._tier_loading_delay.cancel()
         self._rebuild_generation += 1
@@ -1974,6 +2071,11 @@ class ModDetailsPane(Gtk.Box):
         self._pending_file_tree = None
         self._populate_file_tree_fn = None
         self._tags_cell_row.set_child(None)
+        self._tags_flow = None
+        self._tag_chip_pool.clear()
+        self._rendered_tags_sig = None
+        self._last_desc_text = None
+        self._tier_cache.clear()
         self.config_section.bind_item(None, "")
         if hasattr(self.reqs_section, "cleanup"):
             self.reqs_section.cleanup()
@@ -2003,10 +2105,13 @@ class ModDetailsPane(Gtk.Box):
         """Render or update only the Tags section in-place on persistent skeleton."""
         if not item or not item.mod_uid:
             self._tags_total = 0
+            self._rendered_tags_sig = None
             self._tags_header.set_subtitle(translate("ui.mod_details.no_tags_assigned"))
             self._btn_manage_tags.set_sensitive(False)
             self._btn_toggle_tags.set_sensitive(False)
             self._tags_cell_list.set_visible(False)
+            if self._tags_flow is not None:
+                self._detach_tag_chips(self._tags_flow)
             self._tags_cell_row.set_child(None)
             return
 
@@ -2040,29 +2145,61 @@ class ModDetailsPane(Gtk.Box):
         self._tags_header.set_subtitle(sub_text)
 
         if tag_count == 0:
+            self._rendered_tags_sig = ()
             self._tags_cell_list.set_visible(False)
             self._btn_toggle_tags.set_sensitive(False)
+            if self._tags_flow is not None:
+                self._detach_tag_chips(self._tags_flow)
             self._tags_cell_row.set_child(None)
         else:
             self._btn_toggle_tags.set_sensitive(True)
             self._tags_cell_list.set_visible(self._tags_expanded)
             self._tags_cell_row.set_title("")
             self._tags_cell_row.remove_css_class("dim-label")
-            flow = CompactWrapBox(spacing=6)
-            flow.set_margin_top(6)
-            flow.set_margin_bottom(6)
-            flow.set_margin_start(4)
-            flow.set_margin_end(4)
 
-            for t in visible_tags:
-                nm = str(t.get("name", ""))
-                col = str(t.get("color", "#3584e4"))
-                dsc = str(t.get("description", "") or "")
-                chip = TagChip(tag_name=nm, color=col, description=dsc)
-                chip.label.set_ellipsize(Pango.EllipsizeMode.END)
-                flow.append(chip)
+            tag_specs = tuple(
+                (
+                    str(t.get("name", "")),
+                    str(t.get("color", "#3584e4")),
+                    str(t.get("description", "") or ""),
+                )
+                for t in visible_tags
+            )
+            if (
+                self._tags_flow is not None
+                and self._tags_cell_row.get_child() is self._tags_flow
+                and self._rendered_tags_sig == tag_specs
+            ):
+                return
 
-            self._tags_cell_row.set_child(flow)
+            if self._tags_flow is None:
+                self._tags_flow = CompactWrapBox(spacing=6)
+                self._tags_flow.set_margin_top(6)
+                self._tags_flow.set_margin_bottom(6)
+                self._tags_flow.set_margin_start(4)
+                self._tags_flow.set_margin_end(4)
+
+            if self._tags_cell_row.get_child() is not self._tags_flow:
+                self._tags_cell_row.set_child(self._tags_flow)
+
+            # Reuse pooled TagChip instances in-place rather than destroying/recreating widgets.
+            self._detach_tag_chips(self._tags_flow)
+            for idx, (nm, col, dsc) in enumerate(tag_specs):
+                if idx < len(self._tag_chip_pool):
+                    chip = self._tag_chip_pool[idx]
+                    chip.configure(nm, col, dsc)
+                else:
+                    chip = TagChip(tag_name=nm, color=col, description=dsc)
+                    chip.label.set_ellipsize(Pango.EllipsizeMode.END)
+                    if len(self._tag_chip_pool) < 32:
+                        self._tag_chip_pool.append(chip)
+                self._tags_flow.append(chip)
+            self._rendered_tags_sig = tag_specs
+
+    @staticmethod
+    def _detach_tag_chips(flow: CompactWrapBox) -> None:
+        while (child := flow.get_first_child()) is not None:
+            child.unparent()
 
     def _rebuild_details(self, item: ModItem | None, force_rebuild: bool = False) -> None:
         """Populate persistent skeleton rows and file tree for given item."""
@@ -2119,18 +2256,21 @@ class ModDetailsPane(Gtk.Box):
                     item.user_tags = tags
                     self._render_tags_section(item, tags)
 
-            run_in_background(_load_tags, _apply_tags)
+            self._cancel_task("_tags_task")
+            self._tags_task = run_in_background(_load_tags, _apply_tags)
         self._render_tags_section(item, user_tags or [])
 
-        # 5b. Description excerpt
+        # 5b. Description excerpt (skip reparsing/re-rendering identical text)
         desc_text = (item.description or "").strip()
         if desc_text:
-            summary = extract_description_summary(desc_text)
-            self._desc_preview_view.set_rich_text(summary)
+            rendered_desc = extract_description_summary(desc_text)
             self._btn_read_full.set_sensitive(True)
         else:
-            self._desc_preview_view.set_rich_text(translate("ui.mod_details.no_description"))
+            rendered_desc = translate("ui.mod_details.no_description")
             self._btn_read_full.set_sensitive(False)
+        if force_rebuild or self._last_desc_text != rendered_desc:
+            self._desc_preview_view.set_rich_text(rendered_desc)
+            self._last_desc_text = rendered_desc
 
         # 6. Requirements section (Dynamic status evaluation)
         self.reqs_section.bind_item(item, g_name)
