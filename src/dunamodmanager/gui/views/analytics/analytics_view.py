@@ -248,12 +248,21 @@ class ModAnalyticsPane(Gtk.Box):
             return
         self.current_game_id = game_id
         self._cache_generation += 1
-        self._reports_cache.pop(game_id, None)
-        self._reports_cache.pop("__library__", None)
+        self._reports_cache.clear()
         if not self._is_library_scope and (
             self.get_mapped() or self._loading_generation is not None
         ):
             self.load_analytics()
+        elif not self.get_mapped():
+            self._current_report = None
+            if hasattr(self, "card_studio") and self.card_studio is not None:
+                self.card_studio.report = None
+                self.card_studio._preview_surface = None
+                self.card_studio._cover_pixbuf = None
+                self.card_studio._library_banner_pixbuf = None
+                self.card_studio._custom_file_pixbuf = None
+            if hasattr(self, "tech_analytics") and self.tech_analytics is not None:
+                self.tech_analytics.report = None
 
     def _apply_report(self, report: ModlistAnalyticsReport) -> None:
         """Bind analytics report to UI and subviews."""

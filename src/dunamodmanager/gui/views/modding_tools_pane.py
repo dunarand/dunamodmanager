@@ -80,6 +80,8 @@ class ModdingToolsPane(Gtk.Box):
         self._generation += 1
         self._loading_delay.cancel()
         self.tool_config_view.dispose()
+        self.tool_config_view.on_save_cb = None
+        self.tool_config_view.on_close_cb = None
         for launch in self._launches.values():
             launch.dispose()
         self._launches.clear()
@@ -316,6 +318,15 @@ class ModdingToolsPane(Gtk.Box):
         self.current_game = game_name
         self._candidates = "[]"
         self._clear_discovered()
+        if not reload:
+            for row in self._registered_rows:
+                self.tools_group.remove(row)
+            self._registered_rows.clear()
+            for row in self._recommended_rows:
+                self.recommended_expander.remove(row)
+            self._recommended_rows.clear()
+            self.recommended_group.set_visible(False)
+            self.tools_group.set_visible(False)
         self.tool_config_view.invalidate()
         for launch in self._launches.values():
             launch.dispose()

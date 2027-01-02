@@ -1008,9 +1008,10 @@ class ModManager:
 
     def evict_game_memory(self, game_id: str | None = None) -> None:
         """Release cached conflict, log-diagnostic, vanilla-dir, and DB caches for a game."""
+        domain: str | None = None
         if game_id:
             self.conflict_service.evict_game_cache(game_id, clear_manifests=True)
-            domain = get_game_domain(game_id)
+            domain = get_game_domain(game_id) or None
             self._vanilla_dirs_cache.pop(game_id, None)
             if domain:
                 self._vanilla_dirs_cache.pop(domain, None)
@@ -1018,7 +1019,7 @@ class ModManager:
             self.conflict_service.clear_cache(clear_manifests=True)
             self._vanilla_dirs_cache.clear()
         self.log_diagnostic_service.trim_memory()
-        self.db.evict_game_caches(game_id)
+        self.db.evict_game_caches(domain)
 
     def get_game_log_sources(self, game_name: str) -> list[dict[str, Any]]:
         """Returns metadata for all discovered log sources for game_name."""

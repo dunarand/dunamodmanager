@@ -174,11 +174,15 @@ class LogsPane(Gtk.Box):
 
         self.append(self.scroll)
 
-        # Register callback and hydrate any logs emitted before this pane existed
+        # Register callback and hydrate any logs emitted before this pane existed,
+        # preserving chronological order if another thread logs during registration.
         buffered = gui_handler.register_callback_with_history(self.on_log_message)
         if buffered:
             with self._pending_lock:
+                live = list(self._pending_logs)
+                self._pending_logs.clear()
                 self._pending_logs.extend(buffered)
+                self._pending_logs.extend(live)
         self.connect("destroy", LogsPane._on_destroy)
 
     def _on_destroy(self) -> None:

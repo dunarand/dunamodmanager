@@ -419,6 +419,7 @@ class TroubleshootingPane(Gtk.Box):
                 self.load_for_active_game(game_id)
             else:
                 self._resolve_active_game_switch(game_id)
+                self._clear_step_container()
                 self.active_game_id = None
                 self.context = None
                 self.config = None

@@ -222,8 +222,8 @@ class TextureCache:
             self._cache.move_to_end(cache_key)
             return path, texture, max_w, max_h
 
-    def evict_aggressive(self) -> int:
-        """Evict textures down to minimal footprint and trim memory."""
+    def evict_aggressive(self, *, trim: bool = True) -> int:
+        """Evict textures down to minimal footprint and optionally trim memory."""
         evicted = 0
         target_items = min(4, self.max_items)
         target_bytes = self.max_bytes // 4
@@ -233,7 +233,8 @@ class TextureCache:
             ):
                 self._pop_lru_locked()
                 evicted += 1
-        trim_memory()
+        if trim:
+            trim_memory()
         return evicted
 
     def load_scaled_sync(

@@ -457,8 +457,16 @@ class DeployOrderPane(Gtk.Box):
         self._entry_drafts.clear()
         self._item_records.clear()
         for picker in (self.head_search_row, self.tail_search_row):
+            picker.on_item_selected = None
             picker.clear()
             picker.set_items([])
+        if hasattr(self, "_sections") and self._sections:
+            from dunamodmanager.gui.window.pane_lifecycle import dispose_detached_subtree
+
+            for section in list(self._sections.values()):
+                if section.get_parent() is None:
+                    dispose_detached_subtree(section)
+            self._sections.clear()
         if hasattr(self, "_search_debounce_timer"):
             self._search_debounce_timer.cancel()
         self._load_request_id += 1

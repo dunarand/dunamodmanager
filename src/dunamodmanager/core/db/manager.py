@@ -109,9 +109,19 @@ class DatabaseManager:
         from dunamodmanager.core.db.repositories.requirements.queries import (
             RequirementsQueryService,
         )
+        from dunamodmanager.core.game_domain import get_game_domain
 
-        LocalFilesRepo._clear_scope_cache(self.conn_mgr, game_id)
-        RequirementsQueryService._clear_scope_cache(self.conn_mgr, game_id)
+        resolved_scope: str | None = None
+        if game_id:
+            candidate = get_game_domain(game_id) or game_id
+            try:
+                resolved_scope = normalize_game_domain(candidate)
+            except ValueError:
+                logger.debug("Falling back to full DB cache eviction for non-domain %r", game_id)
+                resolved_scope = None
+
+        LocalFilesRepo._clear_scope_cache(self.conn_mgr, resolved_scope)
+        RequirementsQueryService._clear_scope_cache(self.conn_mgr, resolved_scope)
         self.conn_mgr.shrink_memory()
 
     def close(self) -> None:

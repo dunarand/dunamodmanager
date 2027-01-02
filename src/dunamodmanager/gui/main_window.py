@@ -195,6 +195,7 @@ class MainWindow(
         self.manager = ModManager(defer_nexus_download_info=True)
         self._subscriptions_cleaned = False
         self._window_idle_sources: set[int] = set()
+        self._memory_reclaim_source_id: int = 0
         self._busy_count = 0
         self._refresh_request: object | None = None
         self._preferences_close_handler: tuple[PreferencesWindow, int] | None = None
@@ -604,6 +605,7 @@ class MainWindow(
         self._pane_lifecycle = PaneLifecycleManager(
             self,
             create_page_with_header=create_page_with_header,
+            on_reclaimed=self._schedule_memory_reclaim,
         )
         self._pane_lifecycle.register_placeholders()
         self._last_visible_stack_name: str | None = self.stack.get_visible_child_name()
@@ -939,6 +941,23 @@ class MainWindow(
     @analytics_pane.setter
     def analytics_pane(self, value: ModAnalyticsPane | None) -> None:
         self._pane_lifecycle.set_mounted("analytics", value)
+
+    def _schedule_memory_reclaim(self) -> None:
+        """Coalesce main-thread cyclic GC + native heap trimming after view/game eviction."""
+        if getattr(self, "_subscriptions_cleaned", False) or getattr(
+            self, "_memory_reclaim_source_id", 0
+        ):
+            return
+
+        def _reclaim() -> bool:
+            self._memory_reclaim_source_id = 0
+            if not getattr(self, "_subscriptions_cleaned", False):
+                from dunamodmanager.core.config import trim_memory
+
+                trim_memory()
+            return GLib.SOURCE_REMOVE
+
+        self._memory_reclaim_source_id = GLib.idle_add(_reclaim, priority=GLib.PRIORITY_LOW)
 
     def _schedule_window_idle(self, callback: Callable[[], object]) -> None:
         def _run() -> bool:
@@ -1443,6 +1462,10 @@ class MainWindow(
 
         self._rebuild_launch_target_menu("")
 
+        lifecycle = getattr(self, "_pane_lifecycle", None)
+        if lifecycle is not None:
+            lifecycle.teardown_inactive_game_panes()
+
         deploy_order = get_mounted_pane(self, "deploy_order", "deploy_order_pane")
         if deploy_order is not None:
             deploy_order.on_game_changed("")
@@ -1465,11 +1488,22 @@ class MainWindow(
         if analytics is not None:
             analytics.on_game_changed("")
 
+        manager = getattr(self, "manager", None)
+        if manager is not None and hasattr(manager, "evict_game_memory"):
+            run_in_background(
+                lambda: manager.evict_game_memory(None),
+                lambda _result: self._schedule_memory_reclaim(),
+                lambda exc: logger.debug("Failed evicting game caches: %s", exc),
+            )
+        else:
+            self._schedule_memory_reclaim()
+
         self.update_header_profile_label()
 
     def on_game_selected(self, game_id: str, *, force_reload: bool = False) -> None:
         """Switch active game and load mods when a game row is selected."""
-        if game_id != self.current_game:
+        previous_game = getattr(self, "current_game", "")
+        if game_id != previous_game:
             self._cancel_active_game_work()
         self.current_game = game_id
         if self.appearance is not None:
@@ -1481,8 +1515,25 @@ class MainWindow(
             self._schedule_settings_save_off_main()
         game_changed = config_changed or force_reload
         if game_changed:
+            lifecycle = getattr(self, "_pane_lifecycle", None)
+            if lifecycle is not None:
+                lifecycle.teardown_inactive_game_panes()
             event_bus.publish(GameSelected(game_id=game_id))
             self._invalidate_mod_loads()
+            if previous_game and previous_game != game_id:
+                from dunamodmanager.gui.cache.texture_cache import texture_cache
+
+                texture_cache.evict_aggressive(trim=False)
+                manager = getattr(self, "manager", None)
+                if manager is not None and hasattr(manager, "evict_game_memory"):
+                    run_in_background(
+                        lambda prev=previous_game: manager.evict_game_memory(prev),
+                        lambda _result: self._schedule_memory_reclaim(),
+                        lambda exc: logger.debug(
+                            "Failed evicting previous game caches for %s: %s", previous_game, exc
+                        ),
+                    )
+                self._schedule_memory_reclaim()
 
         is_initializing = getattr(self, "_is_initializing_games", False)
         if not is_initializing and game_changed:
@@ -1502,13 +1553,8 @@ class MainWindow(
             self.stack.get_visible_child_name() if hasattr(self, "stack") and self.stack else None
         )
         deploy_order = get_mounted_pane(self, "deploy_order", "deploy_order_pane")
-        if deploy_order is not None:
-            if visible_child == "deploy_order":
-                deploy_order.on_game_changed(game_id)
-            else:
-                deploy_order.current_game = game_id
-                deploy_order._active_game_domain = game_domain
-                deploy_order._items.clear()
+        if deploy_order is not None and visible_child == "deploy_order":
+            deploy_order.on_game_changed(game_id)
         modding_tools = get_mounted_pane(self, "modding_tools", "_modding_tools_pane")
         if modding_tools is not None:
             if visible_child == "modding_tools":
@@ -1853,6 +1899,9 @@ class MainWindow(
         for source in self._window_idle_sources:
             GLib.source_remove(source)
         self._window_idle_sources.clear()
+        if getattr(self, "_memory_reclaim_source_id", 0):
+            GLib.source_remove(self._memory_reclaim_source_id)
+            self._memory_reclaim_source_id = 0
         self._finish_refresh()
         if self._requirement_sync is not None:
             self._requirement_sync.set()

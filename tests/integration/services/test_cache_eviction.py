@@ -174,33 +174,48 @@ def _fixture_uid(label):
     return str(uuid5(NAMESPACE_URL, "dmm-test:" + label))
 
 
-def test_mod_manager_evict_game_memory_clears_previous_game_caches(isolated_db, monkeypatch):
-    """evict_game_memory clears conflict, log-diagnostic, vanilla-dir, and DB repo caches."""
+def test_mod_manager_evict_game_memory_clears_previous_game_caches(
+    isolated_db, tmp_path: Path, monkeypatch
+):
+    """evict_game_memory resolves display names with punctuation and clears per-game caches."""
     from unittest.mock import MagicMock
 
     from dunamodmanager.core.manager import ModManager
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import plugin_registry
+
+    plugin_a = BaseGamePlugin(
+        game_id="Test Game: Special Edition 2",
+        domain_name="test_game_se2",
+        display_name="Test Game: Special Edition 2",
+        deployment_root=tmp_path / "deploy_a",
+        staging_root=tmp_path / "staging_a",
+    )
+    plugin_registry.register(plugin_a)
 
     mgr = ModManager(db=isolated_db)
     try:
-        mgr.db.mods.memory_cache.set("mod_summaries:game_a", [{"id": 1}])
+        mgr.db.mods.memory_cache.set("mod_summaries:test_game_se2", [{"id": 1}])
         mgr.db.mods.memory_cache.set("mod_summaries:game_b", [{"id": 2}])
-        mgr.db.requirements.queries._cache.set("reqs:game_a:1", ["r1"])
+        mgr.db.requirements.queries._cache.set("reqs:test_game_se2:1", ["r1"])
         mgr.db.requirements.queries._cache.set("reqs:game_b:2", ["r2"])
-        mgr._vanilla_dirs_cache["game_a"] = {"data"}
+        mgr._vanilla_dirs_cache["Test Game: Special Edition 2"] = {"data"}
+        mgr._vanilla_dirs_cache["test_game_se2"] = {"data"}
         mgr._vanilla_dirs_cache["game_b"] = {"bin"}
-        mgr.conflict_service._active_profile_cache["game_a"] = "default"
+        mgr.conflict_service._active_profile_cache["test_game_se2"] = "default"
         mgr.conflict_service._active_profile_cache["game_b"] = "default"
-        mgr.log_diagnostic_service._report_cache[("game_a", "latest")] = MagicMock()
+        mgr.log_diagnostic_service._report_cache[("test_game_se2", "latest")] = MagicMock()
 
-        mgr.evict_game_memory("game_a")
+        mgr.evict_game_memory("Test Game: Special Edition 2")
 
-        assert mgr.db.mods.memory_cache.get("mod_summaries:game_a") is None
+        assert mgr.db.mods.memory_cache.get("mod_summaries:test_game_se2") is None
         assert mgr.db.mods.memory_cache.get("mod_summaries:game_b") == [{"id": 2}]
-        assert mgr.db.requirements.queries._cache.get("reqs:game_a:1") is None
+        assert mgr.db.requirements.queries._cache.get("reqs:test_game_se2:1") is None
         assert mgr.db.requirements.queries._cache.get("reqs:game_b:2") == ["r2"]
-        assert "game_a" not in mgr._vanilla_dirs_cache
+        assert "Test Game: Special Edition 2" not in mgr._vanilla_dirs_cache
+        assert "test_game_se2" not in mgr._vanilla_dirs_cache
         assert mgr._vanilla_dirs_cache["game_b"] == {"bin"}
-        assert "game_a" not in mgr.conflict_service._active_profile_cache
+        assert "test_game_se2" not in mgr.conflict_service._active_profile_cache
         assert mgr.conflict_service._active_profile_cache["game_b"] == "default"
         assert mgr.log_diagnostic_service._report_cache == {}
     finally:

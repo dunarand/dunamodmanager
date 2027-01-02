@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, Any
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+from dunamodmanager.gui.components.adaptive_actions import AdaptiveActions
+from dunamodmanager.gui.components.adaptive_row import AdaptiveActionRow
+from dunamodmanager.gui.components.compact_wrap_box import CompactWrapBox
 
 if TYPE_CHECKING:
     from dunamodmanager.gui.main_window import MainWindow
@@ -19,6 +24,174 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_PANE_IDLE_TIMEOUT_SECONDS = 60.0
+
+
+def _detach_public_children(widget: Gtk.Widget) -> list[Gtk.Widget]:
+    """Detach direct user children via public GTK4/Libadwaita container APIs."""
+    children: list[Gtk.Widget] = []
+    if isinstance(widget, (Gtk.Box, Gtk.Stack, Gtk.ListBox, Gtk.FlowBox, Adw.ViewStack, Gtk.Grid)):
+        while (child := widget.get_first_child()) is not None:
+            widget.remove(child)
+            children.append(child)
+    elif isinstance(widget, (CompactWrapBox, AdaptiveActions)):
+        while (child := widget.get_first_child()) is not None:
+            child.unparent()
+            children.append(child)
+    elif isinstance(widget, Gtk.CenterBox):
+        for getter, setter in (
+            (widget.get_start_widget, widget.set_start_widget),
+            (widget.get_center_widget, widget.set_center_widget),
+            (widget.get_end_widget, widget.set_end_widget),
+        ):
+            child = getter()
+            if child is not None:
+                setter(None)
+                children.append(child)
+    elif isinstance(widget, Gtk.Paned):
+        for getter, setter in (
+            (widget.get_start_child, widget.set_start_child),
+            (widget.get_end_child, widget.set_end_child),
+        ):
+            child = getter()
+            if child is not None:
+                setter(None)
+                children.append(child)
+    elif isinstance(widget, Gtk.Overlay):
+        child = widget.get_child()
+        if child is not None:
+            widget.set_child(None)
+            children.append(child)
+        cur = widget.get_first_child()
+        while cur is not None:
+            nxt = cur.get_next_sibling()
+            widget.remove_overlay(cur)
+            children.append(cur)
+            cur = nxt
+    elif isinstance(widget, Gtk.ScrolledWindow):
+        child = widget.get_child()
+        inner = child.get_child() if isinstance(child, Gtk.Viewport) else None
+        if child is not None:
+            widget.set_child(None)
+            children.append(child)
+        if inner is not None and inner is not child:
+            children.append(inner)
+    elif type(widget) is Adw.ActionRow:
+        header = widget.get_first_child()
+        if isinstance(header, Gtk.Box):
+            cur = header.get_first_child()
+            while cur is not None:
+                nxt = cur.get_next_sibling()
+                if isinstance(cur, Gtk.Box) and (
+                    cur.has_css_class("suffixes") or cur.has_css_class("prefixes")
+                ):
+                    while (sub := cur.get_first_child()) is not None:
+                        widget.remove(sub)
+                        children.append(sub)
+                cur = nxt
+    elif isinstance(widget, Adw.PreferencesGroup):
+        suffix = widget.get_header_suffix()
+        if suffix is not None:
+            widget.set_header_suffix(None)
+            children.append(suffix)
+        pending: list[Gtk.Widget | None] = [widget.get_first_child()]
+        while pending:
+            cur = pending.pop()
+            while cur is not None:
+                if isinstance(cur, Gtk.ListBox):
+                    while (row := cur.get_first_child()) is not None:
+                        widget.remove(row)
+                        children.append(row)
+                elif isinstance(cur, Gtk.Box):
+                    pending.append(cur.get_first_child())
+                cur = cur.get_next_sibling()
+    elif isinstance(
+        widget,
+        (
+            Gtk.Viewport,
+            Gtk.Frame,
+            Gtk.Expander,
+            Gtk.Revealer,
+            AdaptiveActionRow,
+            Adw.Bin,
+            Adw.Clamp,
+            Adw.BreakpointBin,
+            Adw.NavigationPage,
+            Adw.ToastOverlay,
+            Adw.StatusPage,
+        ),
+    ) or (isinstance(widget, Gtk.ListBoxRow) and not isinstance(widget, Adw.PreferencesRow)):
+        child = widget.get_child()
+        if child is not None:
+            widget.set_child(None)
+            children.append(child)
+    elif isinstance(widget, Adw.ToolbarView):
+        content = widget.get_content()
+        if content is not None:
+            widget.set_content(None)
+            children.append(content)
+    elif isinstance(widget, Gtk.ListView):
+        factory = widget.get_factory()
+        widget.set_factory(None)
+        if factory is not None:
+            factory.run_dispose()
+        model = widget.get_model()
+        widget.set_model(None)
+        if model is not None:
+            get_inner_model = getattr(model, "get_model", None)
+            inner_model = get_inner_model() if callable(get_inner_model) else model
+            if isinstance(inner_model, Gtk.FilterListModel):
+                flt = inner_model.get_filter()
+                inner_model.set_filter(None)
+                if flt is not None:
+                    flt.run_dispose()
+                inner_model.set_model(None)
+    elif isinstance(widget, Gtk.MenuButton):
+        widget.set_popover(None)
+    elif isinstance(widget, Adw.HeaderBar):
+        title = widget.get_title_widget()
+        if title is not None:
+            widget.set_title_widget(None)
+            children.append(title)
+        handle = widget.get_first_child()
+        center = handle.get_first_child() if isinstance(handle, Gtk.WindowHandle) else None
+        if isinstance(center, Gtk.CenterBox):
+            for gizmo in (center.get_start_widget(), center.get_end_widget()):
+                if gizmo is None:
+                    continue
+                box = gizmo if isinstance(gizmo, Gtk.Box) else gizmo.get_first_child()
+                if not isinstance(box, Gtk.Box):
+                    continue
+                cur = box.get_first_child()
+                while cur is not None:
+                    nxt = cur.get_next_sibling()
+                    if not isinstance(cur, Gtk.WindowControls):
+                        widget.remove(cur)
+                        children.append(cur)
+                    cur = nxt
+    return children
+
+
+def dispose_detached_subtree(root: Gtk.Widget) -> None:
+    """Break GTK4 C-to-Python GClosure cycles on an already-unparented widget subtree."""
+    seen: set[int] = set()
+    queue: list[Gtk.Widget] = [root]
+    detached: list[Gtk.Widget] = []
+    while queue:
+        widget = queue.pop(0)
+        wid = id(widget)
+        if wid in seen:
+            continue
+        seen.add(wid)
+        queue.extend(_detach_public_children(widget))
+        detached.append(widget)
+    for widget in detached:
+        # Libadwaita's AdwComboRow dispose() is not idempotent (a second dispose
+        # during final g_object_unref calls gtk_list_view_set_model on an already
+        # disposed internal list); detaching it from its parent suffices for GC.
+        if isinstance(widget, Adw.ComboRow):
+            continue
+        if widget.get_parent() is None:
+            widget.run_dispose()
 
 
 def get_mounted_pane(window: Any, stack_name: str, attr_name: str | None = None) -> Any | None:
@@ -54,11 +227,8 @@ def _can_teardown_always(_window: MainWindow, _pane: Any) -> bool:
 
 
 def _can_teardown_onboarding(_window: MainWindow, pane: Any) -> bool:
-    return not bool(getattr(pane, "_is_scanning", False))
-
-
-def _can_teardown_downloads(_window: MainWindow, pane: Any) -> bool:
-    return getattr(pane, "_clear_dialog", None) is None
+    stack = getattr(pane, "stack", None)
+    return stack is None or stack.get_visible_child_name() != "scanning"
 
 
 def _can_teardown_activity(_window: MainWindow, pane: Any) -> bool:
@@ -285,7 +455,7 @@ class PaneLifecycleManager:
                     attr_name="_downloads_pane",
                     factory=_build_downloads,
                     cleanup=_cleanup_downloads,
-                    can_teardown=_can_teardown_downloads,
+                    can_teardown=_can_teardown_always,
                     game_scoped=False,
                 ),
                 PaneSpec(
@@ -487,6 +657,10 @@ class PaneLifecycleManager:
                     stack.add_named(Gtk.Box(), stack_name)
             finally:
                 self._swapping_stack_page = False
+
+        dispose_target = page if isinstance(page, Gtk.Widget) else pane
+        if isinstance(dispose_target, Gtk.Widget) and dispose_target.get_parent() is None:
+            dispose_detached_subtree(dispose_target)
 
         if not self._idle_since:
             self.cancel_idle_timer()
