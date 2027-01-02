@@ -787,6 +787,7 @@ def test_installer_provisions_locked_python314_and_checks_native_bindings(
             "sync",
             "--frozen",
             "--no-dev",
+            "--compile-bytecode",
             "--python",
             "3.14",
             "--project",

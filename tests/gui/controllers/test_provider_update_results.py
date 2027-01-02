@@ -69,12 +69,14 @@ def update_library(test_plugin, register_test_mod, monkeypatch):
     monkeypatch.setattr(update_checker, "run_in_background", dispatch)
     reports = []
 
+    orig_parse_and_fetch = mod_metadata_sync.parse_and_fetch_mods
+
     def check(*args, **kwargs):
-        result = mod_metadata_sync.parse_and_fetch_mods(*args, **kwargs)
+        result = orig_parse_and_fetch(*args, **kwargs)
         reports.append(result)
         return result
 
-    monkeypatch.setattr(update_checker, "parse_and_fetch_mods", check)
+    monkeypatch.setattr(mod_metadata_sync, "parse_and_fetch_mods", check)
     controller = update_checker.UpdateCheckController(win)
     win.check_for_updates_async.side_effect = controller.check_for_updates_async
 

@@ -166,7 +166,11 @@ def test_sdist_excludes_private_and_development_files(distributions_built_offlin
 
 def test_distributions_ship_game_plugin_workflows_and_translations(distributions_built_offline):
     wheel, sdist = distributions_built_offline
-    files = {"translations/en-US.json", "translations/.metadata/aliases.json"}
+    files = {
+        "translations/en-US.json",
+        "translations/.metadata/aliases.json",
+        "configs/plugins/index.json",
+    }
     starters = list((SOURCE / "configs/starters").glob("*.yaml"))
     assert starters
     files.update(path.relative_to(SOURCE).as_posix() for path in starters)

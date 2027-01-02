@@ -127,13 +127,6 @@ class I18nManager:
             with self._lock:
                 if self._aliases is None:
                     self._aliases = loaded_aliases
-                aliases = self._aliases
-        for owner in {
-            entry["owner"]
-            for entry in aliases.values()
-            if isinstance(entry, dict) and isinstance(entry.get("owner"), str)
-        }:
-            self._owner_catalog(self._plugin_root, owner, locale)
         filename = f"{locale}.json"
         return (
             self._read_catalog(root / filename, root),

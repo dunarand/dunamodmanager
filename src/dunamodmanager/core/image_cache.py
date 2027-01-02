@@ -14,11 +14,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlparse
 
-import requests
-
 from dunamodmanager.core.config import config
 from dunamodmanager.core.models.mod_identity import normalize_mod_uid
-from dunamodmanager.core.utils.fs import atomic_write_bytes
+from dunamodmanager.core.utils.atomic_io import atomic_write_bytes
 from dunamodmanager.core.webp_decoder import is_webp_bytes, validate_webp_bytes
 
 logger = logging.getLogger(__name__)
@@ -311,6 +309,8 @@ def is_corrupted_image(target: Path | bytes | str) -> bool:
 
 
 def _fetch_remote_image(url: str) -> tuple[bytes, str]:
+    import requests
+
     for redirect in range(MAX_COVER_REDIRECTS + 1):
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:

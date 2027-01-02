@@ -7,6 +7,7 @@ Implements the System Base + User Overlay architecture:
 """
 
 import copy
+import json
 import logging
 import os
 import re
@@ -43,6 +44,8 @@ DEFAULT_USER_CONFIG_DIR = (
     Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "dunamodmanager"
 )
 DEFAULT_USER_PLUGINS_DIR = DEFAULT_USER_CONFIG_DIR / "plugins"
+BUNDLED_INDEX_FILENAME = "index.json"
+BUNDLED_INDEX_VERSION = 1
 
 
 def _slugify(name: str) -> str:
@@ -50,11 +53,125 @@ def _slugify(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "", name.lower().replace(" ", ""))
 
 
+def build_bundled_plugin_index(bundled_dir: Path) -> dict[str, Any]:
+    """Build a deterministic alias/slug lookup index for bundled game plugins."""
+    domains: list[str] = []
+    # Keep lookup priority aligned with GamePluginRegistry.find_plugin:
+    # domain_name & game_id -> display_name -> storefront domain slugs.
+    primary_aliases: dict[str, str] = {}
+    display_aliases: dict[str, str] = {}
+    storefront_aliases: dict[str, str] = {}
+    stem_slugs: dict[str, str] = {}
+    canonical_slugs: dict[str, str] = {}
+    alias_slugs: dict[str, str] = {}
+
+    if bundled_dir.is_dir():
+        entries: list[tuple[str, Path]] = []
+        with os.scandir(bundled_dir) as it:
+            for entry in sorted(it, key=lambda item: item.name):
+                if not entry.is_dir() or entry.name.startswith(("_", ".")):
+                    continue
+                game_yaml = Path(entry.path) / "game.yaml"
+                if game_yaml.is_file():
+                    entries.append((entry.name, game_yaml))
+
+        for dir_name, _game_yaml in entries:
+            domains.append(dir_name)
+            dir_slug = _slugify(dir_name)
+            if dir_slug:
+                stem_slugs.setdefault(dir_slug, dir_name)
+
+        for dir_name, game_yaml in entries:
+            with open(game_yaml, encoding="utf-8") as f:
+                data = yaml.load(f, Loader=_YAML_LOADER)
+            if not isinstance(data, dict):
+                continue
+
+            domain_val = data.get("domain_name")
+            if isinstance(domain_val, str) and domain_val.strip():
+                domain_key = domain_val.lower().strip()
+                primary_aliases.setdefault(domain_key, dir_name)
+                domain_slug = _slugify(domain_val)
+                if domain_slug:
+                    canonical_slugs.setdefault(domain_slug, dir_name)
+                    alias_slugs.setdefault(domain_slug, dir_name)
+
+            game_id_val = data.get("game_id")
+            if isinstance(game_id_val, str) and game_id_val.strip():
+                primary_aliases.setdefault(game_id_val.lower().strip(), dir_name)
+                gid_slug = _slugify(game_id_val)
+                if gid_slug:
+                    alias_slugs.setdefault(gid_slug, dir_name)
+
+            display_val = data.get("display_name")
+            if isinstance(display_val, str) and display_val.strip():
+                display_aliases.setdefault(display_val.lower().strip(), dir_name)
+                disp_slug = _slugify(display_val)
+                if disp_slug:
+                    alias_slugs.setdefault(disp_slug, dir_name)
+
+            raw_domains = data.get("domains")
+            if isinstance(raw_domains, dict):
+                for val in raw_domains.values():
+                    if isinstance(val, str) and val.strip():
+                        storefront_aliases.setdefault(val.lower().strip(), dir_name)
+            legacy_ts = data.get("thunderstore_community")
+            if isinstance(legacy_ts, str) and legacy_ts.strip():
+                storefront_aliases.setdefault(legacy_ts.lower().strip(), dir_name)
+
+    aliases: dict[str, str] = {}
+    for mapping in (primary_aliases, display_aliases, storefront_aliases):
+        for key, value in mapping.items():
+            aliases.setdefault(key, value)
+
+    merged_canonical_slugs = {**canonical_slugs, **stem_slugs}
+    merged_slugs = {**alias_slugs, **canonical_slugs, **stem_slugs}
+
+    return {
+        "version": BUNDLED_INDEX_VERSION,
+        "domains": sorted(domains),
+        "aliases": dict(sorted(aliases.items())),
+        "slugs": dict(sorted(merged_slugs.items())),
+        "canonical_slugs": dict(sorted(merged_canonical_slugs.items())),
+    }
+
+
 _BUNDLED_PATH_CACHE: dict[str, Path | None] = {}
 _BUNDLED_CANONICAL_PATH_CACHE: dict[str, Path | None] = {}
 _BUNDLED_INDEX_BUILT = False
+_BUNDLED_INDEX_DATA: dict[str, Any] | None = None
+_BUNDLED_INDEX_LOADED = False
 _BUNDLED_RAW_CACHE: dict[tuple[str, bool, bool], dict[str, Any] | None] = {}
 _BUNDLED_CACHE_LOCK = threading.Lock()
+
+
+def _get_default_bundled_index(bundled_dir: Path) -> dict[str, Any] | None:
+    """Load the prebuilt bundled plugin index once for the default bundled directory."""
+    global _BUNDLED_INDEX_DATA, _BUNDLED_INDEX_LOADED
+    if bundled_dir != DEFAULT_BUNDLED_PLUGINS_DIR:
+        return None
+    with _BUNDLED_CACHE_LOCK:
+        if _BUNDLED_INDEX_LOADED:
+            return _BUNDLED_INDEX_DATA
+        index_path = bundled_dir / BUNDLED_INDEX_FILENAME
+        loaded: dict[str, Any] | None = None
+        if index_path.is_file():
+            try:
+                raw = json.loads(index_path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(raw, dict)
+                    and raw.get("version") == BUNDLED_INDEX_VERSION
+                    and isinstance(raw.get("domains"), list)
+                    and isinstance(raw.get("aliases"), dict)
+                    and isinstance(raw.get("slugs"), dict)
+                    and isinstance(raw.get("canonical_slugs"), dict)
+                ):
+                    loaded = raw
+            except (OSError, ValueError) as exc:
+                logger.debug("Could not load bundled plugin index %s: %s", index_path, exc)
+        _BUNDLED_INDEX_DATA = loaded
+        _BUNDLED_INDEX_LOADED = True
+        return loaded
 
 
 @dataclass(slots=True)
@@ -191,21 +308,51 @@ class PluginOverlayLoader:
         self, slug: str, *, canonical_only: bool = False
     ) -> Path | None:
         global _BUNDLED_INDEX_BUILT
+        index = _get_default_bundled_index(self.bundled_dir)
         with _BUNDLED_CACHE_LOCK:
             if not _BUNDLED_INDEX_BUILT:
-                _, entries = self._scan_bundled_dir(self.bundled_dir)
-                stem_index, canonical_index, alias_index = self._build_bundled_index(entries)
-                for key, path in alias_index.items():
-                    _BUNDLED_PATH_CACHE.setdefault(key, path)
-                for key, path in canonical_index.items():
-                    _BUNDLED_CANONICAL_PATH_CACHE.setdefault(key, path)
-                    _BUNDLED_PATH_CACHE.setdefault(key, path)
-                for key, path in stem_index.items():
-                    _BUNDLED_CANONICAL_PATH_CACHE[key] = path
-                    _BUNDLED_PATH_CACHE[key] = path
-                _BUNDLED_INDEX_BUILT = True
+                if index is not None:
+                    for key, dir_name in index["slugs"].items():
+                        _BUNDLED_PATH_CACHE.setdefault(
+                            key, self.bundled_dir / dir_name / "game.yaml"
+                        )
+                    for key, dir_name in index["canonical_slugs"].items():
+                        path = self.bundled_dir / dir_name / "game.yaml"
+                        _BUNDLED_CANONICAL_PATH_CACHE[key] = path
+                        _BUNDLED_PATH_CACHE[key] = path
+                    _BUNDLED_INDEX_BUILT = True
+                else:
+                    _, entries = self._scan_bundled_dir(self.bundled_dir)
+                    stem_index, canonical_index, alias_index = self._build_bundled_index(entries)
+                    for key, path in alias_index.items():
+                        _BUNDLED_PATH_CACHE.setdefault(key, path)
+                    for key, path in canonical_index.items():
+                        _BUNDLED_CANONICAL_PATH_CACHE.setdefault(key, path)
+                        _BUNDLED_PATH_CACHE.setdefault(key, path)
+                    for key, path in stem_index.items():
+                        _BUNDLED_CANONICAL_PATH_CACHE[key] = path
+                        _BUNDLED_PATH_CACHE[key] = path
+                    _BUNDLED_INDEX_BUILT = True
             target_cache = _BUNDLED_CANONICAL_PATH_CACHE if canonical_only else _BUNDLED_PATH_CACHE
             return target_cache.get(slug)
+
+    def resolve_bundled_domain(self, identifier: str) -> tuple[bool, str | None]:
+        """Resolve an identifier against the prebuilt default bundled index.
+
+        Returns ``(True, dir_name_or_None)`` when the prebuilt index answered
+        authoritatively, or ``(False, None)`` when no prebuilt index applies
+        (for example, custom bundled directories in tests).
+        """
+        index = _get_default_bundled_index(self.bundled_dir)
+        if index is None:
+            return False, None
+        key = identifier.lower().strip()
+        if not key:
+            return True, None
+        matched = index["aliases"].get(key)
+        if isinstance(matched, str):
+            return True, matched
+        return True, None
 
     def _lookup_custom_bundled_game_yaml(
         self, slug: str, *, canonical_only: bool = False
@@ -1001,23 +1148,33 @@ class PluginOverlayLoader:
                                 logger.debug("Overlay directory retained: %s", exc)
                     self._user_index_cache = None
 
-    def discover_all_domain_names(self) -> list[str]:
-        """Discover all unique domain names available across bundled and user directories."""
+    def discover_bundled_domain_names(self) -> list[str]:
+        """Discover all bundled plugin directory names."""
+        index = _get_default_bundled_index(self.bundled_dir)
+        if index is not None:
+            return list(index["domains"])
         with self._lock:
             domains: set[str] = set()
-
-            # Scan bundled
             if self.bundled_dir.is_dir():
                 for sub in self.bundled_dir.iterdir():
                     if sub.is_dir() and (sub / "game.yaml").is_file():
                         domains.add(sub.name)
+            return sorted(domains)
 
-            # Scan user
+    def discover_user_domain_names(self) -> list[str]:
+        """Discover all user overlay domain names without scanning bundled presets."""
+        with self._lock:
+            domains: set[str] = set()
             if self.user_dir.is_dir():
                 for item in self.user_dir.iterdir():
                     if item.is_file() and item.suffix in (".yaml", ".yml"):
                         domains.add(item.stem)
                     elif item.is_dir() and (item / "game.yaml").is_file():
                         domains.add(item.name)
-
             return sorted(domains)
+
+    def discover_all_domain_names(self) -> list[str]:
+        """Discover all unique domain names available across bundled and user directories."""
+        domains = set(self.discover_bundled_domain_names())
+        domains.update(self.discover_user_domain_names())
+        return sorted(domains)

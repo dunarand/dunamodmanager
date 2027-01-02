@@ -292,3 +292,32 @@ def test_invalid_localized_entries_fall_back_individually(custom_i18n: I18nManag
     assert custom_i18n.translate_plural("ui.common.item_count", 2) == "2 items found"
     assert custom_i18n.translate("ui.common.cancel") == "Cancel"
     assert custom_i18n.translate("ui.common.ok") == "Bestätigen"
+
+
+def test_core_translation_does_not_eagerly_load_plugin_owner_catalogs(tmp_path: Path) -> None:
+    """Looking up a core UI key leaves legacy plugin owner catalogs unloaded until referenced."""
+    translations_dir = tmp_path / "translations"
+    translations_dir.mkdir()
+    (translations_dir / "en-US.json").write_text(
+        json.dumps({"ui": {"common": {"ok": "OK"}}}),
+        encoding="utf-8",
+    )
+    metadata_dir = translations_dir / ".metadata"
+    metadata_dir.mkdir()
+    (metadata_dir / "aliases.json").write_text(
+        json.dumps({"legacy.sample.key": {"owner": "plugin:sample_game", "key": "greeting"}}),
+        encoding="utf-8",
+    )
+    owner_dir = tmp_path / "configs" / "plugins" / "sample_game" / "translations"
+    owner_dir.mkdir(parents=True)
+    (owner_dir / "en-US.json").write_text(
+        json.dumps({"greeting": "Hello from plugin"}),
+        encoding="utf-8",
+    )
+
+    mgr = I18nManager(translations_dir=translations_dir)
+    assert mgr.translate("ui.common.ok") == "OK"
+    assert mgr._owners == {}
+
+    assert mgr.translate("legacy.sample.key") == "Hello from plugin"
+    assert len(mgr._owners) == 1

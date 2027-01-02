@@ -14,20 +14,12 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk
 
-from dunamodmanager.core import archive
 from dunamodmanager.core.i18n import translate, translate_plural
 from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.core.models.recipe import RecipeType, StagingRecipe
 from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.core.plugins.registry import plugin_registry
-from dunamodmanager.core.services.recipe_plan import (
-    RecipeValidationError,
-    build_transformation_plan,
-    decode_literal_exclusion,
-)
-from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
-from dunamodmanager.core.staging import get_mod_staging_dir
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.models import ModItem
 from dunamodmanager.gui.utils.async_helpers import run_in_background
@@ -46,6 +38,12 @@ def _resolve_excluded_file_paths(
     """Resolve concrete excluded file paths so excluded files stay visible in the file tree."""
     if recipe is None or not recipe.excluded_patterns:
         return []
+
+    from dunamodmanager.core.services.recipe_plan import (
+        RecipeValidationError,
+        build_transformation_plan,
+        decode_literal_exclusion,
+    )
 
     fallback_paths: set[str] = set()
     for pat in recipe.excluded_patterns:
@@ -69,6 +67,8 @@ def _resolve_excluded_file_paths(
         archive_path = download_dir / act_file
         if not archive_path.is_file():
             return fallback
+        from dunamodmanager.core import archive
+
         archive_members = archive.get_archive_file_list(archive_path)
     except Exception as err:
         logger.debug("Could not inspect archive %s for excluded file paths: %s", act_file, err)
@@ -397,6 +397,8 @@ class ModConfigurationSection(Gtk.Box):
             file_name=act_file,
         )
 
+        from dunamodmanager.core.staging import get_mod_staging_dir
+
         staging_dir = get_mod_staging_dir(g_name, mod_uid, title, file_name=act_file)
 
         has_fomod_dir = staging_dir.exists() and (
@@ -417,6 +419,8 @@ class ModConfigurationSection(Gtk.Box):
                 logger.debug("Failed checking mod issues for %s: %s", title, e)
         if not mod_issues and issues:
             mod_issues = issues
+        from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
+
         standard_roots = StagingRecipeService.get_standard_roots(g_name)
 
         variants = []

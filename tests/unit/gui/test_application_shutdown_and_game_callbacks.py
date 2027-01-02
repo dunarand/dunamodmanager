@@ -666,11 +666,26 @@ def test_app_startup_and_teardown_confine_cyclic_gc_to_main_thread(monkeypatch, 
 
     app, _, _, _ = running_app
     timeout_sources: dict[int, tuple[int, object]] = {}
+    idle_sources: dict[int, object] = {}
 
     def fake_timeout_add_seconds(interval, callback, *args, priority=0):
         source_id = 700 + len(timeout_sources)
         timeout_sources[source_id] = (interval, callback)
         return source_id
+
+    def fake_idle_add(callback, *args, priority=0):
+        source_id = 900 + len(idle_sources)
+        idle_sources[source_id] = callback
+        return source_id
+
+    def fake_source_remove(source_id):
+        if source_id in timeout_sources:
+            timeout_sources.pop(source_id)
+            return True
+        if source_id in idle_sources:
+            idle_sources.pop(source_id)
+            return True
+        raise KeyError(source_id)
 
     collect = Mock()
     monkeypatch.setattr("dunamodmanager.core.db.DatabaseManager", Mock(return_value=Mock()))
@@ -680,7 +695,8 @@ def test_app_startup_and_teardown_confine_cyclic_gc_to_main_thread(monkeypatch, 
     monkeypatch.setattr(application.gc, "collect", collect)
     monkeypatch.setattr(dev_harness, "setup_scenario_runtime_async", Mock())
     monkeypatch.setattr(GLib, "timeout_add_seconds", fake_timeout_add_seconds)
-    monkeypatch.setattr(GLib, "source_remove", timeout_sources.pop)
+    monkeypatch.setattr(GLib, "idle_add", fake_idle_add)
+    monkeypatch.setattr(GLib, "source_remove", fake_source_remove)
 
     was_enabled = gc.isenabled()
     gc.enable()
@@ -695,6 +711,7 @@ def test_app_startup_and_teardown_confine_cyclic_gc_to_main_thread(monkeypatch, 
 
         app._teardown_runtime()
         assert not timeout_sources
+        assert not idle_sources
         assert gc.isenabled() is True
     finally:
         if was_enabled:

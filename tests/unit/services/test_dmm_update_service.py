@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from dunamodmanager.cli import run
+from dunamodmanager.core.constants import app as app_constants
 from dunamodmanager.core.release_stage import ReleaseStage
 from dunamodmanager.core.services import dmm_update_service as updater
 from dunamodmanager.core.services.dmm_update_service import (
@@ -28,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 @pytest.fixture
 def update_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DmmUpdateService:
-    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", ReleaseStage.STABLE)
+    monkeypatch.setattr(app_constants, "APP_RELEASE_STAGE", ReleaseStage.STABLE)
     cache_file = tmp_path / "dmm_update_cache.json"
     service = DmmUpdateService(
         app_root=tmp_path / "app",
@@ -216,7 +217,7 @@ def test_release_metadata_binds_digest_to_package(update_service, monkeypatch, m
 def test_preview_selects_highest_published_version_and_isolates_cache(
     update_service, monkeypatch, stage, newest_is_prerelease
 ):
-    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", stage)
+    monkeypatch.setattr(app_constants, "APP_RELEASE_STAGE", stage)
     preview = DmmUpdateService(current_version="0.1.0", cache_file=update_service.cache_file)
     published = {"draft": False, "published_at": "2026-10-02T00:00:00Z"}
     stable = {**published, "tag_name": "v0.3.0", "prerelease": False}
@@ -255,7 +256,7 @@ def test_preview_selects_highest_published_version_and_isolates_cache(
 
 
 def test_preview_rejects_wrong_response_shape(tmp_path, monkeypatch):
-    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", ReleaseStage.ALPHA)
+    monkeypatch.setattr(app_constants, "APP_RELEASE_STAGE", ReleaseStage.ALPHA)
     service = DmmUpdateService(cache_file=tmp_path / "release.json")
     with patch.object(updater, "_open_release_metadata", return_value=io.BytesIO(b"{}")):
         assert service.check_for_updates(force=True) is None
@@ -386,7 +387,7 @@ def test_alpha_cli_installs_a_discovered_prerelease(tarball_install, tmp_path, m
     service, release = tarball_install
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", ReleaseStage.ALPHA)
+    monkeypatch.setattr(app_constants, "APP_RELEASE_STAGE", ReleaseStage.ALPHA)
     monkeypatch.setattr(
         DmmUpdateService, "_resolve_app_root", staticmethod(lambda: service.app_root)
     )
@@ -665,7 +666,7 @@ def test_apply_update_refuses_downgrade_unless_explicitly_allowed(tarball_instal
 
 
 def test_prerelease_discovery_accepts_and_orders_prerelease_tags(tmp_path, monkeypatch):
-    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", ReleaseStage.ALPHA)
+    monkeypatch.setattr(app_constants, "APP_RELEASE_STAGE", ReleaseStage.ALPHA)
     service = DmmUpdateService(
         app_root=tmp_path / "app",
         current_version="0.1.0",
@@ -694,7 +695,7 @@ def test_prerelease_discovery_accepts_and_orders_prerelease_tags(tmp_path, monke
 
 
 def test_prerelease_pagination_is_bounded(tmp_path, monkeypatch):
-    monkeypatch.setattr(updater, "APP_RELEASE_STAGE", ReleaseStage.BETA)
+    monkeypatch.setattr(app_constants, "APP_RELEASE_STAGE", ReleaseStage.BETA)
     service = DmmUpdateService(
         app_root=tmp_path / "app",
         current_version="0.1.0",

@@ -31,10 +31,14 @@ class GamePluginRegistry:
         self,
         plugins_dir: Path | None = None,
         overlay_loader: PluginOverlayLoader | None = None,
+        *,
+        eager: bool | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._mutation_lock = threading.Lock()
-        self._plugins: dict[str, BaseGamePlugin] = {}
+        self._plugins_map: dict[str, BaseGamePlugin] = {}
+        self._all_loaded: bool = False
+        self._reload_generation: int = 0
         if plugins_dir is None and overlay_loader is None:
             from dunamodmanager.core.config import config
 
@@ -42,7 +46,124 @@ class GamePluginRegistry:
         self.plugins_dir = plugins_dir or (overlay_loader.user_dir if overlay_loader else None)
         assert self.plugins_dir is not None
         self.overlay_loader = overlay_loader or PluginOverlayLoader(user_dir=self.plugins_dir)
-        self.reload_all()
+        should_eager = self.overlay_loader.read_only if eager is None else eager
+        if should_eager:
+            self.reload_all()
+        else:
+            self._load_user_overlays()
+
+    @property
+    def _plugins(self) -> dict[str, BaseGamePlugin]:
+        return self._plugins_map
+
+    def _load_plugin_from_domain(self, domain: str) -> BaseGamePlugin | None:
+        """Load and validate one resolved plugin from bundled defaults + user overlay."""
+        data = self.overlay_loader.load_resolved_plugin_data(domain)
+        if data is None:
+            return None
+        if self.overlay_loader.read_only and any(
+            not isinstance(data.get(key), str) or not data[key].strip()
+            for key in ("domain_name", "game_id", "display_name")
+        ):
+            from dunamodmanager.core.i18n import translate
+            from dunamodmanager.core.observation import ObservationError
+
+            raise ObservationError(
+                "invalid_configuration",
+                translate("cli.inspect.invalid_configuration"),
+                {"plugin": domain},
+            )
+        if "domain_name" not in data:
+            game_id = data.get("game_id")
+            if isinstance(game_id, str) and game_id.strip():
+                bundled = self.overlay_loader.load_bundled_raw(game_id)
+                if bundled is not None and isinstance(bundled.get("domain_name"), str):
+                    resolved_domain = bundled["domain_name"]
+                    if self.overlay_loader.find_user_overlay_path(resolved_domain) is not None:
+                        resolved_data = self.overlay_loader.load_resolved_plugin_data(
+                            resolved_domain
+                        )
+                        if resolved_data is not None:
+                            data = resolved_data
+                    else:
+                        data = self.overlay_loader.merge_bundled_and_overlay(bundled, data)
+        if "domain_name" not in data:
+            return None
+        plugin = BaseGamePlugin.from_dict(data)
+        if self.overlay_loader.read_only:
+            plugin.domain_name = normalize_game_domain(plugin.domain_name)
+        logger.debug("Loaded plugin: %s (%s)", plugin.display_name, plugin.domain_name)
+        return plugin
+
+    def _load_user_overlays(self) -> None:
+        """Load only user-overlaid plugins at startup, deferring unconfigured bundled presets."""
+        with self._mutation_lock:
+            plugins: dict[str, BaseGamePlugin] = {}
+            user_domains = self.overlay_loader.discover_user_domain_names()
+            for domain in user_domains:
+                try:
+                    plugin = self._load_plugin_from_domain(domain)
+                    if plugin is None:
+                        continue
+                    # A non-canonical user overlay filename (e.g. legacy_alias.yaml with
+                    # domain_name: samplegame) needs its canonical bundled base merged.
+                    if (
+                        plugin.domain_name.lower() != domain.lower()
+                        and self.overlay_loader.load_bundled_raw(domain, canonical_only=True)
+                        is None
+                        and self.overlay_loader.find_user_overlay_path(plugin.domain_name)
+                        is not None
+                    ):
+                        merged_plugin = self._load_plugin_from_domain(plugin.domain_name)
+                        if merged_plugin is not None:
+                            plugin = merged_plugin
+                    self._index_plugin(plugins, plugin)
+                except Exception as err:
+                    logger.error("Failed to load plugin for %s: %s", domain, err, exc_info=True)
+
+            bundled_domains = self.overlay_loader.discover_bundled_domain_names()
+            loaded_keys = set(plugins)
+            all_loaded = all(d.lower() in loaded_keys for d in bundled_domains)
+            with self._lock:
+                self._plugins_map = plugins
+                self._all_loaded = all_loaded
+                self._reload_generation += 1
+            if not self.overlay_loader.read_only:
+                self._clear_domain_cache()
+
+    def _ensure_all_loaded(self) -> None:
+        """Materialize all remaining bundled plugins when a full catalog view is needed."""
+        with self._lock:
+            if self._all_loaded:
+                return
+        with self._mutation_lock:
+            with self._lock:
+                if self._all_loaded:
+                    return
+                existing = dict(self._plugins_map)
+                gen = self._reload_generation
+
+            additions: dict[str, BaseGamePlugin] = {}
+            loaded_domains = {p.domain_name.lower() for p in existing.values()}
+            for domain in self.overlay_loader.discover_all_domain_names():
+                if domain.lower() in loaded_domains:
+                    continue
+                try:
+                    plugin = self._load_plugin_from_domain(domain)
+                    if plugin is not None:
+                        self._index_plugin(additions, plugin)
+                        loaded_domains.add(plugin.domain_name.lower())
+                except Exception as err:
+                    if self.overlay_loader.read_only:
+                        raise
+                    logger.error("Failed to load plugin for %s: %s", domain, err, exc_info=True)
+
+            with self._lock:
+                if self._reload_generation != gen:
+                    return
+                for key, plugin in additions.items():
+                    self._plugins_map.setdefault(key, plugin)
+                self._all_loaded = True
 
     def reload_all(self) -> None:
         """Reload all game plugins from bundled defaults and user overlays."""
@@ -50,36 +171,18 @@ class GamePluginRegistry:
             plugins: dict[str, BaseGamePlugin] = {}
             for domain in self.overlay_loader.discover_all_domain_names():
                 try:
-                    data = self.overlay_loader.load_resolved_plugin_data(domain)
-                    if data is None:
-                        continue
-                    if self.overlay_loader.read_only and any(
-                        not isinstance(data.get(key), str) or not data[key].strip()
-                        for key in ("domain_name", "game_id", "display_name")
-                    ):
-                        from dunamodmanager.core.i18n import translate
-                        from dunamodmanager.core.observation import ObservationError
-
-                        raise ObservationError(
-                            "invalid_configuration",
-                            translate("cli.inspect.invalid_configuration"),
-                            {"plugin": domain},
-                        )
-                    if "domain_name" in data:
-                        plugin = BaseGamePlugin.from_dict(data)
-                        if self.overlay_loader.read_only:
-                            plugin.domain_name = normalize_game_domain(plugin.domain_name)
+                    plugin = self._load_plugin_from_domain(domain)
+                    if plugin is not None:
                         self._index_plugin(plugins, plugin)
-                        logger.debug(
-                            "Loaded plugin: %s (%s)", plugin.display_name, plugin.domain_name
-                        )
                 except Exception as err:
                     if self.overlay_loader.read_only:
                         raise
                     logger.error("Failed to load plugin for %s: %s", domain, err, exc_info=True)
 
             with self._lock:
-                self._plugins = plugins
+                self._plugins_map = plugins
+                self._all_loaded = True
+                self._reload_generation += 1
             if not self.overlay_loader.read_only:
                 self._clear_domain_cache()
 
@@ -104,15 +207,8 @@ class GamePluginRegistry:
             self._index_plugin(self._plugins, plugin)
             self._clear_domain_cache()
 
-    def find_plugin(self, identifier: str) -> BaseGamePlugin | None:
-        """Find a registered plugin by game_id, domain_name, or display_name without fallback."""
-        key = identifier.lower().strip()
-        with self._lock:
-            plugin = self._plugins.get(key)
-            if plugin is not None:
-                return plugin
-            plugins = self._unique_plugins()
-
+    @staticmethod
+    def _match_loaded_primary(plugins: list[BaseGamePlugin], key: str) -> BaseGamePlugin | None:
         for p in plugins:
             if (
                 p.display_name.lower() == key
@@ -120,21 +216,106 @@ class GamePluginRegistry:
                 or p.domain_name.lower() == key
             ):
                 return p
+        return None
+
+    @staticmethod
+    def _match_loaded_storefront(plugins: list[BaseGamePlugin], key: str) -> BaseGamePlugin | None:
         for p in plugins:
             if any(slug and slug.lower() == key for slug in p.domains.values()):
                 return p
         return None
+
+    @classmethod
+    def _match_loaded_plugins(
+        cls, plugins: list[BaseGamePlugin], key: str
+    ) -> BaseGamePlugin | None:
+        return cls._match_loaded_primary(plugins, key) or cls._match_loaded_storefront(plugins, key)
+
+    @classmethod
+    def _plugin_matches_identifier(
+        cls, plugin: BaseGamePlugin, key: str, *, bundled_dir: str | None = None
+    ) -> bool:
+        if bundled_dir is not None and bundled_dir.lower() == key:
+            return True
+        return cls._match_loaded_plugins([plugin], key) is not None
+
+    def find_plugin(self, identifier: str) -> BaseGamePlugin | None:
+        """Find a registered plugin by game_id, domain_name, or display_name without fallback."""
+        key = identifier.lower().strip()
+        if not key:
+            return None
+        with self._lock:
+            plugin = self._plugins_map.get(key)
+            if plugin is not None:
+                return plugin
+            plugins = self._unique_plugins()
+            all_loaded = self._all_loaded
+            gen = self._reload_generation
+
+        primary_match = self._match_loaded_primary(plugins, key)
+        if primary_match is not None:
+            return primary_match
+
+        storefront_match = self._match_loaded_storefront(plugins, key)
+        if all_loaded:
+            return storefront_match
+
+        resolved, bundled_domain = self.overlay_loader.resolve_bundled_domain(identifier)
+        if resolved:
+            if bundled_domain is None:
+                return storefront_match
+            try:
+                loaded = self._load_plugin_from_domain(bundled_domain)
+            except Exception as err:
+                logger.error("Failed to load plugin for %s: %s", bundled_domain, err, exc_info=True)
+                return storefront_match
+            if loaded is None:
+                return storefront_match
+            with self._lock:
+                if self._reload_generation == gen:
+                    existing = self._plugins_map.get(loaded.domain_name.lower())
+                    if existing is None:
+                        self._index_plugin(self._plugins_map, loaded)
+                        candidate = loaded
+                    else:
+                        candidate = existing
+                    if self._plugin_matches_identifier(candidate, key, bundled_dir=bundled_domain):
+                        if (
+                            storefront_match is None
+                            or bundled_domain.lower() == key
+                            or self._match_loaded_primary([candidate], key) is not None
+                        ):
+                            return candidate
+                    return storefront_match
+                fresh = self._plugins_map.get(key)
+                if fresh is not None:
+                    return fresh
+                fresh_plugins = self._unique_plugins()
+                matched = self._match_loaded_plugins(fresh_plugins, key)
+                if matched is not None:
+                    return matched
+                if bundled_domain.lower() == key:
+                    return self._plugins_map.get(loaded.domain_name.lower())
+                return None
+
+        self._ensure_all_loaded()
+        with self._lock:
+            plugin = self._plugins_map.get(key)
+            if plugin is not None:
+                return plugin
+            plugins = self._unique_plugins()
+        return self._match_loaded_plugins(plugins, key)
 
     def get_plugin(self, identifier: str) -> BaseGamePlugin:
         """Get a plugin by game_id, domain_name, or display_name.
 
         Returns a GenericGamePlugin fallback if not found.
         """
+        found = self.find_plugin(identifier)
+        if found is not None:
+            return found
         with self._lock:
-            found = self.find_plugin(identifier)
-            if found is not None:
-                return found
-            generic = self._plugins.get("generic")
+            generic = self._plugins_map.get("generic")
 
         # Fallback to generic template
         logger.warning("No specific plugin found for '%s', using generic", identifier)
@@ -193,10 +374,20 @@ class GamePluginRegistry:
     def _unique_plugins(self) -> list[BaseGamePlugin]:
         """Returns list of unique plugins by domain_name."""
         with self._lock:
-            return list({p.domain_name.lower(): p for p in self._plugins.values()}.values())
+            return list({p.domain_name.lower(): p for p in self._plugins_map.values()}.values())
+
+    def get_configured_plugins(self) -> list[BaseGamePlugin]:
+        """Return unique loaded plugins with a deployment root without scanning presets."""
+        plugins = [
+            p
+            for p in self._unique_plugins()
+            if p.domain_name.lower() != "generic" and p.deployment_root is not None
+        ]
+        return sorted(plugins, key=lambda p: p.display_name)
 
     def get_all_plugins(self, include_templates: bool = False) -> list[BaseGamePlugin]:
         """Returns all unique registered plugins, excluding templates by default."""
+        self._ensure_all_loaded()
         plugins = self._unique_plugins()
         if not include_templates:
             plugins = [p for p in plugins if p.domain_name.lower() != "generic"]
@@ -222,6 +413,7 @@ class GamePluginRegistry:
 
         snapshot = BaseGamePlugin.from_dict({**plugin.to_dict(), "domain_name": domain_slug})
 
+        self._ensure_all_loaded()
         with self._mutation_lock:
             existing_plugins = self._unique_plugins()
             existing_same = next(
@@ -408,10 +600,8 @@ class GamePluginRegistry:
 
             active_gid = active_config.get_active_game_id() or active_config.active_game_id
             if active_gid and active_gid.lower() in {alias.lower() for alias in aliases}:
-                all_plugins = self.get_all_plugins()
-                remaining = [p for p in all_plugins if p.is_configured] or [
-                    p for p in all_plugins if p.deployment_root is not None
-                ]
+                configured = self.get_configured_plugins()
+                remaining = [p for p in configured if p.is_configured] or configured
                 active_config.active_game_id = (
                     (remaining[0].display_name or remaining[0].game_id) if remaining else ""
                 )

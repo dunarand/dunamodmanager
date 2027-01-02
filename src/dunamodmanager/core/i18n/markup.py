@@ -5,15 +5,6 @@ from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
-try:
-    import gi
-
-    gi.require_version("GLib", "2.0")
-    from gi.repository import GLib  # type: ignore[import-untyped, unused-ignore]
-except (ImportError, ValueError) as e:
-    logger.debug("GLib not available, falling back to pure Python entity escaping: %s", e)
-    GLib = None
-
 if TYPE_CHECKING:
     from dunamodmanager.core.i18n.manager import I18nManager
 
@@ -30,9 +21,6 @@ def safe_markup_escape(val: Any) -> str:
     if val is None:
         return ""
     clean = sanitize_display_text(val)
-    if GLib is not None:
-        return str(GLib.markup_escape_text(clean))
-    # Defensive fallback if GLib is not available
     return (
         clean.replace("&", "&amp;")
         .replace("<", "&lt;")

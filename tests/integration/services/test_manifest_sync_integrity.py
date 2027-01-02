@@ -105,7 +105,7 @@ def _setup_manifest_env(
     monkeypatch.setattr(config, "staging_root", staging_root)
     monkeypatch.setattr(config, "data_dir", db_path.parent)
     monkeypatch.setattr(config, "db_path", db_path)
-    monkeypatch.setattr(plugin_registry, "_plugins", {domain: plugin})
+    plugin_registry.register(plugin)
 
     db = DatabaseManager(db_path)
     with db.conn_mgr.get_connection() as conn:

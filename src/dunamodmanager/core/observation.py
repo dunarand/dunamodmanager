@@ -6,12 +6,6 @@ import stat
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from dunamodmanager.core.i18n import translate
-
-_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-
 MAX_MAPPING_BYTES = 4 * 1024 * 1024  # 4 MiB cap
 
 
@@ -24,6 +18,22 @@ class ObservationError(Exception):
         super().__init__(message)
         self.code = code
         self.details = details or {}
+
+
+def _load_yaml_text(path: Path, text: str) -> Any:
+    import yaml
+
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    try:
+        return yaml.load(text, Loader=loader)
+    except yaml.YAMLError as exc:
+        from dunamodmanager.core.i18n import translate
+
+        raise ObservationError(
+            "invalid_configuration",
+            translate("cli.inspect.invalid_configuration"),
+            {"path": str(path)},
+        ) from exc
 
 
 def load_mapping(path: Path, *, missing_ok: bool = False) -> dict[str, Any]:
@@ -47,20 +57,22 @@ def load_mapping(path: Path, *, missing_ok: bool = False) -> dict[str, Any]:
 
         text = raw_bytes.decode("utf-8")
         value = (
-            yaml.load(text, Loader=_YAML_LOADER)
-            if path.suffix in (".yaml", ".yml")
-            else json.loads(text)
+            _load_yaml_text(path, text) if path.suffix in (".yaml", ".yml") else json.loads(text)
         )
         if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
             raise ValueError("root must be a mapping with string keys")
         return value
+    except ObservationError:
+        raise
     except PermissionError:
         raise
     except FileNotFoundError:
         if missing_ok and not path.is_symlink():
             return {}
         raise
-    except (ValueError, yaml.YAMLError, UnicodeError, OSError) as exc:
+    except (ValueError, UnicodeError, OSError) as exc:
+        from dunamodmanager.core.i18n import translate
+
         raise ObservationError(
             "invalid_configuration",
             translate("cli.inspect.invalid_configuration"),

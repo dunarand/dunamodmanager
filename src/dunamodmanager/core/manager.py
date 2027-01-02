@@ -1,15 +1,16 @@
+from __future__ import annotations
+
 import logging
 import re
 import subprocess
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any
 
-from dunamodmanager.core.api import (
-    NexusAPIClient,
+from dunamodmanager.core.api.auth import (
     clear_oauth_tokens,
     delete_api_key,
     delete_github_token,
@@ -31,54 +32,56 @@ from dunamodmanager.core.models.enums import (
     ToolRunnerType,
     is_mod_dict_enabled,
 )
-from dunamodmanager.core.models.game_logs import DiagnosticSessionReport, LogTimeWindow
-from dunamodmanager.core.models.recipe import RecipeDriftResult, StagingRecipe
-from dunamodmanager.core.models.tool import Tool
-from dunamodmanager.core.models.tool_config import PreconfiguredTool
+from dunamodmanager.core.models.game_logs import LogTimeWindow
 from dunamodmanager.core.parser import (
     extract_mod_info,  # noqa: F401
     get_game_domain,
 )
-from dunamodmanager.core.plugins.models import LaunchResult
 from dunamodmanager.core.plugins.registry import plugin_registry
-from dunamodmanager.core.services import (
-    ActivityService,
-    BatchResult,
-    ConflictService,
-    DependencyService,
-    DeployOrderService,
-    DmmReleaseInfo,
-    DmmUpdateResult,
-    DmmUpdateService,
-    GameLauncherService,
-    GitHubModService,
-    GitHubRepoSummary,
-    LocalModScanner,
-    LogDiagnosticService,
-    ModService,
-    NexusService,
-    NxmService,
-    OffsiteModService,
-    ProfileService,
-    RepairService,
-    StagingRecipeService,
-    ThunderstoreModService,
-    ThunderstorePackageSummary,
-    ToolDiscoveryService,
-    ToolRunnerService,
-    UpdateService,
-    get_post_download_scheduler,
-)
-from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
-from dunamodmanager.core.services.bethesda.models import (
-    BethesdaLoadOrderState,
-    LoadOrderDependencyConfirmation,
-)
-from dunamodmanager.core.services.game_removal import GameRemovalOptions, remove_game
-from dunamodmanager.core.services.post_download_service import PostDownloadScheduler
-from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
-from dunamodmanager.core.services.staging_recipe_service import RecipeChangeResult
-from dunamodmanager.core.verifier import GameScanReport
+
+if TYPE_CHECKING:
+    from dunamodmanager.core.models.game_logs import DiagnosticSessionReport
+    from dunamodmanager.core.models.recipe import RecipeDriftResult, StagingRecipe
+    from dunamodmanager.core.models.tool import Tool
+    from dunamodmanager.core.models.tool_config import PreconfiguredTool
+    from dunamodmanager.core.plugins.models import LaunchResult
+    from dunamodmanager.core.services import (
+        ActivityService,
+        BatchResult,
+        ConflictService,
+        DependencyService,
+        DeployOrderService,
+        DmmReleaseInfo,
+        DmmUpdateResult,
+        DmmUpdateService,
+        GameLauncherService,
+        GitHubModService,
+        GitHubRepoSummary,
+        LocalModScanner,
+        LogDiagnosticService,
+        ModService,
+        NexusService,
+        NxmService,
+        OffsiteModService,
+        ProfileService,
+        RepairService,
+        StagingRecipeService,
+        ThunderstoreModService,
+        ThunderstorePackageSummary,
+        ToolDiscoveryService,
+        ToolRunnerService,
+        UpdateService,
+    )
+    from dunamodmanager.core.services.archive_transform_service import ArchiveTransformEngine
+    from dunamodmanager.core.services.bethesda.models import (
+        BethesdaLoadOrderState,
+        LoadOrderDependencyConfirmation,
+    )
+    from dunamodmanager.core.services.game_removal import GameRemovalOptions
+    from dunamodmanager.core.services.post_download_service import PostDownloadScheduler
+    from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
+    from dunamodmanager.core.services.staging_recipe_service import RecipeChangeResult
+    from dunamodmanager.core.verifier import GameScanReport
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +102,7 @@ class ModManager:
     ) -> None:
         """Create a manager, sharing the default Nexus client unless requested otherwise."""
         self._close_lock = threading.Lock()
+        self._service_lock = threading.RLock()
         self._closed = False
         self._defer_nexus_download_info = defer_nexus_download_info
         self._owned_fetch_queue = None
@@ -106,47 +110,356 @@ class ModManager:
         self._fetch_queue_lock = threading.Lock()
         self._vanilla_dirs_cache: dict[str, set[str]] = {}
         self._api = None
-        self._owned_nexus_client = NexusAPIClient() if own_nexus_client else None
+        if own_nexus_client:
+            from dunamodmanager.core.api.client import NexusAPIClient
+
+            self._owned_nexus_client = NexusAPIClient()
+        else:
+            self._owned_nexus_client = None
         self._config = None
         self._owns_db = db is None
         self._db = db if db is not None else DatabaseManager(self.config.db_path)
-        self.tool_runner_service = ToolRunnerService()
-        self.launcher_service = GameLauncherService(
-            db=self._db, tool_runner=self.tool_runner_service
-        )
-        self.nexus_service = NexusService(self.db, lambda: self.nexus_client)
-        self.local_mod_scanner = LocalModScanner(self._db, manager=self)
-        self.nxm_service = NxmService(
-            self._db,
-            manager=self,
-            fetch_requirements_fn=self.fetch_and_store_mod_requirements,
-        )
-        self.mod_service = ModService(self._db, manager=self, get_local_mods_fn=self.get_local_mods)
-        self.dependency_service = DependencyService(
-            self._db,
-            self.api,
-            manager=self,
-            get_local_mods_fn=self.get_local_mods,
-        )
-        self.profile_service = ProfileService(self._db, manager=self)
-        self.update_service = UpdateService(self._db, self.api)
-        self.repair_service = RepairService(
-            self._db, manager=self, get_local_mods_fn=self.get_local_mods
-        )
-        self.activity_service = ActivityService(self._db)
-        self.log_diagnostic_service = LogDiagnosticService()
-        self.tool_discovery_service = ToolDiscoveryService(db=self._db)
-        self.offsite_service = OffsiteModService(self._db, manager=self)
-        self.github_service = GitHubModService(self._db, manager=self)
-        self.thunderstore_service = ThunderstoreModService(self._db, manager=self)
-        self.deploy_order_service = DeployOrderService(self._db, manager=self)
-        self.conflict_service = ConflictService(self._db, manager=self)
-        self.staging_recipe_service = StagingRecipeService(self._db, manager=self)
-        self.archive_transform_service = ArchiveTransformEngine(self._db)
-        self.dmm_update_service = DmmUpdateService()
-        self.post_download_scheduler = _post_download_scheduler or get_post_download_scheduler(self)
+        self._tool_runner_service: ToolRunnerService | None = None
+        self._launcher_service: GameLauncherService | None = None
+        self._nexus_service: NexusService | None = None
+        self._local_mod_scanner: LocalModScanner | None = None
+        self._nxm_service: NxmService | None = None
+        self._mod_service: ModService | None = None
+        self._dependency_service: DependencyService | None = None
+        self._profile_service: ProfileService | None = None
+        self._update_service: UpdateService | None = None
+        self._repair_service: RepairService | None = None
+        self._activity_service: ActivityService | None = None
+        self._log_diagnostic_service: LogDiagnosticService | None = None
+        self._tool_discovery_service: ToolDiscoveryService | None = None
+        self._offsite_service: OffsiteModService | None = None
+        self._github_service: GitHubModService | None = None
+        self._thunderstore_service: ThunderstoreModService | None = None
+        self._deploy_order_service: DeployOrderService | None = None
+        self._conflict_service: ConflictService | None = None
+        self._staging_recipe_service: StagingRecipeService | None = None
+        self._archive_transform_service: ArchiveTransformEngine | None = None
+        self._dmm_update_service: DmmUpdateService | None = None
+        self._post_download_scheduler: PostDownloadScheduler | None = _post_download_scheduler
 
-    def __enter__(self) -> "ModManager":
+    def _get_or_create_service(self, attr: str, factory: Callable[[], Any]) -> Any:
+        existing = getattr(self, attr)
+        if existing is not None:
+            return existing
+        with self._service_lock:
+            existing = getattr(self, attr)
+            if existing is None:
+                existing = factory()
+                setattr(self, attr, existing)
+            return existing
+
+    @property
+    def tool_runner_service(self) -> ToolRunnerService:
+        def _build() -> ToolRunnerService:
+            from dunamodmanager.core.services.tool_runner_service import ToolRunnerService
+
+            return ToolRunnerService()
+
+        return self._get_or_create_service("_tool_runner_service", _build)
+
+    @tool_runner_service.setter
+    def tool_runner_service(self, value: ToolRunnerService) -> None:
+        self._tool_runner_service = value
+
+    @property
+    def launcher_service(self) -> GameLauncherService:
+        def _build() -> GameLauncherService:
+            from dunamodmanager.core.services.game_launcher_service import GameLauncherService
+
+            return GameLauncherService(db=self._db, tool_runner=self.tool_runner_service)
+
+        return self._get_or_create_service("_launcher_service", _build)
+
+    @launcher_service.setter
+    def launcher_service(self, value: GameLauncherService) -> None:
+        self._launcher_service = value
+
+    @property
+    def nexus_service(self) -> NexusService:
+        def _build() -> NexusService:
+            from dunamodmanager.core.services.nexus_service import NexusService
+
+            return NexusService(self.db, lambda: self.nexus_client)
+
+        return self._get_or_create_service("_nexus_service", _build)
+
+    @nexus_service.setter
+    def nexus_service(self, value: NexusService) -> None:
+        self._nexus_service = value
+
+    @property
+    def local_mod_scanner(self) -> LocalModScanner:
+        def _build() -> LocalModScanner:
+            from dunamodmanager.core.services.local_mod_scanner import LocalModScanner
+
+            return LocalModScanner(self._db, manager=self)
+
+        return self._get_or_create_service("_local_mod_scanner", _build)
+
+    @local_mod_scanner.setter
+    def local_mod_scanner(self, value: LocalModScanner) -> None:
+        self._local_mod_scanner = value
+
+    @property
+    def nxm_service(self) -> NxmService:
+        def _build() -> NxmService:
+            from dunamodmanager.core.services.nxm_service import NxmService
+
+            return NxmService(
+                self._db,
+                manager=self,
+                fetch_requirements_fn=self.fetch_and_store_mod_requirements,
+            )
+
+        return self._get_or_create_service("_nxm_service", _build)
+
+    @nxm_service.setter
+    def nxm_service(self, value: NxmService) -> None:
+        self._nxm_service = value
+
+    @property
+    def mod_service(self) -> ModService:
+        def _build() -> ModService:
+            from dunamodmanager.core.services.mod_service import ModService
+
+            return ModService(self._db, manager=self, get_local_mods_fn=self.get_local_mods)
+
+        return self._get_or_create_service("_mod_service", _build)
+
+    @mod_service.setter
+    def mod_service(self, value: ModService) -> None:
+        self._mod_service = value
+
+    @property
+    def dependency_service(self) -> DependencyService:
+        def _build() -> DependencyService:
+            from dunamodmanager.core.services.dependency import DependencyService
+
+            return DependencyService(
+                self._db,
+                self.api,
+                manager=self,
+                get_local_mods_fn=self.get_local_mods,
+            )
+
+        return self._get_or_create_service("_dependency_service", _build)
+
+    @dependency_service.setter
+    def dependency_service(self, value: DependencyService) -> None:
+        self._dependency_service = value
+
+    @property
+    def profile_service(self) -> ProfileService:
+        def _build() -> ProfileService:
+            from dunamodmanager.core.services.profile_service import ProfileService
+
+            return ProfileService(self._db, manager=self)
+
+        return self._get_or_create_service("_profile_service", _build)
+
+    @profile_service.setter
+    def profile_service(self, value: ProfileService) -> None:
+        self._profile_service = value
+
+    @property
+    def update_service(self) -> UpdateService:
+        def _build() -> UpdateService:
+            from dunamodmanager.core.services.update_service import UpdateService
+
+            return UpdateService(self._db, self.api)
+
+        return self._get_or_create_service("_update_service", _build)
+
+    @update_service.setter
+    def update_service(self, value: UpdateService) -> None:
+        self._update_service = value
+
+    @property
+    def repair_service(self) -> RepairService:
+        def _build() -> RepairService:
+            from dunamodmanager.core.services.repair_service import RepairService
+
+            return RepairService(self._db, manager=self, get_local_mods_fn=self.get_local_mods)
+
+        return self._get_or_create_service("_repair_service", _build)
+
+    @repair_service.setter
+    def repair_service(self, value: RepairService) -> None:
+        self._repair_service = value
+
+    @property
+    def activity_service(self) -> ActivityService:
+        def _build() -> ActivityService:
+            from dunamodmanager.core.services.activity_service import ActivityService
+
+            return ActivityService(self._db)
+
+        return self._get_or_create_service("_activity_service", _build)
+
+    @activity_service.setter
+    def activity_service(self, value: ActivityService) -> None:
+        self._activity_service = value
+
+    @property
+    def log_diagnostic_service(self) -> LogDiagnosticService:
+        def _build() -> LogDiagnosticService:
+            from dunamodmanager.core.services.logging import LogDiagnosticService
+
+            return LogDiagnosticService()
+
+        return self._get_or_create_service("_log_diagnostic_service", _build)
+
+    @log_diagnostic_service.setter
+    def log_diagnostic_service(self, value: LogDiagnosticService) -> None:
+        self._log_diagnostic_service = value
+
+    @property
+    def tool_discovery_service(self) -> ToolDiscoveryService:
+        def _build() -> ToolDiscoveryService:
+            from dunamodmanager.core.services.tool_discovery_service import ToolDiscoveryService
+
+            return ToolDiscoveryService(db=self._db)
+
+        return self._get_or_create_service("_tool_discovery_service", _build)
+
+    @tool_discovery_service.setter
+    def tool_discovery_service(self, value: ToolDiscoveryService) -> None:
+        self._tool_discovery_service = value
+
+    @property
+    def offsite_service(self) -> OffsiteModService:
+        def _build() -> OffsiteModService:
+            from dunamodmanager.core.services.offsite_service import OffsiteModService
+
+            return OffsiteModService(self._db, manager=self)
+
+        return self._get_or_create_service("_offsite_service", _build)
+
+    @offsite_service.setter
+    def offsite_service(self, value: OffsiteModService) -> None:
+        self._offsite_service = value
+
+    @property
+    def github_service(self) -> GitHubModService:
+        def _build() -> GitHubModService:
+            from dunamodmanager.core.services.github_service import GitHubModService
+
+            return GitHubModService(self._db, manager=self)
+
+        return self._get_or_create_service("_github_service", _build)
+
+    @github_service.setter
+    def github_service(self, value: GitHubModService) -> None:
+        self._github_service = value
+
+    @property
+    def thunderstore_service(self) -> ThunderstoreModService:
+        def _build() -> ThunderstoreModService:
+            from dunamodmanager.core.services.thunderstore_service import (
+                ThunderstoreModService,
+            )
+
+            return ThunderstoreModService(self._db, manager=self)
+
+        return self._get_or_create_service("_thunderstore_service", _build)
+
+    @thunderstore_service.setter
+    def thunderstore_service(self, value: ThunderstoreModService) -> None:
+        self._thunderstore_service = value
+
+    @property
+    def deploy_order_service(self) -> DeployOrderService:
+        def _build() -> DeployOrderService:
+            from dunamodmanager.core.services.deploy_order_service import DeployOrderService
+
+            return DeployOrderService(self._db, manager=self)
+
+        return self._get_or_create_service("_deploy_order_service", _build)
+
+    @deploy_order_service.setter
+    def deploy_order_service(self, value: DeployOrderService) -> None:
+        self._deploy_order_service = value
+
+    @property
+    def conflict_service(self) -> ConflictService:
+        def _build() -> ConflictService:
+            from dunamodmanager.core.services.conflict_service import ConflictService
+
+            return ConflictService(self._db, manager=self)
+
+        return self._get_or_create_service("_conflict_service", _build)
+
+    @conflict_service.setter
+    def conflict_service(self, value: ConflictService) -> None:
+        self._conflict_service = value
+
+    @property
+    def staging_recipe_service(self) -> StagingRecipeService:
+        def _build() -> StagingRecipeService:
+            from dunamodmanager.core.services.staging_recipe_service import StagingRecipeService
+
+            return StagingRecipeService(self._db, manager=self)
+
+        return self._get_or_create_service("_staging_recipe_service", _build)
+
+    @staging_recipe_service.setter
+    def staging_recipe_service(self, value: StagingRecipeService) -> None:
+        self._staging_recipe_service = value
+
+    @property
+    def archive_transform_service(self) -> ArchiveTransformEngine:
+        def _build() -> ArchiveTransformEngine:
+            from dunamodmanager.core.services.archive_transform_service import (
+                ArchiveTransformEngine,
+            )
+
+            return ArchiveTransformEngine(self._db)
+
+        return self._get_or_create_service("_archive_transform_service", _build)
+
+    @archive_transform_service.setter
+    def archive_transform_service(self, value: ArchiveTransformEngine) -> None:
+        self._archive_transform_service = value
+
+    @property
+    def dmm_update_service(self) -> DmmUpdateService:
+        def _build() -> DmmUpdateService:
+            from dunamodmanager.core.services.dmm_update_service import DmmUpdateService
+
+            return DmmUpdateService()
+
+        return self._get_or_create_service("_dmm_update_service", _build)
+
+    @dmm_update_service.setter
+    def dmm_update_service(self, value: DmmUpdateService) -> None:
+        self._dmm_update_service = value
+
+    @property
+    def active_post_download_scheduler(self) -> PostDownloadScheduler | None:
+        """Return the post-download scheduler only if it has already been initialized."""
+        return self._post_download_scheduler
+
+    @property
+    def post_download_scheduler(self) -> PostDownloadScheduler:
+        def _build() -> PostDownloadScheduler:
+            from dunamodmanager.core.services.post_download_service import (
+                get_post_download_scheduler,
+            )
+
+            return get_post_download_scheduler(self)
+
+        return self._get_or_create_service("_post_download_scheduler", _build)
+
+    @post_download_scheduler.setter
+    def post_download_scheduler(self, value: PostDownloadScheduler) -> None:
+        self._post_download_scheduler = value
+
+    def __enter__(self) -> ModManager:
         return self
 
     def __exit__(self, *args: Any) -> None:
@@ -170,13 +483,18 @@ class ModManager:
                 cleanup.callback(self._db.close)
             if self._owned_nexus_client is not None:
                 cleanup.callback(self._owned_nexus_client.close)
-            cleanup.callback(self.github_service.close)
-            cleanup.callback(self.thunderstore_service.close)
-            cleanup.callback(self.conflict_service.close)
-            cleanup.callback(self.tool_runner_service.close)
-            cleanup.callback(self.launcher_service.close)
-            cleanup.callback(self.nxm_service.close)
-            self.post_download_scheduler.release_manager(self)
+            for service in (
+                self._github_service,
+                self._thunderstore_service,
+                self._conflict_service,
+                self._tool_runner_service,
+                self._launcher_service,
+                self._nxm_service,
+            ):
+                if service is not None:
+                    cleanup.callback(service.close)
+            if self._post_download_scheduler is not None:
+                self._post_download_scheduler.release_manager(self)
 
     @property
     def api(self) -> Any:
@@ -235,8 +553,10 @@ class ModManager:
 
         replace_nexus_fetch_client(self, val)
         client = self.api
-        self.dependency_service.api = client
-        self.update_service.api = client
+        if self._dependency_service is not None:
+            self._dependency_service.api = client
+        if self._update_service is not None:
+            self._update_service.api = client
 
     @property
     def nexus_client(self) -> Any:
@@ -260,30 +580,32 @@ class ModManager:
         owned_previous = getattr(self, "_owns_db", False)
         self._owns_db = False
         self._db = val
-        for name in (
-            "launcher_service",
-            "nexus_service",
-            "local_mod_scanner",
-            "nxm_service",
-            "mod_service",
-            "dependency_service",
-            "profile_service",
-            "update_service",
-            "repair_service",
-            "activity_service",
-            "offsite_service",
-            "github_service",
-            "thunderstore_service",
-            "conflict_service",
-            "staging_recipe_service",
-            "tool_discovery_service",
+        for attr in (
+            "_launcher_service",
+            "_nexus_service",
+            "_local_mod_scanner",
+            "_nxm_service",
+            "_mod_service",
+            "_dependency_service",
+            "_profile_service",
+            "_update_service",
+            "_repair_service",
+            "_activity_service",
+            "_offsite_service",
+            "_github_service",
+            "_thunderstore_service",
+            "_conflict_service",
+            "_staging_recipe_service",
+            "_tool_discovery_service",
         ):
-            service = getattr(self, name, None)
+            service = getattr(self, attr, None)
             if service is not None:
                 service.db = val
-        if hasattr(self, "deploy_order_service"):
-            self.deploy_order_service._db = val
-            self.deploy_order_service.clear_orderable_cache()
+        if self._deploy_order_service is not None:
+            self._deploy_order_service._db = val
+            self._deploy_order_service.clear_orderable_cache()
+        if self._archive_transform_service is not None:
+            self._archive_transform_service.db = val
         if owned_previous and previous is not None:
             previous.close()
 
@@ -306,7 +628,7 @@ class ModManager:
         """Returns sorted list of display names for all managed games."""
         display_names: set[str] = set()
 
-        for p in plugin_registry.get_all_plugins():
+        for p in plugin_registry.get_configured_plugins():
             if p.is_configured:
                 if p.display_name:
                     display_names.add(p.display_name)
@@ -323,16 +645,20 @@ class ModManager:
     def remove_game(self, domain: str, options: GameRemovalOptions) -> bool:
         """Remove the game's configuration and selected mod data."""
         from dunamodmanager.core.downloader import downloader
+        from dunamodmanager.core.services.game_removal import remove_game
 
         plugin = plugin_registry.find_plugin(domain)
         canonical_domain = plugin.domain_name if plugin else domain
 
         def _cleanup_after_removal() -> None:
             downloader.purge_game_jobs(canonical_domain)
-            self.post_download_scheduler.cancel_game(canonical_domain)
+            if self._post_download_scheduler is not None:
+                self._post_download_scheduler.cancel_game(canonical_domain)
             if options.staging or options.deployed or options.prune_database:
-                self.conflict_service.clear_cache(clear_manifests=True)
-                self.deploy_order_service.clear_orderable_cache()
+                if self._conflict_service is not None:
+                    self._conflict_service.clear_cache(clear_manifests=True)
+                if self._deploy_order_service is not None:
+                    self._deploy_order_service.clear_orderable_cache()
             if options.prune_database:
                 from dunamodmanager.core.cache.memory_cache import memory_cache
 
@@ -340,15 +666,16 @@ class ModManager:
             cache_keys = {k for k in (canonical_domain, domain) if k}
             if plugin is not None:
                 cache_keys.update(k for k in (plugin.game_id, plugin.display_name) if k)
-            for cache in (
-                self._vanilla_dirs_cache,
-                self.mod_service._vanilla_dirs_cache,
-                self.mod_service.inspector_service._vanilla_dirs_cache,
-            ):
+            caches = [self._vanilla_dirs_cache]
+            if self._mod_service is not None:
+                caches.append(self._mod_service._vanilla_dirs_cache)
+                caches.append(self._mod_service.inspector_service._vanilla_dirs_cache)
+            for cache in caches:
                 for key in cache_keys:
                     cache.pop(key, None)
-            for key in cache_keys:
-                self.log_diagnostic_service.invalidate_cache(key)
+            if self._log_diagnostic_service is not None:
+                for key in cache_keys:
+                    self._log_diagnostic_service.invalidate_cache(key)
 
         if options.downloads or options.staging or options.deployed or options.prune_database:
             with downloader.block_game_downloads(canonical_domain):
@@ -387,6 +714,7 @@ class ModManager:
         Parses an nxm:// URL, validates if the file needs downloading,
         fetches metadata/links, and starts the download.
         """
+        _ = self.post_download_scheduler
         if self._defer_nexus_download_info:
             self.configure_nexus_fetch_queue()
         return self.nxm_service.handle_nxm_url(
@@ -872,6 +1200,8 @@ class ModManager:
 
     @property
     def provider_identity_service(self) -> ProviderIdentityService:
+        from dunamodmanager.core.services.provider_identity_service import ProviderIdentityService
+
         return ProviderIdentityService(self.db)
 
     def get_mod_identity(self, game_name: str, mod_uid: str) -> ModIdentity:
@@ -1146,6 +1476,7 @@ class ModManager:
         on_queued: Any = None,
     ) -> str:
         """Download a release archive asset from GitHub and register the mod."""
+        _ = self.post_download_scheduler
         return self.github_service.download_release_asset(
             game_id=game_name,
             github_url=github_url,
@@ -1229,6 +1560,7 @@ class ModManager:
         on_queued: Any = None,
     ) -> str:
         """Download a package archive from Thunderstore and register the mod."""
+        _ = self.post_download_scheduler
         return self.thunderstore_service.download_package(
             game_id=game_name,
             url_or_slug=url_or_slug,
@@ -1252,6 +1584,7 @@ class ModManager:
         on_queued: Any = None,
     ) -> str | None:
         """Parses a ror2mm:// URL, resolves package/community, and downloads the package."""
+        _ = self.post_download_scheduler
         return self.thunderstore_service.handle_ror2mm_url(
             ror2mm_url,
             game_name=game_name,
@@ -2288,6 +2621,7 @@ class ModManager:
             )
             url = links[0].get("URI") if links else None
         if url:
+            _ = self.post_download_scheduler
             if self._defer_nexus_download_info:
                 self.configure_nexus_fetch_queue()
             queue = self.nexus_fetch_queue

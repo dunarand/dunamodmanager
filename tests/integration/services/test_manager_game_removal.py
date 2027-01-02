@@ -54,21 +54,20 @@ def configured_manager(
     )
     registry.save_plugin(other_plugin)
 
-    old_plugins = plugin_registry._plugins
     old_overlay = plugin_registry.overlay_loader
     old_plugins_dir = plugin_registry.plugins_dir
-    plugin_registry._plugins = registry._plugins
     plugin_registry.overlay_loader = overlay
     plugin_registry.plugins_dir = overlay.user_dir
+    plugin_registry.reload_all()
 
     manager = ModManager(db=isolated_db)
     manager.config = settings
 
     def _restore() -> None:
         manager.close()
-        plugin_registry._plugins = old_plugins
         plugin_registry.overlay_loader = old_overlay
         plugin_registry.plugins_dir = old_plugins_dir
+        plugin_registry.reload_all()
         downloader.reset()
 
     request.addfinalizer(_restore)

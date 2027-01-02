@@ -1,18 +1,22 @@
 """Modal dialog to view and un-ignore mod updates."""
 
+from __future__ import annotations
+
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from gi.repository import Adw, Gtk
 
 from dunamodmanager.core.i18n import translate
-from dunamodmanager.core.manager import ModManager
 from dunamodmanager.core.parser import get_game_domain
 from dunamodmanager.gui import symbolic_icons as icons
 from dunamodmanager.gui.utils.async_helpers import run_in_background
 from dunamodmanager.gui.utils.keybindings import bind_escape_to_close
 from dunamodmanager.gui.utils.markup import make_plain_action_row
 from dunamodmanager.gui.utils.text_overflow import configure_action_row_overflow
+
+if TYPE_CHECKING:
+    from dunamodmanager.core.manager import ModManager
 
 logger = logging.getLogger(__name__)
 

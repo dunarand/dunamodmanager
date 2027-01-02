@@ -239,3 +239,14 @@ def test_scope_wait_is_bounded_when_manager_does_not_move_process():
     ):
         assert not _wait_for_application_scope("app-test.scope")
     wait.assert_not_called()
+
+
+def test_application_scope_skips_dbus_when_already_in_app_scope():
+    from dunamodmanager.core.utils.process_identity import register_application_scope
+
+    with (
+        patch("pathlib.Path.read_text", return_value=f"0::/app.slice/app-{APP_ID}-1234.scope\n"),
+        patch("gi.repository.Gio.bus_get_sync") as get_bus,
+    ):
+        register_application_scope()
+    get_bus.assert_not_called()

@@ -456,7 +456,7 @@ class GamesSection:
                 if visible_name not in (None, "list", "empty") and library_pane is not None:
                     library_pane.sync_selection_to_view(visible_name)
                 else:
-                    self.nav_list.select_row(self._game_row)
+                    self._select_row_silently(self._game_row)
                 self.window._is_initializing_games = False
                 return
 
@@ -645,11 +645,21 @@ class GamesSection:
             if visible_name not in (None, "list", "empty") and library_pane is not None:
                 library_pane.sync_selection_to_view(visible_name)
             else:
-                self.nav_list.select_row(game_row)
+                self._select_row_silently(game_row)
 
             self.window._is_initializing_games = False
         finally:
             self._is_refreshing = False
+
+    def _select_row_silently(self, row: Gtk.ListBoxRow | None) -> None:
+        """Select a sidebar row without triggering a redundant navigation callback."""
+        library_pane = getattr(self.window, "library_pane", None)
+        handler_id = getattr(library_pane, "_nav_selected_handler", None)
+        if handler_id is not None and self.nav_list.handler_is_connected(handler_id):
+            with self.nav_list.handler_block(handler_id):
+                self.nav_list.select_row(row)
+        else:
+            self.nav_list.select_row(row)
 
     def refresh_game_banner(self, game_id: str) -> None:
         """Refresh the cover banner image for the active game row in the sidebar."""

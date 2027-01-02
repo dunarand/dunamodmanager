@@ -13,11 +13,9 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk
 
-from dunamodmanager.core.constants.app import APP_VERSION
 from dunamodmanager.core.events import ActivityFeedUpdated, event_bus
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.i18n import translate, translate_plural
-from dunamodmanager.core.services.mod_metadata_sync import ModCheckStatus, parse_and_fetch_mods
 from dunamodmanager.gui.controllers.base import (
     BaseController,
     get_active_game_id,
@@ -29,6 +27,7 @@ from dunamodmanager.gui.utils.desktop import open_url
 from dunamodmanager.gui.utils.markup import make_plain_toast
 
 if TYPE_CHECKING:
+    from dunamodmanager.core.services.mod_metadata_sync import ModCheckStatus
     from dunamodmanager.gui.main_window import MainWindow
 
 logger = logging.getLogger(__name__)
@@ -202,6 +201,8 @@ class UpdateCheckController(BaseController):
         def _task():
             result = self._run_update_check(game_name, cancel_token, _on_progress)
             outcomes = result[0] if isinstance(result, tuple) and result else {}
+            from dunamodmanager.core.services.mod_metadata_sync import ModCheckStatus
+
             all_failed = bool(outcomes) and all(
                 status == ModCheckStatus.FAILED for status in outcomes.values()
             )
@@ -489,6 +490,8 @@ class UpdateCheckController(BaseController):
         is_scheduled: bool = False,
         target_game: str | None = None,
     ) -> int:
+        from dunamodmanager.core.services.mod_metadata_sync import ModCheckStatus
+
         counts = Counter(outcomes.values())
         checked = counts[ModCheckStatus.CHECKED]
         skipped = counts[ModCheckStatus.SKIPPED]
@@ -588,6 +591,8 @@ class UpdateCheckController(BaseController):
         known_activity_keys = self.manager.get_known_activity_keys(game_name)
         manager_client = getattr(self.manager, "nexus_client", None)
         shared_client = manager_client if isinstance(manager_client, NexusAPIClient) else None
+        from dunamodmanager.core.services.mod_metadata_sync import parse_and_fetch_mods
+
         outcomes = parse_and_fetch_mods(
             game_name,
             force_fetch=True,
@@ -1113,6 +1118,8 @@ class UpdateCheckController(BaseController):
                         )
                     )
                     return
+                from dunamodmanager.core.constants.app import APP_VERSION
+
                 curr_ver = getattr(self.manager.dmm_update_service, "current_version", APP_VERSION)
                 toast = make_plain_toast(
                     translate(
@@ -1138,3 +1145,15 @@ class UpdateCheckController(BaseController):
                 )
 
         run_in_background(task=worker, on_success=on_success, on_error=on_error)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ModCheckStatus":
+        from dunamodmanager.core.services.mod_metadata_sync import ModCheckStatus
+
+        return ModCheckStatus
+    if name == "APP_VERSION":
+        from dunamodmanager.core.constants.app import APP_VERSION
+
+        return APP_VERSION
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

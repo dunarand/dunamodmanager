@@ -4,9 +4,12 @@ from unittest.mock import MagicMock
 
 import gi
 import pytest
+import requests
 
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf  # type: ignore # noqa: E402
+
+_ORIG_SESSION_GET = requests.Session.get
 
 from dunamodmanager.core.config import config  # noqa: E402
 from dunamodmanager.core.plugins.assets import (  # noqa: E402
@@ -141,7 +144,6 @@ def test_normalize_and_save_cover_image_invalid_file(tmp_path: Path) -> None:
 
 
 def test_get_game_cover_path_hierarchy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dunamodmanager.core.plugins import assets
 
     cache_dir = tmp_path / "cache"
     monkeypatch.setattr(config, "image_cache_dir", cache_dir)
@@ -186,7 +188,7 @@ def test_get_game_cover_path_hierarchy(tmp_path: Path, monkeypatch: pytest.Monke
 
     cdn_art = _create_dummy_image(tmp_path / "cdn.jpg", 640, 360).read_bytes()
     get_cover = MagicMock(return_value=_streamed_response(cdn_art[:64], cdn_art[64:]))
-    monkeypatch.setattr(assets._CoverSession, "get", get_cover)
+    monkeypatch.setattr(requests.Session, "get", get_cover)
     plugin.cover_url = "https://example.test/cover.jpg"
     cov3 = get_game_cover_path(plugin, download_if_missing=True)
     assert cov3 is not None
@@ -241,9 +243,7 @@ def artwork_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(config, "image_cache_dir", tmp_path / "cache")
     monkeypatch.setattr(assets, "find_steam_app_artwork", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("dunamodmanager.core.plugins.registry.plugin_registry", MagicMock())
-    monkeypatch.setattr(
-        assets._CoverSession, "get", MagicMock(side_effect=assets.requests.ConnectionError)
-    )
+    monkeypatch.setattr(requests.Session, "get", MagicMock(side_effect=requests.ConnectionError))
     return BaseGamePlugin(game_id="test_game", domain_name="test_game", display_name="Test Game")
 
 
@@ -337,7 +337,6 @@ def test_download_prefers_hero_and_rejects_corrupt_response(
     artwork_cache: BaseGamePlugin,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from dunamodmanager.core.plugins import assets
 
     artwork_cache.steam_app_id = "99999"
     artwork_cache.cover_url = "https://example.test/invalid.jpg"
@@ -348,7 +347,7 @@ def test_download_prefers_hero_and_rejects_corrupt_response(
         requested.append(url)
         return _streamed_response(b"corrupt" if len(requested) == 1 else source.read_bytes())
 
-    monkeypatch.setattr(assets._CoverSession, "get", download)
+    monkeypatch.setattr(requests.Session, "get", download)
     original = get_game_cover_path(artwork_cache, original=True)
     assert original is not None and original.read_bytes() == source.read_bytes()
     assert requested[0] == artwork_cache.cover_url
@@ -370,7 +369,7 @@ def test_remote_cover_stops_reading_when_stream_exceeds_limit(
         pytest.fail("Oversized response continued streaming")
 
     response.iter_content.return_value = body()
-    monkeypatch.setattr(assets._CoverSession, "get", lambda *_a, **_kw: response)
+    monkeypatch.setattr(requests.Session, "get", lambda *_a, **_kw: response)
     assert get_game_cover_path(artwork_cache) is None
     response.__exit__.assert_called_once()
 
@@ -393,7 +392,7 @@ def test_oversized_cover_is_reported_once_and_can_be_retried_explicitly(
     response = _streamed_response()
     response.headers = {"Content-Length": str(assets.MAX_COVER_BYTES + 1)}
     fetch = MagicMock(return_value=response)
-    monkeypatch.setattr(assets._CoverSession, "get", fetch)
+    monkeypatch.setattr(requests.Session, "get", fetch)
 
     with pytest.raises(assets.CoverTooLargeError):
         assets.save_remote_game_cover(candidate)
@@ -420,18 +419,17 @@ def test_oversized_cover_is_reported_once_and_can_be_retried_explicitly(
 def test_https_cover_rejects_a_downgrade_without_reading_the_redirect(
     artwork_cache: BaseGamePlugin, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from dunamodmanager.core.plugins import assets
 
     artwork_cache.cover_url = "https://127.0.0.1/cover.jpg"
-    response = assets.requests.Response()
+    response = requests.Response()
     response.status_code = 302
     response.headers["Location"] = "http://127.0.0.1/cover.jpg"
     response.raw = MagicMock()
     response.raw.stream.side_effect = AssertionError("Redirect body was read")
     send = MagicMock(return_value=response)
-    monkeypatch.setattr(assets.requests.adapters.HTTPAdapter, "send", send)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
     # Use the real Session.get, exercising requests' redirect preparation.
-    monkeypatch.setattr(assets._CoverSession, "get", assets.requests.Session.get)
+    monkeypatch.setattr(requests.Session, "get", _ORIG_SESSION_GET)
 
     assert get_game_cover_path(artwork_cache) is None
     assert send.call_count == 1
@@ -466,7 +464,7 @@ def test_steam_card_prefers_capsule_without_replacing_the_original(
     monkeypatch.setattr(assets, "find_steam_app_artwork", find_steam_app_artwork)
     monkeypatch.setattr("dunamodmanager.core.steam.find_steam_roots", lambda: [steam_root])
     get = MagicMock(return_value=_streamed_response(capsule))
-    monkeypatch.setattr(assets._CoverSession, "get", get)
+    monkeypatch.setattr(requests.Session, "get", get)
 
     assert assets.get_game_cover_bytes(artwork_cache, original=True) == hero
     assert assets.get_steam_card_artwork(artwork_cache) == capsule
@@ -511,7 +509,7 @@ def test_changed_url_retains_old_pair_offline_then_replaces_both(
     second = _create_dummy_image(tmp_path / "second.jpg", 2400, 1200)
     artwork_cache.cover_url = "https://example.test/first.jpg"
     monkeypatch.setattr(
-        assets._CoverSession,
+        requests.Session,
         "get",
         lambda *_args, **_kwargs: _streamed_response(first.read_bytes()),
     )
@@ -519,13 +517,11 @@ def test_changed_url_retains_old_pair_offline_then_replaces_both(
     old_original = get_game_cover_path(artwork_cache, original=True)
     assert old_thumb is not None and old_original is not None
     artwork_cache.cover_url = "https://example.test/second.jpg"
-    monkeypatch.setattr(
-        assets._CoverSession, "get", MagicMock(side_effect=assets.requests.ConnectionError)
-    )
+    monkeypatch.setattr(requests.Session, "get", MagicMock(side_effect=requests.ConnectionError))
     assert assets.refresh_game_cover(artwork_cache) == old_thumb
     assert old_original.read_bytes() == first.read_bytes()
     monkeypatch.setattr(
-        assets._CoverSession,
+        requests.Session,
         "get",
         lambda *_args, **_kwargs: _streamed_response(second.read_bytes()),
     )

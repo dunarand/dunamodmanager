@@ -4,9 +4,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from gi.repository import Gio, GLib, Gtk
 
-from dunamodmanager.gui.help_window import HelpWindow
 from dunamodmanager.gui.models import ModItem
-from dunamodmanager.gui.preferences import PreferencesWindow
 from dunamodmanager.gui.utils.markup import make_plain_toast
 
 if TYPE_CHECKING:
@@ -333,6 +331,8 @@ class MainWindowActionsMixin:
     def _open_preferences(self) -> None:
         if self._subscriptions_cleaned:
             return
+        from dunamodmanager.gui.preferences import PreferencesWindow
+
         transient_for = self if isinstance(self, Gtk.Window) else None
         pref_win = PreferencesWindow.open(
             transient_for=transient_for, manager=self.manager, appearance=self.appearance
@@ -375,6 +375,8 @@ class MainWindowActionsMixin:
         WikiHelpWindow.open(transient_for=transient_for)
 
     def on_help_action(self, action: Gio.SimpleAction | None, param) -> None:
+        from dunamodmanager.gui.help_window import HelpWindow
+
         transient_for = self if isinstance(self, Gtk.Window) else None
         HelpWindow.open(transient_for=transient_for)
 
@@ -389,6 +391,7 @@ class MainWindowActionsMixin:
             set_locale,
             translate,
         )
+        from dunamodmanager.gui.help_window import HelpWindow
         from dunamodmanager.gui.utils.async_helpers import run_in_background
         from dunamodmanager.gui.wiki_help_window import WikiHelpWindow
 

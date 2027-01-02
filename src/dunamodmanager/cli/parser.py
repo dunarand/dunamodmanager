@@ -5,7 +5,7 @@ import sys
 from collections.abc import Sequence
 from typing import NoReturn, Protocol
 
-from dunamodmanager.core.constants.app import APP_NAME, APP_RELEASE_STAGE, APP_VERSION
+from dunamodmanager.core.constants.app import APP_NAME
 from dunamodmanager.core.constants.starters import STARTER_TYPES
 from dunamodmanager.core.i18n import translate
 
@@ -59,6 +59,8 @@ def positive_count(value: str) -> int:
 
 
 def build_parser() -> Parser:
+    from dunamodmanager.core.constants.app import APP_RELEASE_STAGE, APP_VERSION
+
     parser = Parser(
         prog="dmm",
         description=translate("cli.help.description"),

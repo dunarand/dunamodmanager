@@ -1010,3 +1010,28 @@ def test_hook_literals_distinguish_display_copy_from_identifiers(tmp_path):
         "return_value = StepResult.resolution(label=f'Fix {item}')\n"
     )
     assert sorted(hook_literals(hook)) == [(1, "Untranslated"), (2, "Fix {}")]
+
+
+def test_validate_bundled_index_detects_missing_and_stale_index(tmp_path: Path) -> None:
+    import validate_plugin
+
+    plugins_dir = tmp_path / "plugins"
+    game_dir = plugins_dir / "sample_game"
+    game_dir.mkdir(parents=True)
+    (game_dir / "game.yaml").write_text(
+        'domain_name: "sample_game"\ngame_id: "Sample Game"\ndisplay_name: "Sample Game"\n',
+        encoding="utf-8",
+    )
+
+    missing_errors = validate_plugin.validate_bundled_index(plugins_dir)
+    assert any("Missing bundled plugin index" in err for err in missing_errors)
+
+    validate_plugin.write_bundled_index(plugins_dir)
+    assert validate_plugin.validate_bundled_index(plugins_dir) == []
+
+    (game_dir / "game.yaml").write_text(
+        'domain_name: "sample_game"\ngame_id: "Sample Game"\ndisplay_name: "Renamed Game"\n',
+        encoding="utf-8",
+    )
+    stale_errors = validate_plugin.validate_bundled_index(plugins_dir)
+    assert any("Stale bundled plugin index" in err for err in stale_errors)

@@ -5,33 +5,19 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import stat
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from dunamodmanager.core.config import AppConfig
-from dunamodmanager.core.db.manager import DatabaseManager
-from dunamodmanager.core.models.enums import ModStatus
-from dunamodmanager.core.models.mod_identity import normalize_game_domain
-from dunamodmanager.core.plugins.base import BaseGamePlugin
-from dunamodmanager.core.plugins.models import DeploymentManifest
-from dunamodmanager.core.plugins.registry import GamePluginRegistry
-from dunamodmanager.core.services.game_removal_journal import (
-    GameRemovalJournal,
-    lock_game_removal,
-)
-from dunamodmanager.core.services.relink_transaction import (
-    RELINK_RECOVERY_PREFIX,
-    RELINK_TXN_PREFIX,
-    replay_interrupted_relink_journals,
-)
-from dunamodmanager.core.services.tool_config_loader import (
-    ToolConfigLoader,
-    find_user_tools_yamls,
-)
-from dunamodmanager.core.staging import retire_mod_deployment
-from dunamodmanager.core.utils.strings import extract_mod_uid_from_staging_dir_name
+if TYPE_CHECKING:
+    from dunamodmanager.core.config import AppConfig
+    from dunamodmanager.core.db.manager import DatabaseManager
+    from dunamodmanager.core.plugins.base import BaseGamePlugin
+    from dunamodmanager.core.plugins.registry import GamePluginRegistry
+    from dunamodmanager.core.services.game_removal_journal import GameRemovalJournal
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +85,9 @@ def _existing_storage_dirs(paths: set[Path]) -> list[Path]:
 
 def _load_library_ownership(db: DatabaseManager, plugin: BaseGamePlugin) -> _LibraryOwnership:
     """Snapshot retained game ownership records across DB tables before removal planning."""
+    from dunamodmanager.core.models.enums import ModStatus
+    from dunamodmanager.core.models.mod_identity import normalize_game_domain
+
     normalized_domain = normalize_game_domain(plugin.domain_name)
     self_keys = {
         key.casefold() for key in (normalized_domain, plugin.domain_name, plugin.game_id) if key
@@ -164,6 +153,8 @@ def _is_verified_staged_dir(
     canonical_parent: bool,
 ) -> bool:
     """Verify whether a child directory belongs to this game's staging inventory."""
+    from dunamodmanager.core.utils.strings import extract_mod_uid_from_staging_dir_name
+
     name_uid = extract_mod_uid_from_staging_dir_name(child.name).lower()
     if canonical_parent:
         return (
@@ -245,6 +236,12 @@ def _legacy_staging_has_ownership(directory: Path, ownership: _LibraryOwnership)
 
 def _settle_pending_relink_recovery(db: DatabaseManager, staging_dirs: list[Path]) -> None:
     """Replay pending relink journals for this game's staging directories before removal."""
+    from dunamodmanager.core.services.relink_transaction import (
+        RELINK_RECOVERY_PREFIX,
+        RELINK_TXN_PREFIX,
+        replay_interrupted_relink_journals,
+    )
+
     txn_dirs: list[Path] = []
     scan_dirs: list[Path] = []
     for sdir in staging_dirs:
@@ -277,6 +274,8 @@ def _verify_required_target_roots(
     has_active_db_mods: bool,
 ) -> None:
     """Fail before mutating anything if a required deployment target root is offline."""
+    from dunamodmanager.core.plugins.models import DeploymentManifest
+
     required_roots: set[Path] = set()
     for mod_dir in mod_dirs:
         manifest_path = mod_dir / ".dmm_manifest.json"
@@ -347,20 +346,46 @@ def recover_game_removal(
     registry: GamePluginRegistry, config: AppConfig, db: DatabaseManager
 ) -> None:
     """Recover before loading the desktop library. A running removal owns its journal."""
+    from dunamodmanager.core.services.game_removal_journal import (
+        GameRemovalJournal,
+        lock_game_removal,
+    )
+
     with lock_game_removal(db, wait=False) as acquired:
         if acquired:
             _recover(GameRemovalJournal(db), registry, config)
+
+
+def _has_pending_game_removal_journal(db_path: Path) -> bool:
+    """Cheap read-only SQLite probe to avoid initializing DB/plugins when no journal exists."""
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM game_removal_journal WHERE position = 0 LIMIT 1"
+            ).fetchone()
+            return row is not None
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return False
+        return True
+    except sqlite3.Error, OSError:
+        return True
 
 
 def recover_game_removal_on_startup() -> None:
     """Open the existing library for recovery before the GTK main loop starts."""
     from dunamodmanager.core.config import config
 
-    if config.db_path.is_file():
-        from dunamodmanager.core.plugins.registry import plugin_registry
+    if not config.db_path.is_file():
+        return
+    if not _has_pending_game_removal_journal(config.db_path):
+        return
+    from dunamodmanager.core.db.manager import DatabaseManager
+    from dunamodmanager.core.plugins.registry import plugin_registry
 
-        with closing(DatabaseManager(config.db_path)) as db:
-            recover_game_removal(plugin_registry, config, db)
+    with closing(DatabaseManager(config.db_path)) as db:
+        recover_game_removal(plugin_registry, config, db)
 
 
 def remove_game(
@@ -373,6 +398,11 @@ def remove_game(
     publish_event: bool = True,
 ) -> bool:
     """Remove the selected data and report whether all temporary backups were erased."""
+    from dunamodmanager.core.services.game_removal_journal import (
+        GameRemovalJournal,
+        lock_game_removal,
+    )
+
     with lock_game_removal(db), db.get_deployment_lock(domain):
         journal = GameRemovalJournal(db)
         if not _recover(journal, registry, config):
@@ -568,6 +598,12 @@ def remove_game(
             if resolved_root not in seen_roots and resolved_root.is_dir():
                 seen_roots.add(resolved_root)
                 tools_yaml_roots.append(resolved_root)
+
+        from dunamodmanager.core.services.tool_config_loader import (
+            ToolConfigLoader,
+            find_user_tools_yamls,
+        )
+        from dunamodmanager.core.staging import retire_mod_deployment
 
         tools_yaml_targets: list[tuple[Path, Path]] = []
         seen_tools_yamls: set[Path] = set()

@@ -83,7 +83,7 @@ if TYPE_CHECKING:
 # in ~/.config/dunamodmanager/plugins/ cannot pollute the test suite.
 with tempfile.TemporaryDirectory() as _tmp_user_dir:
     _clean_overlay_loader = PluginOverlayLoader(user_dir=Path(_tmp_user_dir))
-    _clean_registry = GamePluginRegistry(overlay_loader=_clean_overlay_loader)
+    _clean_registry = GamePluginRegistry(overlay_loader=_clean_overlay_loader, eager=True)
     _pristine_plugins_snapshot: dict[str, Any] = copy.deepcopy(_clean_registry._plugins)
 
 _alias_lists: dict[int, list[str]] = {}
@@ -208,7 +208,14 @@ class _IsolatedPluginMapping(MutableMapping[str, Any]):
             return repr(self._materialized)
 
 
-plugin_registry._plugins = _IsolatedPluginMapping()  # type: ignore[assignment]
+def _install_isolated_plugin_snapshot() -> None:
+    with plugin_registry._lock:
+        plugin_registry._plugins_map = _IsolatedPluginMapping()  # type: ignore[assignment]
+        plugin_registry._all_loaded = True
+        plugin_registry._reload_generation += 1
+
+
+_install_isolated_plugin_snapshot()
 
 
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -300,12 +307,12 @@ def reset_plugin_registry() -> Generator[None, None, None]:
     """Restore pristine in-memory snapshot of game plugins before each test."""
     from dunamodmanager.core.parser import clear_game_domain_cache
 
-    plugin_registry._plugins = _IsolatedPluginMapping()  # type: ignore[assignment]
+    _install_isolated_plugin_snapshot()
     clear_game_domain_cache()
     try:
         yield
     finally:
-        plugin_registry._plugins = _IsolatedPluginMapping()  # type: ignore[assignment]
+        _install_isolated_plugin_snapshot()
         clear_game_domain_cache()
 
 

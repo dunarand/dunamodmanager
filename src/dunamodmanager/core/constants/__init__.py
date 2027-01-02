@@ -1,12 +1,15 @@
 """Centralized core constants for dunamodmanager."""
 
+from typing import TYPE_CHECKING, Any
+
 from dunamodmanager.core.constants.app import (
     APP_DISPLAY_NAME,
     APP_ID,
     APP_NAME,
-    APP_VERSION,
-    USER_AGENT,
 )
+
+if TYPE_CHECKING:
+    from dunamodmanager.core.constants.app import APP_VERSION, USER_AGENT
 from dunamodmanager.core.constants.archive import (
     ARCHIVE_EXTENSIONS,
     MAGIC_7Z,
@@ -99,3 +102,13 @@ __all__ = [
     "V2_GRAPHQL_URL",
     "V3_BASE_URL",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("APP_VERSION", "USER_AGENT"):
+        from dunamodmanager.core.constants import app as app_constants
+
+        value = getattr(app_constants, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

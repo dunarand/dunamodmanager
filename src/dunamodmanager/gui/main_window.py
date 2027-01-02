@@ -39,7 +39,6 @@ _create_scaled_cover_texture = create_scaled_cover_texture
 
 
 from dunamodmanager.core.config import config
-from dunamodmanager.core.downloader import GameDownloadInProgressError
 from dunamodmanager.core.events import (
     DependenciesUpdated,
     DownloadCompleted,
@@ -50,9 +49,11 @@ from dunamodmanager.core.events import (
     ProfileActivated,
     event_bus,
 )
+from dunamodmanager.core.exceptions import GameDownloadInProgressError
 from dunamodmanager.core.game_domain import get_game_domain
 from dunamodmanager.core.i18n import (
     get_available_locales,
+    get_locale,
     get_locale_display_name,
     translate,
     translate_markup,
@@ -63,7 +64,6 @@ from dunamodmanager.core.models.enums import ModStatus
 from dunamodmanager.core.models.profile_draft import ProfileDraftSession
 from dunamodmanager.core.plugins.base import BaseGamePlugin
 from dunamodmanager.core.plugins.registry import plugin_registry
-from dunamodmanager.core.services.mod_metadata_sync import parse_and_fetch_mods
 from dunamodmanager.core.troubleshooting.constants import (
     TAG_ALWAYS_INCLUDE,
     TAG_NEVER_INCLUDE,
@@ -94,10 +94,8 @@ from dunamodmanager.gui.constants import (
 from dunamodmanager.gui.controllers import (
     GameLauncher,
     KeybindsController,
-    ModActionsController,
     ModSyncController,
     NavigationController,
-    UpdateCheckController,
 )
 from dunamodmanager.gui.library_pane import FilterPanel, LibraryPane
 from dunamodmanager.gui.menus.wrapping import (
@@ -105,12 +103,8 @@ from dunamodmanager.gui.menus.wrapping import (
     append_wrapping_menu_item,
     set_wrapping_menu_model,
 )
-from dunamodmanager.gui.mod_details import (
-    ModDetailsPane,
-    ModPropertiesWindow,
-)
+from dunamodmanager.gui.mod_details import ModDetailsPane
 from dunamodmanager.gui.models import ModItem
-from dunamodmanager.gui.preferences import PreferencesWindow
 from dunamodmanager.gui.utils.async_helpers import (
     AdaptiveDebounceTimer,
     is_window_game_current,
@@ -133,10 +127,14 @@ from dunamodmanager.gui.views.mod_column_view import (
 )
 
 if TYPE_CHECKING:
+    from dunamodmanager.core.db import DatabaseManager
     from dunamodmanager.gui.activity_feed import ActivityFeedPane
+    from dunamodmanager.gui.controllers.mod_actions import ModActionsController
+    from dunamodmanager.gui.controllers.update_checker import UpdateCheckController
     from dunamodmanager.gui.downloads import DownloadsPane
     from dunamodmanager.gui.game_switcher import GameSwitcherPane
     from dunamodmanager.gui.logs_pane import LogsPane
+    from dunamodmanager.gui.preferences import PreferencesWindow
     from dunamodmanager.gui.views.analytics.analytics_view import ModAnalyticsPane
     from dunamodmanager.gui.views.dependency_analyzer_pane import DependencyAnalyzerPane
     from dunamodmanager.gui.views.deploy_order_view import DeployOrderPane
@@ -183,7 +181,13 @@ class MainWindow(
     modlist_options_btn: Gtk.MenuButton
     profile_btn: Adw.SplitButton
 
-    def __init__(self, *, appearance: AppearanceController | None = None, **kwargs) -> None:
+    def __init__(
+        self,
+        *,
+        appearance: AppearanceController | None = None,
+        db: DatabaseManager | None = None,
+        **kwargs,
+    ) -> None:
         super().__init__(**kwargs)
         from dunamodmanager.gui.cache.texture_cache import texture_cache
 
@@ -191,19 +195,24 @@ class MainWindow(
         self.appearance = appearance
         self.set_title(translate("ui.navigation.window_title"))
         self.current_game = config.get_active_game_id() or ""
-        self.manager = ModManager(defer_nexus_download_info=True)
+        self.manager = (
+            ModManager(db=db, defer_nexus_download_info=True)
+            if db is not None
+            else ModManager(defer_nexus_download_info=True)
+        )
         self._subscriptions_cleaned = False
         self._window_idle_sources: set[int] = set()
         self._memory_reclaim_source_id: int = 0
         self._busy_count = 0
+        self._launch_target_menu_sig: object = None
         self._refresh_request: object | None = None
         self._preferences_close_handler: tuple[PreferencesWindow, int] | None = None
         self._requirement_sync: threading.Event | None = None
         self._game_batch_tasks: dict[str, threading.Event] = {}
         self.game_launcher = GameLauncher(self)
-        self.update_checker = UpdateCheckController(self)
+        self._update_checker: UpdateCheckController | None = None
         self.mod_sync = ModSyncController(self)
-        self.mod_actions = ModActionsController(self)
+        self._mod_actions: ModActionsController | None = None
         self.keybinds = KeybindsController(self)
         self.navigation = NavigationController(self)
         self.viewed_profile_id: str | None = None
@@ -777,7 +786,8 @@ class MainWindow(
         self._refresh_game_list()
         self.load_mods_from_db(immediate=True)
         self.update_header_profile_label()
-        self._setup_scheduled_updates()
+        if getattr(config, "smart_update_scheduled_enabled", False):
+            self._setup_scheduled_updates()
         run_in_background(
             self.manager.configure_nexus_fetch_queue,
             lambda _result: None,
@@ -826,6 +836,34 @@ class MainWindow(
         self._schedule_window_idle(self._check_interrupted_troubleshooting_session)
         self._schedule_window_idle(_check_initial_secondary_staging)
         self._rebuild_launch_target_menu(self.current_game)
+
+    @property
+    def update_checker(self) -> UpdateCheckController:
+        controller = self._update_checker
+        if controller is None:
+            from dunamodmanager.gui.controllers.update_checker import UpdateCheckController
+
+            controller = UpdateCheckController(self)
+            self._update_checker = controller
+        return controller
+
+    @update_checker.setter
+    def update_checker(self, value: UpdateCheckController) -> None:
+        self._update_checker = value
+
+    @property
+    def mod_actions(self) -> ModActionsController:
+        controller = self._mod_actions
+        if controller is None:
+            from dunamodmanager.gui.controllers.mod_actions import ModActionsController
+
+            controller = ModActionsController(self)
+            self._mod_actions = controller
+        return controller
+
+    @mod_actions.setter
+    def mod_actions(self, value: ModActionsController) -> None:
+        self._mod_actions = value
 
     def get_mounted_pane(self, stack_name: str) -> Any | None:
         """Return a mounted secondary pane without triggering lazy instantiation."""
@@ -939,10 +977,15 @@ class MainWindow(
 
     def _rebuild_launch_target_menu(self, game_id: str | None = None) -> None:
         """Populates the header launch button menu model with effective launch targets."""
+        current_locale = get_locale()
         target_game = (
             (self.current_game or config.get_active_game_id()) if game_id is None else game_id
         )
         if not target_game:
+            empty_sig = ("empty", current_locale)
+            if getattr(self, "_launch_target_menu_sig", None) == empty_sig:
+                return
+            self._launch_target_menu_sig = empty_sig
             empty_menu = Gio.Menu.new()
             default_tip = translate("ui.navigation.header.launch_game_tooltip")
             if hasattr(self, "launch_game_btn") and self.launch_game_btn:
@@ -961,6 +1004,28 @@ class MainWindow(
 
         targets = plugin.get_effective_launch_targets()
         active_id = plugin.active_launch_target
+        domain_str = (
+            plugin.domain_name
+            if isinstance(getattr(plugin, "domain_name", None), str)
+            else (
+                plugin.game_id
+                if isinstance(getattr(plugin, "game_id", None), str)
+                else str(target_game)
+            )
+        )
+        menu_sig = (
+            current_locale,
+            domain_str,
+            active_id,
+            plugin.display_name,
+            tuple(
+                (getattr(t, "id", None), getattr(t, "name", None), getattr(t, "default", False))
+                for t in targets
+            ),
+        )
+        if getattr(self, "_launch_target_menu_sig", None) == menu_sig:
+            return
+        self._launch_target_menu_sig = menu_sig
 
         if active_id:
             active_target = next((t for t in targets if t.id == active_id), None)
@@ -982,15 +1047,6 @@ class MainWindow(
             self.empty_header_launch_game_btn.set_tooltip_text(tooltip)
 
         menu = Gio.Menu.new()
-        domain_str = (
-            plugin.domain_name
-            if isinstance(getattr(plugin, "domain_name", None), str)
-            else (
-                plugin.game_id
-                if isinstance(getattr(plugin, "game_id", None), str)
-                else str(target_game)
-            )
-        )
         for t in targets:
             prefix = "● " if (active_id == t.id or (not active_id and t.default)) else "○ "
             label = f"{prefix}{t.name}"
@@ -1877,7 +1933,9 @@ class MainWindow(
             token.set()
         self._game_batch_tasks.clear()
         self.mod_sync.cleanup()
-        self.update_checker.cleanup()
+        update_checker = getattr(self, "_update_checker", None)
+        if update_checker is not None:
+            update_checker.cleanup()
         if hasattr(self, "navigation") and self.navigation and hasattr(self.navigation, "cleanup"):
             self.navigation.cleanup()
         if hasattr(self, "mod_actions") and self.mod_actions:
@@ -1922,9 +1980,14 @@ class MainWindow(
             return
         self._language_generation += 1
         self._subscriptions_cleaned = True
-        if PreferencesWindow._instance is not None:
+        prefs_window = (
+            self._preferences_close_handler[0]
+            if self._preferences_close_handler is not None
+            else None
+        )
+        if prefs_window is not None:
             try:
-                PreferencesWindow._instance.close()
+                prefs_window.close()
             except Exception:
                 logger.exception("Failed closing preferences window on main window close")
         self._game_selection_seq = getattr(self, "_game_selection_seq", 0) + 1
@@ -3251,6 +3314,8 @@ class MainWindow(
     def on_row_activated(self, column_view, position) -> None:
         item = self.selection_model.get_item(position)
         if isinstance(item, ModItem):
+            from dunamodmanager.gui.mod_details import ModPropertiesWindow
+
             ModPropertiesWindow.open(item, transient_for=self, default_tab="description")
 
     def reload_mod_item(self, mod_uid: str) -> None:
@@ -3337,6 +3402,7 @@ class MainWindow(
                 self.on_fetch_error(err, game_name)
 
         from dunamodmanager.core.api import NexusAPIClient
+        from dunamodmanager.core.services.mod_metadata_sync import parse_and_fetch_mods
 
         manager_client = getattr(getattr(self, "manager", None), "nexus_client", None)
         shared_client = manager_client if isinstance(manager_client, NexusAPIClient) else None

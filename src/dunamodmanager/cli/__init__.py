@@ -4,10 +4,9 @@ import logging
 import signal
 import sys
 from collections.abc import Sequence
+from types import SimpleNamespace
+from typing import Any
 
-from dunamodmanager.cli.output import CommandResult, ExitCode, failure, render
-from dunamodmanager.cli.parser import UsageError, build_parser, parse
-from dunamodmanager.core.i18n import translate
 from dunamodmanager.core.observation import ObservationError, TerminationError
 from dunamodmanager.core.services.logging.sanitizing import DiagnosticLogFilter
 
@@ -16,6 +15,43 @@ logger = logging.getLogger(__name__)
 
 def _terminate(signum: int, frame: object) -> None:
     raise TerminationError
+
+
+def _try_fast_desktop_args(argv: Sequence[str]) -> Any | None:
+    """Resolve common desktop-launch invocations without building the full CLI parser."""
+    if not argv:
+        return SimpleNamespace(
+            command=None,
+            cli=False,
+            json=False,
+            verbose=False,
+            focus_mod=None,
+            gapplication_service=False,
+            protocol_url=None,
+        )
+    if len(argv) == 1:
+        token = argv[0]
+        if token == "--gapplication-service":
+            return SimpleNamespace(
+                command=None,
+                cli=False,
+                json=False,
+                verbose=False,
+                focus_mod=None,
+                gapplication_service=True,
+                protocol_url=None,
+            )
+        if token.startswith(("nxm://", "ror2mm://")):
+            return SimpleNamespace(
+                command=None,
+                cli=False,
+                json=False,
+                verbose=False,
+                focus_mod=None,
+                gapplication_service=False,
+                protocol_url=token,
+            )
+    return None
 
 
 def _run(argv: Sequence[str]) -> int:
@@ -28,7 +64,6 @@ def _run(argv: Sequence[str]) -> int:
     root.handlers = [handler]
     root.setLevel(logging.DEBUG if ("-v" in argv or "--verbose" in argv) else logging.WARNING)
 
-    parser = build_parser()
     structured = "--json" in argv
     command = next(
         (
@@ -40,6 +75,19 @@ def _run(argv: Sequence[str]) -> int:
     )
     previous_signal = None
     try:
+        fast_args = _try_fast_desktop_args(argv)
+        if fast_args is not None:
+            from dunamodmanager.cli.commands.dev import configure
+            from dunamodmanager.cli.desktop import launch
+
+            configure(fast_args)
+            return launch(fast_args)
+
+        from dunamodmanager.cli.output import CommandResult, ExitCode, failure, render
+        from dunamodmanager.cli.parser import UsageError, build_parser, parse
+        from dunamodmanager.core.i18n import translate
+
+        parser = build_parser()
         try:
             args = parse(parser, argv)
         except UsageError as exc:
@@ -104,17 +152,9 @@ def _run(argv: Sequence[str]) -> int:
         configure(args)
         return launch(args)
 
-    except UsageError as exc:
-        return render(
-            command,
-            CommandResult(
-                text=translate("cli.error.usage", reason=str(exc)),
-                status=ExitCode.USAGE,
-                error_code="invalid_arguments",
-            ),
-            structured=structured,
-        )
     except ObservationError as exc:
+        from dunamodmanager.cli.output import CommandResult, ExitCode, render
+
         refused = exc.code in {
             "unsupported_schema",
             "database_recovery_required",
@@ -147,6 +187,9 @@ def _run(argv: Sequence[str]) -> int:
     except BrokenPipeError:
         raise
     except OSError as exc:
+        from dunamodmanager.cli.output import CommandResult, ExitCode, render
+        from dunamodmanager.core.i18n import translate
+
         return render(
             command,
             CommandResult(
@@ -158,18 +201,38 @@ def _run(argv: Sequence[str]) -> int:
             structured=structured,
         )
     except KeyboardInterrupt:
+        from dunamodmanager.cli.output import ExitCode, failure, render
+        from dunamodmanager.core.i18n import translate
+
         return render(
             command,
             failure("interrupted", translate("cli.error.interrupted"), ExitCode.INTERRUPTED),
             structured=structured,
         )
     except TerminationError:
+        from dunamodmanager.cli.output import ExitCode, failure, render
+        from dunamodmanager.core.i18n import translate
+
         return render(
             command,
             failure("terminated", translate("cli.error.terminated"), ExitCode.TERMINATED),
             structured=structured,
         )
-    except Exception:
+    except Exception as exc:
+        from dunamodmanager.cli.output import CommandResult, ExitCode, failure, render
+        from dunamodmanager.cli.parser import UsageError
+        from dunamodmanager.core.i18n import translate
+
+        if isinstance(exc, UsageError):
+            return render(
+                command,
+                CommandResult(
+                    text=translate("cli.error.usage", reason=str(exc)),
+                    status=ExitCode.USAGE,
+                    error_code="invalid_arguments",
+                ),
+                structured=structured,
+            )
         logger.exception("Command failed")
         return render(
             command,

@@ -324,6 +324,8 @@ def test_properties_window_releases_owned_manager_subscribers(monkeypatch):
                         assert win.manager is shared_manager
                         assert subscriber_count() == before_open
                     else:
+                        # Trigger a lazy service with an event-bus subscription to verify teardown.
+                        _ = win.manager.conflict_service
                         assert subscriber_count() > before_open
                 finally:
                     win.close()

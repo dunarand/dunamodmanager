@@ -142,6 +142,9 @@ def test_known_games_excludes_deleted_bundled_preset_with_db_rows(
     )
 
     with patch("dunamodmanager.core.manager.plugin_registry") as mock_registry:
+        mock_registry.get_configured_plugins.return_value = [
+            p for p in plugins_by_domain.values() if p.deployment_root is not None
+        ]
         mock_registry.get_all_plugins.return_value = list(plugins_by_domain.values())
         mock_registry.find_plugin.side_effect = lambda gid: plugins_by_domain.get(gid)
 

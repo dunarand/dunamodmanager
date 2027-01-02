@@ -134,6 +134,7 @@ class DunaModManagerApp(Adw.Application):
         self._cleanup_db: DatabaseManager | None = None
         self._download_progress_service: DownloadProgressService | None = None
         self._download_progress_server: DownloadProgressSocketServer | None = None
+        self._download_progress_source: int = 0
         self._ipc_sources: set[int] = set()
         self._gc_source: int = 0
         self._unsubscribe_roots_changed: Callable[[], None] | None = None
@@ -366,24 +367,47 @@ class DunaModManagerApp(Adw.Application):
 
         # Register post-launch cleanup sequence without blocking window presentation
         try:
-            from dunamodmanager.core.cleanup import register_post_launch_cleanup
             from dunamodmanager.core.config import config
             from dunamodmanager.core.db import DatabaseManager
 
             self._cleanup_db = DatabaseManager(config.db_path)
-            self._cleanup_thread = register_post_launch_cleanup(
-                self._cleanup_db,
-                delay_seconds=2.0,
-                stop_event=self._cleanup_stop,
-                done_event=self._cleanup_done,
+
+            def _deferred_cleanup_worker() -> None:
+                try:
+                    if self._cleanup_stop.wait(2.0):
+                        return
+                    from dunamodmanager.core.cleanup import run_deferred_cleanup_pipeline
+
+                    run_deferred_cleanup_pipeline(self._cleanup_db, full_sweep=True)
+                except Exception as exc:
+                    logger.error("Error in asynchronous cleanup pipeline: %s", exc)
+                finally:
+                    self._cleanup_done.set()
+
+            self._cleanup_thread = threading.Thread(
+                target=_deferred_cleanup_worker,
+                name="DMM-DeferredCleanup",
+                daemon=True,
             )
+            self._cleanup_thread.start()
         except Exception as e:
             logger.critical("Startup database initialization failed: %s", e)
             self.exit_code = 1
             self._schedule_abort()
             return
 
-        # Start local download progress streaming socket for external apps and CLI
+        # Defer local download progress streaming socket past initial window presentation
+        if not self._download_progress_source:
+            self._download_progress_source = GLib.idle_add(
+                self._start_download_progress_server,
+                priority=GLib.PRIORITY_LOW,
+            )
+
+    def _start_download_progress_server(self) -> bool:
+        """Start the local download progress streaming socket after window presentation."""
+        self._download_progress_source = 0
+        if self._runtime_stopped or self._download_progress_server is not None:
+            return GLib.SOURCE_REMOVE
         try:
             from dunamodmanager.core.downloader import downloader
             from dunamodmanager.core.services.download_progress_server import (
@@ -407,6 +431,7 @@ class DunaModManagerApp(Adw.Application):
                 self._download_progress_service.close()
                 self._download_progress_service = None
             self._download_progress_server = None
+        return GLib.SOURCE_REMOVE
 
     def do_activate(self) -> None:
         """Called when the application is activated."""
@@ -425,7 +450,9 @@ class DunaModManagerApp(Adw.Application):
             try:
                 config.enable_background_persistence()
                 self.appearance = AppearanceController(config)
-                self.win = MainWindow(application=self, appearance=self.appearance)
+                self.win = MainWindow(
+                    application=self, appearance=self.appearance, db=self._cleanup_db
+                )
             except Exception as e:
                 logger.critical("Failed to create main window: %s", e)
                 self.exit_code = 1
@@ -491,6 +518,9 @@ class DunaModManagerApp(Adw.Application):
         if self._gc_source:
             GLib.source_remove(self._gc_source)
             self._gc_source = 0
+        if self._download_progress_source:
+            GLib.source_remove(self._download_progress_source)
+            self._download_progress_source = 0
         for source in self._ipc_sources:
             GLib.source_remove(source)
         self._ipc_sources.clear()
@@ -545,15 +575,20 @@ class DunaModManagerApp(Adw.Application):
             scheduler_drained = _shutdown_step(
                 "Nexus download fetch queue", manager.stop_nexus_fetch_queue
             )
-            scheduler = manager.post_download_scheduler
-            _shutdown_step("Post-download scheduler shutdown", scheduler.shutdown)
-            scheduler_drained = (
-                _shutdown_step("Post-download scheduler drain", scheduler.stop)
-                and scheduler_drained
+            scheduler = (
+                manager.active_post_download_scheduler
+                if hasattr(manager, "active_post_download_scheduler")
+                else getattr(manager, "post_download_scheduler", None)
             )
-            if scheduler._worker_thread.is_alive():
-                logger.error("Post-download scheduler worker is still running")
-                scheduler_drained = False
+            if scheduler is not None:
+                _shutdown_step("Post-download scheduler shutdown", scheduler.shutdown)
+                scheduler_drained = (
+                    _shutdown_step("Post-download scheduler drain", scheduler.stop)
+                    and scheduler_drained
+                )
+                if scheduler._worker_thread.is_alive():
+                    logger.error("Post-download scheduler worker is still running")
+                    scheduler_drained = False
         tasks_drained = _shutdown_step("GUI background tasks", shutdown_background_tasks)
 
         def _stop_downloader() -> bool:
@@ -573,9 +608,6 @@ class DunaModManagerApp(Adw.Application):
             "Download progress socket server", progress_server.stop
         )
         covers_drained = _shutdown_step("Cover executor", shutdown_cover_executor)
-        if cleanup_drained and self._cleanup_db is not None:
-            _shutdown_step("Startup cleanup database", self._cleanup_db.close)
-            self._cleanup_db = None
         drained = (
             cleanup_drained
             and watcher_drained
@@ -625,7 +657,13 @@ class DunaModManagerApp(Adw.Application):
         if drained:
             if manager is not None:
                 _shutdown_step("Mod manager", manager.close)
+            if self._cleanup_db is not None:
+                _shutdown_step("Startup cleanup database", self._cleanup_db.close)
+                self._cleanup_db = None
             _shutdown_step("Nexus client", nexus_client.close)
+        elif cleanup_drained and manager is None and self._cleanup_db is not None:
+            _shutdown_step("Startup cleanup database", self._cleanup_db.close)
+            self._cleanup_db = None
         if self._gc_was_enabled:
             self._gc_was_enabled = False
             gc.collect()
@@ -643,10 +681,6 @@ def main(
 
     from dunamodmanager.core.config import config
     from dunamodmanager.core.logger import setup_logging
-    from dunamodmanager.core.services.dmm_update_service import (
-        DmmUpdateService,
-        recover_interrupted_swap_on_startup,
-    )
     from dunamodmanager.core.services.game_removal import recover_game_removal_on_startup
     from dunamodmanager.core.utils.process_identity import (
         register_application_scope,
@@ -657,7 +691,14 @@ def main(
     register_application_scope()
 
     setup_logging(verbose, file_logging=False)
-    if not DmmUpdateService.is_appimage():
+    is_appimage = bool(
+        os.environ.get("DMM_APPIMAGE") or os.environ.get("APPIMAGE") or os.environ.get("APPDIR")
+    )
+    if not is_appimage:
+        from dunamodmanager.core.services.dmm_update_service import (
+            recover_interrupted_swap_on_startup,
+        )
+
         recover_interrupted_swap_on_startup()
     recover_game_removal_on_startup()
     app = DunaModManagerApp(gapplication_service=gapplication_service, verbose=verbose)
