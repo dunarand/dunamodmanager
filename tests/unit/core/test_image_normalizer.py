@@ -378,12 +378,29 @@ def test_webp_fallback_when_libwebp_unavailable(
     webp_file = tmp_path / "fallback.webp"
     webp_file.write_bytes(_SYNTHETIC_WEBP_16X8)
 
-    assert is_valid_image(webp_file) is True
-    assert is_valid_image(_SYNTHETIC_WEBP_16X8) is True
-    pix_file = normalize_image_from_file(webp_file, target_w=32, target_h=32)
-    assert pix_file is not None and (pix_file.get_width(), pix_file.get_height()) == (32, 32)
-    pix_bytes = normalize_image_from_bytes(_SYNTHETIC_WEBP_16X8, target_w=32, target_h=32)
-    assert pix_bytes is not None and (pix_bytes.get_width(), pix_bytes.get_height()) == (32, 32)
+    gdk_supports_webp = any(fmt.get_name() == "webp" for fmt in GdkPixbuf.Pixbuf.get_formats())
+    if gdk_supports_webp:
+        assert is_valid_image(webp_file) is True
+        assert is_valid_image(_SYNTHETIC_WEBP_16X8) is True
+        pix_file = normalize_image_from_file(webp_file, target_w=32, target_h=32)
+        assert pix_file is not None and (pix_file.get_width(), pix_file.get_height()) == (32, 32)
+        pix_bytes = normalize_image_from_bytes(_SYNTHETIC_WEBP_16X8, target_w=32, target_h=32)
+        assert pix_bytes is not None and (pix_bytes.get_width(), pix_bytes.get_height()) == (32, 32)
+    else:
+        # Minimal CI environments without webp-pixbuf-loader must fall back to GdkPixbuf cleanly.
+        orig_get_file_info = GdkPixbuf.Pixbuf.get_file_info
+        file_info_calls: list[str] = []
+
+        def spy_get_file_info(filename: str):
+            file_info_calls.append(filename)
+            return orig_get_file_info(filename)
+
+        monkeypatch.setattr(GdkPixbuf.Pixbuf, "get_file_info", staticmethod(spy_get_file_info))
+        assert is_valid_image(webp_file) is False
+        assert is_valid_image(_SYNTHETIC_WEBP_16X8) is False
+        assert normalize_image_from_file(webp_file, target_w=32, target_h=32) is None
+        assert normalize_image_from_bytes(_SYNTHETIC_WEBP_16X8, target_w=32, target_h=32) is None
+        assert len(file_info_calls) == 2
 
 
 def test_trim_native_heap_handles_missing_libc_without_repeated_lookup(
